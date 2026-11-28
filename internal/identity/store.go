@@ -175,7 +175,7 @@ type WSTicket struct {
 
 func (s *Store) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (WSTicket, error) {
 	now := s.now()
-	if _, err := s.pool.Exec(ctx, `DELETE FROM ws_tickets WHERE expires_at < $1 - interval '1 hour'`, now); err != nil {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM ws_tickets WHERE expires_at < $1`, now.Add(-time.Hour)); err != nil {
 		return WSTicket{}, fmt.Errorf("prune expired websocket tickets: %w", err)
 	}
 	issued, hash, err := newPrefixedToken("wst_", now, 30*time.Second)

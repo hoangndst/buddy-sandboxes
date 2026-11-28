@@ -45,3 +45,31 @@ func TestLoadRuntimeConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAuthTokenTTL(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  time.Duration
+		valid bool
+	}{
+		{name: "default", valid: true, want: 90 * 24 * time.Hour},
+		{name: "configured", value: "240h", valid: true, want: 240 * time.Hour},
+		{name: "minimum", value: "1ns", valid: true, want: time.Nanosecond},
+		{name: "maximum", value: "8760h", valid: true, want: 365 * 24 * time.Hour},
+		{name: "zero", value: "0s"},
+		{name: "negative", value: "-1h"},
+		{name: "above maximum", value: "8760h1ns"},
+		{name: "invalid", value: "later"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := loadAuthTokenTTL(func(key string) string { return tc.value })
+			if (err == nil) != tc.valid {
+				t.Fatalf("loadAuthTokenTTL() error = %v, valid = %v", err, tc.valid)
+			}
+			if err == nil && got != tc.want {
+				t.Fatalf("loadAuthTokenTTL() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

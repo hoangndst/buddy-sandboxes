@@ -46,11 +46,17 @@ func runUtilityCommand(args []string) (bool, error) {
 }
 
 func connectIdentityStore(ctx context.Context) (*store.Postgres, *identity.Store, error) {
+	tokenTTL, err := loadAuthTokenTTL(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
 	database, err := store.Connect(ctx, os.Getenv("BUDDY_DATABASE_URL"))
 	if err != nil {
 		return nil, nil, err
 	}
-	return database, identity.NewStore(database.Pool), nil
+	users := identity.NewStore(database.Pool)
+	users.SetTokenLifetime(tokenTTL)
+	return database, users, nil
 }
 
 func readSecretFile(path string) (string, error) {

@@ -49,18 +49,16 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 		hmac:           []byte(getenv("EGRESS_GATEWAY_HMAC_SECRET")),
 		authTokenTTL:   identity.LoginTokenLifetime,
 	}
+	tokenTTL, err := loadAuthTokenTTL(getenv)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	config.authTokenTTL = tokenTTL
 	origins, err := parseWSAllowedOrigins(getenv("BUDDY_WS_ALLOWED_ORIGINS"))
 	if err != nil {
 		return runtimeConfig{}, err
 	}
 	config.wsAllowedOrigins = origins
-	if raw := strings.TrimSpace(getenv("BUDDY_AUTH_TOKEN_TTL")); raw != "" {
-		ttl, err := time.ParseDuration(raw)
-		if err != nil || ttl <= 0 || ttl > 365*24*time.Hour {
-			return runtimeConfig{}, fmt.Errorf("BUDDY_AUTH_TOKEN_TTL must be a positive duration no greater than 8760h")
-		}
-		config.authTokenTTL = ttl
-	}
 	activeVersion, err := strconv.Atoi(getenv("BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION"))
 	if err != nil || activeVersion < 1 {
 		return runtimeConfig{}, fmt.Errorf("BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION must be a positive integer")
@@ -76,6 +74,18 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 		return runtimeConfig{}, fmt.Errorf("EGRESS_GATEWAY_HMAC_SECRET must contain at least 32 bytes")
 	}
 	return config, nil
+}
+
+func loadAuthTokenTTL(getenv func(string) string) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv("BUDDY_AUTH_TOKEN_TTL"))
+	if raw == "" {
+		return identity.LoginTokenLifetime, nil
+	}
+	ttl, err := time.ParseDuration(raw)
+	if err != nil || ttl <= 0 || ttl > 365*24*time.Hour {
+		return 0, fmt.Errorf("BUDDY_AUTH_TOKEN_TTL must be a positive duration no greater than 8760h")
+	}
+	return ttl, nil
 }
 
 func parseWSAllowedOrigins(raw string) ([]string, error) {

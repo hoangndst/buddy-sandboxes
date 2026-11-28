@@ -173,3 +173,33 @@ func TestWSTicketSingleUseAndParentRevocationPostgres(t *testing.T) {
 		t.Fatal("redeemed ticket after parent session revocation")
 	}
 }
+
+func TestIssueWSTicketPrunesTicketsOlderThanOneHourPostgres(t *testing.T) {
+	s, userID := identityTestStore(t)
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	session, _, err := s.IssueSession(t.Context(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, expiry := range map[string]time.Time{
+		"old-ticket":    now.Add(-time.Hour - time.Second),
+		"recent-ticket": now.Add(-time.Hour + time.Second),
+	} {
+		_, err := s.pool.Exec(t.Context(), `INSERT INTO ws_tickets(id,ticket_hash,user_id,token_id,purpose,target_id,expires_at,created_at)
+			VALUES($1,$2,$3,$4,'pty','sandbox',$5,$6)`, id, []byte(id), userID, session.ID, expiry, now.Add(-2*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.IssueWSTicket(t.Context(), userID, session.ID, "pty", "sandbox"); err != nil {
+		t.Fatalf("IssueWSTicket: %v", err)
+	}
+	var oldExists, recentExists bool
+	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM ws_tickets WHERE id='old-ticket'), EXISTS(SELECT 1 FROM ws_tickets WHERE id='recent-ticket')`).Scan(&oldExists, &recentExists); err != nil {
+		t.Fatal(err)
+	}
+	if oldExists || !recentExists {
+		t.Fatalf("pruned old=%v, preserved recent=%v", !oldExists, recentExists)
+	}
+}
