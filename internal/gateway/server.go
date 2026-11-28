@@ -286,7 +286,7 @@ func NewServer(cfg Config) *Server {
 	// API v1 routes wrapped in Auth and RateLimiter
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(func(next http.Handler) http.Handler {
-			return AuthMiddleware(cfg.Auth, RateLimitMiddleware(s.rateLimiter, next))
+			return AuthMiddleware(cfg.Auth, RateLimitMiddleware(s.rateLimiter, SessionRoutePolicy(s.identityStore, next)))
 		})
 
 		// 1. Identity / Whoami
