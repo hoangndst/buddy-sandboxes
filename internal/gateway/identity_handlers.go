@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 )
 
@@ -167,6 +168,51 @@ func (h *IdentityHandlers) RevokeToken(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	_ = h.store.Audit(r.Context(), actorID, "revoke_user_token", userID+"/"+tokenID, true)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *IdentityHandlers) ListOwnTokens(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	includeRevoked := r.URL.Query().Get("includeRevoked") == queryTrue
+	items, err := h.store.ListTokens(r.Context(), principal.ID, includeRevoked)
+	if err != nil {
+		http.Error(w, "Unable to list tokens", http.StatusInternalServerError)
+		return
+	}
+	for i := range items {
+		items[i].Current = items[i].ID == principal.TokenID
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (h *IdentityHandlers) RevokeOwnToken(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	tokenID := chi.URLParam(r, "tokenID")
+	if !userIDPattern.MatchString(tokenID) {
+		http.NotFound(w, r)
+		return
+	}
+	revoked, err := h.store.RevokeOwnedToken(r.Context(), principal.ID, tokenID)
+	if err != nil {
+		http.Error(w, "Unable to revoke token", http.StatusInternalServerError)
+		return
+	}
+	if !revoked {
+		http.NotFound(w, r)
+		return
+	}
+	if err := h.store.Audit(r.Context(), principal.ID, "auth.token.revoked_by_owner", tokenID, true); err != nil {
+		http.Error(w, "Unable to record token revocation", http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

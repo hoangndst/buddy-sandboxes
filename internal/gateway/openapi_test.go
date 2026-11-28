@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
@@ -358,6 +359,22 @@ func (m *memIdentityStore) IssueToken(ctx context.Context, userID string) (ident
 
 func (m *memIdentityStore) RevokeToken(ctx context.Context, userID, tokenID string) error {
 	return nil
+}
+
+func (m *memIdentityStore) IssueSession(ctx context.Context, userID string) (identity.IssuedToken, time.Time, error) {
+	return identity.IssuedToken{ID: "session_id", Value: "bbs_secret"}, time.Now().Add(identity.SessionMaxTTL), nil
+}
+
+func (m *memIdentityStore) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (identity.WSTicket, error) {
+	return identity.WSTicket{Value: "wst_test", ExpiresAt: time.Now().Add(30 * time.Second)}, nil
+}
+
+func (m *memIdentityStore) ListTokens(ctx context.Context, userID string, includeRevoked bool) ([]identity.TokenRecord, error) {
+	return []identity.TokenRecord{}, nil
+}
+
+func (m *memIdentityStore) RevokeOwnedToken(ctx context.Context, userID, tokenID string) (bool, error) {
+	return true, nil
 }
 
 type memoryProviderCredentialStore struct{}

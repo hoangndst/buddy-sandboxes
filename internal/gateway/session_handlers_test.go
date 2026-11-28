@@ -437,6 +437,7 @@ func TestStreamSessionRegistersWithServer(t *testing.T) {
 
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(WithTenantNamespace(r.Context(), "tenant"))
+		r.Header.Set("Origin", "http://"+r.Host)
 		h.StreamSession(w, r, "sandbox", "sess-1")
 	}))
 	defer s.Close()

@@ -502,6 +502,39 @@
         ],
         "type": "object"
       },
+      "IssueWSTicketInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "targetId"
+        ],
+        "type": "object"
+      },
+      "IssueWSTicketOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "ListAgentProfilesResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1035,6 +1068,52 @@
           "maxAttempts",
           "createdAt",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "TokenRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "absoluteExpiresAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "createdAt",
+          "expiresAt",
+          "absoluteExpiresAt",
+          "lastUsedAt",
+          "current"
         ],
         "type": "object"
       },
@@ -1671,6 +1750,147 @@
         "summary": "Inspect agent profile",
         "tags": [
           "AgentProfiles"
+        ]
+      }
+    },
+    "/api/v1/auth/sessions": {
+      "post": {
+        "operationId": "createAuthSession",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create browser session",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/sessions/current": {
+      "delete": {
+        "operationId": "revokeCurrentAuthSession",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Revoke current browser session",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "operationId": "listOwnTokens",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "includeRevoked",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TokenRecord"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List own API tokens",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens/{tokenID}": {
+      "delete": {
+        "operationId": "revokeOwnToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tokenID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Revoke own API token",
+        "tags": [
+          "Identity"
         ]
       }
     },
@@ -3244,6 +3464,48 @@
         "summary": "List execution attempts for task",
         "tags": [
           "Tasks"
+        ]
+      }
+    },
+    "/api/v1/ws-tickets": {
+      "post": {
+        "operationId": "issueWSTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueWSTicketInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueWSTicketOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Issue a one-time WebSocket ticket",
+        "tags": [
+          "Identity"
         ]
       }
     }

@@ -45,7 +45,47 @@ func (a *DatabaseTokenAuthenticator) Authenticate(r *http.Request) (string, erro
 
 func (a *DatabaseTokenAuthenticator) AuthenticatePrincipal(r *http.Request) (identity.Principal, error) {
 	token := bearerToken(r)
+	if token == "" && r.URL.Query().Get("ticket") != "" {
+		purpose, target, ok := wsTicketTarget(r)
+		if !ok {
+			return identity.Principal{}, ErrUnauthorized
+		}
+		return a.store.RedeemWSTicket(r.Context(), r.URL.Query().Get("ticket"), purpose, target)
+	}
 	return a.store.Authenticate(r.Context(), token)
+}
+
+func wsTicketTarget(r *http.Request) (string, string, bool) {
+	path := r.URL.Path
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "sandboxes" {
+		return "", "", false
+	}
+	name := parts[3]
+	switch {
+	case len(parts) == 5 && parts[4] == "exec":
+		return identity.WSPurposePTY, name, true
+	case len(parts) == 5 && parts[4] == "portforward":
+		port := r.URL.Query().Get("port")
+		if port == "" {
+			return "", "", false
+		}
+		return identity.WSPurposePortForward, name + ":" + port, true
+	case len(parts) == 7 && parts[4] == "sessions" && parts[6] == "stream":
+		lease, mode, follow := "0", "rw", "1"
+		if r.URL.Query().Get("take_lease") == queryTrue {
+			lease = "1"
+		}
+		if r.URL.Query().Get("mode") == "ro" {
+			mode = "ro"
+		}
+		if r.URL.Query().Get("follow") == queryFalse {
+			follow = "0"
+		}
+		return identity.WSPurposeSessionStream, name + "/" + parts[5] + "|lease=" + lease + "|mode=" + mode + "|follow=" + follow, true
+	default:
+		return "", "", false
+	}
 }
 
 // StaticTokenAuthenticator maps static pre-shared bearer tokens to Kubernetes namespaces.
@@ -122,6 +162,16 @@ func AuthMiddleware(auth Authenticator, next http.Handler) http.Handler {
 			}
 			ctx = WithTenantNamespace(ctx, namespace)
 		}
-		next.ServeHTTP(w, r.WithContext(ctx))
+		if r.URL.Query().Has("ticket") {
+			cleanURL := *r.URL
+			query := cleanURL.Query()
+			query.Del("ticket")
+			cleanURL.RawQuery = query.Encode()
+			r = r.Clone(ctx)
+			r.URL = &cleanURL
+		} else {
+			r = r.WithContext(ctx)
+		}
+		next.ServeHTTP(w, r)
 	})
 }

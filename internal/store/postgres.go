@@ -62,6 +62,7 @@ func (p *Postgres) Ready(ctx context.Context) error {
 // RequireCurrentSchema rejects startup until the one-shot migration job has completed.
 func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 	var applied bool
+	// Keep this minimum marker stable so older gateway binaries tolerate additive migrations.
 	err := p.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version='007_execution_diff')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)

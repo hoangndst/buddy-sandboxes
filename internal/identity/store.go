@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,14 @@ import (
 )
 
 const LoginTokenLifetime = 90 * 24 * time.Hour
+const SessionPrefix = "bbs_"
+const SessionIdleTTL = 12 * time.Hour
+const SessionMaxTTL = 7 * 24 * time.Hour
+const TokenKindAPI = "api"
+const TokenKindSession = "session"
+const WSPurposePTY = "pty"
+const WSPurposePortForward = "port-forward"
+const WSPurposeSessionStream = "session-stream"
 
 var ErrUnauthorized = errors.New("unauthorized")
 
@@ -30,6 +39,8 @@ type Principal struct {
 	DisplayName string `json:"displayName"`
 	Namespace   string `json:"namespace"`
 	Role        Role   `json:"role"`
+	TokenID     string `json:"-"`
+	TokenKind   string `json:"-"`
 }
 
 type User struct {
@@ -44,14 +55,31 @@ type IssuedToken struct {
 	ExpiresAt time.Time
 }
 
+type TokenRecord struct {
+	ID                string     `json:"id"`
+	Kind              string     `json:"kind"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	ExpiresAt         time.Time  `json:"expiresAt"`
+	AbsoluteExpiresAt *time.Time `json:"absoluteExpiresAt"`
+	LastUsedAt        *time.Time `json:"lastUsedAt"`
+	Current           bool       `json:"current"`
+}
+
 type Store struct {
-	pool *pgxpool.Pool
-	now  func() time.Time
+	pool          *pgxpool.Pool
+	now           func() time.Time
+	tokenLifetime time.Duration
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, now: time.Now}
+	return &Store{pool: pool, now: time.Now, tokenLifetime: LoginTokenLifetime}
 }
+
+// SetTokenLifetime configures the lifetime used for newly issued API tokens.
+func (s *Store) SetTokenLifetime(lifetime time.Duration) { s.tokenLifetime = lifetime }
+
+// SetClock replaces the store clock. It is intended for deterministic tests.
+func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
 func (s *Store) Authenticate(ctx context.Context, token string) (Principal, error) {
 	if token == "" {
@@ -59,15 +87,132 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Principal, erro
 	}
 	hash := hashToken(token)
 	var principal Principal
-	err := s.pool.QueryRow(ctx, `SELECT u.id, u.display_name, COALESCE(u.namespace, ''), u.role
+	now := s.now()
+	err := s.pool.QueryRow(ctx, `SELECT u.id, u.display_name, COALESCE(u.namespace, ''), u.role, t.id, t.kind
 		FROM auth_tokens t JOIN users u ON u.id=t.user_id
-		WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at > now() AND u.disabled=false`, hash).
-		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role)
+		WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at > $2
+		AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at > $2) AND u.disabled=false`, hash, now).
+		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
 	}
 	if err != nil {
 		return Principal{}, fmt.Errorf("authenticate Buddy token: %w", err)
+	}
+	if principal.TokenKind == "session" {
+		if touchErr := s.TouchSession(ctx, principal.TokenID, now); touchErr != nil {
+			slog.Error("failed to update session activity", "token_id", principal.TokenID, "error", touchErr)
+		}
+	}
+	return principal, nil
+}
+
+// TouchSession extends the idle expiry, capped by the session's absolute expiry.
+func (s *Store) TouchSession(ctx context.Context, tokenID string, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE auth_tokens
+		SET last_used_at=$2, expires_at=LEAST($2 + interval '12 hours', absolute_expires_at)
+		WHERE id=$1 AND kind='session' AND revoked_at IS NULL AND expires_at>$2
+		AND absolute_expires_at>$2 AND (last_used_at IS NULL OR last_used_at < $2 - interval '1 minute')`, tokenID, now)
+	if err != nil {
+		return fmt.Errorf("touch Buddy session: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) TouchSessionNow(ctx context.Context, tokenID string) error {
+	return s.TouchSession(ctx, tokenID, s.now())
+}
+
+func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, time.Time, error) {
+	now := s.now()
+	issued, hash, err := newPrefixedToken(SessionPrefix, now, SessionIdleTTL)
+	if err != nil {
+		return IssuedToken{}, time.Time{}, err
+	}
+	absoluteExpiry := now.Add(SessionMaxTTL)
+	tag, err := s.pool.Exec(ctx, `INSERT INTO auth_tokens(id,user_id,token_hash,kind,expires_at,absolute_expires_at)
+		SELECT $1,id,$2,'session',$3,$4 FROM users WHERE id=$5 AND disabled=false`, issued.ID, hash, issued.ExpiresAt, absoluteExpiry, userID)
+	if err != nil {
+		return IssuedToken{}, time.Time{}, fmt.Errorf("persist Buddy session: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return IssuedToken{}, time.Time{}, ErrUnauthorized
+	}
+	return issued, absoluteExpiry, nil
+}
+
+func (s *Store) ListTokens(ctx context.Context, userID string, includeRevoked bool) ([]TokenRecord, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id,kind,created_at,expires_at,absolute_expires_at,last_used_at
+		FROM auth_tokens WHERE user_id=$1 AND ($2 OR revoked_at IS NULL) ORDER BY created_at DESC,id`, userID, includeRevoked)
+	if err != nil {
+		return nil, fmt.Errorf("list Buddy tokens: %w", err)
+	}
+	defer rows.Close()
+	items := make([]TokenRecord, 0)
+	for rows.Next() {
+		var item TokenRecord
+		if err := rows.Scan(&item.ID, &item.Kind, &item.CreatedAt, &item.ExpiresAt, &item.AbsoluteExpiresAt, &item.LastUsedAt); err != nil {
+			return nil, fmt.Errorf("scan Buddy token: %w", err)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) RevokeOwnedToken(ctx context.Context, userID, tokenID string) (bool, error) {
+	now := s.now()
+	tag, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$3 WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, userID, tokenID, now)
+	if err != nil {
+		return false, fmt.Errorf("revoke owned Buddy token: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+type WSTicket struct {
+	Value     string
+	ExpiresAt time.Time
+}
+
+func (s *Store) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (WSTicket, error) {
+	now := s.now()
+	if _, err := s.pool.Exec(ctx, `DELETE FROM ws_tickets WHERE expires_at < $1 - interval '1 hour'`, now); err != nil {
+		return WSTicket{}, fmt.Errorf("prune expired websocket tickets: %w", err)
+	}
+	issued, hash, err := newPrefixedToken("wst_", now, 30*time.Second)
+	if err != nil {
+		return WSTicket{}, err
+	}
+	id, err := randomID()
+	if err != nil {
+		return WSTicket{}, err
+	}
+	tag, err := s.pool.Exec(ctx, `INSERT INTO ws_tickets(id,ticket_hash,user_id,token_id,purpose,target_id,expires_at,created_at)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind='session' AND t.revoked_at IS NULL AND t.expires_at>$8 AND t.absolute_expires_at>$8 AND u.disabled=false)`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now)
+	if err != nil {
+		return WSTicket{}, fmt.Errorf("persist websocket ticket: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return WSTicket{}, ErrUnauthorized
+	}
+	return WSTicket{Value: issued.Value, ExpiresAt: issued.ExpiresAt}, nil
+}
+
+func (s *Store) RedeemWSTicket(ctx context.Context, value, purpose, target string) (Principal, error) {
+	now := s.now()
+	hash := hashToken(value)
+	var principal Principal
+	err := s.pool.QueryRow(ctx, `WITH redeemed AS (
+		UPDATE ws_tickets SET used_at=$4 WHERE ticket_hash=$1 AND used_at IS NULL AND expires_at>$4 AND purpose=$2 AND target_id=$3 RETURNING user_id,token_id
+	) SELECT u.id,u.display_name,COALESCE(u.namespace,''),u.role,t.id,t.kind
+	FROM redeemed x JOIN users u ON u.id=x.user_id JOIN auth_tokens t ON t.id=x.token_id
+	WHERE t.user_id=x.user_id AND t.revoked_at IS NULL AND t.expires_at>$4
+	AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$4) AND u.disabled=false`, hash, purpose, target, now).
+		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Principal{}, ErrUnauthorized
+	}
+	if err != nil {
+		return Principal{}, fmt.Errorf("redeem websocket ticket: %w", err)
 	}
 	return principal, nil
 }
@@ -174,7 +319,7 @@ func (s *Store) IssueToken(ctx context.Context, userID string) (IssuedToken, err
 	if disabled {
 		return IssuedToken{}, fmt.Errorf("cannot issue a token for a disabled user")
 	}
-	issued, hash, err := newToken()
+	issued, hash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {
 		return IssuedToken{}, err
 	}
@@ -189,7 +334,7 @@ func (s *Store) IssueToken(ctx context.Context, userID string) (IssuedToken, err
 }
 
 func (s *Store) RevokeToken(ctx context.Context, userID, tokenID string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET revoked_at=now() WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, userID, tokenID)
+	_, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$3 WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, userID, tokenID, s.now())
 	if err != nil {
 		return fmt.Errorf("revoke Buddy token: %w", err)
 	}
@@ -222,7 +367,7 @@ func (s *Store) SetDisabled(ctx context.Context, userID string, disabled bool) e
 		return fmt.Errorf("update user status: %w", err)
 	}
 	if disabled {
-		if _, err := tx.Exec(ctx, `UPDATE auth_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL`, userID, s.now()); err != nil {
 			return fmt.Errorf("revoke disabled user's tokens: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE broker_capabilities SET state='revoked', revoked_at=now() WHERE user_id=$1 AND state<>'revoked'`, userID); err != nil {
@@ -299,7 +444,7 @@ func (s *Store) BootstrapAdmin(ctx context.Context, bootstrapToken, displayName,
 		Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
 		return User{}, IssuedToken{}, fmt.Errorf("create first administrator: %w", err)
 	}
-	issued, tokenHash, err := newToken()
+	issued, tokenHash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {
 		return User{}, IssuedToken{}, err
 	}
@@ -348,7 +493,7 @@ func (s *Store) ImportLegacyAdmin(ctx context.Context, displayName, namespace, l
 		Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
 		return User{}, IssuedToken{}, fmt.Errorf("create migrated administrator: %w", err)
 	}
-	issued, tokenHash, err := newToken()
+	issued, tokenHash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {
 		return User{}, IssuedToken{}, err
 	}
@@ -379,10 +524,10 @@ func (s *Store) RecoverAdminToken(ctx context.Context, userID string) (IssuedTok
 	if role != RoleAdmin || disabled {
 		return IssuedToken{}, fmt.Errorf("active administrator is required")
 	}
-	if _, err := tx.Exec(ctx, `UPDATE auth_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL`, userID, s.now()); err != nil {
 		return IssuedToken{}, fmt.Errorf("revoke previous administrator tokens: %w", err)
 	}
-	issued, hash, err := newToken()
+	issued, hash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {
 		return IssuedToken{}, err
 	}
@@ -409,17 +554,21 @@ func (s *Store) InitializeBootstrapToken(ctx context.Context, token string) erro
 	return nil
 }
 
-func newToken() (IssuedToken, []byte, error) {
+func newToken(now time.Time, lifetime time.Duration) (IssuedToken, []byte, error) {
+	return newPrefixedToken("bbt_", now, lifetime)
+}
+
+func newPrefixedToken(prefix string, now time.Time, lifetime time.Duration) (IssuedToken, []byte, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return IssuedToken{}, nil, fmt.Errorf("generate Buddy token: %w", err)
 	}
-	token := "bbt_" + base64.RawURLEncoding.EncodeToString(raw)
+	token := prefix + base64.RawURLEncoding.EncodeToString(raw)
 	idRaw := make([]byte, 16)
 	if _, err := rand.Read(idRaw); err != nil {
 		return IssuedToken{}, nil, fmt.Errorf("generate token ID: %w", err)
 	}
-	return IssuedToken{ID: base64.RawURLEncoding.EncodeToString(idRaw), Value: token, ExpiresAt: time.Now().Add(LoginTokenLifetime)}, hashToken(token), nil
+	return IssuedToken{ID: base64.RawURLEncoding.EncodeToString(idRaw), Value: token, ExpiresAt: now.Add(lifetime)}, hashToken(token), nil
 }
 
 func randomID() (string, error) {

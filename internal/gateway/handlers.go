@@ -40,6 +40,7 @@ const (
 	gitCredentialRedemptionAnnotation = "sandboxes.buddy.io/git-credential-redemption"
 	workspaceMountPath                = "/workspace"
 	queryTrue                         = "true"
+	queryFalse                        = "false"
 	agentLogContainer                 = "agent"
 	gitInitLogContainer               = "git-init"
 )

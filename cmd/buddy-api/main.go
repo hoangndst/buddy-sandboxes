@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -37,6 +38,8 @@ type runtimeConfig struct {
 	encryptionKeys   string
 	activeKeyVersion int
 	hmac             []byte
+	authTokenTTL     time.Duration
+	wsAllowedOrigins []string
 }
 
 func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
@@ -44,6 +47,19 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 		databaseURL:    getenv("BUDDY_DATABASE_URL"),
 		encryptionKeys: getenv("BUDDY_CREDENTIAL_ENCRYPTION_KEYS_FILE"),
 		hmac:           []byte(getenv("EGRESS_GATEWAY_HMAC_SECRET")),
+		authTokenTTL:   identity.LoginTokenLifetime,
+	}
+	origins, err := parseWSAllowedOrigins(getenv("BUDDY_WS_ALLOWED_ORIGINS"))
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	config.wsAllowedOrigins = origins
+	if raw := strings.TrimSpace(getenv("BUDDY_AUTH_TOKEN_TTL")); raw != "" {
+		ttl, err := time.ParseDuration(raw)
+		if err != nil || ttl <= 0 || ttl > 365*24*time.Hour {
+			return runtimeConfig{}, fmt.Errorf("BUDDY_AUTH_TOKEN_TTL must be a positive duration no greater than 8760h")
+		}
+		config.authTokenTTL = ttl
 	}
 	activeVersion, err := strconv.Atoi(getenv("BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION"))
 	if err != nil || activeVersion < 1 {
@@ -62,6 +78,22 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 	return config, nil
 }
 
+func parseWSAllowedOrigins(raw string) ([]string, error) {
+	origins := make([]string, 0)
+	for _, origin := range strings.Split(raw, ",") {
+		origin = strings.TrimSpace(origin)
+		if origin == "" {
+			continue
+		}
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("websocket origins must be exact http(s) origins")
+		}
+		origins = append(origins, origin)
+	}
+	return origins, nil
+}
+
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(sandboxesv1alpha1.AddToScheme(scheme))
@@ -77,14 +109,24 @@ func main() {
 	}
 	var listenAddr string
 	var drainTimeoutSec int
+	var wsOriginsFlag string
 
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address on which the gateway listens for HTTP and WebSocket requests.")
 	flag.IntVar(&drainTimeoutSec, "drain-timeout", 60, "Grace period in seconds to wait for active terminal sessions to complete on SIGTERM.")
+	flag.StringVar(&wsOriginsFlag, "ws-allowed-origins", "", "Comma-separated exact HTTP(S) origins allowed to open browser WebSockets.")
 	flag.Parse()
 	runtimeCfg, err := loadRuntimeConfig(os.Getenv)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if wsOriginsFlag != "" {
+		origins, err := parseWSAllowedOrigins(wsOriginsFlag)
+		if err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		runtimeCfg.wsAllowedOrigins = origins
 	}
 	hmacSecret := runtimeCfg.hmac
 	database, err := store.Connect(context.Background(), runtimeCfg.databaseURL)
@@ -103,6 +145,7 @@ func main() {
 		os.Exit(1)
 	}
 	identityStore := identity.NewStore(database.Pool)
+	identityStore.SetTokenLifetime(runtimeCfg.authTokenTTL)
 	sessionStore := sessions.NewStore(database.Pool)
 	providerCredentials := credentials.NewStore(database.Pool, keySet)
 	gitCredentials := credentials.NewGitStore(database.Pool, keySet)
@@ -178,6 +221,7 @@ func main() {
 	serverCfg := gateway.Config{
 		ListenAddr:          listenAddr,
 		DrainTimeout:        time.Duration(drainTimeoutSec) * time.Second,
+		WSAllowedOrigins:    runtimeCfg.wsAllowedOrigins,
 		PropagationDelay:    5 * time.Second,
 		Auth:                authenticator,
 		Client:              k8sClient,
