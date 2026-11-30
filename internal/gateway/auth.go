@@ -46,6 +46,9 @@ func (a *DatabaseTokenAuthenticator) Authenticate(r *http.Request) (string, erro
 func (a *DatabaseTokenAuthenticator) AuthenticatePrincipal(r *http.Request) (identity.Principal, error) {
 	token := bearerToken(r)
 	if token == "" && r.URL.Query().Get("ticket") != "" {
+		if !isWebSocketUpgrade(r) {
+			return identity.Principal{}, ErrUnauthorized
+		}
 		purpose, target, ok := wsTicketTarget(r)
 		if !ok {
 			return identity.Principal{}, ErrUnauthorized
@@ -56,7 +59,10 @@ func (a *DatabaseTokenAuthenticator) AuthenticatePrincipal(r *http.Request) (ide
 }
 
 func wsTicketTarget(r *http.Request) (string, string, bool) {
-	path := r.URL.Path
+	path, ok := canonicalRequestPath(r)
+	if !ok {
+		return "", "", false
+	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "sandboxes" {
 		return "", "", false
@@ -86,6 +92,44 @@ func wsTicketTarget(r *http.Request) (string, string, bool) {
 	default:
 		return "", "", false
 	}
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	for _, value := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(value), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
+// wsTicketOriginMiddleware validates browser origin before authentication can
+// atomically consume a one-time ticket.
+func wsTicketOriginMiddleware(checkOrigin func(http.ResponseWriter, *http.Request) bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bearerToken(r) == "" && r.URL.Query().Has("ticket") && isWebSocketUpgrade(r) {
+			if _, _, ok := wsTicketTarget(r); ok && (checkOrigin == nil || !checkOrigin(w, r)) {
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func wsTicketRequestScrubMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("ticket") {
+			cleanURL := *r.URL
+			query := cleanURL.Query()
+			query.Del("ticket")
+			cleanURL.RawQuery = query.Encode()
+			r.RequestURI = cleanURL.RequestURI()
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // StaticTokenAuthenticator maps static pre-shared bearer tokens to Kubernetes namespaces.
@@ -169,6 +213,7 @@ func AuthMiddleware(auth Authenticator, next http.Handler) http.Handler {
 			cleanURL.RawQuery = query.Encode()
 			r = r.Clone(ctx)
 			r.URL = &cleanURL
+			r.RequestURI = cleanURL.RequestURI()
 		} else {
 			r = r.WithContext(ctx)
 		}

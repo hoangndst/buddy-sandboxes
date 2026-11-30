@@ -200,7 +200,11 @@ func (h *IdentityHandlers) RevokeOwnToken(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
-	revoked, err := h.store.RevokeOwnedToken(r.Context(), principal.ID, tokenID)
+	kind := ""
+	if principal.TokenKind == identity.TokenKindSession {
+		kind = identity.TokenKindSession
+	}
+	revoked, err := h.store.RevokeOwnedToken(r.Context(), principal.ID, tokenID, kind)
 	if err != nil {
 		http.Error(w, "Unable to revoke token", http.StatusInternalServerError)
 		return

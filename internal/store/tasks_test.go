@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func newTasksTestDatabase(t *testing.T) (*Postgres, string) {
@@ -38,6 +40,68 @@ func newTasksTestDatabase(t *testing.T) (*Postgres, string) {
 	})
 
 	return db, userID
+}
+
+func TestRequireCurrentSchemaAcceptsLatestMigrationPostgres(t *testing.T) {
+	db, _ := newTasksTestDatabase(t)
+	if err := db.RequireCurrentSchema(t.Context()); err != nil {
+		t.Fatalf("latest schema rejected: %v", err)
+	}
+	var legacyMarker, latestMarker bool
+	if err := db.Pool.QueryRow(t.Context(), `SELECT
+		EXISTS(SELECT 1 FROM schema_migrations WHERE version='007_execution_diff'),
+		EXISTS(SELECT 1 FROM schema_migrations WHERE version='012_ws_tickets')`).Scan(&legacyMarker, &latestMarker); err != nil {
+		t.Fatal(err)
+	}
+	if !legacyMarker || !latestMarker {
+		t.Fatalf("schema markers: legacy=%v latest=%v", legacyMarker, latestMarker)
+	}
+}
+
+func TestRequireCurrentSchemaRejectsSchemaBeforeAuthMigrationsPostgres(t *testing.T) {
+	dsn := os.Getenv("BUDDY_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("BUDDY_TEST_POSTGRES_DSN is required for PostgreSQL integration tests")
+	}
+	admin, err := Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("buddy_schema_check_%d", time.Now().UnixNano())
+	if _, err := admin.Pool.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	config.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		_, _ = admin.Pool.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
+		admin.Close()
+		t.Fatal(err)
+	}
+	db := &Postgres{Pool: pool}
+	t.Cleanup(func() {
+		pool.Close()
+		_, _ = admin.Pool.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
+		admin.Close()
+	})
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RequireCurrentSchema(t.Context()); err != nil {
+		t.Fatalf("latest schema rejected: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `DELETE FROM schema_migrations WHERE version='012_ws_tickets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RequireCurrentSchema(t.Context()); err == nil {
+		t.Fatal("schema without the auth ticket migration was accepted")
+	}
 }
 
 func TestPostgresPreserveTaskCancellationOnFailure(t *testing.T) {

@@ -19,6 +19,7 @@ const LoginTokenLifetime = 90 * 24 * time.Hour
 const SessionPrefix = "bbs_"
 const SessionIdleTTL = 12 * time.Hour
 const SessionMaxTTL = 7 * 24 * time.Hour
+const MaxSessionsPerUser = 20
 const TokenKindAPI = "api"
 const TokenKindSession = "session"
 const WSPurposePTY = "pty"
@@ -130,13 +131,34 @@ func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, t
 		return IssuedToken{}, time.Time{}, err
 	}
 	absoluteExpiry := now.Add(SessionMaxTTL)
-	tag, err := s.pool.Exec(ctx, `INSERT INTO auth_tokens(id,user_id,token_hash,kind,expires_at,absolute_expires_at)
-		SELECT $1,id,$2,'session',$3,$4 FROM users WHERE id=$5 AND disabled=false`, issued.ID, hash, issued.ExpiresAt, absoluteExpiry, userID)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return IssuedToken{}, time.Time{}, fmt.Errorf("begin session issuance: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var disabled bool
+	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&disabled); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return IssuedToken{}, time.Time{}, ErrUnauthorized
+		}
+		return IssuedToken{}, time.Time{}, fmt.Errorf("find user for session issuance: %w", err)
+	}
+	if disabled {
+		return IssuedToken{}, time.Time{}, ErrUnauthorized
+	}
+	if _, err := tx.Exec(ctx, `WITH excess AS (
+			SELECT id FROM auth_tokens WHERE user_id=$1 AND kind='session' AND revoked_at IS NULL
+			ORDER BY created_at DESC,id DESC OFFSET $2 FOR UPDATE
+		)
+		UPDATE auth_tokens AS token SET revoked_at=$3 FROM excess WHERE token.id=excess.id`, userID, MaxSessionsPerUser-1, now); err != nil {
+		return IssuedToken{}, time.Time{}, fmt.Errorf("enforce per-user session limit: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO auth_tokens(id,user_id,token_hash,kind,expires_at,absolute_expires_at)
+		VALUES($1,$2,$3,'session',$4,$5)`, issued.ID, userID, hash, issued.ExpiresAt, absoluteExpiry); err != nil {
 		return IssuedToken{}, time.Time{}, fmt.Errorf("persist Buddy session: %w", err)
 	}
-	if tag.RowsAffected() != 1 {
-		return IssuedToken{}, time.Time{}, ErrUnauthorized
+	if err := tx.Commit(ctx); err != nil {
+		return IssuedToken{}, time.Time{}, fmt.Errorf("commit Buddy session: %w", err)
 	}
 	return issued, absoluteExpiry, nil
 }
@@ -159,9 +181,10 @@ func (s *Store) ListTokens(ctx context.Context, userID string, includeRevoked bo
 	return items, rows.Err()
 }
 
-func (s *Store) RevokeOwnedToken(ctx context.Context, userID, tokenID string) (bool, error) {
+func (s *Store) RevokeOwnedToken(ctx context.Context, userID, tokenID, kind string) (bool, error) {
 	now := s.now()
-	tag, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$3 WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, userID, tokenID, now)
+	tag, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$4
+		WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND ($3 = '' OR kind=$3)`, userID, tokenID, kind, now)
 	if err != nil {
 		return false, fmt.Errorf("revoke owned Buddy token: %w", err)
 	}

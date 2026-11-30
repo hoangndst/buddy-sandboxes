@@ -29,7 +29,11 @@ type WSTicketHandlers struct {
 }
 
 func NewWSTicketHandlers(store wsTicketStore, server *Server) *WSTicketHandlers {
-	return &WSTicketHandlers{store: store, sessionStore: server.sessionStore, server: server}
+	var sessionStore wsTicketSessionStore
+	if server != nil && server.sessionStore != nil {
+		sessionStore = server.sessionStore
+	}
+	return &WSTicketHandlers{store: store, sessionStore: sessionStore, server: server}
 }
 
 //nolint:gocyclo // Ticket issuance checks credential, target, and operation before persistence.

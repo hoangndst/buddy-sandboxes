@@ -19,6 +19,36 @@ import (
 
 const sessionStreamTicketRequest = `{"purpose":"session-stream","targetId":"sandbox/session-1|lease=0|mode=rw|follow=1"}`
 
+func TestIssueWSTicketRequiresSessionAndValidTarget(t *testing.T) {
+	issuer := &wsTicketIssuerStub{}
+	handler := NewWSTicketHandlers(issuer, &Server{})
+	apiRequest := httptest.NewRequest(http.MethodPost, "/api/v1/ws-tickets", strings.NewReader(sessionStreamTicketRequest))
+	apiRequest.Header.Set("Content-Type", "application/json")
+	apiRequest = apiRequest.WithContext(WithPrincipal(apiRequest.Context(), identity.Principal{
+		ID: "user-1", Namespace: "tenant", TokenID: "api-1", TokenKind: identity.TokenKindAPI,
+	}))
+	apiResponse := httptest.NewRecorder()
+	handler.Issue(apiResponse, apiRequest)
+	if apiResponse.Code != http.StatusForbidden {
+		t.Fatalf("API token ticket issuance returned %d, want 403", apiResponse.Code)
+	}
+
+	badTarget := `{"purpose":"session-stream","targetId":"not-a-valid-target"}`
+	badRequest := httptest.NewRequest(http.MethodPost, "/api/v1/ws-tickets", strings.NewReader(badTarget))
+	badRequest.Header.Set("Content-Type", "application/json")
+	badRequest = badRequest.WithContext(WithPrincipal(badRequest.Context(), identity.Principal{
+		ID: "user-1", Namespace: "tenant", TokenID: "session-1", TokenKind: identity.TokenKindSession,
+	}))
+	badResponse := httptest.NewRecorder()
+	handler.Issue(badResponse, badRequest)
+	if badResponse.Code != http.StatusBadRequest {
+		t.Fatalf("bad target ticket issuance returned %d, want 400", badResponse.Code)
+	}
+	if issuer.issued != 0 {
+		t.Fatalf("ticket issuer called %d times for invalid requests", issuer.issued)
+	}
+}
+
 type wsTicketSessionStoreStub struct {
 	session *sessions.Session
 	err     error

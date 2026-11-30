@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -99,6 +100,80 @@ func TestSessionAbsoluteExpiryPostgres(t *testing.T) {
 	t.Fatal("test did not cross the absolute expiry")
 }
 
+func TestRevokedAndDisabledSessionsAreUnauthorizedPostgres(t *testing.T) {
+	s, userID := identityTestStore(t)
+	revoked, _, err := s.IssueSession(t.Context(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate(t.Context(), revoked.Value); err != nil {
+		t.Fatalf("new session did not authenticate: %v", err)
+	}
+	if err := s.RevokeToken(t.Context(), userID, revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate(t.Context(), revoked.Value); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked session error=%v, want unauthorized", err)
+	}
+	namespace := fmt.Sprintf("disabled-test-%d", time.Now().UnixNano())
+	if err := s.EnableNamespace(t.Context(), namespace); err != nil {
+		t.Fatal(err)
+	}
+	disabledUser, err := s.CreateUser(t.Context(), "Disabled Test", namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, disabledUser.ID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name=$1`, namespace)
+	})
+	disabled, _, err := s.IssueSession(t.Context(), disabledUser.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDisabled(t.Context(), disabledUser.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate(t.Context(), disabled.Value); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("disabled user session error=%v, want unauthorized", err)
+	}
+}
+
+func TestSessionCapRevokesOldestSessionsPostgres(t *testing.T) {
+	s, userID := identityTestStore(t)
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	issued := make([]IssuedToken, MaxSessionsPerUser+2)
+	for i := range issued {
+		now = now.Add(time.Second)
+		token, _, err := s.IssueSession(t.Context(), userID)
+		if err != nil {
+			t.Fatalf("issue session %d: %v", i, err)
+		}
+		if _, err := s.pool.Exec(t.Context(), `UPDATE auth_tokens SET created_at=$2 WHERE id=$1`, token.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		issued[i] = token
+	}
+	for i, token := range issued {
+		_, err := s.Authenticate(t.Context(), token.Value)
+		if i < 2 && err == nil {
+			t.Fatalf("old session %d remained valid after cap enforcement", i)
+		}
+		if i >= 2 && err != nil {
+			t.Fatalf("newer session %d was revoked: %v", i, err)
+		}
+	}
+	var active int
+	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM auth_tokens
+		WHERE user_id=$1 AND kind='session' AND revoked_at IS NULL`, userID).Scan(&active); err != nil {
+		t.Fatal(err)
+	}
+	if active != MaxSessionsPerUser {
+		t.Fatalf("active sessions=%d, want %d", active, MaxSessionsPerUser)
+	}
+}
+
 func TestConfiguredAPITokenLifetimePostgres(t *testing.T) {
 	s, userID := identityTestStore(t)
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -110,6 +185,66 @@ func TestConfiguredAPITokenLifetimePostgres(t *testing.T) {
 	}
 	if !issued.ExpiresAt.Equal(now.Add(240 * time.Hour)) {
 		t.Fatalf("expiry=%s", issued.ExpiresAt)
+	}
+}
+
+func TestOwnedTokenListAndRevocationScopePostgres(t *testing.T) {
+	s, userA := identityTestStore(t)
+	_, userB := identityTestStore(t)
+	apiA, err := s.IssueToken(t.Context(), userA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherA, err := s.IssueToken(t.Context(), userA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionA, _, err := s.IssueSession(t.Context(), userA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiB, err := s.IssueToken(t.Context(), userB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := s.ListTokens(t.Context(), userA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 3 {
+		t.Fatalf("user A token count=%d, want 3", len(listed))
+	}
+	for _, token := range listed {
+		if token.ID == apiB.ID {
+			t.Fatal("user A token list included user B's token")
+		}
+	}
+	if revoked, err := s.RevokeOwnedToken(t.Context(), userA, apiB.ID, ""); err != nil || revoked {
+		t.Fatalf("user A revoking user B token returned revoked=%v err=%v", revoked, err)
+	}
+	if revoked, err := s.RevokeOwnedToken(t.Context(), userA, apiA.ID, TokenKindSession); err != nil || revoked {
+		t.Fatalf("session-kind revoke of API token returned revoked=%v err=%v", revoked, err)
+	}
+	if _, err := s.Authenticate(t.Context(), apiA.Value); err != nil {
+		t.Fatalf("API token stopped working after rejected session-kind revoke: %v", err)
+	}
+	if revoked, err := s.RevokeOwnedToken(t.Context(), userA, sessionA.ID, TokenKindSession); err != nil || !revoked {
+		t.Fatalf("session revoke returned revoked=%v err=%v", revoked, err)
+	}
+	if _, err := s.Authenticate(t.Context(), sessionA.Value); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked session error=%v, want unauthorized", err)
+	}
+	if revoked, err := s.RevokeOwnedToken(t.Context(), userA, apiA.ID, ""); err != nil || !revoked {
+		t.Fatalf("API token revoke returned revoked=%v err=%v", revoked, err)
+	}
+	if _, err := s.Authenticate(t.Context(), apiA.Value); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked API token error=%v, want unauthorized", err)
+	}
+	if _, err := s.Authenticate(t.Context(), otherA.Value); err != nil {
+		t.Fatalf("other API token was affected by own token revoke: %v", err)
+	}
+	if _, err := s.Authenticate(t.Context(), apiB.Value); err != nil {
+		t.Fatalf("user B token was affected by user A operations: %v", err)
 	}
 }
 
@@ -161,6 +296,30 @@ func TestWSTicketSingleUseAndParentRevocationPostgres(t *testing.T) {
 	wg.Wait()
 	if success != 1 {
 		t.Fatalf("successful redemptions=%d, want 1", success)
+	}
+	edgeTicket, err := s.IssueWSTicket(t.Context(), userID, session.ID, WSPurposeSessionStream, "sandbox/session-1|lease=0|mode=rw|follow=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RedeemWSTicket(t.Context(), edgeTicket.Value, WSPurposePTY, "sandbox"); err == nil {
+		t.Fatal("redeemed ticket with the wrong purpose")
+	}
+	if _, err := s.RedeemWSTicket(t.Context(), edgeTicket.Value, WSPurposeSessionStream, "sandbox/other|lease=0|mode=rw|follow=1"); err == nil {
+		t.Fatal("redeemed ticket with the wrong target")
+	}
+	if _, err := s.RedeemWSTicket(t.Context(), edgeTicket.Value, WSPurposeSessionStream, "sandbox/session-1|lease=0|mode=rw|follow=1"); err != nil {
+		t.Fatalf("correct redemption after rejected attempts: %v", err)
+	}
+	if _, err := s.RedeemWSTicket(t.Context(), edgeTicket.Value, WSPurposeSessionStream, "sandbox/session-1|lease=0|mode=rw|follow=1"); err == nil {
+		t.Fatal("redeemed ticket more than once")
+	}
+	expiredTicket, err := s.IssueWSTicket(t.Context(), userID, session.ID, WSPurposePTY, "sandbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(31 * time.Second)
+	if _, err := s.RedeemWSTicket(t.Context(), expiredTicket.Value, WSPurposePTY, "sandbox"); err == nil {
+		t.Fatal("redeemed an expired ticket")
 	}
 	second, err := s.IssueWSTicket(t.Context(), userID, session.ID, "pty", "sandbox")
 	if err != nil {

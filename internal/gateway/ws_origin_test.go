@@ -44,6 +44,9 @@ func TestWSTicketTargetFromRoute(t *testing.T) {
 		{"/api/v1/sandboxes/demo/portforward?port=8080", "port-forward", "demo:8080", true},
 		{"/api/v1/sandboxes/demo/sessions/s1/stream", "session-stream", "demo/s1|lease=0|mode=rw|follow=1", true},
 		{"/api/v1/sandboxes/demo/logs", "", "", false},
+		{"/api/v1/sandboxes/../admin/users", "", "", false},
+		{"/api/v1/sandboxes/%2e%2e/admin/users", "", "", false},
+		{"/api/v1/sandboxes/demo%2f..%2fadmin/users", "", "", false},
 	}
 	for _, tc := range cases {
 		r := httptest.NewRequest("GET", tc.path, nil)

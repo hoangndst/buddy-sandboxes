@@ -46,7 +46,7 @@ type IdentityDataStore interface {
 	IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (identity.WSTicket, error)
 	RevokeToken(ctx context.Context, userID, tokenID string) error
 	ListTokens(ctx context.Context, userID string, includeRevoked bool) ([]identity.TokenRecord, error)
-	RevokeOwnedToken(ctx context.Context, userID, tokenID string) (bool, error)
+	RevokeOwnedToken(ctx context.Context, userID, tokenID, kind string) (bool, error)
 }
 
 // Server represents the buddy-api gateway HTTP server.
@@ -210,6 +210,7 @@ func NewServer(cfg Config) *Server {
 	}
 
 	r := chi.NewRouter()
+	r.Use(wsTicketRequestScrubMiddleware)
 	r.Use(middleware.CleanPath)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gateway route not found", http.StatusNotFound)
@@ -286,7 +287,9 @@ func NewServer(cfg Config) *Server {
 	// API v1 routes wrapped in Auth and RateLimiter
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(func(next http.Handler) http.Handler {
-			return AuthMiddleware(cfg.Auth, RateLimitMiddleware(s.rateLimiter, SessionRoutePolicy(s.identityStore, next)))
+			handler := RateLimitMiddleware(s.rateLimiter, SessionRoutePolicy(s.identityStore, next))
+			handler = AuthMiddleware(cfg.Auth, handler)
+			return wsTicketOriginMiddleware(s.wsHandler.checkOrigin, handler)
 		})
 
 		// 1. Identity / Whoami

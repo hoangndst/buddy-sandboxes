@@ -3,6 +3,7 @@ package gateway
 import (
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -18,11 +19,16 @@ func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler
 			next.ServeHTTP(w, r)
 			return
 		}
-		if sessionRouteAllowed(r.Method, r.URL.Path) {
-			if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/auth/tokens/") {
+		cleanedPath, ok := canonicalRequestPath(r)
+		if !ok {
+			rejectSessionRoute(store, p, w, r)
+			return
+		}
+		if sessionRouteAllowed(r.Method, cleanedPath) {
+			if r.Method == http.MethodDelete && strings.HasPrefix(cleanedPath, "/api/v1/auth/tokens/") {
 				tokenID := chi.URLParam(r, "tokenID")
 				if tokenID == "" {
-					tokenID = strings.TrimPrefix(r.URL.Path, "/api/v1/auth/tokens/")
+					tokenID = strings.TrimPrefix(cleanedPath, "/api/v1/auth/tokens/")
 				}
 				tokens, err := store.ListTokens(r.Context(), p.ID, true)
 				if err != nil {
@@ -46,6 +52,21 @@ func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler
 		}
 		rejectSessionRoute(store, p, w, r)
 	})
+}
+
+// canonicalRequestPath rejects encoded separators and dot segments before
+// authorization decisions. Chi's CleanPath changes its route path, but leaves
+// URL.Path intact, so policy checks must validate and normalize the request URL.
+func canonicalRequestPath(r *http.Request) (string, bool) {
+	escaped := strings.ToLower(r.URL.EscapedPath())
+	if strings.Contains(escaped, "%2e") || strings.Contains(escaped, "%2f") {
+		return "", false
+	}
+	cleaned := path.Clean(r.URL.Path)
+	if r.URL.Path != cleaned && r.URL.Path != cleaned+"/" {
+		return "", false
+	}
+	return cleaned, true
 }
 
 func rejectSessionRoute(store IdentityDataStore, p identity.Principal, w http.ResponseWriter, r *http.Request) {
@@ -81,6 +102,34 @@ func sessionRouteAllowed(method, path string) bool {
 	}
 }
 
+func sessionRouteIsClassified(method, route string) bool {
+	if sessionRouteAllowed(method, route) {
+		return true
+	}
+	switch {
+	case routeInGroup(route, "/api/v1/auth"):
+		return true
+	case routeInGroup(route, "/api/v1/admin/users"):
+		return true
+	case routeInGroup(route, "/api/v1/credentials"):
+		return true
+	case routeInGroup(route, "/api/v1/git-credentials"):
+		return true
+	case routeInGroup(route, "/api/v1/ws-tickets"):
+		return true
+	case routeInGroup(route, "/api/v1/sandboxes"):
+		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
+	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agent-profiles"):
+		return true
+	default:
+		return false
+	}
+}
+
+func routeInGroup(route, group string) bool {
+	return route == group || strings.HasPrefix(route, group+"/")
+}
+
 func sessionTaskRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) < 3 || parts[0] != "api" || parts[1] != "v1" {
@@ -101,7 +150,7 @@ func sessionTaskRouteAllowed(method, path string) bool {
 	case "executions":
 		return len(parts) == 4 && method == http.MethodGet || len(parts) == 5 && parts[4] == "logs" && method == http.MethodGet
 	case "agent-profiles":
-		return len(parts) == 3 && (method == http.MethodGet || method == http.MethodPost) || len(parts) == 4 && method == http.MethodGet
+		return len(parts) == 3 && method == http.MethodGet || len(parts) == 4 && method == http.MethodGet
 	}
 	return false
 }

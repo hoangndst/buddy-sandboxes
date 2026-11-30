@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 type routePolicyStore struct {
@@ -56,7 +58,9 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 		{http.MethodPost, "/api/v1/tasks/demo/cancel", true},
 		{http.MethodGet, "/api/v1/tasks-extra", false},
 		{http.MethodGet, "/api/v1/executions/demo/logs", true},
-		{http.MethodPost, "/api/v1/agent-profiles", true},
+		{http.MethodGet, "/api/v1/agent-profiles", true},
+		{http.MethodPost, "/api/v1/agent-profiles", false},
+		{http.MethodDelete, "/api/v1/tasks/demo", true},
 		{http.MethodGet, "/api/v1/other", false},
 		{http.MethodPost, "/api/v1/auth/sessions", false},
 	}
@@ -70,26 +74,127 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 }
 
 func TestSessionRoutePolicyCoversRegisteredRoutes(t *testing.T) {
-	server := NewServer(Config{Auth: NewStaticTokenAuthenticator(map[string]string{"api-token": "default"})})
-	registered, allowed, denied := 0, 0, 0
+	server := NewServer(Config{
+		Auth:          NewStaticTokenAuthenticator(map[string]string{"api-token": "default"}),
+		IdentityStore: newMemIdentityStore(),
+		TaskStore:     newMemTaskStore(),
+		Credentials:   http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	})
+	registered := 0
 	err := chi.Walk(server.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		if !strings.HasPrefix(route, "/api/v1") {
 			return nil
 		}
 		registered++
-		got := sessionRouteAllowed(method, route)
-		if got {
-			allowed++
-		} else {
-			denied++ // The policy's default branch explicitly denies unlisted routes.
+		if !sessionRouteIsClassified(method, route) {
+			t.Errorf("route has no session allow or deny policy: %s %s", method, route)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("chi.Walk failed: %v", err)
 	}
-	if registered == 0 || allowed == 0 || denied == 0 {
-		t.Fatalf("route policy coverage incomplete: registered=%d allowed=%d default-denied=%d", registered, allowed, denied)
+	if registered == 0 {
+		t.Fatal("no API routes were registered")
+	}
+}
+
+func TestSessionRoutePolicyCoverageRejectsUnknownAPIGroup(t *testing.T) {
+	if sessionRouteIsClassified(http.MethodPost, "/api/v1/new-api-group") {
+		t.Fatal("unknown API route group was classified instead of requiring an explicit policy")
+	}
+}
+
+type sessionRouteTestAuthenticator struct{}
+
+func (sessionRouteTestAuthenticator) Authenticate(*http.Request) (string, error) {
+	return "tenant", nil
+}
+
+func (sessionRouteTestAuthenticator) AuthenticatePrincipal(*http.Request) (identity.Principal, error) {
+	return identity.Principal{ID: "user", Namespace: "tenant", Role: identity.RoleAdmin, TokenID: "session", TokenKind: identity.TokenKindSession}, nil
+}
+
+func TestSessionRoutePolicyRejectsTraversalOnRealRouter(t *testing.T) {
+	sensitiveCalls := 0
+	scheme := setupTestScheme(t)
+	server := NewServer(Config{
+		Auth:          sessionRouteTestAuthenticator{},
+		IdentityStore: newMemIdentityStore(),
+		Client:        fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Credentials: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			sensitiveCalls++
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	paths := []string{
+		"/api/v1/sandboxes/../admin/users/",
+		"/api/v1/sandboxes/./admin/users/",
+		"/api/v1/sandboxes//../admin/users/",
+		"/api/v1/sandboxes/%2e%2e/admin/users/",
+		"/api/v1/sandboxes/demo%2f..%2fadmin/users/",
+		"/api/v1/%73andboxes/../admin/users/",
+		"/api/v1/sandboxes/../credentials/openai",
+		"/api/v1/sandboxes/../auth/tokens/tok_0123456789abcdef",
+	}
+	for _, target := range paths {
+		t.Run(target, func(t *testing.T) {
+			req := requestWithRawTarget(target)
+			resp := httptest.NewRecorder()
+			server.router.ServeHTTP(resp, req)
+			if resp.Code == http.StatusOK || resp.Code == http.StatusNoContent {
+				t.Fatalf("traversal request %q reached a successful handler", target)
+			}
+		})
+	}
+	for _, target := range []string{"/api/v1/credentials/", "/api/v1/sandboxes/"} {
+		t.Run("valid trailing slash "+target, func(t *testing.T) {
+			req := requestWithRawTarget(target)
+			resp := httptest.NewRecorder()
+			server.router.ServeHTTP(resp, req)
+			if resp.Code == http.StatusForbidden {
+				t.Fatalf("valid trailing slash %q was rejected", target)
+			}
+		})
+	}
+	if sensitiveCalls != 1 {
+		t.Fatalf("credential handler calls=%d, want only the valid trailing-slash request", sensitiveCalls)
+	}
+}
+
+func requestWithRawTarget(target string) *http.Request {
+	u, err := url.ParseRequestURI(target)
+	if err != nil {
+		panic(err)
+	}
+	return &http.Request{Method: http.MethodGet, URL: u, Header: make(http.Header), RequestURI: target}
+}
+
+func TestCanonicalRequestPath(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		valid bool
+	}{
+		{path: "/api/v1/sandboxes/", valid: true},
+		{path: "/api/v1/credentials/", valid: true},
+		{path: "/api/v1/sandboxes/../admin/users", valid: false},
+		{path: "/api/v1/sandboxes//admin/users", valid: false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			req := requestWithRawTarget(tc.path)
+			_, valid := canonicalRequestPath(req)
+			if valid != tc.valid {
+				t.Fatalf("canonicalRequestPath valid=%v, want %v", valid, tc.valid)
+			}
+		})
+	}
+	for _, raw := range []string{"/api/v1/sandboxes/%2e%2e/admin", "/api/v1/sandboxes/a%2fb"} {
+		t.Run(raw, func(t *testing.T) {
+			req := requestWithRawTarget(raw)
+			if _, valid := canonicalRequestPath(req); valid {
+				t.Fatalf("canonicalRequestPath accepted escaped traversal %q", raw)
+			}
+		})
 	}
 }
 
