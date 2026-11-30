@@ -9,7 +9,7 @@ import (
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
-	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -17,13 +17,19 @@ import (
 type wsTicketStore interface {
 	IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (identity.WSTicket, error)
 }
+
+type wsTicketSessionStore interface {
+	GetSession(ctx context.Context, id string) (*sessions.Session, error)
+}
+
 type WSTicketHandlers struct {
-	store  wsTicketStore
-	server *Server
+	store        wsTicketStore
+	sessionStore wsTicketSessionStore
+	server       *Server
 }
 
 func NewWSTicketHandlers(store wsTicketStore, server *Server) *WSTicketHandlers {
-	return &WSTicketHandlers{store: store, server: server}
+	return &WSTicketHandlers{store: store, sessionStore: server.sessionStore, server: server}
 }
 
 //nolint:gocyclo // Ticket issuance checks credential, target, and operation before persistence.
@@ -87,12 +93,12 @@ func (h *WSTicketHandlers) Issue(w http.ResponseWriter, r *http.Request) {
 	if req.Purpose == identity.WSPurposeSessionStream {
 		segments := strings.Split(req.TargetID, "|")
 		bits := strings.Split(segments[0], "/")
-		if h.server.sessionStore == nil {
+		if h.sessionStore == nil {
 			http.NotFound(w, r)
 			return
 		}
-		sess, err := h.server.sessionStore.GetSession(r.Context(), bits[1])
-		if err != nil || sess.Namespace != p.Namespace || sess.SandboxName != bits[0] || sess.State != apiv1.SessionStateRunning {
+		sess, err := h.sessionStore.GetSession(r.Context(), bits[1])
+		if err != nil || sess == nil || sess.Namespace != p.Namespace || sess.SandboxName != bits[0] {
 			http.NotFound(w, r)
 			return
 		}
