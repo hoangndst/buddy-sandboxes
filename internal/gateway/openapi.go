@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
@@ -291,6 +292,31 @@ type WhoAmIInput struct{}
 
 type WhoAmIOutput struct {
 	Body apiv1.WhoAmIResponse
+}
+
+type OwnTokensInput struct {
+	IncludeRevoked bool `query:"includeRevoked"`
+}
+type OwnTokensOutput struct{ Body []identity.TokenRecord }
+type RevokeOwnTokenInput struct {
+	TokenID string `path:"tokenID"`
+}
+type RevokeOwnTokenOutput struct{ Status int }
+type CreateAuthSessionInput struct{}
+type CreateAuthSessionOutput struct{ Body map[string]any }
+type RevokeCurrentAuthSessionInput struct{}
+type RevokeCurrentAuthSessionOutput struct{ Status int }
+type IssueWSTicketInput struct {
+	Body struct {
+		Purpose  string `json:"purpose"`
+		TargetID string `json:"targetId"`
+	}
+}
+type IssueWSTicketOutput struct {
+	Body struct {
+		Ticket    string    `json:"ticket"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
 }
 
 type ListUsersInput struct{}
@@ -822,6 +848,22 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:          []string{"Identity"},
 	}, func(ctx context.Context, input *WhoAmIInput) (*WhoAmIOutput, error) {
 		return &WhoAmIOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{OperationID: "listOwnTokens", Method: http.MethodGet, Path: "/api/v1/auth/tokens", Summary: "List own API tokens", DefaultStatus: http.StatusOK, Tags: []string{"Identity"}}, func(ctx context.Context, input *OwnTokensInput) (*OwnTokensOutput, error) {
+		return &OwnTokensOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "revokeOwnToken", Method: http.MethodDelete, Path: "/api/v1/auth/tokens/{tokenID}", Summary: "Revoke own API token", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *RevokeOwnTokenInput) (*RevokeOwnTokenOutput, error) {
+		return &RevokeOwnTokenOutput{Status: http.StatusNoContent}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "createAuthSession", Method: http.MethodPost, Path: "/api/v1/auth/sessions", Summary: "Create browser session", DefaultStatus: http.StatusCreated, Tags: []string{"Identity"}}, func(ctx context.Context, input *CreateAuthSessionInput) (*CreateAuthSessionOutput, error) {
+		return &CreateAuthSessionOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "revokeCurrentAuthSession", Method: http.MethodDelete, Path: "/api/v1/auth/sessions/current", Summary: "Revoke current browser session", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *RevokeCurrentAuthSessionInput) (*RevokeCurrentAuthSessionOutput, error) {
+		return &RevokeCurrentAuthSessionOutput{Status: http.StatusNoContent}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "issueWSTicket", Method: http.MethodPost, Path: "/api/v1/ws-tickets", Summary: "Issue a one-time WebSocket ticket", DefaultStatus: http.StatusCreated, Tags: []string{"Identity"}}, func(ctx context.Context, input *IssueWSTicketInput) (*IssueWSTicketOutput, error) {
+		return &IssueWSTicketOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{

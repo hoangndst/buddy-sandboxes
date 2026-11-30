@@ -42,7 +42,11 @@ type IdentityDataStore interface {
 	SetDisabled(ctx context.Context, userID string, disabled bool) error
 	SetRole(ctx context.Context, userID string, role identity.Role) error
 	IssueToken(ctx context.Context, userID string) (identity.IssuedToken, error)
+	IssueSession(ctx context.Context, userID string) (identity.IssuedToken, time.Time, error)
+	IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (identity.WSTicket, error)
 	RevokeToken(ctx context.Context, userID, tokenID string) error
+	ListTokens(ctx context.Context, userID string, includeRevoked bool) ([]identity.TokenRecord, error)
+	RevokeOwnedToken(ctx context.Context, userID, tokenID, kind string) (bool, error)
 }
 
 // Server represents the buddy-api gateway HTTP server.
@@ -73,6 +77,9 @@ type Server struct {
 	identityStore       IdentityDataStore
 	userGetter          IdentityUserGetter
 	identityHandlers    *IdentityHandlers
+	authSessionHandlers *AuthSessionHandlers
+	wsTicketHandlers    *WSTicketHandlers
+	wsAllowedOrigins    []string
 	credentialHandlers  http.Handler
 	providerCredentials *credentials.Store
 	gitCredentials      *credentials.GitStore
@@ -80,6 +87,7 @@ type Server struct {
 	brokerCapabilities  *credentials.Capabilities
 	storageReady        func(context.Context) error
 	rateLimiter         *RateLimiter
+	sessionIssueLimiter *RateLimiter
 	taskStore           TaskStore
 	taskHandlers        *TaskHandlers
 	taskDispatcher      *TaskDispatcher
@@ -90,6 +98,7 @@ type Server struct {
 // Config configures the Server.
 type Config struct {
 	ListenAddr          string
+	WSAllowedOrigins    []string
 	DrainTimeout        time.Duration
 	PropagationDelay    time.Duration
 	Auth                Authenticator
@@ -117,6 +126,8 @@ type Config struct {
 }
 
 // NewServer creates a new Server instance.
+//
+//nolint:gocyclo // Server wiring keeps dependent handler construction in one place.
 func NewServer(cfg Config) *Server {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":8080"
@@ -133,6 +144,7 @@ func NewServer(cfg Config) *Server {
 		kubeClient:          cfg.KubeClient,
 		remoteExecutor:      cfg.RemoteExecutor,
 		auth:                cfg.Auth,
+		wsAllowedOrigins:    append([]string(nil), cfg.WSAllowedOrigins...),
 		sessionStore:        cfg.SessionStore,
 		drainTimeout:        cfg.DrainTimeout,
 		propagationDelay:    cfg.PropagationDelay,
@@ -159,6 +171,7 @@ func NewServer(cfg Config) *Server {
 	if s.rateLimiter == nil {
 		s.rateLimiter = NewRateLimiter(rate.Limit(1.0), 10) // 60 RPM, burst 10
 	}
+	s.sessionIssueLimiter = NewRateLimiter(rate.Every(6*time.Second), 1)
 
 	s.handlers = NewHandlers(cfg.Client, cfg.KubeClient, cfg.RemoteExecutor)
 	if cfg.ProviderCredentials != nil || cfg.BrokerCapabilities != nil {
@@ -169,6 +182,8 @@ func NewServer(cfg Config) *Server {
 	}
 	if cfg.IdentityStore != nil {
 		s.identityHandlers = NewIdentityHandlers(cfg.IdentityStore)
+		s.authSessionHandlers = NewAuthSessionHandlers(cfg.IdentityStore)
+		s.wsTicketHandlers = NewWSTicketHandlers(cfg.IdentityStore, s)
 	}
 	s.wsHandler = NewWSHandler(cfg.Client, s, cfg.RemoteExecutor)
 	if cfg.PortForwardDialer != nil {
@@ -195,6 +210,7 @@ func NewServer(cfg Config) *Server {
 	}
 
 	r := chi.NewRouter()
+	r.Use(wsTicketRequestScrubMiddleware)
 	r.Use(middleware.CleanPath)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gateway route not found", http.StatusNotFound)
@@ -271,11 +287,24 @@ func NewServer(cfg Config) *Server {
 	// API v1 routes wrapped in Auth and RateLimiter
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(func(next http.Handler) http.Handler {
-			return AuthMiddleware(cfg.Auth, RateLimitMiddleware(s.rateLimiter, next))
+			handler := RateLimitMiddleware(s.rateLimiter, SessionRoutePolicy(s.identityStore, next))
+			handler = AuthMiddleware(cfg.Auth, handler)
+			return wsTicketOriginMiddleware(s.wsHandler.checkOrigin, handler)
 		})
 
 		// 1. Identity / Whoami
 		sub.Get("/auth/whoami", s.handlers.WhoAmIHandler)
+		if s.identityHandlers != nil {
+			sub.Get("/auth/tokens", s.identityHandlers.ListOwnTokens)
+			sub.Delete("/auth/tokens/{tokenID}", s.identityHandlers.RevokeOwnToken)
+		}
+		if s.authSessionHandlers != nil {
+			sub.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.sessionIssueLimiter, next) }).Post("/auth/sessions", s.authSessionHandlers.Create)
+			sub.Delete("/auth/sessions/current", s.authSessionHandlers.RevokeCurrent)
+		}
+		if s.wsTicketHandlers != nil {
+			sub.Post("/ws-tickets", s.wsTicketHandlers.Issue)
+		}
 
 		// 2. Admin users
 		sub.Route("/admin/users", func(users chi.Router) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
@@ -263,9 +264,10 @@ func (testAuthenticator) AuthenticatePrincipal(r *http.Request) (identity.Princi
 }
 
 type memIdentityStore struct {
-	mu     sync.Mutex
-	users  map[string]identity.User
-	tokens map[string]identity.IssuedToken
+	mu           sync.Mutex
+	users        map[string]identity.User
+	tokens       map[string]identity.IssuedToken
+	tokenRecords []identity.TokenRecord
 }
 
 func newMemIdentityStore() *memIdentityStore {
@@ -358,6 +360,52 @@ func (m *memIdentityStore) IssueToken(ctx context.Context, userID string) (ident
 
 func (m *memIdentityStore) RevokeToken(ctx context.Context, userID, tokenID string) error {
 	return nil
+}
+
+func (m *memIdentityStore) IssueSession(ctx context.Context, userID string) (identity.IssuedToken, time.Time, error) {
+	return identity.IssuedToken{ID: "session_id", Value: "bbs_secret"}, time.Now().Add(identity.SessionMaxTTL), nil
+}
+
+func (m *memIdentityStore) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (identity.WSTicket, error) {
+	return identity.WSTicket{Value: "wst_test", ExpiresAt: time.Now().Add(30 * time.Second)}, nil
+}
+
+func (m *memIdentityStore) ListTokens(ctx context.Context, userID string, includeRevoked bool) ([]identity.TokenRecord, error) {
+	return append([]identity.TokenRecord(nil), m.tokenRecords...), nil
+}
+
+func (m *memIdentityStore) RevokeOwnedToken(ctx context.Context, userID, tokenID, kind string) (bool, error) {
+	return true, nil
+}
+
+func TestListOwnTokensDoesNotExposeCredentialMaterial(t *testing.T) {
+	store := newMemIdentityStore()
+	store.tokenRecords = []identity.TokenRecord{{ID: "session-1", Kind: identity.TokenKindSession}}
+	handler := NewIdentityHandlers(store)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/tokens", nil)
+	request = request.WithContext(WithPrincipal(request.Context(), identity.Principal{ID: "user-1", TokenID: "session-1", TokenKind: identity.TokenKindSession}))
+	response := httptest.NewRecorder()
+
+	handler.ListOwnTokens(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("list tokens status=%d: %s", response.Code, response.Body.String())
+	}
+	var items []map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("token count=%d, want 1", len(items))
+	}
+	if string(items[0]["current"]) != "true" {
+		t.Fatalf("current token field=%s, want true", items[0]["current"])
+	}
+	for _, forbidden := range []string{"token", "value", "tokenHash", "hash"} {
+		if _, ok := items[0][forbidden]; ok {
+			t.Errorf("token response exposed %q", forbidden)
+		}
+	}
 }
 
 type memoryProviderCredentialStore struct{}

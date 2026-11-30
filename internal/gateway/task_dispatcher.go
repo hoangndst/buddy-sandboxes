@@ -110,7 +110,7 @@ func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int,
 	if sbx.Annotations == nil {
 		sbx.Annotations = make(map[string]string)
 	}
-	sbx.Annotations["sandboxes.buddy.io/retained-for-debug"] = "true"
+	sbx.Annotations["sandboxes.buddy.io/retained-for-debug"] = queryTrue
 	sbx.Annotations["sandboxes.buddy.io/retained-until"] = time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
 	return r.client.Patch(ctx, sbx, patch)
 }

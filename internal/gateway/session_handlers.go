@@ -526,6 +526,9 @@ func (h *SessionHandlers) StreamSession(w http.ResponseWriter, r *http.Request, 
 		http.NotFound(w, r)
 		return
 	}
+	if !h.server.wsHandler.checkOrigin(w, r) {
+		return
+	}
 
 	takeLease := r.URL.Query().Get("take_lease") == queryTrue
 	readOnly := r.URL.Query().Get("mode") == "ro"

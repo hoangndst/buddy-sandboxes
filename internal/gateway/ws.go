@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 	"time"
@@ -43,16 +44,54 @@ type WSHandler struct {
 	executor          RemoteStreamExecutor
 	portForwardDialer PortForwardDialer
 	drainTimeout      time.Duration
+	allowedOrigins    map[string]struct{}
 }
 
 // NewWSHandler creates a new WebSocket handler instance.
 func NewWSHandler(c client.Client, s *Server, exec RemoteStreamExecutor) *WSHandler {
 	return &WSHandler{
-		client:       c,
-		server:       s,
-		executor:     exec,
-		drainTimeout: 60 * time.Second,
+		client:         c,
+		server:         s,
+		executor:       exec,
+		drainTimeout:   60 * time.Second,
+		allowedOrigins: originSet(s.wsAllowedOrigins),
 	}
+}
+
+func originSet(origins []string) map[string]struct{} {
+	allowed := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		allowed[origin] = struct{}{}
+	}
+	return allowed
+}
+
+func (h *WSHandler) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		if r.Header.Get("Authorization") != "" {
+			return true
+		}
+		http.Error(w, "Origin is required", http.StatusForbidden)
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		http.Error(w, "Invalid Origin", http.StatusForbidden)
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if origin == scheme+"://"+r.Host {
+		return true
+	}
+	if _, ok := h.allowedOrigins[origin]; ok {
+		return true
+	}
+	http.Error(w, "Origin is not allowed", http.StatusForbidden)
+	return false
 }
 
 // SetPortForwardDialer sets a custom dialer for port forwarding (used in tests or custom networking).
@@ -72,6 +111,9 @@ func (h *WSHandler) ExecHandler(w http.ResponseWriter, r *http.Request) {
 		cmdParams = []string{"/bin/sh"}
 	}
 	tty := r.URL.Query().Get("tty") != "false"
+	if !h.checkOrigin(w, r) {
+		return
+	}
 
 	wsConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -288,6 +330,9 @@ func (h *WSHandler) PortForwardHandler(w http.ResponseWriter, r *http.Request) {
 
 	if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {
 		http.Error(w, fmt.Sprintf("Sandbox is not in Running phase (current: %s)", sbx.Status.Phase), http.StatusConflict)
+		return
+	}
+	if !h.checkOrigin(w, r) {
 		return
 	}
 
