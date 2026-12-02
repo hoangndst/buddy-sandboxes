@@ -25,6 +25,10 @@ func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler
 			return
 		}
 		if sessionRouteAllowed(r.Method, cleanedPath) {
+			if sessionRouteRequiresAdmin(cleanedPath) && p.Role != identity.RoleAdmin {
+				rejectSessionRoute(store, p, w, r)
+				return
+			}
 			if r.Method == http.MethodDelete && strings.HasPrefix(cleanedPath, "/api/v1/auth/tokens/") {
 				tokenID := chi.URLParam(r, "tokenID")
 				if tokenID == "" {
@@ -93,12 +97,44 @@ func sessionRouteAllowed(method, path string) bool {
 		return true
 	case method == http.MethodGet && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
 		return true
+	case routeInGroup(path, "/api/v1/admin/users"):
+		return sessionAdminUserRouteAllowed(method, path)
+	case path == "/api/v1/agent-profiles" && method == http.MethodPost:
+		return true
+	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
+		return true
+	case strings.HasPrefix(path, "/api/v1/credentials/"):
+		parts := strings.Split(strings.Trim(path, "/"), "/")
+		return len(parts) == 4 && (method == http.MethodPut || method == http.MethodDelete)
 	case strings.HasPrefix(path, "/api/v1/sandboxes/"):
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case path == "/api/v1/sandboxes" || path == "/api/v1/sandboxes/":
 		return method == http.MethodGet || method == http.MethodPost
 	default:
 		return sessionTaskRouteAllowed(method, path)
+	}
+}
+
+func sessionRouteRequiresAdmin(path string) bool {
+	return routeInGroup(path, "/api/v1/admin/users") || path == "/api/v1/agent-profiles"
+}
+
+func sessionAdminUserRouteAllowed(method, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "admin" || parts[3] != "users" {
+		return false
+	}
+	switch len(parts) {
+	case 4:
+		return method == http.MethodGet || method == http.MethodPost
+	case 5:
+		return method == http.MethodPatch
+	case 6:
+		return parts[5] == "role" && method == http.MethodPatch || parts[5] == "tokens" && method == http.MethodPost || parts[5] == "sandboxes" && method == http.MethodGet
+	case 7:
+		return parts[5] == "tokens" && method == http.MethodDelete
+	default:
+		return false
 	}
 }
 

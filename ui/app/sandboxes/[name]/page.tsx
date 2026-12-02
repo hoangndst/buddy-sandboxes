@@ -32,6 +32,6 @@ export default async function SandboxPage({ params }: PageProps<"/sandboxes/[nam
   </div>;
   return <ConsoleLayout breadcrumb={<SandboxBreadcrumb name={sandbox.name}/>}><div className="mx-auto w-full max-w-7xl">
     <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-3xl font-medium tracking-tight">{sandbox.name}</h1><p className="mt-2 text-sm text-muted-foreground">Sandbox environment</p></div><Badge variant={running ? "secondary" : "outline"}>{sandbox.phase || "Unknown"}</Badge></header>
-    <SandboxDetail name={name} phase={sandbox.phase} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxActions name={name}/>} sessions={<SandboxSessions name={name} enabled={running}/>} configuration={configuration}/>
+    <SandboxDetail name={name} phase={sandbox.phase} suspend={sandbox.suspend} suspensionPhase={sandbox.suspensionPhase} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxActions name={name}/>} sessions={<SandboxSessions name={name} enabled={running}/>} configuration={configuration}/>
   </div></ConsoleLayout>;
 }

@@ -22,11 +22,11 @@ export default async function Home() {
   try {
     const [data, tasks] = await Promise.all([
       gatewayGet<{ items?: Sandbox[]; total?: number }>("sandboxes"),
-      gatewayGet<{ items?: unknown[]; total?: number }>("tasks"),
+      gatewayGet<{ tasks?: unknown[] }>("tasks"),
     ]);
     if (!data) redirect("/login");
     sandboxes = data.items ?? [];
-    taskCount = tasks?.total ?? tasks?.items?.length ?? 0;
+    taskCount = tasks?.tasks?.length ?? 0;
   } catch (error) {
     if (error && typeof error === "object" && "digest" in error) throw error;
     failed = true;
