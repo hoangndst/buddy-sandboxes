@@ -96,8 +96,8 @@ func parseWSAllowedOrigins(raw string) ([]string, error) {
 			continue
 		}
 		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return nil, fmt.Errorf("websocket origins must be exact http(s) origins")
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || strings.Count(u.Host, "*") > 1 || strings.Count(u.Host, "*") != strings.Count(u.Hostname(), "*") {
+			return nil, fmt.Errorf("websocket origins must be http(s) origins, optionally with one wildcard in the host")
 		}
 		origins = append(origins, origin)
 	}
@@ -123,7 +123,7 @@ func main() {
 
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address on which the gateway listens for HTTP and WebSocket requests.")
 	flag.IntVar(&drainTimeoutSec, "drain-timeout", 60, "Grace period in seconds to wait for active terminal sessions to complete on SIGTERM.")
-	flag.StringVar(&wsOriginsFlag, "ws-allowed-origins", "", "Comma-separated exact HTTP(S) origins allowed to open browser WebSockets.")
+	flag.StringVar(&wsOriginsFlag, "ws-allowed-origins", "", "Comma-separated HTTP(S) origins or host patterns allowed to open browser WebSockets.")
 	flag.Parse()
 	runtimeCfg, err := loadRuntimeConfig(os.Getenv)
 	if err != nil {

@@ -46,6 +46,25 @@ func TestLoadRuntimeConfig(t *testing.T) {
 	}
 }
 
+func TestParseWSAllowedOrigins(t *testing.T) {
+	origins, err := parseWSAllowedOrigins("https://buddy-sandboxes-*-hoangndsts-projects.vercel.app,https://bsbx.hoangndst.com")
+	if err != nil {
+		t.Fatalf("valid exact and wildcard origins rejected: %v", err)
+	}
+	if len(origins) != 2 || origins[0] != "https://buddy-sandboxes-*-hoangndsts-projects.vercel.app" || origins[1] != "https://bsbx.hoangndst.com" {
+		t.Fatalf("unexpected parsed origins: %#v", origins)
+	}
+	for _, invalid := range []string{
+		"https://*.vercel.app/path",
+		"https://*.*.vercel.app",
+		"https://user@*.vercel.app",
+	} {
+		if _, err := parseWSAllowedOrigins(invalid); err == nil {
+			t.Errorf("invalid origin pattern %q accepted", invalid)
+		}
+	}
+}
+
 func TestLoadAuthTokenTTL(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

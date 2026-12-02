@@ -55,6 +55,8 @@ spec:
           value: "32"
         - name: BUDDY_PROVIDER_MAX_TOKENS
           value: "10000000"
+        - name: BUDDY_WS_ALLOWED_ORIGINS
+          value: "http://localhost:3000,http://127.0.0.1:3000,https://buddy-sandboxes-*-hoangndsts-projects.vercel.app,https://bsbx.hoangndst.com"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
