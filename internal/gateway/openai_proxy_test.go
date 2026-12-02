@@ -130,11 +130,19 @@ func TestOpenAIProxyDecodesZstdAndRejectsUnsupportedPayloads(t *testing.T) {
 	session := &credentialSession{key: credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)}, expiresAt: time.Now().Add(time.Hour)}
 	store.byKey[session.key] = session
 	var forwarded int
+	var forwardedOutputTokens int64
 	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
 		HMACSecret: []byte("0123456789abcdef0123456789abcdef"), Store: store,
 		SandboxState: staticSandboxAuthorizer{allowed: true},
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			forwarded++
+			var body struct {
+				MaxOutputTokens int64 `json:"max_output_tokens"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode forwarded provider request: %v", err)
+			}
+			forwardedOutputTokens = body.MaxOutputTokens
 			if r.Header.Get("Content-Encoding") != "" {
 				t.Error("compressed encoding forwarded upstream")
 			}
@@ -163,9 +171,18 @@ func TestOpenAIProxyDecodesZstdAndRejectsUnsupportedPayloads(t *testing.T) {
 		t.Fatalf("zstd request status=%d forwarded=%d", response.Code, forwarded)
 	}
 
+	largeOutputRequest := httptest.NewRequest(http.MethodPost, providerResponsesPath,
+		strings.NewReader(`{"model":"google/gemma-4-31b-it:free","input":"ok","max_output_tokens":32768}`))
+	largeOutputRequest.Header.Set("Content-Type", "application/json")
+	largeOutputRequest = withTestProviderContext(largeOutputRequest, session, "sk-key")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, largeOutputRequest)
+	if response.Code != http.StatusOK || forwarded != 2 || forwardedOutputTokens != maxProviderOutputTokens {
+		t.Fatalf("large output request status=%d forwarded=%d output_cap=%d", response.Code, forwarded, forwardedOutputTokens)
+	}
+
 	for _, body := range []string{
 		`{"model":"gpt-6.2-sol","input":[{"type":"input_image","image_url":"https://example.invalid/a.png"}]}`,
-		`{"model":"gpt-6.2-sol","input":"x","max_output_tokens":8193}`,
 		`{"model":"../evil/model","input":"x"}`,
 		`{"model":"/root/model","input":"x"}`,
 		`{"model":"","input":"x"}`,
@@ -179,8 +196,8 @@ func TestOpenAIProxyDecodesZstdAndRejectsUnsupportedPayloads(t *testing.T) {
 			t.Errorf("body %s status=%d want 400", body, response.Code)
 		}
 	}
-	if forwarded != 1 {
-		t.Fatalf("unsupported bodies reached upstream %d times", forwarded-1)
+	if forwarded != 2 {
+		t.Fatalf("unsupported bodies reached upstream; total forwarded requests=%d", forwarded)
 	}
 }
 

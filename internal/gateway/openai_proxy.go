@@ -158,9 +158,14 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestFields["max_output_tokens"], _ = json.Marshal(maxProviderOutputTokens)
 		bodyModified = true
 	}
-	if envelope.MaxOutputTokens < 1 || envelope.MaxOutputTokens > maxProviderOutputTokens {
+	if envelope.MaxOutputTokens < 1 {
 		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
 		return
+	}
+	if envelope.MaxOutputTokens > maxProviderOutputTokens {
+		envelope.MaxOutputTokens = maxProviderOutputTokens
+		requestFields["max_output_tokens"], _ = json.Marshal(maxProviderOutputTokens)
+		bodyModified = true
 	}
 	if bodyModified {
 		body, err = json.Marshal(requestFields)
