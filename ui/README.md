@@ -11,14 +11,6 @@ It can:
 - Manage provider and Git credentials, agent profiles, API tokens, and users with the required permissions.
 - Send Buddy API requests through server-side handlers and keep the browser session in an HTTP-only cookie.
 
-## Vercel
-
-The Vercel project uses `ui` as its root directory. `main` is the production branch; other branches and pull requests use Preview deployments.
-
-Set `BUDDY_API_URL` and `SESSION_PASSWORD` for Preview deployments. Set them for Production when deploying `main`. `BUDDY_API_URL` must end in `/api/v1`. `SESSION_PASSWORD` must contain at least 32 characters and should be stored as a sensitive environment variable.
-
-The browser terminal connects to the Buddy API over WebSocket. Add the exact console origin to the API's `BUDDY_WS_ALLOWED_ORIGINS` setting.
-
 ## Requirements
 
 | Requirement | Version or value |
