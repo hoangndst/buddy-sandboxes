@@ -59,9 +59,9 @@ func (h *IdentityHandlers) AdminUsersHandler(w http.ResponseWriter, r *http.Requ
 	switch {
 	case len(parts) == 2 && parts[1] == "role" && r.Method == http.MethodPatch:
 		h.UpdateRole(w, r, principal.ID, userID)
-	case len(parts) == 2 && parts[1] == "tokens" && r.Method == http.MethodPost:
+	case len(parts) == 2 && parts[1] == pathSegmentTokens && r.Method == http.MethodPost:
 		h.IssueToken(w, r, principal.ID, userID)
-	case len(parts) == 3 && parts[1] == "tokens" && r.Method == http.MethodDelete:
+	case len(parts) == 3 && parts[1] == pathSegmentTokens && r.Method == http.MethodDelete:
 		h.RevokeToken(w, r, principal.ID, userID, parts[2])
 	default:
 		http.NotFound(w, r)

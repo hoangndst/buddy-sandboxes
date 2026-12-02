@@ -10,6 +10,11 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 )
 
+const (
+	pathSegmentAPI    = "api"
+	pathSegmentTokens = "tokens"
+)
+
 // SessionRoutePolicy restricts session credentials at the API boundary, before
 // handlers or proxies can change the request context.
 func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler {
@@ -84,17 +89,28 @@ func rejectSessionRoute(store IdentityDataStore, p identity.Principal, w http.Re
 }
 
 func sessionRouteAllowed(method, path string) bool {
+	return sessionAuthRouteAllowed(method, path) || sessionManagementRouteAllowed(method, path) || sessionSandboxRouteAllowed(method, path) || sessionTaskRouteAllowed(method, path)
+}
+
+func sessionAuthRouteAllowed(method, path string) bool {
 	switch {
 	case method == http.MethodGet && path == "/api/v1/auth/whoami":
 		return true
 	case method == http.MethodGet && path == "/api/v1/auth/tokens":
 		return true
-	case method == http.MethodDelete && strings.HasPrefix(path, "/api/v1/auth/tokens/") && strings.TrimPrefix(path, "/api/v1/auth/tokens/") != "":
+	case method == http.MethodDelete && strings.HasPrefix(path, "/api/v1/auth/"+pathSegmentTokens+"/") && strings.TrimPrefix(path, "/api/v1/auth/"+pathSegmentTokens+"/") != "":
 		return true
 	case method == http.MethodDelete && path == "/api/v1/auth/sessions/current":
 		return true
 	case method == http.MethodPost && path == "/api/v1/ws-tickets":
 		return true
+	default:
+		return false
+	}
+}
+
+func sessionManagementRouteAllowed(method, path string) bool {
+	switch {
 	case method == http.MethodGet && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
 		return true
 	case routeInGroup(path, "/api/v1/admin/users"):
@@ -106,12 +122,19 @@ func sessionRouteAllowed(method, path string) bool {
 	case strings.HasPrefix(path, "/api/v1/credentials/"):
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		return len(parts) == 4 && (method == http.MethodPut || method == http.MethodDelete)
+	default:
+		return false
+	}
+}
+
+func sessionSandboxRouteAllowed(method, path string) bool {
+	switch {
 	case strings.HasPrefix(path, "/api/v1/sandboxes/"):
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case path == "/api/v1/sandboxes" || path == "/api/v1/sandboxes/":
 		return method == http.MethodGet || method == http.MethodPost
 	default:
-		return sessionTaskRouteAllowed(method, path)
+		return false
 	}
 }
 
@@ -121,7 +144,7 @@ func sessionRouteRequiresAdmin(path string) bool {
 
 func sessionAdminUserRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "admin" || parts[3] != "users" {
+	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != "admin" || parts[3] != "users" {
 		return false
 	}
 	switch len(parts) {
@@ -130,9 +153,9 @@ func sessionAdminUserRouteAllowed(method, path string) bool {
 	case 5:
 		return method == http.MethodPatch
 	case 6:
-		return parts[5] == "role" && method == http.MethodPatch || parts[5] == "tokens" && method == http.MethodPost || parts[5] == "sandboxes" && method == http.MethodGet
+		return parts[5] == "role" && method == http.MethodPatch || parts[5] == pathSegmentTokens && method == http.MethodPost || parts[5] == "sandboxes" && method == http.MethodGet
 	case 7:
-		return parts[5] == "tokens" && method == http.MethodDelete
+		return parts[5] == pathSegmentTokens && method == http.MethodDelete
 	default:
 		return false
 	}
@@ -168,7 +191,7 @@ func routeInGroup(route, group string) bool {
 
 func sessionTaskRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 3 || parts[0] != "api" || parts[1] != "v1" {
+	if len(parts) < 3 || parts[0] != pathSegmentAPI || parts[1] != "v1" {
 		return false
 	}
 	switch parts[2] {
