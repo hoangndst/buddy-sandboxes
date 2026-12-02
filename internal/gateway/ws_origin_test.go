@@ -6,13 +6,19 @@ import (
 )
 
 func TestWebSocketOriginPolicy(t *testing.T) {
-	h := &WSHandler{allowedOrigins: map[string]struct{}{"https://console.example.test": {}}}
+	h := &WSHandler{allowedOrigins: map[string]struct{}{
+		"https://console.example.test":                             {},
+		"https://buddy-sandboxes-*-hoangndsts-projects.vercel.app": {},
+	}}
 	cases := []struct {
 		name, origin, authorization string
 		want                        int
 	}{
 		{"same origin", "http://api.example.test", "", 200},
 		{"configured origin", "https://console.example.test", "", 200},
+		{"matching Vercel preview", "https://buddy-sandboxes-pr-42-hoangndsts-projects.vercel.app", "", 200},
+		{"different Vercel project", "https://other-project-pr-42-hoangndsts-projects.vercel.app", "", 403},
+		{"different Vercel team", "https://buddy-sandboxes-pr-42-someone-else-projects.vercel.app", "", 403},
 		{"foreign origin", "https://evil.example.test", "", 403},
 		{"cli bearer no origin", "", "Bearer token", 200},
 		{"ticket without origin", "", "", 403},
