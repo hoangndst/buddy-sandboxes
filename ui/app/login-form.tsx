@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,7 +11,6 @@ export function LoginForm({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const router = useRouter();
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -23,8 +21,7 @@ export function LoginForm({ children }: { children: React.ReactNode }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Sign in failed");
       setToken("");
-      router.replace("/");
-      router.refresh();
+      window.location.replace("/");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Sign in failed");
     } finally {
