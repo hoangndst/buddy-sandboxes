@@ -192,6 +192,10 @@
           "provider": {
             "type": "string"
           },
+          "providerTokenTTLSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
           "resources": {
             "$ref": "#/components/schemas/ResourceRequirements"
           },
