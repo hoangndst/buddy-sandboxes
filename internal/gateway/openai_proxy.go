@@ -29,6 +29,13 @@ const (
 	providerRequestTimeout      = 15 * time.Minute
 	providerResponseHeaderLimit = 60 * time.Second
 	providerJSONContentType     = "application/json"
+	errInvalidProviderRequest   = "Invalid provider request"
+	errUnsupportedProviderReq   = "Unsupported provider request"
+	openAIResponsesSubpath      = "/responses"
+	openAIChatSubpath           = "/chat/completions"
+	openAICompletionsSubpath    = "/completions"
+	openAIEmbeddingsSubpath     = "/embeddings"
+	openAIModerationsSubpath    = "/moderations"
 )
 
 // OpenAIProxyConfig configures the fixed-origin provider broker.
@@ -53,7 +60,7 @@ type openAIProxy struct {
 	sandboxState SandboxAuthorizer
 }
 
-// NewOpenAIProxy creates a provider handler that can reach only OpenAI's Responses API.
+// NewOpenAIProxy creates a provider handler that forwards OpenAI-compatible endpoints.
 func NewOpenAIProxy(cfg OpenAIProxyConfig) (http.Handler, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("credential session store is required")
@@ -116,68 +123,21 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider session is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost || r.URL.Path != providerResponsesPath || r.URL.RawQuery != "" || r.URL.RawPath != "" {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	relPath, ok := extractOpenAIRelativePath(r)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	body, accept, err := decodeProviderRequest(r)
-	if err != nil {
-		http.Error(w, "Invalid provider request", http.StatusBadRequest)
-		return
-	}
-	var envelope struct {
-		Model           string          `json:"model"`
-		Input           json.RawMessage `json:"input"`
-		MaxOutputTokens int64           `json:"max_output_tokens"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil || containsUnsupportedMedia(body) {
-		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
-		return
-	}
-	if err := validateJSONNoDuplicateKeys(body); err != nil {
-		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
-		return
-	}
-	var requestFields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &requestFields); err != nil {
-		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
-		return
-	}
-	bodyModified := false
-	if envelope.Model == "" && cred.DefaultModel != "" {
-		envelope.Model = cred.DefaultModel
-		requestFields["model"], _ = json.Marshal(envelope.Model)
-		bodyModified = true
-	}
-	if err := credentials.ValidateModelName(envelope.Model); err != nil || envelope.Model == "" {
-		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
-		return
-	}
-	if _, exists := requestFields["max_output_tokens"]; !exists {
-		envelope.MaxOutputTokens = maxProviderOutputTokens
-		requestFields["max_output_tokens"], _ = json.Marshal(maxProviderOutputTokens)
-		bodyModified = true
-	}
-	if envelope.MaxOutputTokens < 1 {
-		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
-		return
-	}
-	if envelope.MaxOutputTokens > maxProviderOutputTokens {
-		envelope.MaxOutputTokens = maxProviderOutputTokens
-		requestFields["max_output_tokens"], _ = json.Marshal(maxProviderOutputTokens)
-		bodyModified = true
-	}
-	if bodyModified {
-		body, err = json.Marshal(requestFields)
-		if err != nil {
-			http.Error(w, "Unsupported provider request", http.StatusBadRequest)
-			return
+	body, accept, reserve, hasBody, status, errMsg := prepareOpenAIRequest(r, relPath, cred.DefaultModel)
+	if status != 0 {
+		if status == http.StatusTooManyRequests {
+			w.Header().Set("X-Buddy-Rate-Limited", "true")
 		}
-	}
-	reserve := int64(len(body)) + envelope.MaxOutputTokens
-	if reserve < envelope.MaxOutputTokens {
-		w.Header().Set("X-Buddy-Rate-Limited", "true")
-		http.Error(w, "Provider request exceeds session budget", http.StatusTooManyRequests)
+		http.Error(w, errMsg, status)
 		return
 	}
 	reservationID, ok := p.store.reserve(session, reserve)
@@ -188,24 +148,10 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.store.finishRequest(session)
 
-	targetHost := "api.openai.com"
-	upstreamURL := &url.URL{Scheme: "https", Host: targetHost, Path: "/v1/responses"}
-	if cred.BaseURL != "" {
-		parsed, err := url.Parse(cred.BaseURL)
-		if err != nil || parsed.Host == "" {
-			http.Error(w, "Invalid provider base URL", http.StatusBadGateway)
-			return
-		}
-		targetHost = parsed.Hostname()
-		basePath := strings.TrimSuffix(parsed.Path, "/")
-		subpath := "/responses"
-		if !strings.HasSuffix(basePath, "/v1") {
-			subpath = "/v1/responses"
-		}
-		upstreamURL.Scheme = parsed.Scheme
-		upstreamURL.Host = parsed.Host
-		upstreamURL.Path = path.Clean(basePath + subpath)
-		upstreamURL.RawQuery = parsed.RawQuery
+	upstreamURL, targetHost, err := buildOpenAIUpstreamURL(cred.BaseURL, r.URL.Query(), relPath)
+	if err != nil {
+		http.Error(w, "Invalid provider base URL", http.StatusBadGateway)
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
@@ -224,7 +170,11 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL.String(), bytes.NewReader(body))
+	var reqBody io.Reader
+	if hasBody {
+		reqBody = bytes.NewReader(body)
+	}
+	upstreamReq, err := http.NewRequestWithContext(ctx, r.Method, upstreamURL.String(), reqBody)
 	if err != nil {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
@@ -246,14 +196,16 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		upstreamReq.Header.Set("Authorization", "Bearer "+cred.Key)
 	}
-	upstreamReq.Header.Set("Content-Type", providerJSONContentType)
+	if hasBody {
+		upstreamReq.Header.Set("Content-Type", providerJSONContentType)
+		upstreamReq.ContentLength = int64(len(body))
+	}
 	upstreamReq.Header.Set("Accept", accept)
 	for _, name := range []string{"User-Agent", "originator", "x-client-request-id", "session-id", "thread-id", "x-openai-subagent", "x-codex-beta-features", "x-codex-turn-state", "x-codex-routing-hint"} {
 		if value := r.Header.Values(name); len(value) == 1 && !strings.ContainsAny(value[0], "\r\n") {
 			upstreamReq.Header.Set(name, value[0])
 		}
 	}
-	upstreamReq.ContentLength = int64(len(body))
 	upstreamReq = upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), egressProxyTokenContextKey{}, proxyToken))
 	response, err := p.client.Do(upstreamReq)
 	if err != nil {
@@ -314,21 +266,226 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
-	contentTypes := r.Header.Values("Content-Type")
-	if len(contentTypes) != 1 || contentTypes[0] != providerJSONContentType {
-		return nil, "", fmt.Errorf("unsupported Content-Type")
+func extractOpenAIRelativePath(r *http.Request) (string, bool) {
+	if r.URL.RawPath != "" {
+		return "", false
 	}
+	basePrefix := strings.TrimSuffix(providerOpenAIBasePrefix, "/")
+	relPath := strings.TrimPrefix(r.URL.Path, basePrefix)
+	if relPath == r.URL.Path || relPath == "" || !strings.HasPrefix(relPath, "/") || len(relPath) <= 1 {
+		return "", false
+	}
+	if strings.Contains(relPath, "..") || strings.Contains(relPath, "//") || strings.Contains(relPath, "\\") || path.Clean(relPath) != relPath {
+		return "", false
+	}
+	return relPath, true
+}
+
+func buildOpenAIUpstreamURL(baseURL string, clientQuery url.Values, relPath string) (*url.URL, string, error) {
+	targetHost := "api.openai.com"
+	upstreamURL := &url.URL{Scheme: "https", Host: targetHost, Path: path.Clean("/v1" + relPath)}
+	if baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err != nil || parsed.Host == "" {
+			return nil, "", fmt.Errorf("invalid provider base URL")
+		}
+		targetHost = parsed.Hostname()
+		basePath := strings.TrimSuffix(parsed.Path, "/")
+		if strings.HasSuffix(basePath, "/v1") {
+			upstreamURL.Path = path.Clean(basePath + relPath)
+		} else {
+			upstreamURL.Path = path.Clean(basePath + "/v1" + relPath)
+		}
+		upstreamURL.Scheme = parsed.Scheme
+		upstreamURL.Host = parsed.Host
+		merged := cloneURLValues(clientQuery)
+		for k, vals := range parsed.Query() {
+			merged[k] = append([]string(nil), vals...)
+		}
+		upstreamURL.RawQuery = merged.Encode()
+		return upstreamURL, targetHost, nil
+	}
+	if len(clientQuery) > 0 {
+		upstreamURL.RawQuery = clientQuery.Encode()
+	}
+	return upstreamURL, targetHost, nil
+}
+
+func cloneURLValues(src url.Values) url.Values {
+	dst := make(url.Values, len(src))
+	for k, vals := range src {
+		dst[k] = append([]string(nil), vals...)
+	}
+	return dst
+}
+
+func parseProviderAcceptHeader(r *http.Request) (string, error) {
 	acceptValues := r.Header.Values("Accept")
 	if len(acceptValues) > 1 {
-		return nil, "", fmt.Errorf("multiple Accept headers")
+		return "", fmt.Errorf("multiple Accept headers")
 	}
 	accept := r.Header.Get("Accept")
 	if accept == "" {
 		accept = providerJSONContentType
 	}
 	if accept != providerJSONContentType && accept != "text/event-stream" {
-		return nil, "", fmt.Errorf("unsupported Accept header")
+		return "", fmt.Errorf("unsupported Accept header")
+	}
+	return accept, nil
+}
+
+func isBodyEmpty(r *http.Request) bool {
+	if r.ContentLength > 0 {
+		return false
+	}
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	var buf [1]byte
+	n, err := r.Body.Read(buf[:])
+	return n == 0 && errors.Is(err, io.EOF)
+}
+
+func prepareOpenAIRequest(r *http.Request, relPath, defaultModel string) ([]byte, string, int64, bool, int, string) {
+	accept, err := parseProviderAcceptHeader(r)
+	if err != nil {
+		return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		if !isBodyEmpty(r) {
+			return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
+		}
+		return nil, accept, 0, false, 0, ""
+	}
+	if r.Header.Get("Content-Type") == "" && isBodyEmpty(r) && !requiresOpenAIJSONBody(relPath) {
+		return nil, accept, 0, false, 0, ""
+	}
+	body, _, err := decodeProviderRequest(r)
+	if err != nil {
+		return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
+	}
+	if containsUnsupportedMedia(body) || validateJSONNoDuplicateKeys(body) != nil {
+		return nil, "", 0, false, http.StatusBadRequest, errUnsupportedProviderReq
+	}
+	body, reserve, status, errMsg := validateAndCapOpenAIJSON(body, relPath, defaultModel)
+	if status != 0 {
+		return nil, "", 0, false, status, errMsg
+	}
+	return body, accept, reserve, true, 0, ""
+}
+
+func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte, int64, int, string) {
+	var envelope struct {
+		Model               string `json:"model"`
+		MaxOutputTokens     int64  `json:"max_output_tokens"`
+		MaxCompletionTokens int64  `json:"max_completion_tokens"`
+		MaxTokens           int64  `json:"max_tokens"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+	}
+	var requestFields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &requestFields); err != nil {
+		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+	}
+
+	bodyModified, ok := validateOpenAIModelField(requestFields, relPath, envelope.Model, defaultModel)
+	if !ok {
+		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+	}
+	outputBudget, capModified, ok := capOpenAIEndpointTokens(
+		requestFields, relPath, envelope.MaxOutputTokens, envelope.MaxCompletionTokens, envelope.MaxTokens,
+	)
+	if !ok {
+		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+	}
+	if bodyModified || capModified {
+		var err error
+		body, err = json.Marshal(requestFields)
+		if err != nil {
+			return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+		}
+	}
+	reserve := int64(len(body)) + outputBudget
+	if reserve < outputBudget {
+		return nil, 0, http.StatusTooManyRequests, "Provider request exceeds session budget"
+	}
+	return body, reserve, 0, ""
+}
+
+func validateOpenAIModelField(fields map[string]json.RawMessage, relPath, model, defaultModel string) (bool, bool) {
+	if !requiresOpenAIJSONBody(relPath) {
+		if model == "" {
+			return false, true
+		}
+		return false, credentials.ValidateModelName(model) == nil
+	}
+	modified := false
+	if model == "" && defaultModel != "" {
+		model = defaultModel
+		fields["model"], _ = json.Marshal(model)
+		modified = true
+	}
+	if err := credentials.ValidateModelName(model); err != nil || model == "" {
+		return false, false
+	}
+	return modified, true
+}
+
+func capOpenAIEndpointTokens(fields map[string]json.RawMessage, relPath string, maxOut, maxCompletion, maxTok int64) (int64, bool, bool) {
+	switch relPath {
+	case openAIResponsesSubpath:
+		return capOutputTokenField(fields, "max_output_tokens", maxOut, true)
+	case openAICompletionsSubpath:
+		return capOutputTokenField(fields, "max_tokens", maxTok, true)
+	case openAIChatSubpath:
+		if _, hasCompletion := fields["max_completion_tokens"]; hasCompletion {
+			return capOutputTokenField(fields, "max_completion_tokens", maxCompletion, false)
+		}
+		if _, hasMaxTokens := fields["max_tokens"]; hasMaxTokens {
+			return capOutputTokenField(fields, "max_tokens", maxTok, false)
+		}
+		return maxProviderOutputTokens, false, true
+	default:
+		return 0, false, true
+	}
+}
+
+func requiresOpenAIJSONBody(relPath string) bool {
+	switch relPath {
+	case openAIResponsesSubpath, openAIChatSubpath, openAICompletionsSubpath, openAIEmbeddingsSubpath, openAIModerationsSubpath:
+		return true
+	default:
+		return false
+	}
+}
+
+func capOutputTokenField(fields map[string]json.RawMessage, key string, val int64, injectIfMissing bool) (int64, bool, bool) {
+	if _, exists := fields[key]; !exists {
+		if !injectIfMissing {
+			return 0, false, true
+		}
+		fields[key], _ = json.Marshal(maxProviderOutputTokens)
+		return maxProviderOutputTokens, true, true
+	}
+	if val < 1 {
+		return 0, false, false
+	}
+	if val > maxProviderOutputTokens {
+		fields[key], _ = json.Marshal(maxProviderOutputTokens)
+		return maxProviderOutputTokens, true, true
+	}
+	return val, false, true
+}
+
+func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
+	contentTypes := r.Header.Values("Content-Type")
+	if len(contentTypes) != 1 || contentTypes[0] != providerJSONContentType {
+		return nil, "", fmt.Errorf("unsupported Content-Type")
+	}
+	accept, err := parseProviderAcceptHeader(r)
+	if err != nil {
+		return nil, "", err
 	}
 	encodings := r.Header.Values("Content-Encoding")
 	if len(encodings) > 1 {

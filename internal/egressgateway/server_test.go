@@ -122,6 +122,26 @@ func TestServerAuthenticationAndValidation(t *testing.T) {
 	})
 }
 
+func TestServerAcceptsTokenSignedByPreviousSecret(t *testing.T) {
+	oldSecret := []byte("old-hmac-secret-1234567890123456")
+	server := NewServer([]byte("new-hmac-secret-1234567890123456"), oldSecret)
+	token, err := GenerateToken(Claims{
+		Sub: "sandbox", Ns: "default", Domains: []string{"github.com"}, Exp: time.Now().Add(time.Hour).Unix(),
+	}, oldSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodConnect, "http://github.com:443", nil)
+	request.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("sandbox:"+token)))
+	claims, err := server.authenticate(request)
+	if err != nil {
+		t.Fatalf("authenticate() error = %v", err)
+	}
+	if claims.Sub != "sandbox" {
+		t.Fatalf("claims subject = %q, want sandbox", claims.Sub)
+	}
+}
+
 func TestPipeConnectionsBidirectionalActivity(t *testing.T) {
 	clientConn, clientRemote := net.Pipe()
 	defer func() {

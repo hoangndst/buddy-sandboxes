@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	"github.com/hoangndst/buddy-sandboxes/pkg/client"
 )
@@ -28,6 +29,7 @@ func newRunCmd(opts ...*RootOptions) *cobra.Command {
 		flagEnv                   []string
 		flagPorts                 []string
 		flagDuration              time.Duration
+		flagProviderTTL           time.Duration
 		flagCPU                   string
 		flagMemory                string
 		flagEntrypoint            string
@@ -56,7 +58,7 @@ func newRunCmd(opts ...*RootOptions) *cobra.Command {
 		Short: "Run an AI agent or container in an isolated sandbox",
 		Long: `Run provisions an isolated sandbox, streams the selected agent's terminal to the local terminal,
 and handles port forwarding. When a local path is supplied, buddy-sbx uploads a filtered project snapshot
-and synchronizes changes back after the agent exits. Codex project runs use the in-cluster provider broker.
+and synchronizes changes back after the agent exits. Provider-backed project runs use the in-cluster provider broker.
 Persistent project runs are retained by default. Detached runs start an idle container, not an agent process.
 
 Supported presets:
@@ -89,6 +91,16 @@ Supported presets:
 			if flagDuration > time.Duration(sandboxesv1alpha1.MaxActiveDeadlineSeconds)*time.Second {
 				return fmt.Errorf("--duration cannot exceed %d seconds", sandboxesv1alpha1.MaxActiveDeadlineSeconds)
 			}
+			if flagProviderTTL < 0 {
+				return fmt.Errorf("--provider-ttl cannot be negative")
+			}
+			const maxProviderTTL = 30 * 24 * time.Hour
+			if flagProviderTTL > maxProviderTTL {
+				return fmt.Errorf("--provider-ttl cannot exceed %s", maxProviderTTL)
+			}
+			if flagDuration > 0 && flagProviderTTL > flagDuration {
+				return fmt.Errorf("--provider-ttl cannot exceed --duration")
+			}
 
 			var mcpServers []apiv1.MCPServerSpec
 			for _, mcpFlag := range flagMCPServers {
@@ -104,9 +116,11 @@ Supported presets:
 				return fmt.Errorf("--read-only is invalid: container workspaces require write access " +
 					"for git initialization and agent caches; use --no-sync to prevent modifications to your local project directory")
 			}
-			if flagModel != "" && !strings.EqualFold(target, "codex") &&
-				!strings.EqualFold(target, "claude") && !strings.EqualFold(target, "aider") {
-				return fmt.Errorf("--model is only supported for AI agent presets (codex, claude, aider)")
+			if flagModel != "" && !preset.SupportsModel {
+				return fmt.Errorf("--model is only supported for AI agent presets")
+			}
+			if flagProviderTTL > 0 && preset.Provider == "" {
+				return fmt.Errorf("--provider-ttl is only supported for provider-backed presets")
 			}
 			if flagClone != "" && flagGitURL != "" {
 				return fmt.Errorf("--clone and --git-url cannot be used together")
@@ -157,7 +171,7 @@ Supported presets:
 				if name == providerModeEnv {
 					return fmt.Errorf("%s is reserved for provider configuration", providerModeEnv)
 				}
-				if name == openAIAPIKeyEnv || name == anthropicAPIKeyEnv {
+				if credentials.IsManagedProviderEnv(name) {
 					return fmt.Errorf("%s is managed by Buddy; use buddy-sbx secret set", name)
 				}
 			}
@@ -178,20 +192,26 @@ Supported presets:
 				}
 			}
 			createReq.MCPServers = mcpServers
-			if strings.EqualFold(target, "codex") {
-				createReq.Provider = providerOpenAI
-			}
-			if strings.EqualFold(target, "claude") {
-				createReq.Provider = providerAnthropic
+			if preset.Provider != "" {
+				createReq.Provider = preset.Provider
+				if createReq.Network == nil {
+					createReq.Network = defaultSandboxNetworkSpec()
+				}
+				createReq.Network.AllowAPIBroker = true
 			}
 			if flagModel != "" {
 				createReq.Model = flagModel
 			}
+			if flagProviderTTL > 0 {
+				sec := int64(flagProviderTTL / time.Second)
+				if flagProviderTTL%time.Second != 0 {
+					sec++
+				}
+				createReq.ProviderTokenTTLSeconds = &sec
+			}
 			if len(flagAllowedDomains) > 0 {
 				if createReq.Network == nil {
-					createReq.Network = &apiv1.NetworkSpec{
-						AllowInternetWeb: true, AllowDNS: true, BlockClusterInternal: true, BlockMetadataService: true,
-					}
+					createReq.Network = defaultSandboxNetworkSpec()
 				}
 				createReq.Network.AllowedDomains = flagAllowedDomains
 			}
@@ -277,6 +297,8 @@ Supported presets:
 	cmd.Flags().StringArrayVarP(&flagEnv, "env", "e", nil, "Set environment variables (KEY=VAL or KEY)")
 	cmd.Flags().StringArrayVarP(&flagPorts, "port", "p", nil, "Publish port(s) [local:]remote (e.g. 3000:3000)")
 	cmd.Flags().DurationVar(&flagDuration, "duration", 0, "Execution deadline (e.g. 30m, 1h)")
+	cmd.Flags().DurationVar(&flagProviderTTL, "provider-ttl", 0,
+		"Provider capability token lifetime (e.g. 4h, 24h; defaults to sandbox lifetime up to 7d/30d)")
 	cmd.Flags().BoolVar(
 		&flagShareProcessNamespace,
 		"share-process-namespace",

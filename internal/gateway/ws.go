@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,10 +89,25 @@ func (h *WSHandler) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if origin == scheme+"://"+r.Host {
 		return true
 	}
-	if _, ok := h.allowedOrigins[origin]; ok {
+	if h.originAllowed(origin) {
 		return true
 	}
 	http.Error(w, "Origin is not allowed", http.StatusForbidden)
+	return false
+}
+
+func (h *WSHandler) originAllowed(origin string) bool {
+	if _, ok := h.allowedOrigins[origin]; ok {
+		return true
+	}
+	for pattern := range h.allowedOrigins {
+		if !strings.Contains(pattern, "*") {
+			continue
+		}
+		if matched, err := path.Match(pattern, origin); err == nil && matched {
+			return true
+		}
+	}
 	return false
 }
 

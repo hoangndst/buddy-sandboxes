@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -109,6 +110,14 @@ func (s *Capabilities) Authenticate(ctx context.Context, token, method, path str
 func containsRoute(routes []string, method, path string) bool {
 	for _, route := range routes {
 		if route == method+" "+path {
+			return true
+		}
+		routeMethod, routePattern, ok := strings.Cut(route, " ")
+		if !ok || (routeMethod != "*" && routeMethod != method) || !strings.HasSuffix(routePattern, "/*") {
+			continue
+		}
+		prefix := strings.TrimSuffix(routePattern, "*")
+		if strings.HasPrefix(path, prefix) && len(path) > len(prefix) && !strings.Contains(path, "..") {
 			return true
 		}
 	}

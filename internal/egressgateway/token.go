@@ -87,3 +87,29 @@ func VerifyToken(tokenStr string, secret []byte) (*Claims, error) {
 
 	return &claims, nil
 }
+
+// VerifyTokenWithSecrets accepts a token signed by the active or a retained key.
+// Retained keys let proxy tokens embedded in running sandboxes remain valid
+// while an installation rotates its signing key.
+func VerifyTokenWithSecrets(tokenStr string, secrets ...[]byte) (*Claims, error) {
+	if len(secrets) == 0 {
+		return nil, ErrEmptySecret
+	}
+	var expired bool
+	for _, secret := range secrets {
+		claims, err := VerifyToken(tokenStr, secret)
+		if err == nil {
+			return claims, nil
+		}
+		if errors.Is(err, ErrTokenExpired) {
+			expired = true
+		}
+		if errors.Is(err, ErrInvalidTokenFormat) {
+			return nil, ErrInvalidTokenFormat
+		}
+	}
+	if expired {
+		return nil, ErrTokenExpired
+	}
+	return nil, ErrInvalidSignature
+}

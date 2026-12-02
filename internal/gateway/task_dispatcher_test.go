@@ -1081,7 +1081,7 @@ func TestBuildProviderBindingDirect(t *testing.T) {
 		t.Fatalf("expected expiration <= ~30m, got %v", mockCaps.issuedExpiresAt)
 	}
 
-	// Case 2: Interactive sandbox with long duration (>2h) preserves 2-hour cap
+	// Case 2: Interactive sandbox with long duration (8h) matches sandbox duration (not capped at 2h)
 	longDur := int64(8 * 3600)
 	sbxLong := &sandboxesv1alpha1.Sandbox{}
 	_, errLong := BuildProviderBinding(ctx, mockCreds, mockCaps, ProviderBindingParams{
@@ -1095,8 +1095,61 @@ func TestBuildProviderBindingDirect(t *testing.T) {
 	if errLong != nil {
 		t.Fatalf("BuildProviderBinding for long duration failed: %v", errLong)
 	}
-	if mockCaps.issuedExpiresAt.After(time.Now().Add(2*time.Hour + 5*time.Second)) {
-		t.Fatalf("expected 2-hour cap for interactive duration, got %v", mockCaps.issuedExpiresAt)
+	if mockCaps.issuedExpiresAt.Before(time.Now().Add(7*time.Hour+59*time.Minute)) || mockCaps.issuedExpiresAt.After(time.Now().Add(8*time.Hour+5*time.Second)) {
+		t.Fatalf("expected ~8-hour expiration for 8h sandbox duration, got %v", mockCaps.issuedExpiresAt)
+	}
+
+	// Case 2b: Unbounded sandbox (MaxDurationSeconds == nil) defaults to 7 days
+	sbxUnbounded := &sandboxesv1alpha1.Sandbox{}
+	_, errUnbounded := BuildProviderBinding(ctx, mockCreds, mockCaps, ProviderBindingParams{
+		UserID:      "user-1",
+		Namespace:   "default",
+		SandboxName: "sbx-unbounded",
+		CreationID:  "create-2b",
+		Provider:    "openai",
+	}, sbxUnbounded)
+	if errUnbounded != nil {
+		t.Fatalf("BuildProviderBinding for unbounded sandbox failed: %v", errUnbounded)
+	}
+	if mockCaps.issuedExpiresAt.Before(time.Now().Add(defaultProviderCapabilityTTL-time.Minute)) || mockCaps.issuedExpiresAt.After(time.Now().Add(defaultProviderCapabilityTTL+5*time.Second)) {
+		t.Fatalf("expected ~7-day default expiration, got %v", mockCaps.issuedExpiresAt)
+	}
+
+	// Case 2c: Very large MaxDurationSeconds (1 year) is clamped to 30 days
+	yearDur := int64(365 * 24 * 3600)
+	sbxYear := &sandboxesv1alpha1.Sandbox{}
+	_, errYear := BuildProviderBinding(ctx, mockCreds, mockCaps, ProviderBindingParams{
+		UserID:             "user-1",
+		Namespace:          "default",
+		SandboxName:        "sbx-year",
+		CreationID:         "create-2c",
+		Provider:           "openai",
+		MaxDurationSeconds: &yearDur,
+	}, sbxYear)
+	if errYear != nil {
+		t.Fatalf("BuildProviderBinding for 1y duration failed: %v", errYear)
+	}
+	if mockCaps.issuedExpiresAt.Before(time.Now().Add(maxProviderCapabilityTTL-time.Minute)) || mockCaps.issuedExpiresAt.After(time.Now().Add(maxProviderCapabilityTTL+5*time.Second)) {
+		t.Fatalf("expected 30-day clamped expiration, got %v", mockCaps.issuedExpiresAt)
+	}
+
+	// Case 2d: ProviderTokenTTLSeconds overrides MaxDurationSeconds when smaller
+	customTTL := int64(4 * 3600)
+	sbxCustomTTL := &sandboxesv1alpha1.Sandbox{}
+	_, errCustomTTL := BuildProviderBinding(ctx, mockCreds, mockCaps, ProviderBindingParams{
+		UserID:                  "user-1",
+		Namespace:               "default",
+		SandboxName:             "sbx-custom-ttl",
+		CreationID:              "create-2d",
+		Provider:                "openai",
+		MaxDurationSeconds:      &longDur,
+		ProviderTokenTTLSeconds: &customTTL,
+	}, sbxCustomTTL)
+	if errCustomTTL != nil {
+		t.Fatalf("BuildProviderBinding with ProviderTokenTTLSeconds failed: %v", errCustomTTL)
+	}
+	if mockCaps.issuedExpiresAt.Before(time.Now().Add(3*time.Hour+59*time.Minute)) || mockCaps.issuedExpiresAt.After(time.Now().Add(4*time.Hour+5*time.Second)) {
+		t.Fatalf("expected ~4-hour expiration from ProviderTokenTTLSeconds, got %v", mockCaps.issuedExpiresAt)
 	}
 
 	// Case 3: Explicit ExpiresAt is respected

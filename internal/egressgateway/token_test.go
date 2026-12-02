@@ -1,6 +1,7 @@
 package egressgateway
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -55,5 +56,32 @@ func TestTokenLifecycle(t *testing.T) {
 	_, err = VerifyToken(expiredToken, secret)
 	if err == nil || err != ErrTokenExpired {
 		t.Fatalf("expected ErrTokenExpired, got %v", err)
+	}
+}
+
+func TestVerifyTokenWithSecretsAcceptsRetainedKey(t *testing.T) {
+	oldSecret := []byte("old-secret-12345678901234567890")
+	claims := Claims{Sub: "sandbox", Ns: "default", Domains: []string{"github.com"}, Exp: time.Now().Add(time.Hour).Unix()}
+	token, err := GenerateToken(claims, oldSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verified, err := VerifyTokenWithSecrets(token, []byte("new-secret-12345678901234567890"), oldSecret)
+	if err != nil {
+		t.Fatalf("VerifyTokenWithSecrets() error = %v", err)
+	}
+	if verified.Sub != claims.Sub {
+		t.Fatalf("verified subject = %q, want %q", verified.Sub, claims.Sub)
+	}
+}
+
+func TestVerifyTokenWithSecretsRejectsUnknownKey(t *testing.T) {
+	token, err := GenerateToken(Claims{Exp: time.Now().Add(time.Hour).Unix()}, []byte("old-secret-12345678901234567890"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyTokenWithSecrets(token, []byte("new-secret-12345678901234567890")); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("VerifyTokenWithSecrets() error = %v, want ErrInvalidSignature", err)
 	}
 }

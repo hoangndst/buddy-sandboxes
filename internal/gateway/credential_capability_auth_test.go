@@ -216,3 +216,49 @@ func TestCapabilityAuthenticationBindsCustomRecordLimits(t *testing.T) {
 		t.Errorf("session MaxTokensPerMin = %d, want 5000000", boundSession.limits.MaxTokensPerMin)
 	}
 }
+
+func TestCapabilityAuthenticationQueryAndPathRules(t *testing.T) {
+	capabilities := &capabilityAuthenticatorStub{capability: credentials.Capability{
+		UserID: "user-a", Namespace: "tenant-a", SandboxName: "work", CreationID: "creation-a",
+		Service: credentials.ServiceOpenAI, ExpiresAt: time.Now().Add(time.Hour),
+	}}
+	providerCredentials := &providerCredentialResolverStub{value: "provider-key"}
+	store := NewCredentialSessionStore()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := store.authenticateCapability(next, capabilities, providerCredentials, staticSandboxAuthorizer{allowed: true})
+
+	openAIQueryReq := httptest.NewRequest(http.MethodGet, "/api/v1/provider/openai/v1/models?limit=10", nil)
+	openAIQueryReq.Header.Set("Authorization", "Bearer broker-capability")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, openAIQueryReq)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("OpenAI query status = %d, want 204", res.Code)
+	}
+
+	openAIXAPIKeyReq := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions", nil)
+	openAIXAPIKeyReq.Header.Set("x-api-key", "broker-capability")
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, openAIXAPIKeyReq)
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("OpenAI x-api-key status = %d, want 401", res.Code)
+	}
+
+	rawPathReq := httptest.NewRequest(http.MethodGet, "/api/v1/provider/openai/v1/models", nil)
+	rawPathReq.URL.RawPath = "/api/v1/provider/openai/v1/models%2fextra"
+	rawPathReq.Header.Set("Authorization", "Bearer broker-capability")
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, rawPathReq)
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("RawPath status = %d, want 404", res.Code)
+	}
+
+	anthropicQueryReq := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath+"?foo=bar", nil)
+	anthropicQueryReq.Header.Set("x-api-key", "broker-capability")
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, anthropicQueryReq)
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("Anthropic query status = %d, want 404", res.Code)
+	}
+}

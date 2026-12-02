@@ -114,10 +114,15 @@ func (r *SandboxReconciler) proxyEnvVars(sandbox *sandboxesv1alpha1.Sandbox) []c
 		return nil
 	}
 
-	exp := time.Now().Add(7 * 24 * time.Hour).Unix()
+	const maxProxyTokenTTL = 7 * 24 * time.Hour
+	ttl := maxProxyTokenTTL
 	if sandbox.Spec.MaxDurationSeconds != nil && *sandbox.Spec.MaxDurationSeconds > 0 {
-		exp = time.Now().Add(time.Duration(*sandbox.Spec.MaxDurationSeconds)*time.Second + time.Hour).Unix()
+		candidate := time.Duration(*sandbox.Spec.MaxDurationSeconds)*time.Second + time.Hour
+		if candidate < ttl {
+			ttl = candidate
+		}
 	}
+	exp := time.Now().Add(ttl).Unix()
 
 	claims := egressgateway.Claims{
 		Sub:     sandbox.Name,

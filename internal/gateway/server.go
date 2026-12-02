@@ -453,7 +453,7 @@ func (s *Server) registerProviderRoutes(r chi.Router) {
 				http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 			})
 		}
-		r.Handle(providerResponsesPath, s.credentialStore.authenticateCapability(provider, s.brokerCapabilities, s.providerCredentials, s.brokerState))
+		r.Handle(providerOpenAIBasePrefix+"*", s.credentialStore.authenticateCapability(provider, s.brokerCapabilities, s.providerCredentials, s.brokerState))
 		anthropic := s.anthropicHandler
 		if anthropic == nil {
 			anthropic = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -174,6 +174,21 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, fmt.Sprintf("maxDurationSeconds cannot exceed %d", sandboxesv1alpha1.MaxActiveDeadlineSeconds), http.StatusBadRequest)
 		return
 	}
+	if req.ProviderTokenTTLSeconds != nil {
+		maxProviderTTLSec := int64(maxProviderCapabilityTTL / time.Second)
+		if *req.ProviderTokenTTLSeconds < 1 {
+			http.Error(w, "providerTokenTTLSeconds must be at least 1 when specified", http.StatusBadRequest)
+			return
+		}
+		if *req.ProviderTokenTTLSeconds > maxProviderTTLSec {
+			http.Error(w, fmt.Sprintf("providerTokenTTLSeconds cannot exceed %d", maxProviderTTLSec), http.StatusBadRequest)
+			return
+		}
+		if req.MaxDurationSeconds != nil && *req.ProviderTokenTTLSeconds > *req.MaxDurationSeconds {
+			http.Error(w, "providerTokenTTLSeconds cannot exceed maxDurationSeconds", http.StatusBadRequest)
+			return
+		}
+	}
 	for _, env := range req.Env {
 		if sandboxesv1alpha1.IsReservedAgentEnvName(env.Name) || env.Name == "OPENAI_API_KEY" || env.Name == "ANTHROPIC_API_KEY" || env.Name == "BUDDY_PROVIDER_MODE" || env.Name == "ANTHROPIC_BASE_URL" || env.Name == "OPENAI_BASE_URL" {
 			http.Error(w, fmt.Sprintf("environment variable %q is reserved by the sandbox controller", env.Name), http.StatusBadRequest)
@@ -368,13 +383,14 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.Provider != "" {
 		hash, err := BuildProviderBinding(r.Context(), h.providerCredentials, h.brokerCapabilities, ProviderBindingParams{
-			UserID:             principal.ID,
-			Namespace:          ns,
-			SandboxName:        sandboxName,
-			CreationID:         req.CreationID,
-			Provider:           req.Provider,
-			Model:              req.Model,
-			MaxDurationSeconds: req.MaxDurationSeconds,
+			UserID:                  principal.ID,
+			Namespace:               ns,
+			SandboxName:             sandboxName,
+			CreationID:              req.CreationID,
+			Provider:                req.Provider,
+			Model:                   req.Model,
+			MaxDurationSeconds:      req.MaxDurationSeconds,
+			ProviderTokenTTLSeconds: req.ProviderTokenTTLSeconds,
 		}, &sbx)
 		if err != nil {
 			var pErr *ProviderBindingError

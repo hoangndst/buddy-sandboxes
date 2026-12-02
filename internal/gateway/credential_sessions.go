@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	providerOpenAIBasePrefix      = "/api/v1/provider/openai/v1/"
 	providerResponsesPath         = "/api/v1/provider/openai/v1/responses"
 	providerAnthropicMessagesPath = "/api/v1/provider/anthropic/v1/messages"
 )
@@ -74,7 +75,7 @@ func DefaultCredentialSessionLimits() CredentialSessionLimits {
 	return CredentialSessionLimits{
 		MaxInFlight:         32,
 		MaxRequestsPerMin:   600,
-		MaxTokensPerSession: 10_000_000,
+		MaxTokensPerSession: 100_000_000,
 		MaxTokensPerMin:     10_000_000,
 	}
 }
@@ -101,7 +102,7 @@ func NewCredentialSessionStore(limits ...CredentialSessionLimits) *CredentialSes
 		l.MaxRequestsPerMin = 600
 	}
 	if l.MaxTokensPerSession <= 0 {
-		l.MaxTokensPerSession = 10_000_000
+		l.MaxTokensPerSession = 100_000_000
 	}
 	return &CredentialSessionStore{
 		byKey:   make(map[credentialSessionKey]*credentialSession),
@@ -118,7 +119,18 @@ func (s *CredentialSessionStore) authenticateCapability(
 	state SandboxAuthorizer,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawQuery != "" || r.URL.RawPath != "" || r.RequestURI != r.URL.Path {
+		if r.URL.RawPath != "" || r.URL.Fragment != "" || strings.ContainsAny(r.URL.RawQuery, "\r\n") {
+			http.NotFound(w, r)
+			return
+		}
+		if r.RequestURI != "" {
+			reqPath, _, _ := strings.Cut(r.RequestURI, "?")
+			if reqPath != r.URL.Path {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		if !strings.HasPrefix(r.URL.Path, providerOpenAIBasePrefix) && r.URL.RawQuery != "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -177,8 +189,7 @@ func (s *CredentialSessionStore) authenticateCapability(
 }
 
 func capabilityToken(r *http.Request) (string, bool) {
-	switch r.URL.Path {
-	case providerAnthropicMessagesPath:
+	if r.URL.Path == providerAnthropicMessagesPath {
 		if len(r.Header.Values("Authorization")) != 0 {
 			return "", false
 		}
@@ -187,7 +198,8 @@ func capabilityToken(r *http.Request) (string, bool) {
 			return "", false
 		}
 		return values[0], true
-	case providerResponsesPath:
+	}
+	if strings.HasPrefix(r.URL.Path, providerOpenAIBasePrefix) && len(r.URL.Path) > len(providerOpenAIBasePrefix) {
 		if len(r.Header.Values("x-api-key")) != 0 {
 			return "", false
 		}
@@ -200,9 +212,8 @@ func capabilityToken(r *http.Request) (string, bool) {
 			return "", false
 		}
 		return token, true
-	default:
-		return "", false
 	}
+	return "", false
 }
 
 func (s *CredentialSessionStore) bindCapability(token string, capability credentials.Capability, limits CredentialSessionLimits) *credentialSession {

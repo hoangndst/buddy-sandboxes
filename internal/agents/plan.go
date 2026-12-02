@@ -87,18 +87,79 @@ type HarnessSpec struct {
 	SpecVersion string   `json:"spec_version"`
 }
 
+// HarnessDescriptor defines metadata for a supported agent harness.
+type HarnessDescriptor struct {
+	ID                string
+	Aliases           []string
+	DefaultImage      string
+	ImageEnvVar       string
+	Provider          string
+	RequiresWorkspace bool
+}
+
+var harnessRegistry = map[string]HarnessDescriptor{
+	HarnessCodex: {
+		ID:                HarnessCodex,
+		DefaultImage:      DefaultAgentImageCodex,
+		ImageEnvVar:       "BUDDY_AGENT_IMAGE_CODEX",
+		Provider:          credentials.ServiceOpenAI,
+		RequiresWorkspace: true,
+	},
+	HarnessClaude: {
+		ID:                HarnessClaude,
+		Aliases:           []string{HarnessClaudeCode},
+		DefaultImage:      DefaultAgentImageClaude,
+		ImageEnvVar:       "BUDDY_AGENT_IMAGE_CLAUDE",
+		Provider:          credentials.ServiceAnthropic,
+		RequiresWorkspace: true,
+	},
+	HarnessShell: {
+		ID:                HarnessShell,
+		DefaultImage:      DefaultAgentImageBase,
+		ImageEnvVar:       "BUDDY_AGENT_IMAGE_BASE",
+		Provider:          "",
+		RequiresWorkspace: false,
+	},
+	HarnessCustom: {
+		ID:                HarnessCustom,
+		DefaultImage:      DefaultAgentImageBase,
+		ImageEnvVar:       "BUDDY_AGENT_IMAGE_BASE",
+		Provider:          "",
+		RequiresWorkspace: false,
+	},
+}
+
+var harnessLookup map[string]HarnessDescriptor
+
+func init() {
+	harnessLookup = make(map[string]HarnessDescriptor, len(harnessRegistry)+2)
+	for id, desc := range harnessRegistry {
+		if desc.ID != id || desc.DefaultImage == "" {
+			panic("invalid harness descriptor: " + id)
+		}
+		if desc.Provider != "" && !credentials.IsProviderService(desc.Provider) {
+			panic("harness descriptor references unknown provider: " + desc.Provider)
+		}
+		harnessLookup[id] = desc
+		for _, alias := range desc.Aliases {
+			harnessLookup[alias] = desc
+		}
+	}
+}
+
+func lookupHarnessDescriptor(harnessType string) (HarnessDescriptor, bool) {
+	desc, ok := harnessLookup[strings.ToLower(strings.TrimSpace(harnessType))]
+	return desc, ok
+}
+
 // HarnessFromEnv resolves a HarnessSpec using environment overrides if configured.
 func HarnessFromEnv(harnessType string) *HarnessSpec {
 	norm := strings.ToLower(strings.TrimSpace(harnessType))
-	var envImg string
-	switch norm {
-	case HarnessCodex:
-		envImg = os.Getenv("BUDDY_AGENT_IMAGE_CODEX")
-	case HarnessClaude, HarnessClaudeCode:
-		envImg = os.Getenv("BUDDY_AGENT_IMAGE_CLAUDE")
-	case HarnessShell, HarnessCustom:
-		envImg = os.Getenv("BUDDY_AGENT_IMAGE_BASE")
+	desc, ok := lookupHarnessDescriptor(norm)
+	if !ok || desc.ImageEnvVar == "" {
+		return nil
 	}
+	envImg := os.Getenv(desc.ImageEnvVar)
 	if envImg == "" {
 		return nil
 	}
@@ -168,38 +229,17 @@ func resolveHarnessParameters(agent *Agent, harness *HarnessSpec) (string, strin
 		return "", "", false, errors.New("harness type is required")
 	}
 
-	var image string
-	var provider string
-	requiresWorkspace := false
+	desc, ok := lookupHarnessDescriptor(harnessType)
+	if !ok {
+		return "", "", false, fmt.Errorf("unknown or unsupported harness type %q", agent.HarnessType)
+	}
 
+	image := desc.DefaultImage
 	if harness != nil && harness.Image != "" {
 		image = harness.Image
 	}
 
-	switch harnessType {
-	case HarnessCodex:
-		if image == "" {
-			image = DefaultAgentImageCodex
-		}
-		provider = credentials.ServiceOpenAI
-		requiresWorkspace = true
-	case HarnessClaude, HarnessClaudeCode:
-		if image == "" {
-			image = DefaultAgentImageClaude
-		}
-		provider = credentials.ServiceAnthropic
-		requiresWorkspace = true
-	case HarnessShell, HarnessCustom:
-		if image == "" {
-			image = DefaultAgentImageBase
-		}
-		provider = ""
-		requiresWorkspace = false
-	default:
-		return "", "", false, fmt.Errorf("unknown or unsupported harness type %q", agent.HarnessType)
-	}
-
-	return image, provider, requiresWorkspace, nil
+	return image, desc.Provider, desc.RequiresWorkspace, nil
 }
 
 // PlanWithExecution computes a pure RunPlan incorporating execution attempt metadata.
@@ -337,6 +377,7 @@ func sanitizeAgentEnv(env map[string]string) map[string]string {
 	if len(env) == 0 {
 		return nil
 	}
+	providerPrefixes := credentials.ProviderEnvPrefixes()
 	out := make(map[string]string, len(env))
 	for k, v := range env {
 		trimmedKey := strings.TrimSpace(k)
@@ -347,8 +388,20 @@ func sanitizeAgentEnv(env map[string]string) map[string]string {
 		if upper == "PATH" || upper == "HOME" || upper == "USER" || upper == "SHELL" {
 			continue
 		}
-		if strings.HasPrefix(upper, "BUDDY_") || strings.HasPrefix(upper, "OPENAI_") || strings.HasPrefix(upper, "ANTHROPIC_") ||
-			strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+		if credentials.IsManagedProviderEnv(upper) {
+			continue
+		}
+		if strings.HasPrefix(upper, "BUDDY_") || strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+			continue
+		}
+		hasProviderPrefix := false
+		for _, prefix := range providerPrefixes {
+			if strings.HasPrefix(upper, prefix) {
+				hasProviderPrefix = true
+				break
+			}
+		}
+		if hasProviderPrefix {
 			continue
 		}
 		out[trimmedKey] = v

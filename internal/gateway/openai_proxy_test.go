@@ -592,3 +592,188 @@ func TestOpenAIProxyCustomEndpointAPIKeyAuthOverride(t *testing.T) {
 		t.Fatalf("Authorization header must be omitted when auth_type is api-key, got %q", got.Header.Get("Authorization"))
 	}
 }
+
+func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+	secret := bytes.Repeat([]byte("f"), 32)
+
+	var gotReq *http.Request
+	var gotBody map[string]any
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   secret,
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotReq = r
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			gotBody = nil
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &gotBody); err != nil {
+					return nil, err
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":12,"completion_tokens":8}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := credentials.Record{
+		Key:          "sk-chat",
+		BaseURL:      "https://" + testOpenRouterHost + "/api/v1",
+		DefaultModel: "openai/gpt-4o-mini",
+	}
+
+	// 1. chat/completions with max_completion_tokens > 8192 -> capped to 8192
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":32768}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || gotReq.URL.Path != "/api/v1/chat/completions" {
+		t.Fatalf("chat completions status=%d path=%q", res.Code, gotReq.URL.Path)
+	}
+	if gotBody["max_completion_tokens"] != float64(maxProviderOutputTokens) {
+		t.Fatalf("max_completion_tokens=%v, want %d", gotBody["max_completion_tokens"], maxProviderOutputTokens)
+	}
+	if _, hasOutputTokens := gotBody["max_output_tokens"]; hasOutputTokens {
+		t.Fatal("unexpected max_output_tokens injected into chat/completions")
+	}
+
+	// 2. chat/completions with max_tokens > 8192 -> capped to 8192
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":16384}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || gotBody["max_tokens"] != float64(maxProviderOutputTokens) {
+		t.Fatalf("chat completions max_tokens status=%d val=%v", res.Code, gotBody["max_tokens"])
+	}
+
+	// 3. chat/completions with neither -> no token field injected
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("chat completions without cap status=%d", res.Code)
+	}
+	if gotBody["model"] != "openai/gpt-4o-mini" {
+		t.Fatalf("default model=%v, want openai/gpt-4o-mini", gotBody["model"])
+	}
+	if _, ok := gotBody["max_tokens"]; ok {
+		t.Fatal("unexpected max_tokens injected")
+	}
+	if _, ok := gotBody["max_completion_tokens"]; ok {
+		t.Fatal("unexpected max_completion_tokens injected")
+	}
+	if _, ok := gotBody["max_output_tokens"]; ok {
+		t.Fatal("unexpected max_output_tokens injected")
+	}
+
+	// 4. embeddings -> DefaultModel injected, no output token field injected
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/embeddings",
+		strings.NewReader(`{"input":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || gotReq.URL.Path != "/api/v1/embeddings" {
+		t.Fatalf("embeddings status=%d path=%q", res.Code, gotReq.URL.Path)
+	}
+	if _, ok := gotBody["max_output_tokens"]; ok {
+		t.Fatal("unexpected max_output_tokens injected into embeddings")
+	}
+}
+
+func TestOpenAIProxyBodylessEndpointsQueryMergingAndTraversal(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+	secret := bytes.Repeat([]byte("g"), 32)
+
+	var gotReq *http.Request
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   secret,
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotReq = r
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	azureRec := credentials.Record{
+		Key:     "azure-key",
+		BaseURL: "https://" + testAzureHost + "/openai/v1?api-version=2025-01-01-preview",
+	}
+
+	// GET /v1/models?limit=5&api-version=evil -> Azure api-version takes precedence, no Content-Type
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/provider/openai/v1/models?limit=5&api-version=evil", nil)
+	req = withTestProviderRecordContext(req, session, azureRec)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("GET models status=%d, body=%s", res.Code, res.Body.String())
+	}
+	if gotReq.Method != http.MethodGet || gotReq.URL.Path != "/openai/v1/models" {
+		t.Fatalf("upstream method=%s path=%q", gotReq.Method, gotReq.URL.Path)
+	}
+	if gotReq.URL.Query().Get("api-version") != "2025-01-01-preview" || gotReq.URL.Query().Get("limit") != "5" {
+		t.Fatalf("unexpected merged query: %q", gotReq.URL.RawQuery)
+	}
+	if gotReq.Header.Get("Content-Type") != "" {
+		t.Fatalf("GET request must not set Content-Type, got %q", gotReq.Header.Get("Content-Type"))
+	}
+
+	// DELETE /v1/responses/resp_123
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/provider/openai/v1/responses/resp_123", nil)
+	req = withTestProviderRecordContext(req, session, credentials.Record{Key: "sk-openai"})
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || gotReq.Method != http.MethodDelete || gotReq.URL.String() != "https://api.openai.com/v1/responses/resp_123" {
+		t.Fatalf("DELETE response status=%d url=%s", res.Code, gotReq.URL.String())
+	}
+
+	// Path traversal and invalid paths rejected
+	for _, badPath := range []string{
+		"/api/v1/provider/openai/v1/../anthropic/v1/messages",
+		"/api/v1/provider/openai/v1//models",
+		"/api/v1/provider/openai/v1/",
+	} {
+		badReq := httptest.NewRequest(http.MethodGet, badPath, nil)
+		badReq = withTestProviderRecordContext(badReq, session, credentials.Record{Key: "sk-openai"})
+		badRes := httptest.NewRecorder()
+		handler.ServeHTTP(badRes, badReq)
+		if badRes.Code != http.StatusNotFound {
+			t.Errorf("bad path %q status=%d, want 404", badPath, badRes.Code)
+		}
+	}
+}

@@ -258,7 +258,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	rm Dockerfile.cross
 
 .PHONY: build-installer
-build-installer: manifests generate kustomize generate-gateway-secret ## Generate a consolidated YAML with CRDs and deployment.
+build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p dist
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	cd config/egress-gateway && $(KUSTOMIZE) edit set image controller=${IMG}
@@ -278,16 +278,49 @@ install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~
 uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
-.PHONY: generate-gateway-secret
-generate-gateway-secret: ## Generate a unique private HMAC signing secret for egress gateway
-	@if [ ! -f config/egress-gateway/secret.yaml ] || grep -q "REPLACE_WITH_HMAC_SECRET_KEY_32BYTES" config/egress-gateway/secret.yaml 2>/dev/null; then \
-		echo "Generating fresh private egress gateway HMAC secret..."; \
+.PHONY: ensure-gateway-secret
+ensure-gateway-secret: ## Ensure the installation's egress HMAC signing secret exists in the cluster
+	@set -e; \
+	$(KUBECTL) create namespace buddy-sandboxes-system --dry-run=client -o yaml | $(KUBECTL) apply -f - >/dev/null; \
+	EXISTING=$$($(KUBECTL) get secret buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system --ignore-not-found -o name); \
+	if [ -z "$$EXISTING" ]; then \
+		echo "Creating buddy-sandboxes-egress-gateway-secret in buddy-sandboxes-system..."; \
 		RANDOM_SECRET=$$(head -c 32 /dev/urandom | base64 | tr -d '\n'); \
-		sed -i "s|hmac-secret:.*|hmac-secret: $$RANDOM_SECRET|" config/egress-gateway/secret.yaml; \
+		$(KUBECTL) create secret generic buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system \
+			--from-literal=hmac-secret="$$RANDOM_SECRET" --dry-run=client -o yaml | $(KUBECTL) apply -f -; \
 	fi
 
+.PHONY: rotate-gateway-secret
+rotate-gateway-secret: ## Rotate the egress HMAC signing key, retaining the previous key for active sandboxes
+	@set -e; \
+	CURRENT_B64=$$($(KUBECTL) get secret buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system -o jsonpath='{.data.hmac-secret}'); \
+	if [ -z "$$CURRENT_B64" ]; then \
+		echo "Error: buddy-sandboxes-egress-gateway-secret is missing hmac-secret" >&2; \
+		exit 1; \
+	fi; \
+	PREV_B64=$$($(KUBECTL) get secret buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system -o jsonpath='{.data.previous-hmac-secrets}'); \
+	NEW_SECRET=$$(head -c 32 /dev/urandom | base64 | tr -d '\n'); \
+	NEW_SECRET_B64=$$(printf '%s' "$$NEW_SECRET" | base64 | tr -d '\n'); \
+	NEW_PREV_B64=$$(printf '%s\n%s\n' "$$CURRENT_B64" "$$PREV_B64" | python3 -c 'import base64,sys; cur=base64.b64decode(sys.stdin.readline().strip()).decode("utf-8").strip(); prev_raw=base64.b64decode(sys.stdin.readline().strip() or "").decode("utf-8"); keys=[]; [keys.append(k) for k in [cur]+[x.strip() for x in prev_raw.split(",")] if k and k not in keys]; print(base64.b64encode(",".join(keys).encode("utf-8")).decode("ascii"))'); \
+	printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: buddy-sandboxes-egress-gateway-secret\n  namespace: buddy-sandboxes-system\ntype: Opaque\ndata:\n  hmac-secret: %s\n  previous-hmac-secrets: %s\n' "$$NEW_SECRET_B64" "$$NEW_PREV_B64" | $(KUBECTL) apply -f -; \
+	$(KUBECTL) rollout restart deployment/buddy-sandboxes-egress-gateway -n buddy-sandboxes-system; \
+	$(KUBECTL) rollout status deployment/buddy-sandboxes-egress-gateway -n buddy-sandboxes-system --timeout=120s; \
+	$(KUBECTL) rollout restart deployment/buddy-sandboxes-controller-manager -n buddy-sandboxes-system; \
+	$(KUBECTL) rollout status deployment/buddy-sandboxes-controller-manager -n buddy-sandboxes-system --timeout=120s; \
+	if $(KUBECTL) get deployment buddy-api -n buddy-sandboxes-system --ignore-not-found -o name | grep -q .; then \
+		$(KUBECTL) rollout restart deployment/buddy-api -n buddy-sandboxes-system; \
+		$(KUBECTL) rollout status deployment/buddy-api -n buddy-sandboxes-system --timeout=120s; \
+	fi
+
+.PHONY: retire-gateway-previous-secrets
+retire-gateway-previous-secrets: ## Clear retained previous egress HMAC signing keys and roll out the gateway
+	@set -e; \
+	$(KUBECTL) patch secret buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system --type=merge -p '{"data":{"previous-hmac-secrets":null}}'; \
+	$(KUBECTL) rollout restart deployment/buddy-sandboxes-egress-gateway -n buddy-sandboxes-system; \
+	$(KUBECTL) rollout status deployment/buddy-sandboxes-egress-gateway -n buddy-sandboxes-system --timeout=120s
+
 .PHONY: deploy
-deploy: manifests kustomize generate-gateway-secret ## Deploy controller to the K8s cluster specified in ~/.kube/config.
+deploy: manifests kustomize ensure-gateway-secret ## Deploy controller to the K8s cluster specified in ~/.kube/config.
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	cd config/egress-gateway && $(KUSTOMIZE) edit set image controller=${IMG}
 	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -

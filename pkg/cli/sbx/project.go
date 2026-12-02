@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/workspace"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	"github.com/hoangndst/buddy-sandboxes/pkg/client"
@@ -38,13 +39,13 @@ type projectRunOptions struct {
 	AgentCommand  []string
 }
 
-const (
-	openAIAPIKeyEnv    = "OPENAI_API_KEY"
-	anthropicAPIKeyEnv = "ANTHROPIC_API_KEY"
-	providerModeEnv    = "BUDDY_PROVIDER_MODE"
-	providerOpenAI     = "openai"
-	providerAnthropic  = "anthropic"
-)
+const providerModeEnv = "BUDDY_PROVIDER_MODE"
+
+func defaultSandboxNetworkSpec() *apiv1.NetworkSpec {
+	return &apiv1.NetworkSpec{
+		AllowInternetWeb: true, AllowDNS: true, BlockClusterInternal: true, BlockMetadataService: true,
+	}
+}
 
 func splitRunArguments(args []string, dashAt int) (target, projectPath string, taskArgs []string, err error) {
 	front := args
@@ -77,15 +78,6 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 	if !hasProject && !opts.Detach {
 		return fmt.Errorf("local project directory is required")
 	}
-	isCodex := strings.EqualFold(opts.Preset.Name, "codex")
-	isClaude := strings.EqualFold(opts.Preset.Name, "claude")
-	usesProvider := isCodex || isClaude
-	if hasProject && usesProvider && opts.Duration > 2*time.Hour {
-		return fmt.Errorf("provider-backed agent runs cannot exceed a two-hour deadline")
-	}
-	if hasProject && usesProvider && opts.Duration == 0 {
-		opts.Duration = 2 * time.Hour
-	}
 	if opts.Detach {
 		if len(opts.TaskArgs) != 0 || opts.EntryPoint != "" {
 			return fmt.Errorf("--detach does not accept task arguments or --entrypoint")
@@ -93,7 +85,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 		if opts.Remove {
 			return fmt.Errorf("--rm cannot be used with --detach")
 		}
-		if !isPinnedPreset(opts.Preset) && opts.IdleCommand == "" {
+		if !opts.Preset.Pinned && opts.IdleCommand == "" {
 			return fmt.Errorf("detaching a custom image requires --idle-command")
 		}
 	}
@@ -102,7 +94,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 		if i := strings.IndexByte(item, '='); i >= 0 {
 			name = item[:i]
 		}
-		if name == openAIAPIKeyEnv || name == anthropicAPIKeyEnv || name == providerModeEnv {
+		if credentials.IsManagedProviderEnv(name) || name == providerModeEnv {
 			return fmt.Errorf("%s is managed by Buddy and cannot be set with --env", name)
 		}
 	}
@@ -165,21 +157,15 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 	if hasProject {
 		createReq.Workspace = &apiv1.WorkspaceSpec{Ephemeral: true, MountPath: "/workspace"}
 	}
-	if usesProvider {
-		if isCodex {
-			createReq.Provider = providerOpenAI
-		} else {
-			createReq.Provider = providerAnthropic
-		}
+	if opts.Preset.Provider != "" {
+		createReq.Provider = opts.Preset.Provider
 		if createReq.Network == nil {
-			createReq.Network = &apiv1.NetworkSpec{
-				AllowInternetWeb: true, AllowDNS: true, BlockClusterInternal: true, BlockMetadataService: true,
-			}
+			createReq.Network = defaultSandboxNetworkSpec()
 		}
 		createReq.Network.AllowAPIBroker = true
 	}
 	if opts.Detach {
-		if isPinnedPreset(opts.Preset) {
+		if opts.Preset.Pinned {
 			createReq.Command = []string{"/bin/sh", "-c", "sleep infinity"}
 		} else {
 			createReq.Command = []string{opts.IdleCommand}
@@ -236,7 +222,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 		if err != nil {
 			return errors.Join(fmt.Errorf("upload project snapshot to Sandbox %q: %w", sandbox.ID, err), cleanupSetup())
 		}
-		if !strings.EqualFold(opts.Preset.Name, "shell") {
+		if opts.Preset.InitWorkspaceGit {
 			if err := initializeWorkspace(ctx, c, ready.ID); err != nil {
 				return errors.Join(fmt.Errorf("initialize project workspace in Sandbox %q: %w", ready.ID, err), cleanupSetup())
 			}
@@ -467,10 +453,6 @@ func randomURLToken(size int) (string, error) {
 func generatedNameFromID(id string) string {
 	data, _ := base64.RawURLEncoding.DecodeString(id)
 	return "buddy-" + hex.EncodeToString(data[:5])
-}
-
-func isPinnedPreset(preset Preset) bool {
-	return preset.Name == "codex" || preset.Name == "claude" || preset.Name == "shell"
 }
 
 func isHTTPStatus(err error, code int) bool {
