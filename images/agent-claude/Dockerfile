@@ -1,7 +1,7 @@
 ARG BASE_IMAGE=buddy-sandboxes-base:local
 FROM ${BASE_IMAGE}
 
-ARG CLAUDE_VERSION=2.1.330
+ARG CLAUDE_VERSION=2.1.335
 
 USER root
 RUN mkdir -p /opt/claude \

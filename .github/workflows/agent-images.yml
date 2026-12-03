@@ -69,6 +69,26 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Read Agent Versions from Dockerfiles
+        id: versions
+        run: |
+          set -euo pipefail
+          extract_version() {
+            local file="$1"
+            local arg="$2"
+            local val
+            val=$(sed -nE "s/^[[:space:]]*ARG[[:space:]]+${arg}=([^[:space:]#]+).*/\1/p" "$file" | head -n1)
+            if [ -z "$val" ]; then
+              echo "Failed to read ${arg} from ${file}" >&2
+              exit 1
+            fi
+            printf '%s' "$val"
+          }
+          echo "codex=$(extract_version images/agent-codex/Dockerfile CODEX_VERSION)" >> "$GITHUB_OUTPUT"
+          echo "claude=$(extract_version images/agent-claude/Dockerfile CLAUDE_VERSION)" >> "$GITHUB_OUTPUT"
+          echo "opencode=$(extract_version images/agent-opencode/Dockerfile OPENCODE_VERSION)" >> "$GITHUB_OUTPUT"
+          echo "hermes=$(extract_version images/agent-hermes/Dockerfile HERMES_VERSION)" >> "$GITHUB_OUTPUT"
+
       - name: Build and Push Base Image
         uses: docker/build-push-action@v6
         with:
@@ -91,7 +111,7 @@ jobs:
           platforms: ${{ steps.platforms.outputs.platforms }}
           push: ${{ steps.platforms.outputs.push }}
           tags: |
-            ghcr.io/hoangndst/buddy-sandboxes-codex:0.171.0
+            ghcr.io/hoangndst/buddy-sandboxes-codex:${{ steps.versions.outputs.codex }}
             ghcr.io/hoangndst/buddy-sandboxes-codex:sha-${{ github.sha }}
             ghcr.io/hoangndst/buddy-sandboxes-codex:latest
 
@@ -108,6 +128,40 @@ jobs:
           platforms: ${{ steps.platforms.outputs.platforms }}
           push: ${{ steps.platforms.outputs.push }}
           tags: |
-            ghcr.io/hoangndst/buddy-sandboxes-claude-code:2.1.330
+            ghcr.io/hoangndst/buddy-sandboxes-claude-code:${{ steps.versions.outputs.claude }}
             ghcr.io/hoangndst/buddy-sandboxes-claude-code:sha-${{ github.sha }}
             ghcr.io/hoangndst/buddy-sandboxes-claude-code:latest
+
+      - name: Build and Push OpenCode Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/agent-opencode/Dockerfile
+          build-contexts: |
+            ghcr.io/hoangndst/buddy-sandboxes-base:latest=docker-image://localhost:5000/buddy-sandboxes-base:latest
+            buddy-sandboxes-base:local=docker-image://localhost:5000/buddy-sandboxes-base:latest
+          build-args: |
+            BASE_IMAGE=ghcr.io/hoangndst/buddy-sandboxes-base:latest
+          platforms: ${{ steps.platforms.outputs.platforms }}
+          push: ${{ steps.platforms.outputs.push }}
+          tags: |
+            ghcr.io/hoangndst/buddy-sandboxes-opencode:${{ steps.versions.outputs.opencode }}
+            ghcr.io/hoangndst/buddy-sandboxes-opencode:sha-${{ github.sha }}
+            ghcr.io/hoangndst/buddy-sandboxes-opencode:latest
+
+      - name: Build and Push Hermes Agent Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/agent-hermes/Dockerfile
+          build-contexts: |
+            ghcr.io/hoangndst/buddy-sandboxes-base:latest=docker-image://localhost:5000/buddy-sandboxes-base:latest
+            buddy-sandboxes-base:local=docker-image://localhost:5000/buddy-sandboxes-base:latest
+          build-args: |
+            BASE_IMAGE=ghcr.io/hoangndst/buddy-sandboxes-base:latest
+          platforms: ${{ steps.platforms.outputs.platforms }}
+          push: ${{ steps.platforms.outputs.push }}
+          tags: |
+            ghcr.io/hoangndst/buddy-sandboxes-hermes:${{ steps.versions.outputs.hermes }}
+            ghcr.io/hoangndst/buddy-sandboxes-hermes:sha-${{ github.sha }}
+            ghcr.io/hoangndst/buddy-sandboxes-hermes:latest
