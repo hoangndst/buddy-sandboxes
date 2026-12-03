@@ -256,8 +256,9 @@ func TestOpenAIProxyInjectsOutputCapAndReconcilesSSEUsage(t *testing.T) {
 	if err := json.NewDecoder(forwarded.Body).Decode(&forwardedBody); err != nil {
 		t.Fatalf("decode forwarded request: %v", err)
 	}
-	if _, injected := forwardedBody["max_output_tokens"]; injected {
-		t.Fatalf("unexpected max_output_tokens injected into forwarded request: %s", forwardedBody["max_output_tokens"])
+	var outputCap int64
+	if err := json.Unmarshal(forwardedBody["max_output_tokens"], &outputCap); err != nil || outputCap != defaultReservedOutputTokens {
+		t.Fatalf("forwarded max_output_tokens=%d err=%v, want %d", outputCap, err, defaultReservedOutputTokens)
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()

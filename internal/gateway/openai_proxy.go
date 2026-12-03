@@ -409,13 +409,13 @@ func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte
 	if !ok {
 		return nil, 0, http.StatusBadRequest, "Invalid or missing model name", "invalid_model"
 	}
-	outputBudget, ok := validateOpenAIEndpointTokens(
+	outputBudget, capModified, ok := validateOpenAIEndpointTokens(
 		requestFields, relPath, envelope.MaxOutputTokens, envelope.MaxCompletionTokens, envelope.MaxTokens,
 	)
 	if !ok {
 		return nil, 0, http.StatusBadRequest, "Invalid output token limit", "invalid_output_tokens"
 	}
-	if bodyModified {
+	if bodyModified || capModified {
 		var err error
 		body, err = json.Marshal(requestFields)
 		if err != nil {
@@ -450,22 +450,22 @@ func validateOpenAIModelField(fields map[string]json.RawMessage, relPath, model,
 	return modified, true
 }
 
-func validateOpenAIEndpointTokens(fields map[string]json.RawMessage, relPath string, maxOut, maxCompletion, maxTok int64) (int64, bool) {
+func validateOpenAIEndpointTokens(fields map[string]json.RawMessage, relPath string, maxOut, maxCompletion, maxTok int64) (int64, bool, bool) {
 	switch relPath {
 	case openAIResponsesSubpath:
-		return validateOutputTokenField(fields, "max_output_tokens", maxOut)
+		return validateOutputTokenField(fields, "max_output_tokens", maxOut, true)
 	case openAICompletionsSubpath:
-		return validateOutputTokenField(fields, "max_tokens", maxTok)
+		return validateOutputTokenField(fields, "max_tokens", maxTok, true)
 	case openAIChatSubpath:
 		if _, hasCompletion := fields["max_completion_tokens"]; hasCompletion {
-			return validateOutputTokenField(fields, "max_completion_tokens", maxCompletion)
+			return validateOutputTokenField(fields, "max_completion_tokens", maxCompletion, false)
 		}
 		if _, hasMaxTokens := fields["max_tokens"]; hasMaxTokens {
-			return validateOutputTokenField(fields, "max_tokens", maxTok)
+			return validateOutputTokenField(fields, "max_tokens", maxTok, false)
 		}
-		return defaultReservedOutputTokens, true
+		return defaultReservedOutputTokens, false, true
 	default:
-		return 0, true
+		return 0, false, true
 	}
 }
 
@@ -487,14 +487,18 @@ func requiresOpenAIModel(relPath string) bool {
 	}
 }
 
-func validateOutputTokenField(fields map[string]json.RawMessage, key string, val int64) (int64, bool) {
+func validateOutputTokenField(fields map[string]json.RawMessage, key string, val int64, injectIfMissing bool) (int64, bool, bool) {
 	if _, exists := fields[key]; !exists {
-		return defaultReservedOutputTokens, true
+		if !injectIfMissing {
+			return defaultReservedOutputTokens, false, true
+		}
+		fields[key], _ = json.Marshal(defaultReservedOutputTokens)
+		return defaultReservedOutputTokens, true, true
 	}
 	if val < 1 || val > maxProviderOutputTokens {
-		return 0, false
+		return 0, false, false
 	}
-	return val, true
+	return val, false, true
 }
 
 func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
