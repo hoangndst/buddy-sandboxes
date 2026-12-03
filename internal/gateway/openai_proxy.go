@@ -380,8 +380,12 @@ func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte
 		MaxOutputTokens     int64  `json:"max_output_tokens"`
 		MaxCompletionTokens int64  `json:"max_completion_tokens"`
 		MaxTokens           int64  `json:"max_tokens"`
+		N                   *int64 `json:"n"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+	}
+	if (relPath == openAIChatSubpath || relPath == openAICompletionsSubpath) && envelope.N != nil && *envelope.N != 1 {
 		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
 	}
 	var requestFields map[string]json.RawMessage

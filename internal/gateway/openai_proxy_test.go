@@ -874,3 +874,104 @@ func TestOpenAIProxyModerationsPreservesOptionalModel(t *testing.T) {
 		t.Fatalf("invalid model request reached upstream %d times", upstreamCalls-callsBeforeInvalid)
 	}
 }
+
+func TestOpenAIProxyRejectsUnsupportedChoiceCount(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+	secret := bytes.Repeat([]byte("g"), 32)
+
+	upstreamCalls := 0
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   secret,
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":10,"completion_tokens":5}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		path     string
+		body     string
+		wantCode int
+	}{
+		{
+			name:     "chat_omitted_n",
+			path:     "/api/v1/provider/openai/v1/chat/completions",
+			body:     `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+			wantCode: http.StatusOK,
+		},
+		{
+			name:     "chat_n_1",
+			path:     "/api/v1/provider/openai/v1/chat/completions",
+			body:     `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"n":1}`,
+			wantCode: http.StatusOK,
+		},
+		{
+			name:     "chat_n_2",
+			path:     "/api/v1/provider/openai/v1/chat/completions",
+			body:     `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"n":2}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "chat_n_0",
+			path:     "/api/v1/provider/openai/v1/chat/completions",
+			body:     `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"n":0}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "completions_omitted_n",
+			path:     "/api/v1/provider/openai/v1/completions",
+			body:     `{"model":"gpt-3.5-turbo-instruct","prompt":"hi"}`,
+			wantCode: http.StatusOK,
+		},
+		{
+			name:     "completions_n_1",
+			path:     "/api/v1/provider/openai/v1/completions",
+			body:     `{"model":"gpt-3.5-turbo-instruct","prompt":"hi","n":1}`,
+			wantCode: http.StatusOK,
+		},
+		{
+			name:     "completions_n_2",
+			path:     "/api/v1/provider/openai/v1/completions",
+			body:     `{"model":"gpt-3.5-turbo-instruct","prompt":"hi","n":2}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "completions_n_0",
+			path:     "/api/v1/provider/openai/v1/completions",
+			body:     `{"model":"gpt-3.5-turbo-instruct","prompt":"hi","n":0}`,
+			wantCode: http.StatusBadRequest,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			callsBefore := upstreamCalls
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = withTestProviderRecordContext(req, session, credentials.Record{Key: "sk-openai"})
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != tc.wantCode {
+				t.Fatalf("status=%d, want %d, body=%s", res.Code, tc.wantCode, res.Body.String())
+			}
+			if tc.wantCode != http.StatusOK && upstreamCalls != callsBefore {
+				t.Fatalf("rejected request reached upstream %d times", upstreamCalls-callsBefore)
+			}
+		})
+	}
+}

@@ -42,6 +42,15 @@ make install
 make deploy IMG=ghcr.io/hoangndst/buddy-sandboxes-controller:latest
 ```
 
+If installing via the standalone `dist/install.yaml` manifest without `make deploy`, bootstrap the egress gateway HMAC secret before applying the manifest:
+
+```bash
+kubectl create namespace buddy-sandboxes-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret generic buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system \
+  --from-literal=hmac-secret="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+kubectl apply -f dist/install.yaml
+```
+
 ### 2. Declarative Sandbox Resource
 
 Create a minimal sandbox configuration:

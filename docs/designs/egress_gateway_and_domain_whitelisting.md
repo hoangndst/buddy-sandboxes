@@ -161,6 +161,16 @@ To ensure the egress gateway remains completely stateless, resilient, and decoup
 
 #### Token Structure and Signing
 The controller, API, and gateway use the installation's symmetric HMAC key stored in Secret `buddy-sandboxes-egress-gateway-secret` under key `hmac-secret` in namespace `buddy-sandboxes-system`. On first install, `make deploy` runs `ensure-gateway-secret` to create the Secret directly in the cluster if it does not already exist; subsequent `make deploy` runs leave the existing Secret untouched, and no signing keys are written to disk or embedded in `dist/install.yaml`.
+
+##### Standalone Installer Prerequisite
+When installing from `dist/install.yaml` without `make deploy`, create the namespace and signing Secret before applying the manifest (secrets are intentionally omitted from `dist/install.yaml`):
+
+```bash
+kubectl create namespace buddy-sandboxes-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret generic buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system \
+  --from-literal=hmac-secret="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+kubectl apply -f dist/install.yaml
+```
 When creating a sandbox pod, the controller signs a compact JSON claims payload:
 
 ```json
