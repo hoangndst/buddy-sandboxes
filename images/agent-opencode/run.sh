@@ -67,7 +67,7 @@ fi
 
 OPENCODE_ARGS=(run --auto)
 if [ -n "$MODEL" ]; then
-    if [[ "$MODEL" != */* ]] && [ -n "$PROVIDER" ]; then
+    if [ -n "$PROVIDER" ] && [[ "$MODEL" != "${PROVIDER}/"* ]]; then
         MODEL="${PROVIDER}/${MODEL}"
     fi
     OPENCODE_ARGS+=(--model "$MODEL")
