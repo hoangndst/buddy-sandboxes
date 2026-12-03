@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -24,9 +25,11 @@ import (
 
 const (
 	maxCompressedProviderBody   = 512 << 10
-	maxProviderBody             = 4 << 20
+	maxProviderBody             = 32 << 20
 	maxProviderResponse         = 16 << 20
-	maxProviderOutputTokens     = 8192
+	maxProviderOutputTokens     = 65536
+	mediaImageRefTokenEstimate  = int64(16_384)
+	mediaFileRefTokenEstimate   = int64(65_536)
 	providerRequestTimeout      = 15 * time.Minute
 	providerResponseHeaderLimit = 60 * time.Second
 	providerJSONContentType     = "application/json"
@@ -418,8 +421,10 @@ func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte
 			return nil, 0, http.StatusBadRequest, "Failed to encode provider request", "marshal_error"
 		}
 	}
-	reserve := int64(len(body)) + outputBudget
-	if reserve < outputBudget {
+	mediaReserve := estimateMediaReferenceTokens(body)
+	reserve := addTokenEstimate(int64(len(body)), mediaReserve)
+	reserve = addTokenEstimate(reserve, outputBudget)
+	if reserve == math.MaxInt64 {
 		return nil, 0, http.StatusTooManyRequests, "Provider request exceeds session budget", "session_budget_overflow"
 	}
 	return body, reserve, 0, "", ""
@@ -516,12 +521,12 @@ func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
 	if encoding != "" && encoding != "identity" && encoding != "zstd" {
 		return nil, "", fmt.Errorf("unsupported Content-Encoding")
 	}
-	compressed, err := io.ReadAll(io.LimitReader(r.Body, maxCompressedProviderBody+1))
-	if err != nil || len(compressed) > maxCompressedProviderBody {
-		return nil, "", fmt.Errorf("provider request too large")
-	}
-	body := compressed
+	var body []byte
 	if encoding == "zstd" {
+		compressed, err := io.ReadAll(io.LimitReader(r.Body, maxCompressedProviderBody+1))
+		if err != nil || len(compressed) > maxCompressedProviderBody {
+			return nil, "", fmt.Errorf("provider request too large")
+		}
 		decoder, err := zstd.NewReader(bytes.NewReader(compressed), zstd.WithDecoderMaxMemory(maxProviderBody), zstd.WithDecoderMaxWindow(maxProviderBody))
 		if err != nil {
 			return nil, "", fmt.Errorf("invalid zstd body")
@@ -532,6 +537,12 @@ func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
 			return nil, "", fmt.Errorf("provider request too large")
 		}
 		body = decompressed
+	} else {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxProviderBody+1))
+		if err != nil || len(body) > maxProviderBody {
+			return nil, "", fmt.Errorf("provider request too large")
+		}
 	}
 	if len(body) == 0 || len(body) > maxProviderBody || !json.Valid(body) {
 		return nil, "", fmt.Errorf("invalid provider JSON")
@@ -602,4 +613,121 @@ type egressProxyTokenContextKey struct{}
 
 func egressProxyURL(address, token string) *url.URL {
 	return &url.URL{Scheme: "http", Host: address, User: url.UserPassword("buddy-api", token)}
+}
+
+// estimateMediaReferenceTokens returns a conservative token reservation for
+// external or file-referenced media (URLs, file IDs) whose cost is not
+// reflected by JSON byte length alone.
+func estimateMediaReferenceTokens(body []byte) int64 {
+	var parsed any
+	if json.Unmarshal(body, &parsed) != nil {
+		return 0
+	}
+	return walkMediaReferenceTokens(parsed)
+}
+
+func addTokenEstimate(total, delta int64) int64 {
+	if delta <= 0 {
+		return total
+	}
+	if total > math.MaxInt64-delta {
+		return math.MaxInt64
+	}
+	return total + delta
+}
+
+func walkMediaReferenceTokens(node any) int64 {
+	switch v := node.(type) {
+	case map[string]any:
+		blockType, _ := v["type"].(string)
+		switch blockType {
+		case "input_image", "image_url":
+			if hasOpenAIImageRef(v) {
+				return mediaImageRefTokenEstimate
+			}
+		case "input_file", "file":
+			if hasOpenAIFileRef(v) {
+				return mediaFileRefTokenEstimate
+			}
+		case "image":
+			if hasAnthropicMediaRef(v) {
+				return mediaImageRefTokenEstimate
+			}
+		case "document":
+			if hasAnthropicMediaRef(v) {
+				return mediaFileRefTokenEstimate
+			}
+		}
+		var total int64
+		if hasUntypedImageRef(v) {
+			total = addTokenEstimate(total, mediaImageRefTokenEstimate)
+		}
+		if hasUntypedFileRef(v) {
+			total = addTokenEstimate(total, mediaFileRefTokenEstimate)
+		}
+		for key, child := range v {
+			if key == "image_url" || key == "file_url" || key == "file_id" {
+				continue
+			}
+			total = addTokenEstimate(total, walkMediaReferenceTokens(child))
+		}
+		return total
+	case []any:
+		var total int64
+		for _, child := range v {
+			total = addTokenEstimate(total, walkMediaReferenceTokens(child))
+		}
+		return total
+	default:
+		return 0
+	}
+}
+
+func nonEmptyStringField(m map[string]any, key string) bool {
+	s, ok := m[key].(string)
+	return ok && strings.TrimSpace(s) != ""
+}
+
+func hasUntypedImageRef(m map[string]any) bool {
+	if nonEmptyStringField(m, "image_url") {
+		return true
+	}
+	if obj, ok := m["image_url"].(map[string]any); ok {
+		return nonEmptyStringField(obj, "url")
+	}
+	return false
+}
+
+func hasUntypedFileRef(m map[string]any) bool {
+	return nonEmptyStringField(m, "file_url") || nonEmptyStringField(m, "file_id")
+}
+
+func hasOpenAIImageRef(m map[string]any) bool {
+	return hasUntypedImageRef(m) || nonEmptyStringField(m, "file_id")
+}
+
+func hasOpenAIFileRef(m map[string]any) bool {
+	if hasUntypedFileRef(m) || nonEmptyStringField(m, "file_data") {
+		return true
+	}
+	if nested, ok := m["file"].(map[string]any); ok {
+		return hasUntypedFileRef(nested) || nonEmptyStringField(nested, "file_data")
+	}
+	return false
+}
+
+func hasAnthropicMediaRef(m map[string]any) bool {
+	src, ok := m["source"].(map[string]any)
+	if !ok {
+		return false
+	}
+	srcType, _ := src["type"].(string)
+	switch srcType {
+	case "url":
+		return nonEmptyStringField(src, "url")
+	case "file":
+		return nonEmptyStringField(src, "file_id")
+	default:
+		return false
+	}
 }

@@ -172,7 +172,7 @@ func TestOpenAIProxyDecodesZstdAndRejectsUnsupportedPayloads(t *testing.T) {
 	}
 
 	largeOutputRequest := httptest.NewRequest(http.MethodPost, providerResponsesPath,
-		strings.NewReader(`{"model":"google/gemma-4-31b-it:free","input":"ok","max_output_tokens":32768}`))
+		strings.NewReader(`{"model":"google/gemma-4-31b-it:free","input":"ok","max_output_tokens":131072}`))
 	largeOutputRequest.Header.Set("Content-Type", "application/json")
 	largeOutputRequest = withTestProviderContext(largeOutputRequest, session, "sk-key")
 	response = httptest.NewRecorder()
@@ -636,9 +636,9 @@ func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
 		DefaultModel: "openai/gpt-4o-mini",
 	}
 
-	// 1. chat/completions with max_completion_tokens > 8192 -> capped to 8192
+	// 1. chat/completions with max_completion_tokens > maxProviderOutputTokens -> capped
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
-		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":32768}`))
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":131072}`))
 	req.Header.Set("Content-Type", "application/json")
 	req = withTestProviderRecordContext(req, session, rec)
 	res := httptest.NewRecorder()
@@ -653,9 +653,19 @@ func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
 		t.Fatal("unexpected max_output_tokens injected into chat/completions")
 	}
 
-	// 2. chat/completions with max_tokens > 8192 -> capped to 8192
+	// 2. chat/completions with max_tokens within 65536 -> preserved, > 65536 -> capped
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
-		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":16384}`))
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":32768}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK || gotBody["max_tokens"] != float64(32768) {
+		t.Fatalf("chat completions max_tokens status=%d val=%v", res.Code, gotBody["max_tokens"])
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":131072}`))
 	req.Header.Set("Content-Type", "application/json")
 	req = withTestProviderRecordContext(req, session, rec)
 	res = httptest.NewRecorder()
@@ -1057,7 +1067,7 @@ func TestOpenAIProxyValidationErrorsAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oversizeBody := `{"model":"gpt-4o","input":"` + strings.Repeat("a", maxCompressedProviderBody) + `"}`
+	oversizeBody := `{"model":"gpt-4o","input":"` + strings.Repeat("a", maxProviderBody) + `"}`
 	cases := []struct {
 		name     string
 		path     string
@@ -1126,5 +1136,114 @@ func TestOpenAIProxyValidationErrorsAndBounds(t *testing.T) {
 	}
 	if upstreamCalls != 0 {
 		t.Fatalf("rejected requests reached upstream %d times", upstreamCalls)
+	}
+}
+
+func TestOpenAIProxyLargeUncompressedMediaAndZstdCap(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+
+	var upstreamCalls int
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte("w"), 32),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":10,"output_tokens":5}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// > 512 KiB and > 4 MiB (8 MiB) uncompressed base64 media payload should succeed.
+	largeMediaBody := `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_file","filename":"doc.pdf","file_data":"` + strings.Repeat("A", 8<<20) + `"}]}]}`
+	req := httptest.NewRequest(http.MethodPost, providerResponsesPath, strings.NewReader(largeMediaBody))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, credentials.Record{Key: "sk-openai"})
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("8 MiB uncompressed media status=%d, want 200, body=%s", res.Code, res.Body.String())
+	}
+
+	// Compressed zstd payload exceeding maxCompressedProviderBody must still be rejected.
+	zstdReq := httptest.NewRequest(http.MethodPost, providerResponsesPath, bytes.NewReader(bytes.Repeat([]byte("z"), maxCompressedProviderBody+1)))
+	zstdReq.Header.Set("Content-Type", "application/json")
+	zstdReq.Header.Set("Content-Encoding", "zstd")
+	zstdReq = withTestProviderRecordContext(zstdReq, session, credentials.Record{Key: "sk-openai"})
+	zstdRes := httptest.NewRecorder()
+	handler.ServeHTTP(zstdRes, zstdReq)
+	if zstdRes.Code != http.StatusBadRequest {
+		t.Fatalf("oversized zstd status=%d, want 400", zstdRes.Code)
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("upstreamCalls=%d, want 1", upstreamCalls)
+	}
+}
+
+func TestOpenAIProxyMediaReferenceReservation(t *testing.T) {
+	store := NewCredentialSessionStore(CredentialSessionLimits{
+		MaxInFlight:         8,
+		MaxRequestsPerMin:   60,
+		MaxTokensPerSession: 100_000,
+		MaxTokensPerMin:     20_000,
+	})
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+
+	var upstreamCalls int
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte("r"), 32),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":50,"output_tokens":10}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Small body with external file_id exceeds 20k TPM because file ref adds 65,536 reservation.
+	fileRefReq := httptest.NewRequest(http.MethodPost, providerResponsesPath,
+		strings.NewReader(`{"model":"gpt-4o","max_output_tokens":128,"input":[{"role":"user","content":[{"type":"input_file","file_id":"file-123"}]}]}`))
+	fileRefReq.Header.Set("Content-Type", "application/json")
+	fileRefReq = withTestProviderRecordContext(fileRefReq, session, credentials.Record{Key: "sk-openai"})
+	fileRefRes := httptest.NewRecorder()
+	handler.ServeHTTP(fileRefRes, fileRefReq)
+	if fileRefRes.Code != http.StatusTooManyRequests {
+		t.Fatalf("file_id ref status=%d, want 429, body=%s", fileRefRes.Code, fileRefRes.Body.String())
+	}
+
+	// Tool schema mentioning image_url/file must NOT incur media reservation.
+	toolSchemaReq := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":128,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"inspect","parameters":{"type":"object","properties":{"image_url":{"type":"string"},"file":{"type":"string"}}}}}]}`))
+	toolSchemaReq.Header.Set("Content-Type", "application/json")
+	toolSchemaReq = withTestProviderRecordContext(toolSchemaReq, session, credentials.Record{Key: "sk-openai"})
+	toolSchemaRes := httptest.NewRecorder()
+	handler.ServeHTTP(toolSchemaRes, toolSchemaReq)
+	if toolSchemaRes.Code != http.StatusOK {
+		t.Fatalf("tool schema status=%d, want 200, body=%s", toolSchemaRes.Code, toolSchemaRes.Body.String())
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("upstreamCalls=%d, want 1", upstreamCalls)
 	}
 }

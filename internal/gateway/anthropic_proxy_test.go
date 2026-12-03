@@ -167,10 +167,11 @@ func TestAnthropicProxyAllowsMediaBlocksAndToolSchemas(t *testing.T) {
 		SandboxState: staticSandboxAuthorizer{allowed: true},
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			upstreamCalls++
+			// Return a response without usage (simulating an incomplete stream) so the conservative reservation is retained.
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"content":[],"usage":{"input_tokens":5,"output_tokens":3}}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"content":[]}`)),
 			}, nil
 		}),
 	})
@@ -289,5 +290,105 @@ func TestAnthropicProxyValidationErrorsAndBounds(t *testing.T) {
 	}
 	if upstreamCalls != 0 {
 		t.Fatalf("rejected requests reached upstream %d times", upstreamCalls)
+	}
+}
+
+func TestAnthropicProxyLargeMediaAnd64KOutputTokens(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{key: credentialSessionKey{namespace: "tenant-a", sandbox: "work", creationID: encodedToken(1)}, expiresAt: time.Now().Add(time.Hour)}
+	store.byKey[session.key] = session
+	var upstreamCalls int
+	handler, err := NewAnthropicProxy(AnthropicProxyConfig{
+		HMACSecret:   []byte("0123456789abcdef0123456789abcdef"),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			// Return a response without usage (simulating an incomplete stream) so the conservative reservation is retained.
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"content":[]}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	largePDF := `{"model":"claude-sonnet-4-5","max_tokens":65536,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"` + strings.Repeat("A", 8<<20) + `"}}]}]}`
+	req := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath, strings.NewReader(largePDF))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderContext(req, session, "capability-value")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("8 MiB PDF with 65536 max_tokens status=%d, want 200, body=%s", res.Code, res.Body.String())
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("upstreamCalls=%d, want 1", upstreamCalls)
+	}
+}
+
+func TestAnthropicProxyMediaReferenceReservation(t *testing.T) {
+	store := NewCredentialSessionStore(CredentialSessionLimits{
+		MaxInFlight:         8,
+		MaxRequestsPerMin:   60,
+		MaxTokensPerSession: 100_000,
+		MaxTokensPerMin:     20_000,
+	})
+	session := &credentialSession{key: credentialSessionKey{namespace: "tenant-a", sandbox: "work", creationID: encodedToken(1)}, expiresAt: time.Now().Add(time.Hour)}
+	store.byKey[session.key] = session
+	var upstreamCalls int
+	handler, err := NewAnthropicProxy(AnthropicProxyConfig{
+		HMACSecret:   []byte("0123456789abcdef0123456789abcdef"),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			// Return a response without usage (simulating an incomplete stream) so the conservative reservation is retained.
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"content":[]}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Small body with remote document file_id exceeds 20k TPM (reserves 65,536).
+	docReq := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath,
+		strings.NewReader(`{"model":"claude-sonnet-4-5","max_tokens":128,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"file_123"}}]}]}`))
+	docReq.Header.Set("Content-Type", "application/json")
+	docReq = withTestProviderContext(docReq, session, "capability-value")
+	docRes := httptest.NewRecorder()
+	handler.ServeHTTP(docRes, docReq)
+	if docRes.Code != http.StatusTooManyRequests {
+		t.Fatalf("document file_id status=%d, want 429, body=%s", docRes.Code, docRes.Body.String())
+	}
+
+	// Single image URL (reserves 16,384 + len(body) + 128 < 20,000) succeeds; second one exceeds 20k TPM.
+	imgBody := `{"model":"claude-sonnet-4-5","max_tokens":128,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.invalid/a.png"}}]}]}`
+	imgReq1 := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath, strings.NewReader(imgBody))
+	imgReq1.Header.Set("Content-Type", "application/json")
+	imgReq1 = withTestProviderContext(imgReq1, session, "capability-value")
+	imgRes1 := httptest.NewRecorder()
+	handler.ServeHTTP(imgRes1, imgReq1)
+	if imgRes1.Code != http.StatusOK {
+		t.Fatalf("first image url status=%d, want 200, body=%s", imgRes1.Code, imgRes1.Body.String())
+	}
+
+	imgReq2 := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath, strings.NewReader(imgBody))
+	imgReq2.Header.Set("Content-Type", "application/json")
+	imgReq2 = withTestProviderContext(imgReq2, session, "capability-value")
+	imgRes2 := httptest.NewRecorder()
+	handler.ServeHTTP(imgRes2, imgReq2)
+	if imgRes2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second image url status=%d, want 429, body=%s", imgRes2.Code, imgRes2.Body.String())
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("upstreamCalls=%d, want 1", upstreamCalls)
 	}
 }

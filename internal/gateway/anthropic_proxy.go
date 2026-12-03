@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,7 +19,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 )
 
-const anthropicRequestLimit = 4 << 20
+const anthropicRequestLimit = 32 << 20
 const providerEventStream = "text/event-stream"
 
 type AnthropicProxyConfig struct {
@@ -126,7 +127,14 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid max_tokens value", http.StatusBadRequest)
 		return
 	}
-	reserved := int64(len(body)) + input.MaxTokens
+	mediaReserve := estimateMediaReferenceTokens(body)
+	reserved := addTokenEstimate(int64(len(body)), mediaReserve)
+	reserved = addTokenEstimate(reserved, input.MaxTokens)
+	if reserved == math.MaxInt64 {
+		w.Header().Set("X-Buddy-Rate-Limited", "true")
+		http.Error(w, "Provider request exceeds session budget", http.StatusTooManyRequests)
+		return
+	}
 	reservationID, ok := p.store.reserve(session, reserved)
 	if !ok {
 		w.Header().Set("X-Buddy-Rate-Limited", "true")
