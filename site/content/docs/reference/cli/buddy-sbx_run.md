@@ -15,7 +15,7 @@ Run an AI agent or container in an isolated sandbox
 
 Run provisions an isolated sandbox, streams the selected agent's terminal to the local terminal,
 and handles port forwarding. When a local path is supplied, buddy-sbx uploads a filtered project snapshot
-and synchronizes changes back after the agent exits. Codex project runs use the in-cluster provider broker.
+and synchronizes changes back after the agent exits. Provider-backed project runs use the in-cluster provider broker.
 Persistent project runs are retained by default. Detached runs start an idle container, not an agent process.
 
 Supported presets:
@@ -70,6 +70,7 @@ buddy-sbx run <preset|image> [local-path] [flags] [-- task args...]
       --no-sync                    Execute without synchronizing workspace modifications back to the local repository
   -p, --port stringArray           Publish port(s) [local:]remote (e.g. 3000:3000)
       --preview                    Print the project snapshot paths and size without creating a sandbox
+      --provider-ttl duration      Provider capability token lifetime (e.g. 4h, 24h; defaults to sandbox lifetime up to 7d/30d)
       --pvc string                 Name of pre-existing PersistentVolumeClaim to mount at /workspace
       --rm                         Remove the sandbox when the attached run ends
       --runtime string             Alias for --runtime-class

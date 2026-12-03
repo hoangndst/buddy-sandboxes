@@ -23,7 +23,13 @@ func main() {
 		log.Fatal("EGRESS_GATEWAY_HMAC_SECRET environment variable is required")
 	}
 
-	server := egressgateway.NewServer([]byte(hmacSecretStr))
+	var previousSecrets [][]byte
+	for _, candidate := range strings.Split(os.Getenv("EGRESS_GATEWAY_HMAC_PREVIOUS_SECRETS"), ",") {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			previousSecrets = append(previousSecrets, []byte(candidate))
+		}
+	}
+	server := egressgateway.NewServer([]byte(hmacSecretStr), previousSecrets...)
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           server,

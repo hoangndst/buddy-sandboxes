@@ -407,3 +407,36 @@ func TestPlanDefaultTimeout(t *testing.T) {
 		t.Fatalf("expected default timeout 1800s, got %d", plan.TimeoutSeconds)
 	}
 }
+
+func TestHarnessRegistryLookup(t *testing.T) {
+	cases := []struct {
+		input         string
+		wantOK        bool
+		wantID        string
+		wantProvider  string
+		wantWorkspace bool
+	}{
+		{"codex", true, HarnessCodex, "openai", true},
+		{"CODEX", true, HarnessCodex, "openai", true},
+		{"claude", true, HarnessClaude, "anthropic", true},
+		{"claude-code", true, HarnessClaude, "anthropic", true},
+		{"shell", true, HarnessShell, "", false},
+		{"custom", true, HarnessCustom, "", false},
+		{"unknown", false, "", "", false},
+	}
+
+	for _, tc := range cases {
+		desc, ok := lookupHarnessDescriptor(tc.input)
+		if ok != tc.wantOK {
+			t.Errorf("lookupHarnessDescriptor(%q) ok = %v, want %v", tc.input, ok, tc.wantOK)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if desc.ID != tc.wantID || desc.Provider != tc.wantProvider || desc.RequiresWorkspace != tc.wantWorkspace {
+			t.Errorf("lookupHarnessDescriptor(%q) = %+v, want ID=%q Provider=%q RequiresWorkspace=%v",
+				tc.input, desc, tc.wantID, tc.wantProvider, tc.wantWorkspace)
+		}
+	}
+}

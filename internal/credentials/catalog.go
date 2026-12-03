@@ -3,6 +3,7 @@ package credentials
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -55,7 +56,7 @@ var serviceCatalog = map[string]ServiceDescriptor{
 		ID: ServiceOpenAI, DisplayName: "OpenAI", Kind: ServiceKindProvider,
 		ValueEnvironment: "OPENAI_API_KEY", BaseURLEnvironment: "OPENAI_BASE_URL", ModelEnvironment: "OPENAI_MODEL",
 		HostBaseURLEnvironment: "OPENAI_BASE_URL", HostModelEnvironment: "OPENAI_MODEL",
-		BrokerRoute:          "POST /api/v1/provider/openai/v1/responses",
+		BrokerRoute:          "* /api/v1/provider/openai/v1/*",
 		ClientBaseURL:        "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/openai/v1",
 		SupportsSandboxScope: true, SupportsCustomEndpoint: true, SupportsDefaultModel: true, SupportsAuthType: true,
 	},
@@ -126,4 +127,36 @@ func IsProviderService(id string) bool {
 func IsGitRepositoryService(id string) bool {
 	service, ok := LookupService(id)
 	return ok && service.Kind == ServiceKindGitRepository
+}
+
+// IsManagedProviderEnv reports whether name is a provider credential environment variable managed by Buddy.
+func IsManagedProviderEnv(name string) bool {
+	for _, service := range serviceCatalog {
+		if service.Kind == ServiceKindProvider && service.ValueEnvironment != "" && service.ValueEnvironment == name {
+			return true
+		}
+	}
+	return false
+}
+
+// ProviderEnvPrefixes returns sorted environment variable prefixes reserved for registered provider services.
+func ProviderEnvPrefixes() []string {
+	seen := make(map[string]struct{})
+	for _, service := range serviceCatalog {
+		if service.Kind != ServiceKindProvider {
+			continue
+		}
+		seen[strings.ToUpper(service.ID)+"_"] = struct{}{}
+		for _, envName := range []string{service.ValueEnvironment, service.BaseURLEnvironment, service.ModelEnvironment} {
+			if idx := strings.IndexByte(envName, '_'); idx > 0 {
+				seen[envName[:idx+1]] = struct{}{}
+			}
+		}
+	}
+	prefixes := make([]string, 0, len(seen))
+	for prefix := range seen {
+		prefixes = append(prefixes, prefix)
+	}
+	slices.Sort(prefixes)
+	return prefixes
 }

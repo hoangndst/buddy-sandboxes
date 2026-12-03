@@ -160,7 +160,17 @@ Update `IsReservedAgentEnvName` and the `SandboxSpec.Env` CEL rule in `sandbox_t
 To ensure the egress gateway remains completely stateless, resilient, and decoupled from the Kubernetes API server, authentication uses HMAC-SHA256 bearer tokens.
 
 #### Token Structure and Signing
-The controller and gateway share a symmetric HMAC secret key stored in Secret `buddy-egress-gateway-secret` under key `hmac-secret` in namespace `buddy-sandboxes-system`.
+The controller, API, and gateway use the installation's symmetric HMAC key stored in Secret `buddy-sandboxes-egress-gateway-secret` under key `hmac-secret` in namespace `buddy-sandboxes-system`. On first install, `make deploy` runs `ensure-gateway-secret` to create the Secret directly in the cluster if it does not already exist; subsequent `make deploy` runs leave the existing Secret untouched, and no signing keys are written to disk or embedded in `dist/install.yaml`.
+
+##### Standalone Installer Prerequisite
+When installing from `dist/install.yaml` without `make deploy`, create the namespace and signing Secret before applying the manifest (secrets are intentionally omitted from `dist/install.yaml`):
+
+```bash
+kubectl create namespace buddy-sandboxes-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret generic buddy-sandboxes-egress-gateway-secret -n buddy-sandboxes-system \
+  --from-literal=hmac-secret="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+kubectl apply -f dist/install.yaml
+```
 When creating a sandbox pod, the controller signs a compact JSON claims payload:
 
 ```json
@@ -172,10 +182,12 @@ When creating a sandbox pod, the controller signs a compact JSON claims payload:
 }
 ```
 
-The expiration timestamp (`exp`) is set to `creationTimestamp + spec.maxDurationSeconds + 3600` (1-hour buffer). If `maxDurationSeconds` is omitted, `exp` defaults to 7 days (`604800` seconds).
+The expiration timestamp (`exp`) is bounded to a maximum TTL of 7 days (`604800` seconds): `now + min(spec.maxDurationSeconds + 3600s, 7d)`, defaulting to 7 days when `maxDurationSeconds` is omitted.
 
 The token is formatted as:
 `token = base64url(payload) + "." + base64url(HMAC_SHA256(secretKey, base64url(payload)))`
+
+The gateway can verify the active key and retained previous keys from `previous-hmac-secrets`. To rotate the signing key without breaking running sandboxes, run `make rotate-gateway-secret`, which appends the previous key to `previous-hmac-secrets` and restarts `buddy-sandboxes-egress-gateway` first, followed by `buddy-sandboxes-controller-manager` and `buddy-api` (if present). Once all tokens signed with the old key have expired (at most 7 days), run `make retire-gateway-previous-secrets` to clear `previous-hmac-secrets` and roll out the gateway.
 
 #### Proxy Environment Injection
 The controller injects standard Basic Auth proxy URLs into the container specifications (`agent` and `git-init`):

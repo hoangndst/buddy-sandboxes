@@ -262,7 +262,7 @@ func TestRunProjectWorkflowBrokeredCodexDoesNotForwardKey(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "source.txt"), []byte("source"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(openAIAPIKeyEnv, "sk-test")
+	t.Setenv("OPENAI_API_KEY", "sk-test")
 	c, state, closeServer := newProjectGateway(t, project, projectGatewayOptions{})
 	defer closeServer()
 	if err := runProjectWorkflow(context.Background(), c, codexProjectWorkflowOptions(project)); err != nil {
@@ -271,14 +271,51 @@ func TestRunProjectWorkflowBrokeredCodexDoesNotForwardKey(t *testing.T) {
 	if !state.uploaded || !state.downloaded || state.execCount != 2 {
 		t.Fatalf("unexpected brokered project lifecycle: %+v", state)
 	}
-	if state.command == nil || state.command.Provider != providerOpenAI || state.command.Network == nil ||
+	if state.command == nil || state.command.Provider != "openai" || state.command.Network == nil ||
 		!state.command.Network.AllowAPIBroker {
 		t.Fatalf("Codex Sandbox lacks broker network access: %#v", state.command)
 	}
 	for _, env := range state.command.Env {
-		if env.Name == openAIAPIKeyEnv {
+		if env.Name == "OPENAI_API_KEY" {
 			t.Fatal("host provider key was forwarded into the Sandbox")
 		}
+	}
+}
+
+func TestRunProjectWorkflowAllowsLongDurationAndUnboundedDetachedCodex(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "source.txt"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Duration > 2h is allowed for provider-backed Codex runs
+	c, state, closeServer := newProjectGateway(t, project, projectGatewayOptions{})
+	opts := codexProjectWorkflowOptions(project)
+	opts.Duration = 4 * time.Hour
+	if err := runProjectWorkflow(context.Background(), c, opts); err != nil {
+		closeServer()
+		t.Fatalf("4h Codex project run failed: %v", err)
+	}
+	closeServer()
+	want4h := int64((4 * time.Hour) / time.Second)
+	if state.command == nil || state.command.MaxDurationSeconds == nil || *state.command.MaxDurationSeconds != want4h {
+		t.Fatalf("unexpected MaxDurationSeconds: %+v", state.command)
+	}
+
+	// 2. Detached Codex run with Duration == 0 does not force a 2h deadline
+	c2, state2, closeServer2 := newProjectGateway(t, project, projectGatewayOptions{})
+	defer closeServer2()
+	detachOpts := codexProjectWorkflowOptions(project)
+	detachOpts.Detach = true
+	detachOpts.Remove = false
+	detachOpts.TaskArgs = nil
+	detachOpts.Duration = 0
+	detachOpts.CreateRequest.MaxDurationSeconds = nil
+	if err := runProjectWorkflow(context.Background(), c2, detachOpts); err != nil {
+		t.Fatalf("detached Codex project run failed: %v", err)
+	}
+	if state2.command == nil || state2.command.MaxDurationSeconds != nil {
+		t.Fatalf("detached Codex run should keep MaxDurationSeconds nil, got %+v", state2.command)
 	}
 }
 
@@ -344,7 +381,7 @@ func TestRunProjectWorkflowCleanupAfterBrokeredSetupFailures(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(project, "source.txt"), []byte("source"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv(openAIAPIKeyEnv, "sk-test")
+			t.Setenv("OPENAI_API_KEY", "sk-test")
 			c, state, closeServer := newProjectGateway(t, project, projectGatewayOptions{failureStage: stage})
 			defer closeServer()
 			err := runProjectWorkflow(context.Background(), c, codexProjectWorkflowOptions(project))
@@ -528,5 +565,36 @@ func TestRunProjectWorkflowCancellationAbortsSync(t *testing.T) {
 	}
 	if state.downloaded {
 		t.Fatal("expected workspace download to be skipped on cancellation")
+	}
+}
+
+func TestRunProjectWorkflowGenericProviderPreset(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "source.txt"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, state, closeServer := newProjectGateway(t, project, projectGatewayOptions{})
+	defer closeServer()
+
+	opts := projectWorkflowOptions(project, false)
+	opts.Preset = Preset{
+		Name:             "opencode",
+		Image:            "ghcr.io/example/opencode:1.0.0",
+		Command:          []string{"opencode"},
+		Provider:         "anthropic",
+		SupportsModel:    true,
+		Pinned:           true,
+		InitWorkspaceGit: true,
+	}
+	opts.AgentCommand = BuildAgentCommand(opts.Preset, opts.TaskArgs, "claude-3-7-sonnet", "")
+	if err := runProjectWorkflow(context.Background(), c, opts); err != nil {
+		t.Fatalf("generic provider-backed project run failed: %v", err)
+	}
+	if state.command == nil || state.command.Provider != "anthropic" || state.command.Network == nil ||
+		!state.command.Network.AllowAPIBroker {
+		t.Fatalf("generic provider-backed preset lacks provider/broker config: %#v", state.command)
+	}
+	if state.execCount != 2 {
+		t.Fatalf("expected git init + agent exec (2 execs), got %d", state.execCount)
 	}
 }

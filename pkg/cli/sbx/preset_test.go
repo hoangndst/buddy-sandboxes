@@ -35,7 +35,7 @@ func TestPresetResolution(t *testing.T) {
 
 func TestClaudePresetUsesPinnedDetachedImage(t *testing.T) {
 	preset := ResolvePresetOrImage("claude")
-	if !isPinnedPreset(preset) {
+	if !preset.Pinned {
 		t.Fatal("Claude preset must use a version-pinned image for detached Sandbox runs")
 	}
 }
@@ -221,6 +221,37 @@ func TestBuildAgentCommand(t *testing.T) {
 			entrypoint: "/usr/local/bin/my-agent",
 			taskArgs:   []string{"--dry-run"},
 			want:       []string{"/usr/local/bin/my-agent", "--dry-run"},
+		},
+		{
+			name: "generic provider-backed preset with prompt args",
+			preset: Preset{
+				Name:                    "opencode",
+				Image:                   "ghcr.io/example/opencode:1.0.0",
+				Command:                 []string{"opencode", "--auto"},
+				Provider:                "openai",
+				SupportsModel:           true,
+				TaskPromptArgs:          []string{"run"},
+				TaskPassthroughPrefixes: []string{"run"},
+				Pinned:                  true,
+				InitWorkspaceGit:        true,
+			},
+			model:    "gpt-4o",
+			taskArgs: []string{"fix", "tests"},
+			want:     []string{"opencode", "--auto", "--model", "gpt-4o", "run", "fix tests"},
+		},
+		{
+			name: "generic provider-backed preset passthrough prefix",
+			preset: Preset{
+				Name:                    "opencode",
+				Image:                   "ghcr.io/example/opencode:1.0.0",
+				Command:                 []string{"opencode", "--auto"},
+				Provider:                "openai",
+				SupportsModel:           true,
+				TaskPromptArgs:          []string{"run"},
+				TaskPassthroughPrefixes: []string{"run"},
+			},
+			taskArgs: []string{"run", "--quiet", "fix tests"},
+			want:     []string{"opencode", "--auto", "run", "--quiet", "fix tests"},
 		},
 	}
 

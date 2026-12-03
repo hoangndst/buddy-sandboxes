@@ -551,10 +551,17 @@ func TestSandboxRESTRejectsInvalidDurationAndReservedEnvironment(t *testing.T) {
 	zero := int64(0)
 	negative := int64(-1)
 	tooLarge := sandboxesv1alpha1.MaxActiveDeadlineSeconds + 1
+	tooLargeTTL := int64(maxProviderCapabilityTTL/time.Second) + 1
+	shortDur := int64(600)
+	longerTTL := int64(1200)
 	requests := []apiv1.CreateSandboxRequest{
 		{Image: "alpine:latest", MaxDurationSeconds: &zero},
 		{Image: "alpine:latest", MaxDurationSeconds: &negative},
 		{Image: "alpine:latest", MaxDurationSeconds: &tooLarge},
+		{Image: "alpine:latest", ProviderTokenTTLSeconds: &zero},
+		{Image: "alpine:latest", ProviderTokenTTLSeconds: &negative},
+		{Image: "alpine:latest", ProviderTokenTTLSeconds: &tooLargeTTL},
+		{Image: "alpine:latest", MaxDurationSeconds: &shortDur, ProviderTokenTTLSeconds: &longerTTL},
 		{Image: "alpine:latest", Env: []apiv1.EnvVar{{Name: sandboxesv1alpha1.AgentEnvPodName, Value: "spoof"}}},
 	}
 	for _, payload := range requests {

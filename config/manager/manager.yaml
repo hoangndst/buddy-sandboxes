@@ -69,7 +69,7 @@ spec:
         - name: EGRESS_GATEWAY_HMAC_SECRET
           valueFrom:
             secretKeyRef:
-              name: egress-gateway-secret
+              name: buddy-sandboxes-egress-gateway-secret
               key: hmac-secret
         - name: BUDDY_GIT_INIT_IMAGE
           value: buddy-git-init:local

@@ -29,16 +29,22 @@ func (e *ProviderBindingError) Unwrap() error {
 	return e.Err
 }
 
+const (
+	defaultProviderCapabilityTTL = 7 * 24 * time.Hour
+	maxProviderCapabilityTTL     = 30 * 24 * time.Hour
+)
+
 // ProviderBindingParams contains the parameters needed to bind a provider credential and broker capability to a sandbox.
 type ProviderBindingParams struct {
-	UserID             string
-	Namespace          string
-	SandboxName        string
-	CreationID         string
-	Provider           string
-	Model              string
-	MaxDurationSeconds *int64
-	ExpiresAt          *time.Time
+	UserID                  string
+	Namespace               string
+	SandboxName             string
+	CreationID              string
+	Provider                string
+	Model                   string
+	MaxDurationSeconds      *int64
+	ProviderTokenTTLSeconds *int64
+	ExpiresAt               *time.Time
 }
 
 // BuildProviderBinding validates provider credentials, configures environment variables,
@@ -84,15 +90,7 @@ func BuildProviderBinding(
 		}
 	}
 
-	expiresAt := time.Now().Add(2 * time.Hour)
-	if params.ExpiresAt != nil && !params.ExpiresAt.IsZero() {
-		expiresAt = *params.ExpiresAt
-	} else if params.MaxDurationSeconds != nil && *params.MaxDurationSeconds > 0 {
-		dur := time.Duration(*params.MaxDurationSeconds) * time.Second
-		if dur < 2*time.Hour {
-			expiresAt = time.Now().Add(dur)
-		}
-	}
+	expiresAt := resolveProviderCapabilityExpiresAt(time.Now(), params)
 
 	routes := []string{providerService.BrokerRoute}
 	if providerService.BaseURLEnvironment != "" {
@@ -140,4 +138,29 @@ func BuildProviderBinding(
 	sbx.Spec.Network.AllowAPIBroker = true
 
 	return hash, nil
+}
+
+func resolveProviderCapabilityExpiresAt(now time.Time, params ProviderBindingParams) time.Time {
+	if params.ExpiresAt != nil && !params.ExpiresAt.IsZero() {
+		return *params.ExpiresAt
+	}
+	ttl := defaultProviderCapabilityTTL
+	if params.MaxDurationSeconds != nil && *params.MaxDurationSeconds > 0 {
+		ttl = clampCapabilityTTL(time.Duration(*params.MaxDurationSeconds) * time.Second)
+	}
+	if params.ProviderTokenTTLSeconds != nil && *params.ProviderTokenTTLSeconds > 0 {
+		requested := clampCapabilityTTL(time.Duration(*params.ProviderTokenTTLSeconds) * time.Second)
+		if params.MaxDurationSeconds != nil && *params.MaxDurationSeconds > 0 && requested > ttl {
+			requested = ttl
+		}
+		ttl = requested
+	}
+	return now.Add(ttl)
+}
+
+func clampCapabilityTTL(d time.Duration) time.Duration {
+	if d > maxProviderCapabilityTTL {
+		return maxProviderCapabilityTTL
+	}
+	return d
 }

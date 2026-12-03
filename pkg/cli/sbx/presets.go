@@ -3,96 +3,91 @@ package sbx
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 // Preset represents an agent or runtime execution preset.
 type Preset struct {
-	Name        string
-	Image       string
-	Command     []string
-	RequiredEnv []string
+	Name                    string
+	Image                   string
+	Command                 []string
+	RequiredEnv             []string
+	Provider                string
+	SupportsModel           bool
+	TaskPromptArgs          []string
+	TaskPassthroughPrefixes []string
+	Pinned                  bool
+	InitWorkspaceGit        bool
 }
 
 var presetCatalog = map[string]Preset{
 	"claude": {
-		Name:    "claude",
-		Image:   "ghcr.io/hoangndst/buddy-sandboxes-claude-code:2.1.330",
-		Command: []string{"claude", "--dangerously-skip-permissions"},
+		Name:                    "claude",
+		Image:                   "ghcr.io/hoangndst/buddy-sandboxes-claude-code:2.1.330",
+		Command:                 []string{"claude", "--dangerously-skip-permissions"},
+		Provider:                credentials.ServiceAnthropic,
+		SupportsModel:           true,
+		TaskPromptArgs:          []string{"-p"},
+		TaskPassthroughPrefixes: []string{"-p", "--print"},
+		Pinned:                  true,
+		InitWorkspaceGit:        true,
 	},
 	"codex": {
-		Name:    "codex",
-		Image:   "ghcr.io/hoangndst/buddy-sandboxes-codex:0.171.0",
-		Command: []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"},
+		Name:                    "codex",
+		Image:                   "ghcr.io/hoangndst/buddy-sandboxes-codex:0.171.0",
+		Command:                 []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"},
+		Provider:                credentials.ServiceOpenAI,
+		SupportsModel:           true,
+		TaskPromptArgs:          []string{"exec", "--skip-git-repo-check"},
+		TaskPassthroughPrefixes: []string{"exec"},
+		Pinned:                  true,
+		InitWorkspaceGit:        true,
 	},
 	"aider": {
-		Name:    "aider",
-		Image:   "paulgauthier/aider:latest",
-		Command: []string{"aider"},
+		Name:             "aider",
+		Image:            "paulgauthier/aider:latest",
+		Command:          []string{"aider"},
+		SupportsModel:    true,
+		InitWorkspaceGit: true,
 	},
 	"shell": {
-		Name:        "shell",
-		Image:       "ubuntu:24.04",
-		Command:     []string{"/bin/bash"},
-		RequiredEnv: nil,
+		Name:             "shell",
+		Image:            "ubuntu:24.04",
+		Command:          []string{"/bin/bash"},
+		RequiredEnv:      nil,
+		Pinned:           true,
+		InitWorkspaceGit: false,
 	},
 }
 
 // BuildAgentCommand constructs the executable command slice for an agent preset or custom image.
-// It injects autonomous bypass flags, model overrides, and task prompt subcommands.
+// It injects model overrides and task prompt subcommands according to preset metadata.
 func BuildAgentCommand(preset Preset, taskArgs []string, model string, entrypoint string) []string {
 	if entrypoint != "" {
 		cmd := []string{entrypoint}
 		return append(cmd, taskArgs...)
 	}
 
-	target := strings.ToLower(preset.Name)
-	prompt := strings.Join(taskArgs, " ")
-
-	switch target {
-	case "codex":
-		cmd := []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"}
-		if model != "" {
-			cmd = append(cmd, "--model", model)
-		}
-		if len(taskArgs) > 0 {
-			if taskArgs[0] == "exec" {
-				cmd = append(cmd, taskArgs...)
-			} else {
-				cmd = append(cmd, "exec", "--skip-git-repo-check", prompt)
-			}
-		}
-		return cmd
-
-	case "claude":
-		cmd := []string{"claude", "--dangerously-skip-permissions"}
-		if model != "" {
-			cmd = append(cmd, "--model", model)
-		}
-		if len(taskArgs) > 0 {
-			if taskArgs[0] == "-p" || taskArgs[0] == "--print" {
-				cmd = append(cmd, taskArgs...)
-			} else {
-				cmd = append(cmd, "-p", prompt)
-			}
-		}
-		return cmd
-
-	default:
-		var cmd []string
-		if len(preset.Command) > 0 {
-			cmd = append([]string(nil), preset.Command...)
-		}
-		if model != "" && target == "aider" {
-			cmd = append(cmd, "--model", model)
-		}
-		if len(taskArgs) > 0 {
+	var cmd []string
+	if len(preset.Command) > 0 {
+		cmd = append([]string(nil), preset.Command...)
+	}
+	if model != "" && preset.SupportsModel {
+		cmd = append(cmd, "--model", model)
+	}
+	if len(taskArgs) > 0 {
+		if len(preset.TaskPromptArgs) > 0 && !slices.Contains(preset.TaskPassthroughPrefixes, taskArgs[0]) {
+			cmd = append(cmd, preset.TaskPromptArgs...)
+			cmd = append(cmd, strings.Join(taskArgs, " "))
+		} else {
 			cmd = append(cmd, taskArgs...)
 		}
-		return cmd
 	}
+	return cmd
 }
 
 // ResolvePresetOrImage resolves an alias to a catalog Preset or generates a generic image preset.
@@ -127,7 +122,7 @@ func FilterWhitelistedEnv(preset Preset, userEnvs []string) ([]apiv1.EnvVar, []s
 			}
 			userExplicitKeys[entry] = true
 		}
-		if partsName := strings.SplitN(entry, "=", 2)[0]; partsName == openAIAPIKeyEnv || partsName == anthropicAPIKeyEnv {
+		if partsName := strings.SplitN(entry, "=", 2)[0]; credentials.IsManagedProviderEnv(partsName) {
 			warnings = append(warnings, fmt.Sprintf("%s is managed by Buddy and cannot be passed with --env", partsName))
 			delete(userExplicitMap, partsName)
 			userExplicitKeys[partsName] = true
@@ -136,7 +131,7 @@ func FilterWhitelistedEnv(preset Preset, userEnvs []string) ([]apiv1.EnvVar, []s
 
 	// 2. Forward whitelisted preset credentials from host environment if not explicitly overridden
 	for _, key := range preset.RequiredEnv {
-		if key == openAIAPIKeyEnv || key == anthropicAPIKeyEnv {
+		if credentials.IsManagedProviderEnv(key) {
 			continue
 		}
 		if userExplicitKeys[key] {

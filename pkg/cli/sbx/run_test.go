@@ -169,9 +169,9 @@ func TestCustomProjectCommandRequirementAllowsDetachedKeeper(t *testing.T) {
 }
 
 func TestRunRejectsProviderKeyEnvironmentForwarding(t *testing.T) {
-	t.Setenv(openAIAPIKeyEnv, "sk-test")
+	t.Setenv("OPENAI_API_KEY", "sk-test")
 	cmd := newRunCmd()
-	cmd.SetArgs([]string{"codex", "--env", openAIAPIKeyEnv + "=sk-test"})
+	cmd.SetArgs([]string{"codex", "--env", "OPENAI_API_KEY=sk-test"})
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "managed by Buddy") {
 		t.Fatalf("expected provider key forwarding to be rejected, got %v", err)
@@ -486,5 +486,27 @@ func TestBuildRunConfigDetachedCommandSelection(t *testing.T) {
 	}
 	if len(reqTask.Args) != 2 || reqTask.Args[0] != "echo" || reqTask.Args[1] != "run-task" {
 		t.Errorf("expected task args [echo run-task], got: %v", reqTask.Args)
+	}
+}
+
+func TestRunRejectsProviderTTLWithoutProvider(t *testing.T) {
+	for _, target := range []string{"shell", "aider", "alpine:latest"} {
+		t.Run(target, func(t *testing.T) {
+			cmd := newRunCmd()
+			cmd.SetArgs([]string{"--provider-ttl", "1h", target})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "--provider-ttl is only supported for provider-backed presets") {
+				t.Fatalf("expected provider-ttl rejection for %q, got %v", target, err)
+			}
+		})
+	}
+}
+
+func TestRunRejectsModelForUnsupportedPreset(t *testing.T) {
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{"--model", "gpt-4o", "alpine:latest"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--model is only supported for AI agent presets") {
+		t.Fatalf("expected model rejection for custom image, got %v", err)
 	}
 }

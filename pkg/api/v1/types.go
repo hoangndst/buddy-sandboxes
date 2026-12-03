@@ -15,23 +15,24 @@ const (
 
 // CreateSandboxRequest defines the input payload to provision a sandbox.
 type CreateSandboxRequest struct {
-	Name                  string                `json:"name,omitempty"`
-	CreationID            string                `json:"creationID,omitempty"`
-	Provider              string                `json:"provider,omitempty"`
-	Model                 string                `json:"model,omitempty"`
-	Image                 string                `json:"image"`
-	Command               []string              `json:"command,omitempty"`
-	Args                  []string              `json:"args,omitempty"`
-	WorkingDir            string                `json:"workingDir,omitempty"`
-	RuntimeClassName      *string               `json:"runtimeClassName,omitempty"`
-	ShareProcessNamespace *bool                 `json:"shareProcessNamespace,omitempty"`
-	MaxDurationSeconds    *int64                `json:"maxDurationSeconds,omitempty"`
-	Resources             *ResourceRequirements `json:"resources,omitempty"`
-	Env                   []EnvVar              `json:"env,omitempty"`
-	Labels                map[string]string     `json:"labels,omitempty"`
-	Workspace             *WorkspaceSpec        `json:"workspace,omitempty"`
-	Network               *NetworkSpec          `json:"network,omitempty"`
-	MCPServers            []MCPServerSpec       `json:"mcpServers,omitempty"`
+	Name                    string                `json:"name,omitempty"`
+	CreationID              string                `json:"creationID,omitempty"`
+	Provider                string                `json:"provider,omitempty"`
+	Model                   string                `json:"model,omitempty"`
+	Image                   string                `json:"image"`
+	Command                 []string              `json:"command,omitempty"`
+	Args                    []string              `json:"args,omitempty"`
+	WorkingDir              string                `json:"workingDir,omitempty"`
+	RuntimeClassName        *string               `json:"runtimeClassName,omitempty"`
+	ShareProcessNamespace   *bool                 `json:"shareProcessNamespace,omitempty"`
+	MaxDurationSeconds      *int64                `json:"maxDurationSeconds,omitempty"`
+	ProviderTokenTTLSeconds *int64                `json:"providerTokenTTLSeconds,omitempty"`
+	Resources               *ResourceRequirements `json:"resources,omitempty"`
+	Env                     []EnvVar              `json:"env,omitempty"`
+	Labels                  map[string]string     `json:"labels,omitempty"`
+	Workspace               *WorkspaceSpec        `json:"workspace,omitempty"`
+	Network                 *NetworkSpec          `json:"network,omitempty"`
+	MCPServers              []MCPServerSpec       `json:"mcpServers,omitempty"`
 }
 
 // MCPServerSpec defines an MCP sidecar in the external REST API.

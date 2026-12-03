@@ -16,6 +16,7 @@ import (
 // Server implements an HTTP CONNECT tunneling and plain HTTP forward proxy.
 type Server struct {
 	HMACSecret              []byte
+	PreviousHMACSecrets     [][]byte
 	Resolver                *net.Resolver
 	IdleTimeout             time.Duration
 	MaxConcurrentPerSandbox int
@@ -26,9 +27,10 @@ type Server struct {
 }
 
 // NewServer initializes a new forward proxy server.
-func NewServer(hmacSecret []byte) *Server {
+func NewServer(hmacSecret []byte, previousHMACSecrets ...[]byte) *Server {
 	return &Server{
 		HMACSecret:              hmacSecret,
+		PreviousHMACSecrets:     previousHMACSecrets,
 		IdleTimeout:             120 * time.Second,
 		MaxConcurrentPerSandbox: 64,
 		activeConns:             make(map[string]int),
@@ -57,7 +59,10 @@ func (s *Server) authenticate(req *http.Request) (*Claims, error) {
 	}
 
 	token := credParts[1]
-	claims, err := VerifyToken(token, s.HMACSecret)
+	secrets := make([][]byte, 0, 1+len(s.PreviousHMACSecrets))
+	secrets = append(secrets, s.HMACSecret)
+	secrets = append(secrets, s.PreviousHMACSecrets...)
+	claims, err := VerifyTokenWithSecrets(token, secrets...)
 	if err != nil {
 		return nil, fmt.Errorf("token verification failed: %w", err)
 	}
