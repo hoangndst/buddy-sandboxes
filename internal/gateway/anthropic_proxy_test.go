@@ -261,7 +261,7 @@ func TestAnthropicProxyValidationErrorsAndBounds(t *testing.T) {
 		},
 		{
 			name:     "excessive_max_tokens",
-			body:     `{"model":"claude-sonnet-4-5","max_tokens":99999,"messages":[{"role":"user","content":"hi"}]}`,
+			body:     `{"model":"claude-sonnet-4-5","max_tokens":1000001,"messages":[{"role":"user","content":"hi"}]}`,
 			wantCode: http.StatusBadRequest,
 			wantMsg:  "Invalid max_tokens value",
 		},

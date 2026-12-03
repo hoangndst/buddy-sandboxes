@@ -177,7 +177,7 @@ func TestOpenAIProxyDecodesZstdAndRejectsUnsupportedPayloads(t *testing.T) {
 	largeOutputRequest = withTestProviderContext(largeOutputRequest, session, "sk-key")
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, largeOutputRequest)
-	if response.Code != http.StatusOK || forwarded != 2 || forwardedOutputTokens != maxProviderOutputTokens {
+	if response.Code != http.StatusOK || forwarded != 2 || forwardedOutputTokens != 131072 {
 		t.Fatalf("large output request status=%d forwarded=%d output_cap=%d", response.Code, forwarded, forwardedOutputTokens)
 	}
 
@@ -256,9 +256,8 @@ func TestOpenAIProxyInjectsOutputCapAndReconcilesSSEUsage(t *testing.T) {
 	if err := json.NewDecoder(forwarded.Body).Decode(&forwardedBody); err != nil {
 		t.Fatalf("decode forwarded request: %v", err)
 	}
-	var outputCap int64
-	if err := json.Unmarshal(forwardedBody["max_output_tokens"], &outputCap); err != nil || outputCap != maxProviderOutputTokens {
-		t.Fatalf("forwarded max_output_tokens=%d err=%v", outputCap, err)
+	if _, injected := forwardedBody["max_output_tokens"]; injected {
+		t.Fatalf("unexpected max_output_tokens injected into forwarded request: %s", forwardedBody["max_output_tokens"])
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -636,9 +635,9 @@ func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
 		DefaultModel: "openai/gpt-4o-mini",
 	}
 
-	// 1. chat/completions with max_completion_tokens > maxProviderOutputTokens -> capped
+	// 1. chat/completions with max_completion_tokens up to maxProviderOutputTokens -> forwarded untouched
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
-		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":131072}`))
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":128000}`))
 	req.Header.Set("Content-Type", "application/json")
 	req = withTestProviderRecordContext(req, session, rec)
 	res := httptest.NewRecorder()
@@ -646,14 +645,14 @@ func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
 	if res.Code != http.StatusOK || gotReq.URL.Path != "/api/v1/chat/completions" {
 		t.Fatalf("chat completions status=%d path=%q", res.Code, gotReq.URL.Path)
 	}
-	if gotBody["max_completion_tokens"] != float64(maxProviderOutputTokens) {
-		t.Fatalf("max_completion_tokens=%v, want %d", gotBody["max_completion_tokens"], maxProviderOutputTokens)
+	if gotBody["max_completion_tokens"] != float64(128000) {
+		t.Fatalf("max_completion_tokens=%v, want 128000", gotBody["max_completion_tokens"])
 	}
 	if _, hasOutputTokens := gotBody["max_output_tokens"]; hasOutputTokens {
 		t.Fatal("unexpected max_output_tokens injected into chat/completions")
 	}
 
-	// 2. chat/completions with max_tokens within 65536 -> preserved, > 65536 -> capped
+	// 2. chat/completions with max_tokens within maxProviderOutputTokens -> preserved
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
 		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":32768}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -665,12 +664,12 @@ func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
-		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":131072}`))
+		strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":128000}`))
 	req.Header.Set("Content-Type", "application/json")
 	req = withTestProviderRecordContext(req, session, rec)
 	res = httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
-	if res.Code != http.StatusOK || gotBody["max_tokens"] != float64(maxProviderOutputTokens) {
+	if res.Code != http.StatusOK || gotBody["max_tokens"] != float64(128000) {
 		t.Fatalf("chat completions max_tokens status=%d val=%v", res.Code, gotBody["max_tokens"])
 	}
 
@@ -1111,6 +1110,13 @@ func TestOpenAIProxyValidationErrorsAndBounds(t *testing.T) {
 			wantMsg:  "Invalid output token limit",
 		},
 		{
+			name:     "excessive_max_output_tokens",
+			path:     providerResponsesPath,
+			body:     `{"model":"gpt-4o","input":"hi","max_output_tokens":1000001}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid output token limit",
+		},
+		{
 			name:     "oversize_body",
 			path:     providerResponsesPath,
 			body:     oversizeBody,
@@ -1243,7 +1249,17 @@ func TestOpenAIProxyMediaReferenceReservation(t *testing.T) {
 	if toolSchemaRes.Code != http.StatusOK {
 		t.Fatalf("tool schema status=%d, want 200, body=%s", toolSchemaRes.Code, toolSchemaRes.Body.String())
 	}
-	if upstreamCalls != 1 {
-		t.Fatalf("upstreamCalls=%d, want 1", upstreamCalls)
+	// Request omitting max_output_tokens reserves defaultReservedOutputTokens (8192), so it fits in 20k TPM.
+	omittedOutputReq := httptest.NewRequest(http.MethodPost, providerResponsesPath,
+		strings.NewReader(`{"model":"gpt-4o","input":"hello"}`))
+	omittedOutputReq.Header.Set("Content-Type", "application/json")
+	omittedOutputReq = withTestProviderRecordContext(omittedOutputReq, session, credentials.Record{Key: "sk-openai"})
+	omittedOutputRes := httptest.NewRecorder()
+	handler.ServeHTTP(omittedOutputRes, omittedOutputReq)
+	if omittedOutputRes.Code != http.StatusOK {
+		t.Fatalf("omitted max_output_tokens status=%d, want 200, body=%s", omittedOutputRes.Code, omittedOutputRes.Body.String())
+	}
+	if upstreamCalls != 2 {
+		t.Fatalf("upstreamCalls=%d, want 2", upstreamCalls)
 	}
 }
