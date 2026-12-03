@@ -124,7 +124,7 @@ export function CreateSandboxForm() {
         : {};
       const options = {
         ...(creationID.trim() ? { creationID: creationID.trim() } : {}),
-        ...(provider.trim() ? { provider: provider.trim() } : {}),
+        ...(provider.trim() && provider !== "none" ? { provider: provider.trim() } : {}),
         ...(model.trim() ? { model: model.trim() } : {}),
         ...(runtimeClassName.trim() ? { runtimeClassName: runtimeClassName.trim() } : {}),
         ...(shareProcessNamespace ? { shareProcessNamespace: shareProcessNamespace === "true" } : {}),
@@ -168,14 +168,14 @@ export function CreateSandboxForm() {
           <FieldSet>
             <FieldLegend>Agent image</FieldLegend>
             <FieldDescription>Choose which command line agent is available in the sandbox.</FieldDescription>
-            <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); if (choice === "codex") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); }} orientation="horizontal" variant="outline" spacing={2} className="w-full max-w-2xl">
+            <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); if (choice === "codex") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); if (choice === "custom") setProvider("none"); }} orientation="horizontal" variant="outline" spacing={2} className="w-full max-w-2xl">
               <ToggleGroupItem value="codex" className="h-14 flex-1 justify-start gap-3 px-3"><Image className="dark:invert" src="/codex.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Codex</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
               <ToggleGroupItem value="claude" className="h-14 flex-1 justify-start gap-3 px-3"><Image src="/claude.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Claude Code</span><span className="text-muted-foreground">Anthropic</span></span></ToggleGroupItem>
               <ToggleGroupItem value="custom" className="h-14 flex-1 justify-start gap-3 px-3"><Cube data-icon="inline-start" aria-hidden="true"/><span className="flex flex-col items-start"><span>Custom</span><span className="text-muted-foreground">Your image</span></span></ToggleGroupItem>
             </ToggleGroup>
             <FieldDescription>{imageChoice === "codex" ? "Buddy Codex image · 0.171.0" : imageChoice === "claude" ? "Buddy Claude Code image · 2.1.330" : "Provide an image reference from your registry."}</FieldDescription>
             {imageChoice === "custom" && <Field><FieldLabel htmlFor="image">Container image reference</FieldLabel><Input id="image" autoComplete="off" required value={customImage} onChange={(event) => setCustomImage(event.target.value)} placeholder="registry.example.com/team/image:tag"/></Field>}
-            <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) setProvider(value); }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Choosing Codex selects OpenAI; Claude Code selects Anthropic.</FieldDescription></Field>
+            <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) setProvider(value); }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Choosing Codex selects OpenAI; Claude Code selects Anthropic; Custom defaults to None.</FieldDescription></Field>
           </FieldSet>
 
           <Separator/>
