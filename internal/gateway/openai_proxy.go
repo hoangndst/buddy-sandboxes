@@ -414,7 +414,7 @@ func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte
 }
 
 func validateOpenAIModelField(fields map[string]json.RawMessage, relPath, model, defaultModel string) (bool, bool) {
-	if !requiresOpenAIJSONBody(relPath) {
+	if !requiresOpenAIModel(relPath) {
 		if model == "" {
 			return false, true
 		}
@@ -454,6 +454,15 @@ func capOpenAIEndpointTokens(fields map[string]json.RawMessage, relPath string, 
 func requiresOpenAIJSONBody(relPath string) bool {
 	switch relPath {
 	case openAIResponsesSubpath, openAIChatSubpath, openAICompletionsSubpath, openAIEmbeddingsSubpath, openAIModerationsSubpath:
+		return true
+	default:
+		return false
+	}
+}
+
+func requiresOpenAIModel(relPath string) bool {
+	switch relPath {
+	case openAIResponsesSubpath, openAIChatSubpath, openAICompletionsSubpath, openAIEmbeddingsSubpath:
 		return true
 	default:
 		return false

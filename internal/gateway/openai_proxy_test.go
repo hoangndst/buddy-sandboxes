@@ -777,3 +777,100 @@ func TestOpenAIProxyBodylessEndpointsQueryMergingAndTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAIProxyModerationsPreservesOptionalModel(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+	secret := bytes.Repeat([]byte("h"), 32)
+
+	var upstreamCalls int
+	var gotReq *http.Request
+	var gotBody map[string]any
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   secret,
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			gotReq = r
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			gotBody = nil
+			if err := json.Unmarshal(raw, &gotBody); err != nil {
+				return nil, err
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"modr-1","results":[{"flagged":false}]}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Succeeds when DefaultModel is empty without injecting model.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/moderations",
+		strings.NewReader(`{"input":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, credentials.Record{
+		Key:          "sk-openai",
+		DefaultModel: "",
+	})
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("moderations without DefaultModel status=%d, body=%s", res.Code, res.Body.String())
+	}
+	if gotReq.URL.Path != "/v1/moderations" {
+		t.Fatalf("upstream path=%q, want /v1/moderations", gotReq.URL.Path)
+	}
+	if _, hasModel := gotBody["model"]; hasModel {
+		t.Fatalf("unexpected model injected into moderations request: %v", gotBody["model"])
+	}
+	if gotBody["input"] != "hello" {
+		t.Fatalf("input=%v, want hello", gotBody["input"])
+	}
+
+	// 2. Succeeds when DefaultModel is configured without injecting it into the body.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/moderations",
+		strings.NewReader(`{"input":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, credentials.Record{
+		Key:          "sk-openai",
+		DefaultModel: "openai/gpt-4o-mini",
+	})
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("moderations with DefaultModel status=%d, body=%s", res.Code, res.Body.String())
+	}
+	if _, hasModel := gotBody["model"]; hasModel {
+		t.Fatalf("unexpected DefaultModel injected into moderations request: %v", gotBody["model"])
+	}
+
+	// 3. Rejects invalid explicit model with HTTP 400.
+	callsBeforeInvalid := upstreamCalls
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/moderations",
+		strings.NewReader(`{"input":"hello","model":"../evil/model"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, credentials.Record{
+		Key:          "sk-openai",
+		DefaultModel: "openai/gpt-4o-mini",
+	})
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("moderations with invalid model status=%d, want 400", res.Code)
+	}
+	if upstreamCalls != callsBeforeInvalid {
+		t.Fatalf("invalid model request reached upstream %d times", upstreamCalls-callsBeforeInvalid)
+	}
+}
