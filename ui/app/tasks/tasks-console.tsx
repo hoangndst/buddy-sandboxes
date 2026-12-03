@@ -26,6 +26,7 @@ export function TasksConsole() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
 
   const refresh = useCallback(async () => {
     const response = await fetch("/api/gateway/tasks", { cache: "no-store" });
@@ -46,9 +47,9 @@ export function TasksConsole() {
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(""); setMessage("");
     try {
-      const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspaceName, prompt, ...(agentProfileId ? { agentProfileId } : {}), ...(targetBranch ? { targetBranch } : {}), ...(namespace ? { namespace } : {}), ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}) }) });
+      const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": idempotencyKey }, body: JSON.stringify({ workspaceName, prompt, ...(agentProfileId ? { agentProfileId } : {}), ...(targetBranch ? { targetBranch } : {}), ...(namespace ? { namespace } : {}), ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}) }) });
       if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
-      setWorkspaceName(""); setPrompt(""); setAgentProfileId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
+      setWorkspaceName(""); setPrompt(""); setAgentProfileId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setIdempotencyKey(crypto.randomUUID()); setCreateOpen(false); setMessage("Task submitted."); await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit task"); }
     finally { setBusy(false); }
   }

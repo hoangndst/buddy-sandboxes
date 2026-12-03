@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	pathSegmentAPI    = "api"
-	pathSegmentTokens = "tokens"
+	pathSegmentAPI       = "api"
+	pathSegmentTokens    = "tokens"
+	pathSegmentSandboxes = "sandboxes"
 )
 
 // SessionRoutePolicy restricts session credentials at the API boundary, before
@@ -30,7 +31,7 @@ func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler
 			return
 		}
 		if sessionRouteAllowed(r.Method, cleanedPath) {
-			if sessionRouteRequiresAdmin(cleanedPath) && p.Role != identity.RoleAdmin {
+			if sessionRouteRequiresAdmin(r.Method, cleanedPath) && p.Role != identity.RoleAdmin {
 				rejectSessionRoute(store, p, w, r)
 				return
 			}
@@ -138,8 +139,8 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 	}
 }
 
-func sessionRouteRequiresAdmin(path string) bool {
-	return routeInGroup(path, "/api/v1/admin/users") || path == "/api/v1/agent-profiles"
+func sessionRouteRequiresAdmin(method, path string) bool {
+	return routeInGroup(path, "/api/v1/admin/users") || (path == "/api/v1/agent-profiles" && method == http.MethodPost)
 }
 
 func sessionAdminUserRouteAllowed(method, path string) bool {
@@ -153,9 +154,9 @@ func sessionAdminUserRouteAllowed(method, path string) bool {
 	case 5:
 		return method == http.MethodPatch
 	case 6:
-		return parts[5] == "role" && method == http.MethodPatch || parts[5] == pathSegmentTokens && method == http.MethodPost || parts[5] == "sandboxes" && method == http.MethodGet
+		return parts[5] == "role" && method == http.MethodPatch || parts[5] == pathSegmentTokens && method == http.MethodPost || parts[5] == pathSegmentSandboxes && method == http.MethodGet
 	case 7:
-		return parts[5] == pathSegmentTokens && method == http.MethodDelete
+		return (parts[5] == pathSegmentTokens || parts[5] == pathSegmentSandboxes) && method == http.MethodDelete
 	default:
 		return false
 	}

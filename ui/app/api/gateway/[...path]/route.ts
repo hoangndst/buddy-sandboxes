@@ -17,7 +17,7 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
   }
   const target = buddyApiUrl(`/api/v1/${path.map(encodeURIComponent).join("/")}${new URL(request.url).search}`);
   const headers = new Headers();
-  for (const name of ["accept", "content-type", "content-disposition", "range"]) {
+  for (const name of ["accept", "content-type", "content-disposition", "range", "idempotency-key"]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
