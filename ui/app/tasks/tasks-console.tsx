@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,7 @@ export function TasksConsole() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const submissionRef = useRef<{ payload: string; key: string } | null>(null);
 
   const refresh = useCallback(async () => {
     const response = await fetch("/api/gateway/tasks", { cache: "no-store" });
@@ -47,9 +47,13 @@ export function TasksConsole() {
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(""); setMessage("");
     try {
-      const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": idempotencyKey }, body: JSON.stringify({ workspaceName, prompt, ...(agentProfileId ? { agentProfileId } : {}), ...(targetBranch ? { targetBranch } : {}), ...(namespace ? { namespace } : {}), ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}) }) });
+      const payload = JSON.stringify({ workspaceName, prompt, ...(agentProfileId ? { agentProfileId } : {}), ...(targetBranch ? { targetBranch } : {}), ...(namespace ? { namespace } : {}), ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}) });
+      const key = submissionRef.current?.payload === payload ? submissionRef.current.key : crypto.randomUUID();
+      submissionRef.current = { payload, key };
+      const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
       if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
-      setWorkspaceName(""); setPrompt(""); setAgentProfileId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setIdempotencyKey(crypto.randomUUID()); setCreateOpen(false); setMessage("Task submitted."); await refresh();
+      submissionRef.current = null;
+      setWorkspaceName(""); setPrompt(""); setAgentProfileId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit task"); }
     finally { setBusy(false); }
   }
