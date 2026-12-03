@@ -64,7 +64,7 @@ func wsTicketTarget(r *http.Request) (string, string, bool) {
 		return "", "", false
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "sandboxes" {
+	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != pathSegmentSandboxes {
 		return "", "", false
 	}
 	name := parts[3]

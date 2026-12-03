@@ -1,0 +1,82 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+type User = { id: string; displayName: string; namespace: string; role: string; disabled: boolean; created: string };
+type UserSandbox = { name: string; phase?: string };
+
+export function AdminUsersConsole() {
+  const [users, setUsers] = useState<User[]>([]);
+  const [displayName, setDisplayName] = useState("");
+  const [namespace, setNamespace] = useState("default");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [issued, setIssued] = useState<{ id: string; token: string; userID: string } | null>(null);
+  const [sandboxUser, setSandboxUser] = useState("");
+  const [sandboxes, setSandboxes] = useState<UserSandbox[]>([]);
+  const [revokeTokenID, setRevokeTokenID] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const refresh = useCallback(async () => {
+    const response = await fetch("/api/gateway/admin/users", { cache: "no-store" });
+    if (!response.ok) throw new Error(`Could not load users (${response.status})`);
+    const data = await response.json() as { items?: User[] };
+    setUsers(data.items ?? []);
+  }, []);
+  useEffect(() => {
+    let current = true;
+    fetch("/api/gateway/admin/users", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(`Could not load users (${response.status})`);
+      return response.json() as Promise<{ items?: User[] }>;
+    }).then((data) => { if (current) setUsers(data.items ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load users"); });
+    return () => { current = false; };
+  }, []);
+
+  async function mutate(path: string, method: string, body?: unknown) {
+    setBusy(path); setError(""); setMessage("");
+    try {
+      const response = await fetch(`/api/gateway/${path}`, { method, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+      if (!response.ok) throw new Error((await response.text()) || `Request failed (${response.status})`);
+      const data = response.status === 204 ? null : await response.json().catch(() => null);
+      if (data?.token) { setIssued({ id: data.id, token: data.token, userID: path.split("/")[2] }); setRevokeTokenID(data.id); }
+      else setMessage("User updated.");
+      await refresh();
+      return true;
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Request failed"); return false; }
+    finally { setBusy(""); }
+  }
+
+  async function create(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (await mutate("admin/users", "POST", { displayName, namespace })) { setDisplayName(""); setCreateOpen(false); }
+  }
+
+  async function showSandboxes(user: User) {
+    setBusy(user.id); setError(""); setSandboxUser(user.id);
+    try {
+      const response = await fetch(`/api/gateway/admin/users/${encodeURIComponent(user.id)}/sandboxes`, { cache: "no-store" });
+      if (!response.ok) throw new Error((await response.text()) || `Could not list sandboxes (${response.status})`);
+      const data = await response.json() as { items?: UserSandbox[]; sandboxes?: UserSandbox[] };
+      setSandboxes(data.items ?? data.sandboxes ?? []);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load user sandboxes"); }
+    finally { setBusy(""); }
+  }
+
+  return <div className="grid gap-6">
+    <div className="flex justify-end"><Button onClick={() => setCreateOpen(true)}>Create user</Button></div>
+    <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent><DialogHeader><DialogTitle>Create user</DialogTitle><DialogDescription>The namespace must already be enabled for this tenant.</DialogDescription></DialogHeader><form onSubmit={create}><FieldGroup><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="user-display-name">Display name</FieldLabel><Input id="user-display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={80}/></Field><Field><FieldLabel htmlFor="user-namespace">Namespace</FieldLabel><Input id="user-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} required/></Field></div><Button type="submit" disabled={busy !== ""}>{busy ? "Working…" : "Create user"}</Button></FieldGroup></form></DialogContent></Dialog>
+    <Card><CardHeader><CardTitle>Tenant users</CardTitle><CardDescription>Manage roles, account status, sandbox ownership, and API tokens.</CardDescription></CardHeader><CardContent><div className="overflow-x-auto"><Table className="min-w-[900px]"><TableHeader><TableRow><TableHead>User</TableHead><TableHead>Namespace</TableHead><TableHead>Status</TableHead><TableHead>Role</TableHead><TableHead>Created</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader><TableBody>{users.map((user) => <TableRow key={user.id}><TableCell><span className="font-medium">{user.displayName}</span><span className="block font-mono text-xs text-muted-foreground">{user.id}</span></TableCell><TableCell>{user.namespace}</TableCell><TableCell><Badge variant={user.disabled ? "outline" : "secondary"}>{user.disabled ? "Disabled" : "Enabled"}</Badge></TableCell><TableCell><Select value={user.role} onValueChange={(role) => { if (role) void mutate(`admin/users/${encodeURIComponent(user.id)}/role`, "PATCH", { role }); }}><SelectTrigger className="w-32" aria-label={`Role for ${user.displayName}`}><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="user">User</SelectItem><SelectItem value="admin">Admin</SelectItem></SelectGroup></SelectContent></Select></TableCell><TableCell>{new Date(user.created).toLocaleDateString()}</TableCell><TableCell><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => void mutate(`admin/users/${encodeURIComponent(user.id)}`, "PATCH", { disabled: !user.disabled })}>{user.disabled ? "Enable" : "Disable"}</Button><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => void showSandboxes(user)}>Sandboxes</Button><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => void mutate(`admin/users/${encodeURIComponent(user.id)}/tokens`, "POST")}>Issue token</Button></div></TableCell></TableRow>)}</TableBody></Table></div></CardContent></Card>
+    {sandboxUser && <Card><CardHeader><CardTitle>User sandboxes</CardTitle><CardDescription>{sandboxUser}</CardDescription></CardHeader><CardContent>{sandboxes.length ? <div className="grid gap-2">{sandboxes.map((item) => <div className="flex items-center justify-between gap-4 border-b py-2" key={item.name}><span>{item.name} <Badge variant="outline">{item.phase ?? "Unknown"}</Badge></span><Button variant="destructive" size="sm" disabled={busy !== ""} onClick={() => void mutate(`admin/users/${encodeURIComponent(sandboxUser)}/sandboxes/${encodeURIComponent(item.name)}`, "DELETE")}>Delete sandbox</Button></div>)}</div> : <p className="text-sm text-muted-foreground">No sandboxes for this user.</p>}</CardContent></Card>}
+    {issued && <Card><CardHeader><CardTitle>New API token</CardTitle><CardDescription>This token is shown once. Copy it now and store it securely.</CardDescription></CardHeader><CardContent><p className="break-all font-mono text-sm">{issued.token}</p><p className="mt-2 text-xs text-muted-foreground">Token ID: {issued.id}</p><Field className="mt-4"><FieldLabel htmlFor="revoke-token-id">Token ID to revoke</FieldLabel><Input id="revoke-token-id" value={revokeTokenID} onChange={(event) => setRevokeTokenID(event.target.value)} placeholder={issued.id}/><Button variant="outline" disabled={busy !== "" || !revokeTokenID.trim()} onClick={() => { void mutate(`admin/users/${encodeURIComponent(issued.userID)}/tokens/${encodeURIComponent(revokeTokenID.trim())}`, "DELETE"); setIssued(null); setRevokeTokenID(""); }}>Revoke token</Button></Field></CardContent></Card>}
+    {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </div>;
+}

@@ -45,12 +45,15 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 		{http.MethodGet, "/api/v1/credentials", true},
 		{http.MethodGet, "/api/v1/credentials/", true},
 		{http.MethodGet, "/api/v1/credentials/github", false},
-		{http.MethodPut, "/api/v1/credentials/github", false},
-		{http.MethodDelete, "/api/v1/credentials/github", false},
-		{http.MethodPut, "/api/v1/git-credentials", false},
-		{http.MethodDelete, "/api/v1/git-credentials", false},
-		{http.MethodGet, "/api/v1/admin/users", false},
-		{http.MethodPost, "/api/v1/admin/users", false},
+		{http.MethodPut, "/api/v1/credentials/github", true},
+		{http.MethodDelete, "/api/v1/credentials/github", true},
+		{http.MethodPut, "/api/v1/git-credentials", true},
+		{http.MethodDelete, "/api/v1/git-credentials", true},
+		{http.MethodGet, "/api/v1/admin/users", true},
+		{http.MethodPost, "/api/v1/admin/users", true},
+		{http.MethodPatch, "/api/v1/admin/users/user_1234567890123456/role", true},
+		{http.MethodDelete, "/api/v1/admin/users/user_1234567890123456/sandboxes/demo", true},
+		{http.MethodPost, "/api/v1/agent-profiles", true},
 		{http.MethodGet, "/api/v1/sandboxes", true},
 		{http.MethodPost, "/api/v1/sandboxes/", true},
 		{http.MethodDelete, "/api/v1/sandboxes/demo/sessions/s1", true},
@@ -59,7 +62,6 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 		{http.MethodGet, "/api/v1/tasks-extra", false},
 		{http.MethodGet, "/api/v1/executions/demo/logs", true},
 		{http.MethodGet, "/api/v1/agent-profiles", true},
-		{http.MethodPost, "/api/v1/agent-profiles", false},
 		{http.MethodDelete, "/api/v1/tasks/demo", true},
 		{http.MethodGet, "/api/v1/other", false},
 		{http.MethodPost, "/api/v1/auth/sessions", false},
@@ -211,10 +213,31 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	}
 
 	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusForbidden {
-		t.Fatalf("session admin request status = %d, want 403", w.Code)
+		t.Fatalf("session admin request without admin role status = %d, want 403", w.Code)
 	}
-	if w := request(identity.TokenKindSession, http.MethodPut, "/api/v1/credentials/github"); w.Code != http.StatusForbidden {
-		t.Fatalf("session credential mutation status = %d, want 403", w.Code)
+	adminRequest := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil).WithContext(WithPrincipal(context.Background(), identity.Principal{ID: "admin", Role: identity.RoleAdmin, TokenKind: identity.TokenKindSession}))
+		w := httptest.NewRecorder()
+		policy.ServeHTTP(w, req)
+		return w
+	}
+	if w := adminRequest(http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusNoContent {
+		t.Fatalf("admin session request status = %d, want 204", w.Code)
+	}
+	if w := adminRequest(http.MethodDelete, "/api/v1/admin/users/user_123/sandboxes/demo"); w.Code != http.StatusNoContent {
+		t.Fatalf("admin session delete sandbox status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/agent-profiles"); w.Code != http.StatusNoContent {
+		t.Fatalf("non-admin session list agent profiles status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodPost, "/api/v1/agent-profiles"); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin session create agent profile status = %d, want 403", w.Code)
+	}
+	if w := adminRequest(http.MethodPost, "/api/v1/agent-profiles"); w.Code != http.StatusNoContent {
+		t.Fatalf("admin session create agent profile status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodPut, "/api/v1/credentials/github"); w.Code != http.StatusNoContent {
+		t.Fatalf("session credential mutation status = %d, want 204", w.Code)
 	}
 	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/api_1"); w.Code != http.StatusForbidden {
 		t.Fatalf("session revoking API token status = %d, want 403", w.Code)
@@ -228,8 +251,8 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	if w := request(identity.TokenKindAPI, http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusNoContent {
 		t.Fatalf("API admin request status = %d, want 204", w.Code)
 	}
-	if called != 3 {
-		t.Fatalf("downstream calls = %d, want 3", called)
+	if called != 8 {
+		t.Fatalf("downstream calls = %d, want 8", called)
 	}
 	if len(store.audits) != 3 {
 		t.Fatalf("denial audit events = %d, want 3", len(store.audits))
@@ -238,7 +261,7 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 		if event.action != "auth.session.route_denied" || event.succeeded || event.actorID != "user" {
 			t.Fatalf("unexpected denial audit event: %+v", event)
 		}
-		if strings.Count(event.target, " ") != 1 || !strings.HasPrefix(event.target, "GET /api/v1/") && !strings.HasPrefix(event.target, "PUT /api/v1/") && !strings.HasPrefix(event.target, "DELETE /api/v1/") {
+		if strings.Count(event.target, " ") != 1 || !strings.HasPrefix(event.target, "GET /api/v1/") && !strings.HasPrefix(event.target, "POST /api/v1/") && !strings.HasPrefix(event.target, "PUT /api/v1/") && !strings.HasPrefix(event.target, "DELETE /api/v1/") {
 			t.Fatalf("audit target must contain method and path only, got %q", event.target)
 		}
 	}

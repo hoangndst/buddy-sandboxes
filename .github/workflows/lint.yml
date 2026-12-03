@@ -4,9 +4,11 @@ on:
   push:
     paths-ignore:
       - "site/**"
+      - "ui/**"
   pull_request:
     paths-ignore:
       - "site/**"
+      - "ui/**"
 
 jobs:
   lint:

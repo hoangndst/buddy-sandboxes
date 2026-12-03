@@ -33,6 +33,7 @@ AGENTS.md
 .dev/
 skills/
 .agents/
+.claude/
 .env
 .env.*
 .env*.local
@@ -43,3 +44,6 @@ skills/
 /site/.hugo_build.lock
 node_modules/
 .codex/
+.playwright-cli/
+**/output/playwright/
+.vercel
