@@ -197,6 +197,8 @@ REGISTRY ?= ghcr.io/hoangndst
 BASE_IMG ?= $(REGISTRY)/buddy-sandboxes-base:latest
 CODEX_IMG ?= $(REGISTRY)/buddy-sandboxes-codex:0.171.0
 CLAUDE_IMG ?= $(REGISTRY)/buddy-sandboxes-claude-code:2.1.330
+OPENCODE_IMG ?= $(REGISTRY)/buddy-sandboxes-opencode:1.19.6
+HERMES_IMG ?= $(REGISTRY)/buddy-sandboxes-hermes:0.19.0
 
 .PHONY: docker-build-agent-base
 docker-build-agent-base: ## Build the hardened agent base image.
@@ -210,13 +212,23 @@ docker-build-agent-codex: docker-build-agent-base ## Build the in-tree Codex age
 docker-build-agent-claude: docker-build-agent-base ## Build the in-tree Claude Code agent image.
 	$(CONTAINER_TOOL) build -f images/agent-claude/Dockerfile --build-arg BASE_IMAGE=buddy-sandboxes-base:local -t $(CLAUDE_IMG) -t buddy-sandboxes-claude-code:local .
 
+.PHONY: docker-build-agent-opencode
+docker-build-agent-opencode: docker-build-agent-base ## Build the in-tree OpenCode agent image.
+	$(CONTAINER_TOOL) build -f images/agent-opencode/Dockerfile --build-arg BASE_IMAGE=buddy-sandboxes-base:local -t $(OPENCODE_IMG) -t buddy-sandboxes-opencode:local .
+
+.PHONY: docker-build-agent-hermes
+docker-build-agent-hermes: docker-build-agent-base ## Build the in-tree Hermes Agent image.
+	$(CONTAINER_TOOL) build -f images/agent-hermes/Dockerfile --build-arg BASE_IMAGE=buddy-sandboxes-base:local -t $(HERMES_IMG) -t buddy-sandboxes-hermes:local .
+
 .PHONY: docker-build-agent-images
-docker-build-agent-images: docker-build-agent-codex docker-build-agent-claude ## Build all in-tree agent images.
+docker-build-agent-images: docker-build-agent-codex docker-build-agent-claude docker-build-agent-opencode docker-build-agent-hermes ## Build all in-tree agent images.
 
 .PHONY: kind-load-agent-images
 kind-load-agent-images: docker-build-agent-images ## Build and load agent images into KinD cluster.
 	kind load docker-image $(CODEX_IMG) --name $(KIND_CLUSTER)
 	kind load docker-image $(CLAUDE_IMG) --name $(KIND_CLUSTER)
+	kind load docker-image $(OPENCODE_IMG) --name $(KIND_CLUSTER)
+	kind load docker-image $(HERMES_IMG) --name $(KIND_CLUSTER)
 
 .PHONY: gateway-migrate
 gateway-migrate: ## Run the buddy-api schema migration Job in the current Kubernetes context.
