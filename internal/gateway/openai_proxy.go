@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -30,7 +31,6 @@ const (
 	providerResponseHeaderLimit = 60 * time.Second
 	providerJSONContentType     = "application/json"
 	errInvalidProviderRequest   = "Invalid provider request"
-	errUnsupportedProviderReq   = "Unsupported provider request"
 	openAIResponsesSubpath      = "/responses"
 	openAIChatSubpath           = "/chat/completions"
 	openAICompletionsSubpath    = "/completions"
@@ -349,10 +349,12 @@ func isBodyEmpty(r *http.Request) bool {
 func prepareOpenAIRequest(r *http.Request, relPath, defaultModel string) ([]byte, string, int64, bool, int, string) {
 	accept, err := parseProviderAcceptHeader(r)
 	if err != nil {
+		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_accept_header")
 		return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
 		if !isBodyEmpty(r) {
+			slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "unexpected_request_body")
 			return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
 		}
 		return nil, accept, 0, false, 0, ""
@@ -362,19 +364,22 @@ func prepareOpenAIRequest(r *http.Request, relPath, defaultModel string) ([]byte
 	}
 	body, _, err := decodeProviderRequest(r)
 	if err != nil {
+		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", err.Error())
 		return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
 	}
-	if containsUnsupportedMedia(body) || validateJSONNoDuplicateKeys(body) != nil {
-		return nil, "", 0, false, http.StatusBadRequest, errUnsupportedProviderReq
+	if err := validateJSONNoDuplicateKeys(body); err != nil {
+		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "duplicate_json_keys")
+		return nil, "", 0, false, http.StatusBadRequest, "Duplicate JSON keys are not allowed"
 	}
-	body, reserve, status, errMsg := validateAndCapOpenAIJSON(body, relPath, defaultModel)
+	body, reserve, status, errMsg, reason := validateAndCapOpenAIJSON(body, relPath, defaultModel)
 	if status != 0 {
+		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", reason)
 		return nil, "", 0, false, status, errMsg
 	}
 	return body, accept, reserve, true, 0, ""
 }
 
-func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte, int64, int, string) {
+func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte, int64, int, string, string) {
 	var envelope struct {
 		Model               string `json:"model"`
 		MaxOutputTokens     int64  `json:"max_output_tokens"`
@@ -383,38 +388,38 @@ func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte
 		N                   *int64 `json:"n"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON", "invalid_json_envelope"
 	}
 	if (relPath == openAIChatSubpath || relPath == openAICompletionsSubpath) && envelope.N != nil && *envelope.N != 1 {
-		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+		return nil, 0, http.StatusBadRequest, "Unsupported choice count: n must be 1", "unsupported_choice_count"
 	}
 	var requestFields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &requestFields); err != nil {
-		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
 	}
 
 	bodyModified, ok := validateOpenAIModelField(requestFields, relPath, envelope.Model, defaultModel)
 	if !ok {
-		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+		return nil, 0, http.StatusBadRequest, "Invalid or missing model name", "invalid_model"
 	}
 	outputBudget, capModified, ok := capOpenAIEndpointTokens(
 		requestFields, relPath, envelope.MaxOutputTokens, envelope.MaxCompletionTokens, envelope.MaxTokens,
 	)
 	if !ok {
-		return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+		return nil, 0, http.StatusBadRequest, "Invalid output token limit", "invalid_output_tokens"
 	}
 	if bodyModified || capModified {
 		var err error
 		body, err = json.Marshal(requestFields)
 		if err != nil {
-			return nil, 0, http.StatusBadRequest, errUnsupportedProviderReq
+			return nil, 0, http.StatusBadRequest, "Failed to encode provider request", "marshal_error"
 		}
 	}
 	reserve := int64(len(body)) + outputBudget
 	if reserve < outputBudget {
-		return nil, 0, http.StatusTooManyRequests, "Provider request exceeds session budget"
+		return nil, 0, http.StatusTooManyRequests, "Provider request exceeds session budget", "session_budget_overflow"
 	}
-	return body, reserve, 0, ""
+	return body, reserve, 0, "", ""
 }
 
 func validateOpenAIModelField(fields map[string]json.RawMessage, relPath, model, defaultModel string) (bool, bool) {
@@ -529,43 +534,6 @@ func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("invalid provider JSON")
 	}
 	return body, accept, nil
-}
-
-func containsUnsupportedMedia(body []byte) bool {
-	var value any
-	if json.Unmarshal(body, &value) != nil {
-		return true
-	}
-	var visit func(any) bool
-	visit = func(node any) bool {
-		switch value := node.(type) {
-		case map[string]any:
-			for key, child := range value {
-				switch strings.ToLower(key) {
-				case "image", "images", "image_url", "input_image", "file", "files", "file_id", "file_url", "file_data", "input_file", "input_audio", "audio", "video":
-					return true
-				}
-				if key == "type" {
-					if typeName, ok := child.(string); ok && (typeName == "input_image" || typeName == "input_audio" || typeName == "input_file") {
-						return true
-					}
-				}
-				if visit(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range value {
-				if visit(child) {
-					return true
-				}
-			}
-		case string:
-			return strings.Contains(value, "data:image/")
-		}
-		return false
-	}
-	return visit(value)
 }
 
 func parseUsage(body []byte) (int64, bool) {

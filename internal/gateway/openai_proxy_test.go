@@ -182,7 +182,6 @@ func TestOpenAIProxyDecodesZstdAndRejectsUnsupportedPayloads(t *testing.T) {
 	}
 
 	for _, body := range []string{
-		`{"model":"gpt-6.2-sol","input":[{"type":"input_image","image_url":"https://example.invalid/a.png"}]}`,
 		`{"model":"../evil/model","input":"x"}`,
 		`{"model":"/root/model","input":"x"}`,
 		`{"model":"","input":"x"}`,
@@ -973,5 +972,152 @@ func TestOpenAIProxyRejectsUnsupportedChoiceCount(t *testing.T) {
 				t.Fatalf("rejected request reached upstream %d times", upstreamCalls-callsBefore)
 			}
 		})
+	}
+}
+
+func TestOpenAIProxyAllowsMediaBlocksAndToolSchemas(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+
+	var upstreamCalls int
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte("m"), 32),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":10,"output_tokens":5}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{
+			name: "responses_input_image",
+			path: providerResponsesPath,
+			body: `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/a.png"}]}]}`,
+		},
+		{
+			name: "chat_tool_schema_with_image_url_and_file",
+			path: "/api/v1/provider/openai/v1/chat/completions",
+			body: `{"model":"gpt-4o","messages":[{"role":"user","content":"inspect"}],"tools":[{"type":"function","function":{"name":"inspect_asset","parameters":{"type":"object","properties":{"image_url":{"type":"string"},"file":{"type":"string"}}}}}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = withTestProviderRecordContext(req, session, credentials.Record{Key: "sk-openai"})
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("status=%d, want 200, body=%s", res.Code, res.Body.String())
+			}
+		})
+	}
+	if upstreamCalls != len(cases) {
+		t.Fatalf("upstreamCalls=%d, want %d", upstreamCalls, len(cases))
+	}
+}
+
+func TestOpenAIProxyValidationErrorsAndBounds(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+
+	var upstreamCalls int
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte("v"), 32),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oversizeBody := `{"model":"gpt-4o","input":"` + strings.Repeat("a", maxCompressedProviderBody) + `"}`
+	cases := []struct {
+		name     string
+		path     string
+		body     string
+		wantCode int
+		wantMsg  string
+	}{
+		{
+			name:     "duplicate_keys",
+			path:     providerResponsesPath,
+			body:     `{"model":"gpt-4o","model":"gpt-4o","input":"hi"}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Duplicate JSON keys are not allowed",
+		},
+		{
+			name:     "invalid_model",
+			path:     providerResponsesPath,
+			body:     `{"model":"../evil/model","input":"hi"}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid or missing model name",
+		},
+		{
+			name:     "invalid_n",
+			path:     "/api/v1/provider/openai/v1/chat/completions",
+			body:     `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"n":2}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Unsupported choice count: n must be 1",
+		},
+		{
+			name:     "invalid_max_tokens",
+			path:     "/api/v1/provider/openai/v1/chat/completions",
+			body:     `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":0}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid output token limit",
+		},
+		{
+			name:     "oversize_body",
+			path:     providerResponsesPath,
+			body:     oversizeBody,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  errInvalidProviderRequest,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = withTestProviderRecordContext(req, session, credentials.Record{Key: "sk-openai"})
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != tc.wantCode {
+				t.Fatalf("status=%d, want %d, body=%s", res.Code, tc.wantCode, res.Body.String())
+			}
+			if !strings.Contains(res.Body.String(), tc.wantMsg) {
+				t.Fatalf("body=%q, want substring %q", res.Body.String(), tc.wantMsg)
+			}
+		})
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("rejected requests reached upstream %d times", upstreamCalls)
 	}
 }

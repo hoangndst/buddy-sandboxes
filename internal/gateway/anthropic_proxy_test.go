@@ -155,3 +155,133 @@ func TestAnthropicProxyRejectsArbitraryPathsAndQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestAnthropicProxyAllowsMediaBlocksAndToolSchemas(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{key: credentialSessionKey{namespace: "tenant-a", sandbox: "work", creationID: encodedToken(1)}, expiresAt: time.Now().Add(time.Hour)}
+	store.byKey[session.key] = session
+	var upstreamCalls int
+	handler, err := NewAnthropicProxy(AnthropicProxyConfig{
+		HMACSecret:   []byte("0123456789abcdef0123456789abcdef"),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"content":[],"usage":{"input_tokens":5,"output_tokens":3}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "image_content_block",
+			body: `{"model":"claude-sonnet-4-5","max_tokens":512,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.invalid/a.png"}}]}]}`,
+		},
+		{
+			name: "tool_schema_with_image_url_and_file",
+			body: `{"model":"claude-sonnet-4-5","max_tokens":512,"messages":[{"role":"user","content":"inspect"}],"tools":[{"name":"inspect_asset","input_schema":{"type":"object","properties":{"image_url":{"type":"string"},"file":{"type":"string"}}}}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = withTestProviderContext(req, session, "capability-value")
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("status=%d, want 200, body=%s", res.Code, res.Body.String())
+			}
+		})
+	}
+	if upstreamCalls != len(cases) {
+		t.Fatalf("upstreamCalls=%d, want %d", upstreamCalls, len(cases))
+	}
+}
+
+func TestAnthropicProxyValidationErrorsAndBounds(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{key: credentialSessionKey{namespace: "tenant-a", sandbox: "work", creationID: encodedToken(1)}, expiresAt: time.Now().Add(time.Hour)}
+	store.byKey[session.key] = session
+	var upstreamCalls int
+	handler, err := NewAnthropicProxy(AnthropicProxyConfig{
+		HMACSecret:   []byte("0123456789abcdef0123456789abcdef"),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oversizeBody := `{"model":"claude-sonnet-4-5","max_tokens":512,"messages":[{"role":"user","content":"` + strings.Repeat("a", anthropicRequestLimit) + `"}]}`
+	cases := []struct {
+		name     string
+		body     string
+		wantCode int
+		wantMsg  string
+	}{
+		{
+			name:     "duplicate_keys",
+			body:     `{"model":"claude-sonnet-4-5","model":"claude-sonnet-4-5","max_tokens":512,"messages":[{"role":"user","content":"hi"}]}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Duplicate JSON keys are not allowed",
+		},
+		{
+			name:     "missing_model",
+			body:     `{"model":"","max_tokens":512,"messages":[{"role":"user","content":"hi"}]}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Missing model name",
+		},
+		{
+			name:     "zero_max_tokens",
+			body:     `{"model":"claude-sonnet-4-5","max_tokens":0,"messages":[{"role":"user","content":"hi"}]}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid max_tokens value",
+		},
+		{
+			name:     "excessive_max_tokens",
+			body:     `{"model":"claude-sonnet-4-5","max_tokens":99999,"messages":[{"role":"user","content":"hi"}]}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid max_tokens value",
+		},
+		{
+			name:     "oversize_body",
+			body:     oversizeBody,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid or oversized provider request body",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, providerAnthropicMessagesPath, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = withTestProviderContext(req, session, "capability-value")
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != tc.wantCode {
+				t.Fatalf("status=%d, want %d, body=%s", res.Code, tc.wantCode, res.Body.String())
+			}
+			if !strings.Contains(res.Body.String(), tc.wantMsg) {
+				t.Fatalf("body=%q, want substring %q", res.Body.String(), tc.wantMsg)
+			}
+		})
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("rejected requests reached upstream %d times", upstreamCalls)
+	}
+}
