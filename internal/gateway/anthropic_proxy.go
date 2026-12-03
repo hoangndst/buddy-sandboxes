@@ -7,16 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 )
 
-const anthropicRequestLimit = 4 << 20
+const anthropicRequestLimit = 32 << 20
 const providerEventStream = "text/event-stream"
 
 type AnthropicProxyConfig struct {
@@ -85,23 +88,53 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	contentTypes := r.Header.Values("Content-Type")
 	if len(contentTypes) != 1 || contentTypes[0] != "application/json" {
-		http.Error(w, "Invalid provider request", http.StatusBadRequest)
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "unsupported_content_type")
+		http.Error(w, "Unsupported Content-Type", http.StatusBadRequest)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, anthropicRequestLimit+1))
-	if err != nil || len(body) == 0 || len(body) > anthropicRequestLimit || !json.Valid(body) || validateJSONNoDuplicateKeys(body) != nil {
-		http.Error(w, "Invalid provider request", http.StatusBadRequest)
+	if err != nil || len(body) == 0 || len(body) > anthropicRequestLimit {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_body_size")
+		http.Error(w, "Invalid or oversized provider request body", http.StatusBadRequest)
+		return
+	}
+	if !json.Valid(body) {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_json")
+		http.Error(w, "Invalid provider request JSON", http.StatusBadRequest)
+		return
+	}
+	if validateJSONNoDuplicateKeys(body) != nil {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "duplicate_json_keys")
+		http.Error(w, "Duplicate JSON keys are not allowed", http.StatusBadRequest)
 		return
 	}
 	var input struct {
 		Model     string `json:"model"`
 		MaxTokens int64  `json:"max_tokens"`
 	}
-	if json.Unmarshal(body, &input) != nil || input.Model == "" || input.MaxTokens < 1 || input.MaxTokens > maxProviderOutputTokens || containsUnsupportedMedia(body) {
-		http.Error(w, "Unsupported provider request", http.StatusBadRequest)
+	if json.Unmarshal(body, &input) != nil {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_json_object")
+		http.Error(w, "Invalid provider request JSON object", http.StatusBadRequest)
 		return
 	}
-	reserved := int64(len(body)) + input.MaxTokens
+	if input.Model == "" || credentials.ValidateModelName(input.Model) != nil {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_model")
+		http.Error(w, "Invalid or missing model name", http.StatusBadRequest)
+		return
+	}
+	if input.MaxTokens < 1 || input.MaxTokens > maxProviderOutputTokens {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_max_tokens")
+		http.Error(w, "Invalid max_tokens value", http.StatusBadRequest)
+		return
+	}
+	mediaReserve := estimateMediaReferenceTokens(body)
+	reserved := addTokenEstimate(int64(len(body)), mediaReserve)
+	reserved = addTokenEstimate(reserved, input.MaxTokens)
+	if reserved == math.MaxInt64 {
+		w.Header().Set("X-Buddy-Rate-Limited", "true")
+		http.Error(w, "Provider request exceeds session budget", http.StatusTooManyRequests)
+		return
+	}
 	reservationID, ok := p.store.reserve(session, reserved)
 	if !ok {
 		w.Header().Set("X-Buddy-Rate-Limited", "true")
