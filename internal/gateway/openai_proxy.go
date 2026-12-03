@@ -397,6 +397,9 @@ func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte
 	if err := json.Unmarshal(body, &requestFields); err != nil {
 		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
 	}
+	if requestFields == nil {
+		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
+	}
 
 	bodyModified, ok := validateOpenAIModelField(requestFields, relPath, envelope.Model, defaultModel)
 	if !ok {

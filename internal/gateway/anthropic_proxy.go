@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 )
 
@@ -115,9 +116,9 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid provider request JSON object", http.StatusBadRequest)
 		return
 	}
-	if input.Model == "" {
-		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "missing_model")
-		http.Error(w, "Missing model name", http.StatusBadRequest)
+	if input.Model == "" || credentials.ValidateModelName(input.Model) != nil {
+		slog.Warn("anthropic proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_model")
+		http.Error(w, "Invalid or missing model name", http.StatusBadRequest)
 		return
 	}
 	if input.MaxTokens < 1 || input.MaxTokens > maxProviderOutputTokens {

@@ -1073,6 +1073,13 @@ func TestOpenAIProxyValidationErrorsAndBounds(t *testing.T) {
 			wantMsg:  "Duplicate JSON keys are not allowed",
 		},
 		{
+			name:     "null_body",
+			path:     providerResponsesPath,
+			body:     `null`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid provider request JSON object",
+		},
+		{
 			name:     "invalid_model",
 			path:     providerResponsesPath,
 			body:     `{"model":"../evil/model","input":"hi"}`,

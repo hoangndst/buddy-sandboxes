@@ -244,7 +244,13 @@ func TestAnthropicProxyValidationErrorsAndBounds(t *testing.T) {
 			name:     "missing_model",
 			body:     `{"model":"","max_tokens":512,"messages":[{"role":"user","content":"hi"}]}`,
 			wantCode: http.StatusBadRequest,
-			wantMsg:  "Missing model name",
+			wantMsg:  "Invalid or missing model name",
+		},
+		{
+			name:     "invalid_model",
+			body:     `{"model":"../evil/model","max_tokens":512,"messages":[{"role":"user","content":"hi"}]}`,
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "Invalid or missing model name",
 		},
 		{
 			name:     "zero_max_tokens",
