@@ -53,6 +53,10 @@ elif [ -n "${OPENAI_BASE_URL:-}" ]; then
     fi
     /usr/local/bin/hermes config set model.provider "$HERMES_PROVIDER" >/dev/null
     /usr/local/bin/hermes config set model.base_url "$OPENAI_BASE_URL" >/dev/null
+    if [ -n "${OPENAI_API_KEY:-}" ]; then
+        export CUSTOM_API_KEY="${CUSTOM_API_KEY:-$OPENAI_API_KEY}"
+        /usr/local/bin/hermes config set model.api_key "$OPENAI_API_KEY" >/dev/null
+    fi
 fi
 
 HERMES_ARGS=(chat --yolo --quiet --source tool)
