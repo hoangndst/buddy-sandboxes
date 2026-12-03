@@ -28,6 +28,27 @@ fi
 
 MODEL=$(jq -r '.model // empty' "$TASK_FILE")
 PROVIDER=$(jq -r '.provider // empty' "$TASK_FILE")
+MAX_STEPS="${BUDDY_MAX_STEPS:-$(jq -r '.max_steps // empty' "$TASK_FILE")}"
+if ! [[ "$MAX_STEPS" =~ ^[0-9]+$ ]] || [ "$MAX_STEPS" -le 0 ]; then
+    MAX_STEPS=""
+fi
+
+MODEL_PROVIDER=""
+MODEL_ID=""
+if [ -n "$MODEL" ]; then
+    if [ -n "$PROVIDER" ]; then
+        MODEL_PROVIDER="$PROVIDER"
+        if [[ "$MODEL" == "${PROVIDER}/"* ]]; then
+            MODEL_ID="${MODEL#${PROVIDER}/}"
+        else
+            MODEL_ID="$MODEL"
+            MODEL="${PROVIDER}/${MODEL}"
+        fi
+    elif [[ "$MODEL" == */* ]]; then
+        MODEL_PROVIDER="${MODEL%%/*}"
+        MODEL_ID="${MODEL#*/}"
+    fi
+fi
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 CONFIG_FILE="${CONFIG_DIR}/opencode.json"
@@ -49,7 +70,7 @@ if [ -n "$ANTHROPIC_SDK_BASE_URL" ]; then
     fi
 fi
 
-if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROPIC_SDK_BASE_URL" ]; then
+if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROPIC_SDK_BASE_URL" ] || { [ -n "$MODEL_PROVIDER" ] && [ -n "$MODEL_ID" ]; } || [ -n "$MAX_STEPS" ]; then
     BASE_JSON="{}"
     if [ -f "$CONFIG_FILE" ]; then
         BASE_JSON=$(cat "$CONFIG_FILE")
@@ -58,18 +79,20 @@ if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROP
         --arg instr "$INSTRUCTION_PATH" \
         --arg openai_url "${OPENAI_BASE_URL:-}" \
         --arg anthropic_url "$ANTHROPIC_SDK_BASE_URL" \
+        --arg model_prov "$MODEL_PROVIDER" \
+        --arg model_id "$MODEL_ID" \
+        --arg max_steps "$MAX_STEPS" \
         '
         (if $instr != "" then .instructions = ((.instructions // []) + [$instr] | unique) else . end)
         | (if $openai_url != "" then .provider.openai.options.baseURL = $openai_url else . end)
         | (if $anthropic_url != "" then .provider.anthropic.options.baseURL = $anthropic_url else . end)
+        | (if $model_prov != "" and $model_id != "" then .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id}) else . end)
+        | (if $max_steps != "" then .agent[(.default_agent // "build")].steps = ($max_steps | tonumber) else . end)
         ' <<< "$BASE_JSON" > "$CONFIG_FILE"
 fi
 
 OPENCODE_ARGS=(run --auto)
 if [ -n "$MODEL" ]; then
-    if [ -n "$PROVIDER" ] && [[ "$MODEL" != "${PROVIDER}/"* ]]; then
-        MODEL="${PROVIDER}/${MODEL}"
-    fi
     OPENCODE_ARGS+=(--model "$MODEL")
 fi
 
