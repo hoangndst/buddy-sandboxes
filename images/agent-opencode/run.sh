@@ -41,7 +41,15 @@ elif [ -n "$SYSTEM_PROMPT" ]; then
     printf '%s\n' "$SYSTEM_PROMPT" > "$INSTRUCTION_PATH"
 fi
 
-if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
+ANTHROPIC_SDK_BASE_URL="${ANTHROPIC_BASE_URL:-}"
+if [ -n "$ANTHROPIC_SDK_BASE_URL" ]; then
+    ANTHROPIC_SDK_BASE_URL="${ANTHROPIC_SDK_BASE_URL%/}"
+    if [[ "$ANTHROPIC_SDK_BASE_URL" != */v1 ]]; then
+        ANTHROPIC_SDK_BASE_URL="${ANTHROPIC_SDK_BASE_URL}/v1"
+    fi
+fi
+
+if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROPIC_SDK_BASE_URL" ]; then
     BASE_JSON="{}"
     if [ -f "$CONFIG_FILE" ]; then
         BASE_JSON=$(cat "$CONFIG_FILE")
@@ -49,7 +57,7 @@ if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "${ANTHRO
     jq \
         --arg instr "$INSTRUCTION_PATH" \
         --arg openai_url "${OPENAI_BASE_URL:-}" \
-        --arg anthropic_url "${ANTHROPIC_BASE_URL:-}" \
+        --arg anthropic_url "$ANTHROPIC_SDK_BASE_URL" \
         '
         (if $instr != "" then .instructions = ((.instructions // []) + [$instr] | unique) else . end)
         | (if $openai_url != "" then .provider.openai.options.baseURL = $openai_url else . end)

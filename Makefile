@@ -195,8 +195,8 @@ docker-build-git-init: ## Build the Git init image with the credential transport
 KIND_CLUSTER ?= dell-cluster
 REGISTRY ?= ghcr.io/hoangndst
 BASE_IMG ?= $(REGISTRY)/buddy-sandboxes-base:latest
-CODEX_IMG ?= $(REGISTRY)/buddy-sandboxes-codex:0.171.0
-CLAUDE_IMG ?= $(REGISTRY)/buddy-sandboxes-claude-code:2.1.330
+CODEX_IMG ?= $(REGISTRY)/buddy-sandboxes-codex:0.173.0
+CLAUDE_IMG ?= $(REGISTRY)/buddy-sandboxes-claude-code:2.1.335
 OPENCODE_IMG ?= $(REGISTRY)/buddy-sandboxes-opencode:1.19.6
 HERMES_IMG ?= $(REGISTRY)/buddy-sandboxes-hermes:0.19.0
 

@@ -1,7 +1,7 @@
 ARG BASE_IMAGE=buddy-sandboxes-base:local
 FROM ${BASE_IMAGE}
 
-ARG CODEX_VERSION=0.171.0
+ARG CODEX_VERSION=0.173.0
 
 USER root
 RUN mkdir -p /opt/codex /etc/buddy/codex \
