@@ -219,6 +219,9 @@
           "creationID": {
             "type": "string"
           },
+          "credentialKey": {
+            "type": "string"
+          },
           "env": {
             "items": {
               "$ref": "#/components/schemas/EnvVar"
@@ -381,6 +384,9 @@
           "maxConcurrent": {
             "format": "int64",
             "type": "integer"
+          },
+          "name": {
+            "type": "string"
           },
           "repository": {
             "type": "string"
@@ -1070,6 +1076,9 @@
           "maxConcurrent": {
             "format": "int64",
             "type": "integer"
+          },
+          "name": {
+            "type": "string"
           },
           "requestsPerMinute": {
             "format": "int64",
@@ -2239,6 +2248,16 @@
             "name": "sandbox",
             "schema": {
               "description": "Optional sandbox scope name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional named credential key",
+            "explode": false,
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "description": "Optional named credential key",
               "type": "string"
             }
           }
