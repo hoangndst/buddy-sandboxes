@@ -123,3 +123,31 @@ func TestSessionSandboxUIDMigrationAddsColumnAndIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsAndTasksMigration(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/010_agents_and_tasks.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	for _, required := range []string{
+		"ALTER TABLE agent_profiles RENAME TO agents",
+		"ALTER TABLE agents DROP COLUMN harness_type",
+		"ALTER COLUMN harness_id SET NOT NULL",
+		"owner_kind text NOT NULL DEFAULT 'user'",
+		"owner_namespace text NOT NULL DEFAULT ''",
+		"enabled boolean NOT NULL DEFAULT true",
+		"ALTER TABLE tasks RENAME COLUMN agent_profile_id TO agent_id",
+		"resolved_agent_id text",
+		"resolved_harness_id text",
+		"resolved_image text",
+		"resolved_model text",
+		"resolved_credential_key text",
+		"resolved_workspace text",
+		"resolved_base_ref text",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("Agents and tasks migration missing %q", required)
+		}
+	}
+}

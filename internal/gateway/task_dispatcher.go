@@ -760,13 +760,29 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, &NonRetryableExecutionError{Err: err}
 	}
 
-	if d.executor == nil || d.client == nil {
+	baseRef := ""
+	if task.TargetBranch != nil {
+		baseRef = *task.TargetBranch
+	}
+	harnessID := agents.CanonicalHarnessID(profile.HarnessType)
+	if harness != nil && harness.ID != "" {
+		harnessID = harness.ID
+	}
+	snap := store.ExecutionSnapshot{
+		AgentID:   profile.ID,
+		HarnessID: harnessID,
+		Image:     plan.Image,
+		Model:     agent.Model,
+		Workspace: task.WorkspaceName,
+		BaseRef:   baseRef,
+	}
+	if err := d.store.RecordExecutionSnapshot(ctx, exec.ID, snap); err != nil && !errors.Is(err, store.ErrNotFound) {
 		exitCode := 1
 		return store.ExecutionResult{
 			Status:       statusFailed,
 			ExitCode:     &exitCode,
-			ErrorMessage: fmt.Sprintf("no execution runner configured for harness %q (execution %s)", profile.HarnessType, exec.ID),
-		}, nil
+			ErrorMessage: fmt.Sprintf("record execution snapshot: %v", err),
+		}, err
 	}
 
 	d.mu.Lock()
@@ -781,6 +797,15 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 				ErrorMessage: fmt.Sprintf("record execution harness: %v", err),
 			}, err
 		}
+	}
+
+	if d.executor == nil || d.client == nil {
+		exitCode := 1
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: fmt.Sprintf("no execution runner configured for harness %q (execution %s)", profile.HarnessType, exec.ID),
+		}, nil
 	}
 
 	runner, err := d.acquireRunner(ctx, task, exec, profile, plan)

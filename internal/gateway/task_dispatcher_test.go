@@ -1863,3 +1863,62 @@ func TestTaskDispatcherTimeoutMapsToExit124(t *testing.T) {
 		t.Fatalf("expected deadline exceeded in error message, got %q", res.ErrorMessage)
 	}
 }
+
+func TestTaskDispatcherRecordsExecutionSnapshot(t *testing.T) {
+	memStore := newMemTaskStore()
+	harnesses := newMemHarnessStore()
+	ctx := context.Background()
+
+	agentID := "agent-snap-1"
+	if err := memStore.CreateAgentProfile(ctx, &store.AgentProfile{
+		ID:          agentID,
+		Name:        "Snapshot Agent",
+		HarnessType: "codex",
+		ModelName:   "gpt-5",
+	}); err != nil {
+		t.Fatalf("CreateAgentProfile: %v", err)
+	}
+
+	baseRef := "main"
+	task := &store.Task{
+		ID:             "task-snap-disp",
+		UserID:         "user-1",
+		Namespace:      "default",
+		AgentProfileID: &agentID,
+		WorkspaceName:  "ws-snap-disp",
+		Prompt:         "snapshot test",
+		TargetBranch:   &baseRef,
+		IdempotencyKey: "idem-snap-disp",
+		MaxAttempts:    1,
+	}
+	execID := "exec-snap-disp"
+	if _, _, err := memStore.CreateTask(ctx, task, execID); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	exec, err := memStore.ClaimNextExecution(ctx, "worker-snap")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	disp := NewTaskDispatcher(memStore, nil, nil, "worker-snap")
+	disp.SetHarnesses(harnesses)
+	disp.runExecution(ctx, exec)
+
+	got, err := memStore.GetExecution(ctx, execID)
+	if err != nil {
+		t.Fatalf("GetExecution: %v", err)
+	}
+	assertPtr := func(name string, val *string, want string) {
+		t.Helper()
+		if val == nil || *val != want {
+			t.Fatalf("%s = %v, want %q", name, val, want)
+		}
+	}
+	assertPtr("ResolvedAgentID", got.ResolvedAgentID, agentID)
+	assertPtr("ResolvedHarnessID", got.ResolvedHarnessID, "codex")
+	assertPtr("ResolvedImage", got.ResolvedImage, "buddy-sandboxes-codex:local")
+	assertPtr("ResolvedModel", got.ResolvedModel, "gpt-5")
+	assertPtr("ResolvedWorkspace", got.ResolvedWorkspace, "ws-snap-disp")
+	assertPtr("ResolvedBaseRef", got.ResolvedBaseRef, "main")
+}

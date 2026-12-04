@@ -352,9 +352,9 @@ func (p *Postgres) DeleteHarness(ctx context.Context, actorID, id string) error 
 
 	var inUseByProfile bool
 	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM agent_profiles WHERE harness_id = $1 OR harness_type = $1)
+		SELECT EXISTS(SELECT 1 FROM agents WHERE harness_id = $1)
 	`, id).Scan(&inUseByProfile); err != nil {
-		return fmt.Errorf("check profile references: %w", err)
+		return fmt.Errorf("check agent references: %w", err)
 	}
 	if inUseByProfile {
 		return fmt.Errorf("%w: referenced by agent profile", ErrHarnessInUse)
@@ -396,6 +396,7 @@ func (p *Postgres) RecordExecutionHarness(ctx context.Context, executionID, harn
 	tag, err := p.Pool.Exec(ctx, `
 		UPDATE executions
 		SET resolved_harness_id = $2,
+		    resolved_image = $3,
 		    resolved_harness_image = $3
 		WHERE id = $1
 	`, executionID, harnessID, harnessImage)

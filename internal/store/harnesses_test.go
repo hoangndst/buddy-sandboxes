@@ -104,7 +104,7 @@ func TestHarnessMigrationAndStorePostgres(t *testing.T) {
 			t.Fatalf("expected HarnessID=%q, got %v", hid, gotProf.HarnessID)
 		}
 		t.Cleanup(func() {
-			_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM agent_profiles WHERE id=$1", profID)
+			_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM agents WHERE id=$1", profID)
 		})
 	}
 
