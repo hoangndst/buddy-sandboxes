@@ -13,7 +13,10 @@ import (
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 const (
@@ -356,5 +359,53 @@ func TestXAILiveIntegrationProbe(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if res.Code != http.StatusOK {
 		t.Fatalf("live xAI responses probe failed: status=%d body=%s", res.Code, res.Body.String())
+	}
+}
+
+func TestCreateSandboxHandlerThreadsCredentialKey(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := sandboxesv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	creds := &namedProviderRecordResolverStub{
+		records: map[string]credentials.Record{
+			"openai/xai": {
+				Key:          "xai-secret",
+				BaseURL:      "https://api.x.ai/v1",
+				DefaultModel: "grok-3",
+				AuthType:     "bearer",
+			},
+		},
+	}
+	caps := &recordingCapabilityLifecycleStub{}
+	h := NewHandlers(k8sClient, nil, nil)
+	h.SetProviderServices(creds, caps)
+
+	body := `{"name":"xai-box","creationID":"MDEyMzQ1Njc4OWFiY2RlZg","provider":"openai","credentialKey":"xai","image":"alpine:latest"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(WithTenantNamespace(WithPrincipal(req.Context(), identity.Principal{
+		ID: "usr-1", Namespace: "default", Role: identity.RoleUser,
+	}), "default"))
+	res := httptest.NewRecorder()
+	h.CreateSandboxHandler(res, req)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("CreateSandboxHandler status=%d body=%s", res.Code, res.Body.String())
+	}
+	if caps.issuedCredentialKey != "xai" {
+		t.Fatalf("issuedCredentialKey = %q, want xai", caps.issuedCredentialKey)
+	}
+
+	// Reject credentialKey without provider
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(`{"name":"bad-box","credentialKey":"xai","image":"alpine:latest"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq = badReq.WithContext(WithTenantNamespace(WithPrincipal(badReq.Context(), identity.Principal{
+		ID: "usr-1", Namespace: "default", Role: identity.RoleUser,
+	}), "default"))
+	badRes := httptest.NewRecorder()
+	h.CreateSandboxHandler(badRes, badReq)
+	if badRes.Code != http.StatusBadRequest {
+		t.Fatalf("bad CreateSandboxHandler status=%d, want 400", badRes.Code)
 	}
 }

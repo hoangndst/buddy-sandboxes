@@ -138,6 +138,9 @@ func TestRunCommandSupportsModelFlag(t *testing.T) {
 	if flag.Shorthand != "m" {
 		t.Fatalf("expected -m shorthand on --model flag, got %q", flag.Shorthand)
 	}
+	if cmd.Flags().Lookup("credential-key") == nil {
+		t.Fatal("expected --credential-key flag on run command")
+	}
 }
 
 func TestNamedSecretSetGetDeleteFlags(t *testing.T) {

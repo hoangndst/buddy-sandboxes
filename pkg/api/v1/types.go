@@ -18,6 +18,7 @@ type CreateSandboxRequest struct {
 	Name                    string                `json:"name,omitempty"`
 	CreationID              string                `json:"creationID,omitempty"`
 	Provider                string                `json:"provider,omitempty"`
+	CredentialKey           string                `json:"credentialKey,omitempty"`
 	Model                   string                `json:"model,omitempty"`
 	Image                   string                `json:"image"`
 	Command                 []string              `json:"command,omitempty"`

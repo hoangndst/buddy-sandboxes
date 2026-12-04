@@ -144,6 +144,14 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Selected provider does not support model overrides", http.StatusBadRequest)
 		return
 	}
+	if req.CredentialKey != "" && req.Provider == "" {
+		http.Error(w, "credentialKey requires provider", http.StatusBadRequest)
+		return
+	}
+	if err := credentials.ValidateCredentialName(req.CredentialKey); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if req.Provider != "" && (h.providerCredentials == nil || h.brokerCapabilities == nil) {
 		http.Error(w, "Provider broker is unavailable", http.StatusServiceUnavailable)
 		return
@@ -388,6 +396,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 			SandboxName:             sandboxName,
 			CreationID:              req.CreationID,
 			Provider:                req.Provider,
+			CredentialKey:           req.CredentialKey,
 			Model:                   req.Model,
 			MaxDurationSeconds:      req.MaxDurationSeconds,
 			ProviderTokenTTLSeconds: req.ProviderTokenTTLSeconds,
