@@ -485,6 +485,7 @@ type SetCredentialOutput struct {
 type DeleteCredentialInput struct {
 	Service string `path:"service" doc:"Model provider service name"`
 	Sandbox string `query:"sandbox" doc:"Optional sandbox scope name"`
+	Name    string `query:"name" doc:"Optional named credential key"`
 }
 
 type DeleteCredentialOutput struct {

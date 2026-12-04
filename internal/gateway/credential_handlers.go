@@ -20,7 +20,7 @@ const credentialsPath = "/api/v1/credentials"
 type providerCredentialStore interface {
 	List(context.Context, string) ([]credentials.Metadata, error)
 	SetAudited(context.Context, string, string, string, string, string, ...credentials.Options) error
-	DeleteAudited(context.Context, string, string, string, string) error
+	DeleteAudited(context.Context, string, string, string, string, ...string) error
 }
 
 type credentialAuditStore interface {
@@ -139,6 +139,7 @@ func (h *CredentialHandlers) SetCredentialHandler(w http.ResponseWriter, r *http
 		return
 	}
 	opts := credentials.Options{
+		Name:              request.Name,
 		BaseURL:           request.BaseURL,
 		DefaultModel:      request.DefaultModel,
 		AuthType:          request.AuthType,
@@ -174,20 +175,28 @@ func (h *CredentialHandlers) DeleteCredentialHandler(w http.ResponseWriter, r *h
 		http.NotFound(w, r)
 		return
 	}
-	sandboxName := r.URL.Query().Get("sandbox")
+	query := r.URL.Query()
+	sandboxName := query.Get("sandbox")
+	credName := query.Get("name")
 	if sandboxName != "" && !descriptor.SupportsSandboxScope {
 		http.Error(w, "Credential service does not support sandbox scope", http.StatusBadRequest)
 		return
 	}
-	if r.URL.RawQuery != "" {
-		if sandboxName == "" || len(r.URL.Query()) != 1 {
+	for key := range query {
+		if key != "sandbox" && key != "name" {
 			http.Error(w, "Invalid credential scope", http.StatusBadRequest)
 			return
 		}
+	}
+	if sandboxName != "" {
 		if err := validateSandboxName(sandboxName); err != nil {
 			http.Error(w, "Invalid credential scope", http.StatusBadRequest)
 			return
 		}
+	}
+	if err := credentials.ValidateCredentialName(credName); err != nil {
+		http.Error(w, "Invalid credential name", http.StatusBadRequest)
+		return
 	}
 	scope := credentials.ScopeUser
 	if sandboxName != "" {
@@ -197,7 +206,7 @@ func (h *CredentialHandlers) DeleteCredentialHandler(w http.ResponseWriter, r *h
 		http.Error(w, "Remove request must not have a body", http.StatusBadRequest)
 		return
 	}
-	if err := h.store.DeleteAudited(r.Context(), principal.ID, service, scope, sandboxName); err != nil {
+	if err := h.store.DeleteAudited(r.Context(), principal.ID, service, scope, sandboxName, credName); err != nil {
 		if errors.Is(err, credentials.ErrAuditUnavailable) {
 			slog.Error("credential removal rolled back because its audit event could not be stored", "service", service, "operation", "remove")
 			http.Error(w, "Credential change was not saved because audit storage is unavailable", http.StatusServiceUnavailable)
@@ -239,6 +248,7 @@ func (h *CredentialHandlers) listCredentials(w http.ResponseWriter, r *http.Requ
 		if ok && descriptor.Kind == credentials.ServiceKindProvider {
 			combined = append(combined, apiv1.CredentialMetadata{
 				Service:           item.Service,
+				Name:              item.Name,
 				Scope:             item.Scope,
 				SandboxName:       item.SandboxName,
 				BaseURL:           item.BaseURL,

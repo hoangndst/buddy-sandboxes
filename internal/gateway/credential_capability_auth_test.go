@@ -45,7 +45,7 @@ func (s *sandboxAuthorizerStub) Allows(string, string, string) bool {
 
 func (s *sandboxAuthorizerStub) Ready() bool { return s.allowed }
 
-func (s *providerCredentialResolverStub) GetForSandbox(_ context.Context, userID, service, sandbox string) (string, error) {
+func (s *providerCredentialResolverStub) GetForSandbox(_ context.Context, userID, service, sandbox, _ string) (string, error) {
 	s.calls++
 	s.userID, s.service, s.sandbox = userID, service, sandbox
 	return s.value, nil
@@ -161,11 +161,11 @@ type providerRecordResolverStub struct {
 	calls int
 }
 
-func (s *providerRecordResolverStub) GetForSandbox(_ context.Context, _, _, _ string) (string, error) {
+func (s *providerRecordResolverStub) GetForSandbox(_ context.Context, _, _, _, _ string) (string, error) {
 	return s.rec.Key, nil
 }
 
-func (s *providerRecordResolverStub) GetRecordForSandbox(_ context.Context, _, _, _ string) (credentials.Record, error) {
+func (s *providerRecordResolverStub) GetRecordForSandbox(_ context.Context, _, _, _, _ string) (credentials.Record, error) {
 	s.calls++
 	return s.rec, nil
 }

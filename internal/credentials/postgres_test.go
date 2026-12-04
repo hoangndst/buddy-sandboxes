@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -94,7 +95,7 @@ func TestStoreProviderCredentialOptionsPostgres(t *testing.T) {
 			if err := providers.Set(ctx, userID, ServiceOpenAI, tc.scope, tc.sandbox, "initial-token"); err != nil {
 				t.Fatalf("create credential without options: %v", err)
 			}
-			initial, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, tc.sandbox)
+			initial, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, tc.sandbox, "")
 			if want := (Record{Key: "initial-token"}); err != nil || initial != want {
 				t.Fatalf("read credential without options: %v", err)
 			}
@@ -103,7 +104,7 @@ func TestStoreProviderCredentialOptionsPostgres(t *testing.T) {
 				t.Fatalf("update credential with options: %v", err)
 			}
 			want := Record{Key: "updated-token", BaseURL: opts.BaseURL, DefaultModel: opts.DefaultModel, AuthType: opts.AuthType}
-			updated, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, tc.sandbox)
+			updated, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, tc.sandbox, "")
 			if err != nil || updated != want {
 				t.Fatalf("read updated credential with options: %v", err)
 			}
@@ -111,10 +112,93 @@ func TestStoreProviderCredentialOptionsPostgres(t *testing.T) {
 				t.Fatalf("rotate credential without options: %v", err)
 			}
 			want.Key = "rotated-token"
-			rotated, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, tc.sandbox)
+			rotated, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, tc.sandbox, "")
 			if err != nil || rotated != want {
 				t.Fatalf("read rotated credential with retained options: %v", err)
 			}
 		})
+	}
+}
+
+func TestStoreNamedProviderCredentialsPostgres(t *testing.T) {
+	db, userID, keys := newCredentialTestDatabase(t)
+	providers := NewStore(db.Pool, keys)
+	ctx := t.Context()
+
+	defaultOpts := Options{BaseURL: "https://api.openai.com/v1", DefaultModel: "gpt-4o"}
+	if err := providers.Set(ctx, userID, ServiceOpenAI, ScopeUser, "", "sk-default", defaultOpts); err != nil {
+		t.Fatalf("store default credential: %v", err)
+	}
+	xaiOpts := Options{Name: "xai", BaseURL: "https://api.x.ai/v1", DefaultModel: "grok-3", AuthType: "bearer"}
+	if err := providers.Set(ctx, userID, ServiceOpenAI, ScopeUser, "", "xai-user-key", xaiOpts); err != nil {
+		t.Fatalf("store named user credential: %v", err)
+	}
+	xaiSandboxOpts := Options{Name: "xai", BaseURL: "https://api.x.ai/v1", DefaultModel: "grok-3-mini"}
+	if err := providers.Set(ctx, userID, ServiceOpenAI, ScopeSandbox, "box-1", "xai-sandbox-key", xaiSandboxOpts); err != nil {
+		t.Fatalf("store named sandbox credential: %v", err)
+	}
+
+	// Default credential remains intact and does not collide with named credentials.
+	defRec, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, "box-1", "")
+	if err != nil || defRec.Key != "sk-default" || defRec.BaseURL != "https://api.openai.com/v1" {
+		t.Fatalf("default record = %+v, err=%v", defRec, err)
+	}
+
+	// Named sandbox override wins over named user credential for box-1.
+	xaiBox1, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, "box-1", "xai")
+	if err != nil || xaiBox1.Key != "xai-sandbox-key" || xaiBox1.DefaultModel != "grok-3-mini" {
+		t.Fatalf("xai box-1 record = %+v, err=%v", xaiBox1, err)
+	}
+
+	// Other sandboxes fall back to named user credential.
+	xaiBox2, err := providers.GetRecordForSandbox(ctx, userID, ServiceOpenAI, "box-2", "xai")
+	if err != nil || xaiBox2.Key != "xai-user-key" || xaiBox2.DefaultModel != "grok-3" {
+		t.Fatalf("xai box-2 record = %+v, err=%v", xaiBox2, err)
+	}
+
+	// Missing named credential returns false / error instead of falling back to unnamed.
+	hasMissing, err := providers.HasForSandbox(ctx, userID, ServiceOpenAI, "box-1", "nonexistent")
+	if err != nil || hasMissing {
+		t.Fatalf("HasForSandbox(nonexistent) = %v, err=%v", hasMissing, err)
+	}
+
+	// List returns default and named credentials with Name populated.
+	listed, err := providers.List(ctx, userID)
+	if err != nil || len(listed) != 3 {
+		t.Fatalf("List len=%d, err=%v", len(listed), err)
+	}
+
+	// Deleting named credential leaves default credential untouched.
+	if err := providers.Delete(ctx, userID, ServiceOpenAI, ScopeUser, "", "xai"); err != nil {
+		t.Fatalf("delete named user credential: %v", err)
+	}
+	hasXaiBox2, err := providers.HasForSandbox(ctx, userID, ServiceOpenAI, "box-2", "xai")
+	if err != nil || hasXaiBox2 {
+		t.Fatalf("HasForSandbox(box-2, xai) after delete = %v, err=%v", hasXaiBox2, err)
+	}
+	hasDefault, err := providers.HasForSandbox(ctx, userID, ServiceOpenAI, "box-2", "")
+	if err != nil || !hasDefault {
+		t.Fatalf("HasForSandbox(box-2, '') after named delete = %v, err=%v", hasDefault, err)
+	}
+}
+
+func TestCapabilitiesCredentialKeyPostgres(t *testing.T) {
+	db, userID, _ := newCredentialTestDatabase(t)
+	caps := NewCapabilities(db.Pool)
+	ctx := t.Context()
+
+	token, hash, err := caps.IssuePending(ctx, userID, "default", "box-1", "cid-1", ServiceOpenAI, "xai", time.Now().Add(time.Hour), []string{"* /api/v1/provider/openai/v1/*"})
+	if err != nil {
+		t.Fatalf("IssuePending: %v", err)
+	}
+	if err := caps.Activate(ctx, hash, "uid-1"); err != nil {
+		t.Fatalf("Activate: %v", err)
+	}
+	cap, err := caps.Authenticate(ctx, token, "POST", "/api/v1/provider/openai/v1/responses")
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if cap.CredentialKey != "xai" {
+		t.Fatalf("CredentialKey = %q, want xai", cap.CredentialKey)
 	}
 }

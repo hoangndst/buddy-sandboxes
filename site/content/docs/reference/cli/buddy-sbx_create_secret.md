@@ -30,6 +30,7 @@ buddy-sbx create secret <service> [flags]
   -h, --help                 help for secret
       --max-concurrent int   Maximum concurrent in-flight requests for this provider key
       --model string         Default model identifier (e.g. gpt-4o, o3-mini)
+      --name string          Optional named credential key (e.g. xai)
       --repo string          GitHub HTTPS repository URL for GitHub credentials
       --rpm int              Maximum requests per minute for this provider key
       --sandbox string       Limit the key to one of your sandboxes

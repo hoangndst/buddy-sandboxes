@@ -18,6 +18,7 @@ type CreateSandboxRequest struct {
 	Name                    string                `json:"name,omitempty"`
 	CreationID              string                `json:"creationID,omitempty"`
 	Provider                string                `json:"provider,omitempty"`
+	CredentialKey           string                `json:"credentialKey,omitempty"`
 	Model                   string                `json:"model,omitempty"`
 	Image                   string                `json:"image"`
 	Command                 []string              `json:"command,omitempty"`
@@ -113,6 +114,7 @@ type IssuedTokenResponse struct {
 // CredentialMetadata describes a stored provider key without revealing its value.
 type CredentialMetadata struct {
 	Service           string    `json:"service"`
+	Name              string    `json:"name,omitempty"`
 	Scope             string    `json:"scope"`
 	SandboxName       string    `json:"sandboxName,omitempty"`
 	BaseURL           string    `json:"baseUrl,omitempty"`
@@ -132,6 +134,7 @@ type SetGitCredentialRequest struct {
 
 // SetCredentialRequest defines parameters for storing a provider API key.
 type SetCredentialRequest struct {
+	Name              string `json:"name,omitempty"`
 	Value             string `json:"value"`
 	BaseURL           string `json:"baseUrl,omitempty"`
 	DefaultModel      string `json:"defaultModel,omitempty"`

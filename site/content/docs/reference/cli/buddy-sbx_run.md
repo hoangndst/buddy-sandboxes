@@ -51,6 +51,7 @@ buddy-sbx run <preset|image> [local-path] [flags] [-- task args...]
       --branch string              Branch, tag, or commit to check out when using --clone
       --clone string               Clone a remote HTTPS repository into the sandbox workspace
       --cpu string                 CPU limit (e.g. 500m, 2)
+      --credential-key string      Named provider credential key to bind (e.g. xai)
   -d, --detach                     Run sandbox in background and print ID
       --duration duration          Execution deadline (e.g. 30m, 1h)
       --entrypoint string          Overwrite the default entrypoint

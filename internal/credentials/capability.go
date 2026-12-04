@@ -14,14 +14,15 @@ import (
 )
 
 type Capability struct {
-	UserID      string
-	Namespace   string
-	SandboxName string
-	SandboxUID  string
-	CreationID  string
-	Service     string
-	Routes      []string
-	ExpiresAt   time.Time
+	UserID        string
+	Namespace     string
+	SandboxName   string
+	SandboxUID    string
+	CreationID    string
+	Service       string
+	CredentialKey string
+	Routes        []string
+	ExpiresAt     time.Time
 }
 
 type Capabilities struct {
@@ -32,9 +33,12 @@ func NewCapabilities(pool *pgxpool.Pool) *Capabilities {
 	return &Capabilities{pool: pool}
 }
 
-func (s *Capabilities) IssuePending(ctx context.Context, userID, namespace, sandboxName, creationID, service string, expiresAt time.Time, routes []string) (string, []byte, error) {
+func (s *Capabilities) IssuePending(ctx context.Context, userID, namespace, sandboxName, creationID, service, credentialKey string, expiresAt time.Time, routes []string) (string, []byte, error) {
 	if !validService(service) || namespace == "" || sandboxName == "" || creationID == "" || len(routes) == 0 || !expiresAt.After(time.Now()) {
 		return "", nil, fmt.Errorf("invalid broker capability")
+	}
+	if err := ValidateCredentialName(credentialKey); err != nil {
+		return "", nil, fmt.Errorf("invalid broker capability: %w", err)
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -42,8 +46,8 @@ func (s *Capabilities) IssuePending(ctx context.Context, userID, namespace, sand
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	hash := sha256.Sum256([]byte(token))
-	_, err := s.pool.Exec(ctx, `INSERT INTO broker_capabilities(token_hash,user_id,namespace,sandbox_name,creation_id,service,allowed_routes,state,expires_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8)`, hash[:], userID, namespace, sandboxName, creationID, service, routes, expiresAt)
+	_, err := s.pool.Exec(ctx, `INSERT INTO broker_capabilities(token_hash,user_id,namespace,sandbox_name,creation_id,service,credential_key,allowed_routes,state,expires_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)`, hash[:], userID, namespace, sandboxName, creationID, service, credentialKey, routes, expiresAt)
 	if err != nil {
 		return "", nil, fmt.Errorf("persist broker capability")
 	}
@@ -89,11 +93,11 @@ func (s *Capabilities) Authenticate(ctx context.Context, token, method, path str
 	hash := sha256.Sum256([]byte(token))
 	var capability Capability
 	var routes []string
-	err := s.pool.QueryRow(ctx, `SELECT c.user_id,c.namespace,c.sandbox_name,c.sandbox_uid,c.creation_id,c.service,c.allowed_routes,c.expires_at
+	err := s.pool.QueryRow(ctx, `SELECT c.user_id,c.namespace,c.sandbox_name,c.sandbox_uid,c.creation_id,c.service,c.credential_key,c.allowed_routes,c.expires_at
 		FROM broker_capabilities c JOIN users u ON u.id=c.user_id
 		WHERE c.token_hash=$1 AND c.state='active' AND c.revoked_at IS NULL AND c.expires_at>now() AND u.disabled=false`, hash[:]).
 		Scan(&capability.UserID, &capability.Namespace, &capability.SandboxName, &capability.SandboxUID, &capability.CreationID,
-			&capability.Service, &routes, &capability.ExpiresAt)
+			&capability.Service, &capability.CredentialKey, &routes, &capability.ExpiresAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return Capability{}, fmt.Errorf("unauthorized")

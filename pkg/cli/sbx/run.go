@@ -30,6 +30,7 @@ func newRunCmd(opts ...*RootOptions) *cobra.Command {
 		flagPorts                 []string
 		flagDuration              time.Duration
 		flagProviderTTL           time.Duration
+		flagCredentialKey         string
 		flagCPU                   string
 		flagMemory                string
 		flagEntrypoint            string
@@ -122,6 +123,14 @@ Supported presets:
 			if flagProviderTTL > 0 && preset.Provider == "" {
 				return fmt.Errorf("--provider-ttl is only supported for provider-backed presets")
 			}
+			if flagCredentialKey != "" {
+				if preset.Provider == "" {
+					return fmt.Errorf("--credential-key is only supported for provider-backed presets")
+				}
+				if err := credentials.ValidateCredentialName(flagCredentialKey); err != nil {
+					return err
+				}
+			}
 			if flagClone != "" && flagGitURL != "" {
 				return fmt.Errorf("--clone and --git-url cannot be used together")
 			}
@@ -201,6 +210,9 @@ Supported presets:
 			}
 			if flagModel != "" {
 				createReq.Model = flagModel
+			}
+			if flagCredentialKey != "" {
+				createReq.CredentialKey = flagCredentialKey
 			}
 			if flagProviderTTL > 0 {
 				sec := int64(flagProviderTTL / time.Second)
@@ -299,6 +311,8 @@ Supported presets:
 	cmd.Flags().DurationVar(&flagDuration, "duration", 0, "Execution deadline (e.g. 30m, 1h)")
 	cmd.Flags().DurationVar(&flagProviderTTL, "provider-ttl", 0,
 		"Provider capability token lifetime (e.g. 4h, 24h; defaults to sandbox lifetime up to 7d/30d)")
+	cmd.Flags().StringVar(&flagCredentialKey, "credential-key", "",
+		"Named provider credential key to bind (e.g. xai)")
 	cmd.Flags().BoolVar(
 		&flagShareProcessNamespace,
 		"share-process-namespace",
