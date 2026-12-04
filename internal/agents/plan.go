@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
@@ -19,16 +18,6 @@ const (
 	DefaultPromptFile       = "/run/buddy/prompt.txt"
 	DefaultSystemPromptFile = "/run/buddy/system-prompt.txt"
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
-
-	HarnessCodex      = "codex"
-	HarnessClaude     = "claude"
-	HarnessClaudeCode = "claude-code"
-	HarnessShell      = "shell"
-	HarnessCustom     = "custom"
-
-	DefaultAgentImageBase   = "buddy-sandboxes-base:local"
-	DefaultAgentImageCodex  = "buddy-sandboxes-codex:local"
-	DefaultAgentImageClaude = "buddy-sandboxes-claude-code:local"
 )
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
@@ -79,102 +68,12 @@ type VerificationData struct {
 	Output   string `json:"output,omitempty"`
 }
 
-// HarnessSpec describes harness image and execution metadata.
-type HarnessSpec struct {
-	ID          string   `json:"id"`
-	Image       string   `json:"image"`
-	Entrypoint  []string `json:"entrypoint,omitempty"`
-	SpecVersion string   `json:"spec_version"`
-}
-
-// HarnessDescriptor defines metadata for a supported agent harness.
-type HarnessDescriptor struct {
-	ID                string
-	Aliases           []string
-	DefaultImage      string
-	ImageEnvVar       string
-	Provider          string
-	RequiresWorkspace bool
-}
-
-var harnessRegistry = map[string]HarnessDescriptor{
-	HarnessCodex: {
-		ID:                HarnessCodex,
-		DefaultImage:      DefaultAgentImageCodex,
-		ImageEnvVar:       "BUDDY_AGENT_IMAGE_CODEX",
-		Provider:          credentials.ServiceOpenAI,
-		RequiresWorkspace: true,
-	},
-	HarnessClaude: {
-		ID:                HarnessClaude,
-		Aliases:           []string{HarnessClaudeCode},
-		DefaultImage:      DefaultAgentImageClaude,
-		ImageEnvVar:       "BUDDY_AGENT_IMAGE_CLAUDE",
-		Provider:          credentials.ServiceAnthropic,
-		RequiresWorkspace: true,
-	},
-	HarnessShell: {
-		ID:                HarnessShell,
-		DefaultImage:      DefaultAgentImageBase,
-		ImageEnvVar:       "BUDDY_AGENT_IMAGE_BASE",
-		Provider:          "",
-		RequiresWorkspace: false,
-	},
-	HarnessCustom: {
-		ID:                HarnessCustom,
-		DefaultImage:      DefaultAgentImageBase,
-		ImageEnvVar:       "BUDDY_AGENT_IMAGE_BASE",
-		Provider:          "",
-		RequiresWorkspace: false,
-	},
-}
-
-var harnessLookup map[string]HarnessDescriptor
-
-func init() {
-	harnessLookup = make(map[string]HarnessDescriptor, len(harnessRegistry)+2)
-	for id, desc := range harnessRegistry {
-		if desc.ID != id || desc.DefaultImage == "" {
-			panic("invalid harness descriptor: " + id)
-		}
-		if desc.Provider != "" && !credentials.IsProviderService(desc.Provider) {
-			panic("harness descriptor references unknown provider: " + desc.Provider)
-		}
-		harnessLookup[id] = desc
-		for _, alias := range desc.Aliases {
-			harnessLookup[alias] = desc
-		}
-	}
-}
-
-func lookupHarnessDescriptor(harnessType string) (HarnessDescriptor, bool) {
-	desc, ok := harnessLookup[strings.ToLower(strings.TrimSpace(harnessType))]
-	return desc, ok
-}
-
-// HarnessFromEnv resolves a HarnessSpec using environment overrides if configured.
-func HarnessFromEnv(harnessType string) *HarnessSpec {
-	norm := strings.ToLower(strings.TrimSpace(harnessType))
-	desc, ok := lookupHarnessDescriptor(norm)
-	if !ok || desc.ImageEnvVar == "" {
-		return nil
-	}
-	envImg := os.Getenv(desc.ImageEnvVar)
-	if envImg == "" {
-		return nil
-	}
-	return &HarnessSpec{
-		ID:          norm,
-		Image:       envImg,
-		SpecVersion: SpecVersion,
-	}
-}
-
 // Agent represents the agent execution profile.
 type Agent struct {
 	ID                         string            `json:"id"`
 	Name                       string            `json:"name"`
 	HarnessType                string            `json:"harnessType"`
+	Provider                   string            `json:"provider,omitempty"`
 	Model                      string            `json:"model"`
 	ModelAllowlist             []string          `json:"modelAllowlist,omitempty"`
 	SystemPrompt               string            `json:"systemPrompt,omitempty"`
@@ -223,23 +122,92 @@ func Plan(task *store.Task, agent *Agent, harness *HarnessSpec) (RunPlan, error)
 	return PlanWithExecution(task, nil, agent, harness)
 }
 
-func resolveHarnessParameters(agent *Agent, harness *HarnessSpec) (string, string, bool, error) {
+func resolveHarnessSpec(agent *Agent, harness *HarnessSpec) (HarnessSpec, error) {
+	if harness != nil {
+		spec := cloneHarnessSpec(*harness)
+		if spec.ID == "" {
+			spec.ID = CanonicalHarnessID(agent.HarnessType)
+		}
+		if spec.Image == "" {
+			if builtin, ok := BuiltinHarness(spec.ID); ok {
+				spec.Image = builtin.Image
+			} else if builtin, ok := BuiltinHarness(agent.HarnessType); ok {
+				spec.Image = builtin.Image
+			}
+		}
+		if spec.Image == "" {
+			return HarnessSpec{}, fmt.Errorf("harness %q image is required", spec.ID)
+		}
+		if spec.Entrypoint == "" {
+			spec.Entrypoint = DefaultEntrypoint
+		}
+		if spec.Provider == "" && !spec.RequiresWorkspace {
+			if builtin, ok := BuiltinHarness(agent.HarnessType); ok {
+				spec.Provider = builtin.Provider
+				spec.RequiresWorkspace = builtin.RequiresWorkspace
+			}
+		}
+		return spec, nil
+	}
+
 	harnessType := strings.ToLower(strings.TrimSpace(agent.HarnessType))
 	if harnessType == "" {
-		return "", "", false, errors.New("harness type is required")
+		return HarnessSpec{}, errors.New("harness type is required")
 	}
-
-	desc, ok := lookupHarnessDescriptor(harnessType)
+	builtin, ok := BuiltinHarness(harnessType)
 	if !ok {
-		return "", "", false, fmt.Errorf("unknown or unsupported harness type %q", agent.HarnessType)
+		return HarnessSpec{}, fmt.Errorf("unknown or unsupported harness type %q", agent.HarnessType)
+	}
+	return *builtin, nil
+}
+
+func resolveHarnessProvider(spec HarnessSpec, agent *Agent) (string, error) {
+	if spec.Provider != "" {
+		if !credentials.IsProviderService(spec.Provider) {
+			return "", fmt.Errorf("harness %q references unsupported provider %q", spec.ID, spec.Provider)
+		}
+		if agent.Provider != "" && !strings.EqualFold(strings.TrimSpace(agent.Provider), spec.Provider) {
+			return "", fmt.Errorf("agent provider %q does not match harness %q provider %q", agent.Provider, spec.ID, spec.Provider)
+		}
+		return spec.Provider, nil
 	}
 
-	image := desc.DefaultImage
-	if harness != nil && harness.Image != "" {
-		image = harness.Image
+	entry, isBuiltin := lookupBuiltinEntry(spec.ID)
+	flexible := (isBuiltin && entry.flexibleProvider) || !spec.Builtin
+	if !flexible {
+		if strings.TrimSpace(agent.Provider) != "" {
+			return "", fmt.Errorf("harness %q does not support provider %q", spec.ID, agent.Provider)
+		}
+		return "", nil
 	}
 
-	return image, desc.Provider, desc.RequiresWorkspace, nil
+	if p := strings.ToLower(strings.TrimSpace(agent.Provider)); p != "" {
+		if !credentials.IsProviderService(p) {
+			return "", fmt.Errorf("unsupported provider %q", agent.Provider)
+		}
+		return p, nil
+	}
+
+	if model := strings.ToLower(strings.TrimSpace(agent.Model)); model != "" {
+		if strings.HasPrefix(model, "anthropic/") || strings.HasPrefix(model, "claude") {
+			return credentials.ServiceAnthropic, nil
+		}
+		return credentials.ServiceOpenAI, nil
+	}
+
+	return "", nil
+}
+
+func checkModelAllowlist(model string, allowlist []string) error {
+	if len(allowlist) == 0 {
+		return nil
+	}
+	for _, m := range allowlist {
+		if m == model {
+			return nil
+		}
+	}
+	return fmt.Errorf("model %q is not in allowed models list: %v", model, allowlist)
 }
 
 // PlanWithExecution computes a pure RunPlan incorporating execution attempt metadata.
@@ -260,23 +228,24 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		}
 	}
 
-	if len(agent.ModelAllowlist) > 0 {
-		allowed := false
-		for _, m := range agent.ModelAllowlist {
-			if m == agent.Model {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return RunPlan{}, fmt.Errorf("model %q is not in allowed models list: %v", agent.Model, agent.ModelAllowlist)
-		}
-	}
-
-	image, provider, requiresWorkspace, err := resolveHarnessParameters(agent, harness)
+	spec, err := resolveHarnessSpec(agent, harness)
 	if err != nil {
 		return RunPlan{}, err
 	}
+
+	if err := checkModelAllowlist(agent.Model, spec.ModelAllowlist); err != nil {
+		return RunPlan{}, err
+	}
+	if err := checkModelAllowlist(agent.Model, agent.ModelAllowlist); err != nil {
+		return RunPlan{}, err
+	}
+
+	provider, err := resolveHarnessProvider(spec, agent)
+	if err != nil {
+		return RunPlan{}, err
+	}
+	image := spec.Image
+	requiresWorkspace := spec.RequiresWorkspace
 
 	timeoutSeconds := agent.TimeoutSeconds
 	if timeoutSeconds <= 0 {
@@ -338,8 +307,8 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 	}
 
 	entrypoint := DefaultEntrypoint
-	if harness != nil && len(harness.Entrypoint) > 0 {
-		entrypoint = strings.Join(harness.Entrypoint, " ")
+	if strings.TrimSpace(spec.Entrypoint) != "" {
+		entrypoint = strings.TrimSpace(spec.Entrypoint)
 	}
 
 	command := []string{

@@ -239,7 +239,7 @@ func TestPlanExplicitHarnessImage(t *testing.T) {
 	harness := &HarnessSpec{
 		ID:          "shell-v1",
 		Image:       "custom-registry.example.com/agents/shell:v1.2.3",
-		Entrypoint:  []string{"/custom/entrypoint.sh"},
+		Entrypoint:  "/custom/entrypoint.sh",
 		SpecVersion: SpecVersion,
 	}
 
@@ -418,25 +418,27 @@ func TestHarnessRegistryLookup(t *testing.T) {
 	}{
 		{"codex", true, HarnessCodex, "openai", true},
 		{"CODEX", true, HarnessCodex, "openai", true},
-		{"claude", true, HarnessClaude, "anthropic", true},
-		{"claude-code", true, HarnessClaude, "anthropic", true},
+		{"claude", true, HarnessClaudeCode, "anthropic", true},
+		{"claude-code", true, HarnessClaudeCode, "anthropic", true},
+		{"opencode", true, HarnessOpenCode, "", true},
+		{"hermes", true, HarnessHermes, "", true},
 		{"shell", true, HarnessShell, "", false},
-		{"custom", true, HarnessCustom, "", false},
+		{"custom", true, HarnessShell, "", false},
 		{"unknown", false, "", "", false},
 	}
 
 	for _, tc := range cases {
-		desc, ok := lookupHarnessDescriptor(tc.input)
+		spec, ok := BuiltinHarness(tc.input)
 		if ok != tc.wantOK {
-			t.Errorf("lookupHarnessDescriptor(%q) ok = %v, want %v", tc.input, ok, tc.wantOK)
+			t.Errorf("BuiltinHarness(%q) ok = %v, want %v", tc.input, ok, tc.wantOK)
 			continue
 		}
 		if !ok {
 			continue
 		}
-		if desc.ID != tc.wantID || desc.Provider != tc.wantProvider || desc.RequiresWorkspace != tc.wantWorkspace {
-			t.Errorf("lookupHarnessDescriptor(%q) = %+v, want ID=%q Provider=%q RequiresWorkspace=%v",
-				tc.input, desc, tc.wantID, tc.wantProvider, tc.wantWorkspace)
+		if spec.ID != tc.wantID || spec.Provider != tc.wantProvider || spec.RequiresWorkspace != tc.wantWorkspace {
+			t.Errorf("BuiltinHarness(%q) = %+v, want ID=%q Provider=%q RequiresWorkspace=%v",
+				tc.input, spec, tc.wantID, tc.wantProvider, tc.wantWorkspace)
 		}
 	}
 }

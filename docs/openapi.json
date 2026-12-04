@@ -1,6 +1,76 @@
 {
   "components": {
     "schemas": {
+      "AdminHarnessItem": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin": {
+            "description": "Whether this is a built-in platform harness",
+            "type": "boolean"
+          },
+          "createdAt": {
+            "description": "Creation timestamp",
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether this harness is enabled for dispatch",
+            "type": "boolean"
+          },
+          "entrypoint": {
+            "description": "Container entrypoint script",
+            "type": "string"
+          },
+          "id": {
+            "description": "Harness identifier",
+            "type": "string"
+          },
+          "image": {
+            "description": "Container image reference",
+            "type": "string"
+          },
+          "modelAllowlist": {
+            "description": "Optional list of allowed model names",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "provider": {
+            "description": "Fixed provider service if constrained",
+            "type": "string"
+          },
+          "requiresWorkspace": {
+            "description": "Whether a persistent workspace is required",
+            "type": "boolean"
+          },
+          "specVersion": {
+            "description": "Adapter contract specification version",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "Last update timestamp",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "image",
+          "entrypoint",
+          "provider",
+          "requiresWorkspace",
+          "builtin",
+          "specVersion",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "AgentProfileResponse": {
         "additionalProperties": false,
         "properties": {
@@ -536,6 +606,25 @@
         "required": [
           "ticket",
           "expiresAt"
+        ],
+        "type": "object"
+      },
+      "ListAdminHarnessesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Registered harnesses",
+            "items": {
+              "$ref": "#/components/schemas/AdminHarnessItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -1121,6 +1210,39 @@
         ],
         "type": "object"
       },
+      "UpdateAdminHarnessInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Whether the harness is enabled",
+            "type": "boolean"
+          },
+          "entrypoint": {
+            "description": "Updated entrypoint (non-builtin only)",
+            "type": "string"
+          },
+          "image": {
+            "description": "Updated container image reference",
+            "type": "string"
+          },
+          "modelAllowlist": {
+            "description": "Updated model allowlist (non-builtin only)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "description": "Updated provider (non-builtin only)",
+            "type": "string"
+          },
+          "requiresWorkspace": {
+            "description": "Updated workspace requirement (non-builtin only)",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "UpdateUserRoleInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1281,6 +1403,137 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/harnesses": {
+      "get": {
+        "description": "Lists all built-in and registered agent runtime harnesses.",
+        "operationId": "listAdminHarnesses",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAdminHarnessesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List registered harnesses (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/api/v1/admin/harnesses/{id}": {
+      "get": {
+        "description": "Returns configuration and status for a single registered harness.",
+        "operationId": "getAdminHarness",
+        "parameters": [
+          {
+            "description": "Target harness identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Target harness identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHarnessItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get harness details (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      },
+      "patch": {
+        "description": "Updates enabled state or image (for built-in harnesses) of a registered harness.",
+        "operationId": "updateAdminHarness",
+        "parameters": [
+          {
+            "description": "Target harness identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Target harness identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAdminHarnessInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHarnessItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update harness configuration (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "description": "Lists all registered users and assigned tenant namespaces across the cluster.",

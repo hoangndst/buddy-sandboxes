@@ -474,6 +474,7 @@ func TestOpenAPIRouteCoverageContract(t *testing.T) {
 		Auth:          testAuthenticator{},
 		Client:        k8sClient,
 		TaskStore:     memStore,
+		HarnessStore:  newMemHarnessStore(),
 		Credentials:   credHandler,
 		IdentityStore: newMemIdentityStore(),
 		UserGetter:    testUserGetter{},

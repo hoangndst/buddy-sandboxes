@@ -115,10 +115,17 @@ func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int,
 	return r.client.Patch(ctx, sbx, patch)
 }
 
+// HarnessReader provides read and snapshot operations for harnesses during task dispatch.
+type HarnessReader interface {
+	GetHarness(ctx context.Context, id string) (*store.Harness, error)
+	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
+}
+
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
 // and orphan sweeping.
 type TaskDispatcher struct {
 	store               TaskStore
+	harnesses           HarnessReader
 	client              client.Client
 	executor            RemoteStreamExecutor
 	workerID            string
@@ -180,6 +187,13 @@ func (d *TaskDispatcher) SetCredentials(creds credentials.ProviderCredentialPoli
 	defer d.mu.Unlock()
 	d.providerCredentials = creds
 	d.brokerCapabilities = caps
+}
+
+// SetHarnesses sets the harness reader used to resolve harnesses and record execution snapshots.
+func (d *TaskDispatcher) SetHarnesses(harnesses HarnessReader) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.harnesses = harnesses
 }
 
 // Start begins the dispatcher worker and sweeper loops.
@@ -598,6 +612,51 @@ func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, ex
 	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, plan)
 }
 
+func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *store.AgentProfile) (*agents.HarnessSpec, error) {
+	harnessID := agents.CanonicalHarnessID(profile.HarnessType)
+	if profile.HarnessID != nil && strings.TrimSpace(*profile.HarnessID) != "" {
+		harnessID = strings.TrimSpace(*profile.HarnessID)
+	}
+
+	d.mu.Lock()
+	harnesses := d.harnesses
+	d.mu.Unlock()
+
+	if harnesses == nil {
+		builtin, ok := agents.BuiltinHarness(harnessID)
+		if !ok {
+			return nil, nil
+		}
+		return agents.ResolveHarness(builtin), nil
+	}
+
+	h, err := harnesses.GetHarness(ctx, harnessID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, &NonRetryableExecutionError{
+				Err: fmt.Errorf("unknown or unsupported harness %q", harnessID),
+			}
+		}
+		return nil, fmt.Errorf("resolve harness %q: %w", harnessID, err)
+	}
+	if !h.Enabled {
+		return nil, &NonRetryableExecutionError{
+			Err: fmt.Errorf("harness %q is disabled", h.ID),
+		}
+	}
+
+	return agents.ResolveHarness(&agents.HarnessSpec{
+		ID:                h.ID,
+		Image:             h.Image,
+		Entrypoint:        h.Entrypoint,
+		Provider:          h.Provider,
+		RequiresWorkspace: h.RequiresWorkspace,
+		ModelAllowlist:    h.ModelAllowlist,
+		Builtin:           h.Builtin,
+		SpecVersion:       h.SpecVersion,
+	}), nil
+}
+
 func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error) {
 	if profile == nil {
 		exitCode := 1
@@ -609,8 +668,22 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, &NonRetryableExecutionError{Err: err}
 	}
 
+	harness, err := d.resolveExecutionHarness(ctx, profile)
+	if err != nil {
+		exitCode := 1
+		var nonRetryable *NonRetryableExecutionError
+		var runErr error = err
+		if errors.As(err, &nonRetryable) {
+			runErr = nonRetryable
+		}
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: err.Error(),
+		}, runErr
+	}
+
 	agent := agents.AgentFromProfile(profile)
-	harness := agents.HarnessFromEnv(profile.HarnessType)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -628,6 +701,20 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			ExitCode:     &exitCode,
 			ErrorMessage: fmt.Sprintf("no execution runner configured for harness %q (execution %s)", profile.HarnessType, exec.ID),
 		}, nil
+	}
+
+	d.mu.Lock()
+	harnesses := d.harnesses
+	d.mu.Unlock()
+	if harnesses != nil && harness != nil {
+		if err := harnesses.RecordExecutionHarness(ctx, exec.ID, harness.ID, plan.Image); err != nil {
+			exitCode := 1
+			return store.ExecutionResult{
+				Status:       statusFailed,
+				ExitCode:     &exitCode,
+				ErrorMessage: fmt.Sprintf("record execution harness: %v", err),
+			}, err
+		}
 	}
 
 	runner, err := d.acquireRunner(ctx, task, exec, profile, plan)

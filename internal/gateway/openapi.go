@@ -390,6 +390,52 @@ type DeleteAdminUserSandboxInput struct {
 	Name string `path:"name" doc:"Sandbox identifier"`
 }
 
+type AdminHarnessItem struct {
+	ID                string    `json:"id" doc:"Harness identifier"`
+	Image             string    `json:"image" doc:"Container image reference"`
+	Entrypoint        string    `json:"entrypoint" doc:"Container entrypoint script"`
+	Provider          string    `json:"provider" doc:"Fixed provider service if constrained"`
+	RequiresWorkspace bool      `json:"requiresWorkspace" doc:"Whether a persistent workspace is required"`
+	ModelAllowlist    []string  `json:"modelAllowlist,omitempty" doc:"Optional list of allowed model names"`
+	Builtin           bool      `json:"builtin" doc:"Whether this is a built-in platform harness"`
+	SpecVersion       string    `json:"specVersion" doc:"Adapter contract specification version"`
+	Enabled           bool      `json:"enabled" doc:"Whether this harness is enabled for dispatch"`
+	CreatedAt         time.Time `json:"createdAt" doc:"Creation timestamp"`
+	UpdatedAt         time.Time `json:"updatedAt" doc:"Last update timestamp"`
+}
+
+type ListAdminHarnessesInput struct{}
+
+type ListAdminHarnessesOutput struct {
+	Body struct {
+		Items []AdminHarnessItem `json:"items" doc:"Registered harnesses"`
+	}
+}
+
+type GetAdminHarnessInput struct {
+	ID string `path:"id" doc:"Target harness identifier"`
+}
+
+type GetAdminHarnessOutput struct {
+	Body AdminHarnessItem
+}
+
+type UpdateAdminHarnessInput struct {
+	ID   string `path:"id" doc:"Target harness identifier"`
+	Body struct {
+		Image             *string   `json:"image,omitempty" doc:"Updated container image reference"`
+		Entrypoint        *string   `json:"entrypoint,omitempty" doc:"Updated entrypoint (non-builtin only)"`
+		Provider          *string   `json:"provider,omitempty" doc:"Updated provider (non-builtin only)"`
+		RequiresWorkspace *bool     `json:"requiresWorkspace,omitempty" doc:"Updated workspace requirement (non-builtin only)"`
+		ModelAllowlist    *[]string `json:"modelAllowlist,omitempty" doc:"Updated model allowlist (non-builtin only)"`
+		Enabled           *bool     `json:"enabled,omitempty" doc:"Whether the harness is enabled"`
+	}
+}
+
+type UpdateAdminHarnessOutput struct {
+	Body AdminHarnessItem
+}
+
 type ListCredentialsInput struct{}
 
 type ListCredentialsOutput struct {
@@ -960,6 +1006,42 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:          []string{"Admin"},
 	}, func(ctx context.Context, input *DeleteAdminUserSandboxInput) (*DeleteSandboxOutput, error) {
 		return &DeleteSandboxOutput{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listAdminHarnesses",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/admin/harnesses",
+		Summary:       "List registered harnesses (Admin)",
+		Description:   "Lists all built-in and registered agent runtime harnesses.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(ctx context.Context, input *ListAdminHarnessesInput) (*ListAdminHarnessesOutput, error) {
+		return &ListAdminHarnessesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getAdminHarness",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/admin/harnesses/{id}",
+		Summary:       "Get harness details (Admin)",
+		Description:   "Returns configuration and status for a single registered harness.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(ctx context.Context, input *GetAdminHarnessInput) (*GetAdminHarnessOutput, error) {
+		return &GetAdminHarnessOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateAdminHarness",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/admin/harnesses/{id}",
+		Summary:       "Update harness configuration (Admin)",
+		Description:   "Updates enabled state or image (for built-in harnesses) of a registered harness.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(ctx context.Context, input *UpdateAdminHarnessInput) (*UpdateAdminHarnessOutput, error) {
+		return &UpdateAdminHarnessOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{

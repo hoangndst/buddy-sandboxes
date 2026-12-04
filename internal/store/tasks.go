@@ -34,6 +34,7 @@ type AgentProfile struct {
 	Name                       string    `json:"name"`
 	Description                string    `json:"description,omitempty"`
 	HarnessType                string    `json:"harnessType"`
+	HarnessID                  *string   `json:"harnessId,omitempty"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`
 	VerificationCommand        string    `json:"verificationCommand,omitempty"`
@@ -71,26 +72,28 @@ type TaskFilter struct {
 }
 
 type Execution struct {
-	ID                 string     `json:"id"`
-	TaskID             string     `json:"taskId"`
-	Namespace          string     `json:"namespace"`
-	WorkspaceName      string     `json:"workspaceName"`
-	AttemptNumber      int        `json:"attemptNumber"`
-	WorkerID           *string    `json:"workerId,omitempty"`
-	LeaseName          *string    `json:"leaseName,omitempty"`
-	SandboxName        *string    `json:"sandboxName,omitempty"`
-	Status             string     `json:"status"` // scheduled, running, verifying, succeeded, failed, cancelled
-	ExitCode           *int       `json:"exitCode,omitempty"`
-	VerificationPassed *bool      `json:"verificationPassed,omitempty"`
-	VerificationOutput *string    `json:"verificationOutput,omitempty"`
-	DiffStat           *string    `json:"diffStat,omitempty"`
-	Diff               *string    `json:"diff,omitempty"`
-	ErrorMessage       *string    `json:"errorMessage,omitempty"`
-	LogBuffer          *string    `json:"logBuffer,omitempty"`
-	StartedAt          *time.Time `json:"startedAt,omitempty"`
-	LastHeartbeatAt    *time.Time `json:"lastHeartbeatAt,omitempty"`
-	CompletedAt        *time.Time `json:"completedAt,omitempty"`
-	CreatedAt          time.Time  `json:"createdAt"`
+	ID                   string     `json:"id"`
+	TaskID               string     `json:"taskId"`
+	Namespace            string     `json:"namespace"`
+	WorkspaceName        string     `json:"workspaceName"`
+	AttemptNumber        int        `json:"attemptNumber"`
+	WorkerID             *string    `json:"workerId,omitempty"`
+	LeaseName            *string    `json:"leaseName,omitempty"`
+	SandboxName          *string    `json:"sandboxName,omitempty"`
+	ResolvedHarnessID    *string    `json:"resolvedHarnessId,omitempty"`
+	ResolvedHarnessImage *string    `json:"resolvedHarnessImage,omitempty"`
+	Status               string     `json:"status"` // scheduled, running, verifying, succeeded, failed, cancelled
+	ExitCode             *int       `json:"exitCode,omitempty"`
+	VerificationPassed   *bool      `json:"verificationPassed,omitempty"`
+	VerificationOutput   *string    `json:"verificationOutput,omitempty"`
+	DiffStat             *string    `json:"diffStat,omitempty"`
+	Diff                 *string    `json:"diff,omitempty"`
+	ErrorMessage         *string    `json:"errorMessage,omitempty"`
+	LogBuffer            *string    `json:"logBuffer,omitempty"`
+	StartedAt            *time.Time `json:"startedAt,omitempty"`
+	LastHeartbeatAt      *time.Time `json:"lastHeartbeatAt,omitempty"`
+	CompletedAt          *time.Time `json:"completedAt,omitempty"`
+	CreatedAt            time.Time  `json:"createdAt"`
 }
 
 const maxOutputCap = 64 * 1024 // 64 KB truncation cap
@@ -463,7 +466,8 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, error) {
 	query := `
 		SELECT id, task_id, namespace, workspace_name, attempt_number, worker_id,
-		       lease_name, sandbox_name, status, exit_code, verification_passed,
+		       lease_name, sandbox_name, resolved_harness_id, resolved_harness_image,
+		       status, exit_code, verification_passed,
 		       verification_output, diff_stat, diff, error_message, log_buffer,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
@@ -472,7 +476,8 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 	var e Execution
 	err := p.Pool.QueryRow(ctx, query, id).Scan(
 		&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
-		&e.LeaseName, &e.SandboxName, &e.Status, &e.ExitCode, &e.VerificationPassed,
+		&e.LeaseName, &e.SandboxName, &e.ResolvedHarnessID, &e.ResolvedHarnessImage,
+		&e.Status, &e.ExitCode, &e.VerificationPassed,
 		&e.VerificationOutput, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 	)
@@ -488,7 +493,8 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]Execution, error) {
 	query := `
 		SELECT id, task_id, namespace, workspace_name, attempt_number, worker_id,
-		       lease_name, sandbox_name, status, exit_code, verification_passed,
+		       lease_name, sandbox_name, resolved_harness_id, resolved_harness_image,
+		       status, exit_code, verification_passed,
 		       verification_output, diff_stat, diff, error_message, log_buffer,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
@@ -506,7 +512,8 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 		var e Execution
 		if err := rows.Scan(
 			&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
-			&e.LeaseName, &e.SandboxName, &e.Status, &e.ExitCode, &e.VerificationPassed,
+			&e.LeaseName, &e.SandboxName, &e.ResolvedHarnessID, &e.ResolvedHarnessImage,
+			&e.Status, &e.ExitCode, &e.VerificationPassed,
 			&e.VerificationOutput, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
 			&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 		); err != nil {
