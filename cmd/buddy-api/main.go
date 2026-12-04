@@ -253,6 +253,7 @@ func main() {
 		StorageReady:        database.Ready,
 		TaskStore:           database,
 		HarnessStore:        database,
+		CustomHarnesses:     gateway.LoadCustomHarnessConfigFromEnv(),
 	}
 
 	srv := gateway.NewServer(serverCfg)

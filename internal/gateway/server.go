@@ -126,6 +126,7 @@ type Config struct {
 	TaskStore           TaskStore
 	TaskDispatcher      *TaskDispatcher
 	HarnessStore        store.HarnessStore
+	CustomHarnesses     CustomHarnessConfig
 }
 
 // NewServer creates a new Server instance.
@@ -214,12 +215,20 @@ func NewServer(cfg Config) *Server {
 		} else if hr, ok := s.taskStore.(HarnessReader); ok {
 			s.taskDispatcher.SetHarnesses(hr)
 		}
+		s.taskDispatcher.SetCustomHarnesses(cfg.CustomHarnesses)
 		s.taskHandlers = NewTaskHandlers(s, s.taskStore, s.taskDispatcher)
+		if cfg.HarnessStore != nil {
+			s.taskHandlers.SetHarnesses(cfg.HarnessStore, cfg.CustomHarnesses)
+		} else if hr, ok := s.taskStore.(HarnessReader); ok {
+			s.taskHandlers.SetHarnesses(hr, cfg.CustomHarnesses)
+		}
 	}
 	if cfg.HarnessStore != nil {
 		s.harnessHandlers = NewHarnessHandlers(cfg.HarnessStore)
+		s.harnessHandlers.SetCustomConfig(cfg.CustomHarnesses)
 	} else if hs, ok := s.taskStore.(store.HarnessStore); ok {
 		s.harnessHandlers = NewHarnessHandlers(hs)
+		s.harnessHandlers.SetCustomConfig(cfg.CustomHarnesses)
 	}
 
 	r := chi.NewRouter()
@@ -413,6 +422,14 @@ func NewServer(cfg Config) *Server {
 				}
 				s.harnessHandlers.ListHarnesses(w, r)
 			})
+			harnesses.Post("/", func(w http.ResponseWriter, r *http.Request) {
+				if s.harnessHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				actor, _ := PrincipalFromContext(r.Context())
+				s.harnessHandlers.CreateHarness(w, r, actor.ID)
+			})
 			harnesses.Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
 				if s.harnessHandlers == nil {
 					http.NotFound(w, r)
@@ -427,6 +444,14 @@ func NewServer(cfg Config) *Server {
 				}
 				actor, _ := PrincipalFromContext(r.Context())
 				s.harnessHandlers.UpdateHarness(w, r, actor.ID, chi.URLParam(r, "id"))
+			})
+			harnesses.Delete("/{id}", func(w http.ResponseWriter, r *http.Request) {
+				if s.harnessHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				actor, _ := PrincipalFromContext(r.Context())
+				s.harnessHandlers.DeleteHarness(w, r, actor.ID, chi.URLParam(r, "id"))
 			})
 		})
 

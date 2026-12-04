@@ -113,6 +113,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Write file error: %v\n", err)
 			os.Exit(1)
 		}
+	case "wait":
+		runWait()
 	default:
 		printUsage()
 		os.Exit(1)
@@ -130,7 +132,15 @@ Commands:
   stop <session_id>                       Terminate a running supervisor session
   agent-run [flags]                       Execute agent harness and verification gate (buddy.agent/v1)
   write-file [flags] <target_path>        Write content to file atomically
+  wait                                    Sleep until SIGTERM or SIGINT (PID 1 standby)
 `)
+}
+
+func runWait() {
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
+	<-sigCh
 }
 
 func runInstall(args []string) error {

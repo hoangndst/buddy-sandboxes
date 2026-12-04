@@ -111,6 +111,7 @@ type RunPlan struct {
 	PromptText                 []byte
 	SystemPromptText           []byte
 	RequiresWorkspace          bool
+	IsCustomHarness            bool
 	TimeoutSeconds             int
 	VerificationTimeoutSeconds int
 	Env                        map[string]string
@@ -330,6 +331,7 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		PromptText:                 promptBytes,
 		SystemPromptText:           sysPromptBytes,
 		RequiresWorkspace:          requiresWorkspace,
+		IsCustomHarness:            !spec.Builtin,
 		TimeoutSeconds:             timeoutSeconds,
 		VerificationTimeoutSeconds: verifyTimeoutSeconds,
 		Env:                        sanitizedEnv,

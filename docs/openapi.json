@@ -4,6 +4,16 @@
       "AdminHarnessItem": {
         "additionalProperties": false,
         "properties": {
+          "allowedNamespaces": {
+            "description": "Optional list of Kubernetes namespaces allowed to use this harness",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "builtin": {
             "description": "Whether this is a built-in platform harness",
             "type": "boolean"
@@ -38,6 +48,10 @@
               "array",
               "null"
             ]
+          },
+          "name": {
+            "description": "Custom harness display name",
+            "type": "string"
           },
           "provider": {
             "description": "Fixed provider service if constrained",
@@ -147,6 +161,60 @@
         "required": [
           "id",
           "status"
+        ],
+        "type": "object"
+      },
+      "CreateAdminHarnessInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "allowedNamespaces": {
+            "description": "Optional list of Kubernetes namespaces allowed to use this harness",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Whether the harness is enabled",
+            "type": "boolean"
+          },
+          "entrypoint": {
+            "description": "Optional container entrypoint script",
+            "type": "string"
+          },
+          "image": {
+            "description": "Digest-pinned container image reference",
+            "type": "string"
+          },
+          "modelAllowlist": {
+            "description": "Optional list of allowed model names",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Custom harness name",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Optional fixed provider service",
+            "type": "string"
+          },
+          "requiresWorkspace": {
+            "description": "Whether a persistent workspace is required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "image"
         ],
         "type": "object"
       },
@@ -1213,16 +1281,23 @@
       "UpdateAdminHarnessInputBody": {
         "additionalProperties": false,
         "properties": {
+          "allowedNamespaces": {
+            "description": "Updated allowed namespaces (non-builtin only)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "enabled": {
             "description": "Whether the harness is enabled",
             "type": "boolean"
           },
           "entrypoint": {
-            "description": "Updated entrypoint (non-builtin only)",
+            "description": "Updated entrypoint (immutable)",
             "type": "string"
           },
           "image": {
-            "description": "Updated container image reference",
+            "description": "Updated container image reference (built-in only)",
             "type": "string"
           },
           "modelAllowlist": {
@@ -1233,7 +1308,7 @@
             "type": "array"
           },
           "provider": {
-            "description": "Updated provider (non-builtin only)",
+            "description": "Updated provider (immutable)",
             "type": "string"
           },
           "requiresWorkspace": {
@@ -1434,9 +1509,86 @@
         "tags": [
           "Admin"
         ]
+      },
+      "post": {
+        "description": "Registers a new custom harness when BUDDY_CUSTOM_HARNESSES is enabled.",
+        "operationId": "createAdminHarness",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAdminHarnessInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHarnessItem"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Register custom harness (Admin)",
+        "tags": [
+          "Admin"
+        ]
       }
     },
     "/api/v1/admin/harnesses/{id}": {
+      "delete": {
+        "description": "Deletes a non-builtin harness if not referenced by any agent profile or active execution.",
+        "operationId": "deleteAdminHarness",
+        "parameters": [
+          {
+            "description": "Target harness identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Target harness identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete custom harness (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      },
       "get": {
         "description": "Returns configuration and status for a single registered harness.",
         "operationId": "getAdminHarness",

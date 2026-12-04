@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
@@ -42,10 +44,18 @@ const defaultTenantNamespace = "default"
 
 // TaskHandlers handles HTTP endpoints for tasks, executions, and agent profiles.
 type TaskHandlers struct {
-	server     *Server
-	store      TaskStore
-	dispatcher *TaskDispatcher
-	router     chi.Router
+	server          *Server
+	store           TaskStore
+	harnesses       HarnessReader
+	customHarnesses CustomHarnessConfig
+	dispatcher      *TaskDispatcher
+	router          chi.Router
+}
+
+// SetHarnesses configures the harness reader and custom harness policy for task submission checks.
+func (h *TaskHandlers) SetHarnesses(harnesses HarnessReader, custom CustomHarnessConfig) {
+	h.harnesses = harnesses
+	h.customHarnesses = custom
 }
 
 // NewTaskHandlers creates a new TaskHandlers instance.
@@ -179,7 +189,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 
 	if req.AgentProfileID != nil && strings.TrimSpace(*req.AgentProfileID) != "" {
 		trimmedID := strings.TrimSpace(*req.AgentProfileID)
-		_, err := h.store.GetAgentProfile(r.Context(), trimmedID)
+		profile, err := h.store.GetAgentProfile(r.Context(), trimmedID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				http.Error(w, fmt.Sprintf("Agent profile %q not found", trimmedID), http.StatusBadRequest)
@@ -187,6 +197,33 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 			}
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
+		}
+		if h.harnesses != nil {
+			harnessID := agents.CanonicalHarnessID(profile.HarnessType)
+			if profile.HarnessID != nil && strings.TrimSpace(*profile.HarnessID) != "" {
+				harnessID = strings.TrimSpace(*profile.HarnessID)
+			}
+			harness, hErr := h.harnesses.GetHarness(r.Context(), harnessID)
+			if hErr != nil {
+				if errors.Is(hErr, store.ErrNotFound) {
+					http.Error(w, fmt.Sprintf("Harness %q not found", harnessID), http.StatusBadRequest)
+					return
+				}
+				http.Error(w, "Internal server error", http.StatusInternalServerError)
+				return
+			}
+			if !harness.Enabled {
+				http.Error(w, fmt.Sprintf("Harness %q is disabled", harness.ID), http.StatusBadRequest)
+				return
+			}
+			if !harness.Builtin && !h.customHarnesses.Enabled {
+				http.Error(w, "Custom harnesses are disabled", http.StatusForbidden)
+				return
+			}
+			if len(harness.AllowedNamespaces) > 0 && !slices.Contains(harness.AllowedNamespaces, ns) {
+				http.Error(w, fmt.Sprintf("Harness %q is not allowed in namespace %q", harness.ID, ns), http.StatusForbidden)
+				return
+			}
 		}
 	}
 

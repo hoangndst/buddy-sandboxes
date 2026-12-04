@@ -24,6 +24,7 @@ type memHarnessStore struct {
 	mu        sync.Mutex
 	harnesses map[string]store.Harness
 	snapshots map[string][2]string // execID -> [harnessID, image]
+	inUse     map[string]bool
 }
 
 func newMemHarnessStore() *memHarnessStore {
@@ -31,6 +32,7 @@ func newMemHarnessStore() *memHarnessStore {
 	m := &memHarnessStore{
 		harnesses: make(map[string]store.Harness, len(builtins)),
 		snapshots: make(map[string][2]string),
+		inUse:     make(map[string]bool),
 	}
 	now := time.Now().UTC()
 	for _, b := range builtins {
@@ -80,10 +82,13 @@ func (m *memHarnessStore) UpdateHarness(_ context.Context, _ string, id string, 
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	if h.Builtin && (patch.Entrypoint != nil || patch.Provider != nil || patch.RequiresWorkspace != nil || patch.HasModelAllowlist) {
+	if h.Builtin && (patch.Entrypoint != nil || patch.Provider != nil || patch.RequiresWorkspace != nil || patch.HasModelAllowlist || patch.HasAllowedNamespaces) {
 		return nil, store.ErrBuiltinHarnessImmutable
 	}
-	if patch.Image == nil && patch.Entrypoint == nil && patch.Provider == nil && patch.RequiresWorkspace == nil && !patch.HasModelAllowlist && patch.Enabled == nil {
+	if !h.Builtin && (patch.Image != nil || patch.Entrypoint != nil || patch.Provider != nil) {
+		return nil, store.ErrCustomHarnessImmutable
+	}
+	if patch.Image == nil && patch.Entrypoint == nil && patch.Provider == nil && patch.RequiresWorkspace == nil && !patch.HasModelAllowlist && !patch.HasAllowedNamespaces && patch.Enabled == nil {
 		return nil, store.ErrInvalidInput
 	}
 	if patch.Image != nil {
@@ -93,6 +98,15 @@ func (m *memHarnessStore) UpdateHarness(_ context.Context, _ string, id string, 
 		}
 		h.Image = trimmed
 	}
+	if patch.RequiresWorkspace != nil {
+		h.RequiresWorkspace = *patch.RequiresWorkspace
+	}
+	if patch.HasModelAllowlist {
+		h.ModelAllowlist = append([]string(nil), patch.ModelAllowlist...)
+	}
+	if patch.HasAllowedNamespaces {
+		h.AllowedNamespaces = append([]string(nil), patch.AllowedNamespaces...)
+	}
 	if patch.Enabled != nil {
 		h.Enabled = *patch.Enabled
 	}
@@ -100,6 +114,40 @@ func (m *memHarnessStore) UpdateHarness(_ context.Context, _ string, id string, 
 	m.harnesses[id] = h
 	copyH := h
 	return &copyH, nil
+}
+
+func (m *memHarnessStore) CreateHarness(_ context.Context, _ string, harness store.Harness) (*store.Harness, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if harness.Builtin {
+		return nil, store.ErrInvalidInput
+	}
+	if _, exists := m.harnesses[harness.ID]; exists {
+		return nil, store.ErrConflict
+	}
+	now := time.Now().UTC()
+	harness.CreatedAt = now
+	harness.UpdatedAt = now
+	m.harnesses[harness.ID] = harness
+	copyH := harness
+	return &copyH, nil
+}
+
+func (m *memHarnessStore) DeleteHarness(_ context.Context, _ string, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.harnesses[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	if h.Builtin {
+		return store.ErrBuiltinHarnessDeleteForbidden
+	}
+	if m.inUse[id] {
+		return store.ErrHarnessInUse
+	}
+	delete(m.harnesses, id)
+	return nil
 }
 
 func (m *memHarnessStore) RecordExecutionHarness(_ context.Context, executionID, harnessID, harnessImage string) error {
@@ -123,8 +171,12 @@ func (contextPassthroughAuth) GetUser(_ context.Context, id string) (identity.Us
 	if id == "usr_admin" {
 		role = identity.RoleAdmin
 	}
+	ns := defaultTenantNamespace
+	if id == "usr_teama" {
+		ns = "team-a"
+	}
 	return identity.User{
-		Principal: identity.Principal{ID: id, Role: role, Namespace: "default"},
+		Principal: identity.Principal{ID: id, Role: role, Namespace: ns},
 	}, nil
 }
 
@@ -214,18 +266,18 @@ func TestAdminHarnessEndpoints(t *testing.T) {
 		t.Fatalf("unexpected updated harness: %+v", updated)
 	}
 
-	// No create/delete endpoints.
+	// POST is forbidden when BUDDY_CUSTOM_HARNESSES is disabled; DELETE builtin is forbidden.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", bytes.NewBufferString(`{}`)).WithContext(adminCtx)
 	w = httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
-	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /api/v1/admin/harnesses status = %d, want 405", w.Code)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/v1/admin/harnesses status = %d, want 403", w.Code)
 	}
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/harnesses/opencode", nil).WithContext(adminCtx)
 	w = httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
-	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("DELETE /api/v1/admin/harnesses/opencode status = %d, want 405", w.Code)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("DELETE /api/v1/admin/harnesses/opencode status = %d, want 403", w.Code)
 	}
 }
 
@@ -285,5 +337,234 @@ func TestDispatcherResolvesHarnessAndRecordsSnapshot(t *testing.T) {
 	}
 	if snap[0] != "opencode" || snap[1] != customImg {
 		t.Fatalf("unexpected snapshot: %+v, want [opencode %s]", snap, customImg)
+	}
+}
+
+func TestAdminCustomHarnessLifecycle(t *testing.T) {
+	hs := newMemHarnessStore()
+	auth := contextPassthroughAuth{}
+	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_admin", Role: roleAdmin})
+	validImg := "ghcr.io/buddy-org/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	// Fail closed when enabled=true but runtime class / allowlist are missing.
+	srvMissingCfg := NewServer(Config{
+		Auth:            auth,
+		UserGetter:      auth,
+		TaskStore:       newMemTaskStore(),
+		HarnessStore:    hs,
+		CustomHarnesses: CustomHarnessConfig{Enabled: true},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", bytes.NewBufferString(`{"name":"my-agent","image":"`+validImg+`"}`)).WithContext(adminCtx)
+	w := httptest.NewRecorder()
+	srvMissingCfg.router.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST without allowlist/runtimeclass status = %d, want 503", w.Code)
+	}
+
+	// Properly configured custom harnesses.
+	srv := NewServer(Config{
+		Auth:         auth,
+		UserGetter:   auth,
+		TaskStore:    newMemTaskStore(),
+		HarnessStore: hs,
+		CustomHarnesses: CustomHarnessConfig{
+			Enabled:           true,
+			RegistryAllowlist: []string{"ghcr.io/buddy-org"},
+			RuntimeClassName:  "kata",
+		},
+	})
+
+	// Reject unknown fields (closed schema, e.g. client-supplied id).
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", bytes.NewBufferString(`{"id":"custom-id","name":"my-agent","image":"`+validImg+`"}`)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("POST with unknown field status = %d, want 400", w.Code)
+	}
+
+	// Reject unpinned or unlisted image.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", bytes.NewBufferString(`{"name":"my-agent","image":"ghcr.io/buddy-org/agent:latest"}`)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("POST unpinned image status = %d, want 400", w.Code)
+	}
+
+	// Valid create returns 201 with server-generated ID.
+	payload := `{"name":"my-agent","image":"` + validImg + `","entrypoint":"/usr/local/bin/agent","provider":"openai","allowedNamespaces":["team-a"]}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", bytes.NewBufferString(payload)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST valid custom harness status = %d: %s", w.Code, w.Body.String())
+	}
+	var created store.Harness
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+	if !strings.HasPrefix(created.ID, "harness-") || created.Builtin || created.Name != "my-agent" {
+		t.Fatalf("unexpected created harness: %+v", created)
+	}
+
+	// In-use custom harness returns 409 Conflict on DELETE.
+	hs.mu.Lock()
+	hs.inUse[created.ID] = true
+	hs.mu.Unlock()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/harnesses/"+created.ID, nil).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("DELETE in-use harness status = %d, want 409", w.Code)
+	}
+
+	// Unused custom harness returns 204 No Content on DELETE.
+	hs.mu.Lock()
+	delete(hs.inUse, created.ID)
+	hs.mu.Unlock()
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/harnesses/"+created.ID, nil).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("DELETE unused custom harness status = %d, want 204", w.Code)
+	}
+}
+
+func TestTaskSubmissionNamespaceGating(t *testing.T) {
+	ts := newMemTaskStore()
+	hs := newMemHarnessStore()
+	auth := contextPassthroughAuth{}
+	customCfg := CustomHarnessConfig{
+		Enabled:           true,
+		RegistryAllowlist: []string{"ghcr.io/buddy-org"},
+		RuntimeClassName:  "kata",
+	}
+
+	_, err := hs.CreateHarness(context.Background(), "usr_admin", store.Harness{
+		ID:                "harness-ns-gated",
+		Name:              "ns-gated",
+		Image:             "ghcr.io/buddy-org/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Entrypoint:        "/etc/buddy/agent/run.sh",
+		Provider:          "openai",
+		RequiresWorkspace: true,
+		AllowedNamespaces: []string{"team-a"},
+		Enabled:           true,
+	})
+	if err != nil {
+		t.Fatalf("CreateHarness: %v", err)
+	}
+	hID := "harness-ns-gated"
+	if err := ts.CreateAgentProfile(context.Background(), &store.AgentProfile{
+		ID:          "prof-custom-ns",
+		Name:        "custom-ns",
+		HarnessType: "custom",
+		HarnessID:   &hID,
+		ModelName:   "gpt-5",
+	}); err != nil {
+		t.Fatalf("CreateAgentProfile: %v", err)
+	}
+
+	srv := NewServer(Config{
+		Auth:            auth,
+		UserGetter:      auth,
+		TaskStore:       ts,
+		HarnessStore:    hs,
+		CustomHarnesses: customCfg,
+	})
+
+	// Disallowed namespace ("default") -> 403 Forbidden.
+	userDefaultCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_1", Role: identity.RoleUser, Namespace: "default"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"workspaceName":"ws-1","prompt":"hi","agentProfileId":"prof-custom-ns"}`)).WithContext(userDefaultCtx)
+	req.Header.Set("Idempotency-Key", "idem-ns-1")
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/v1/tasks in disallowed namespace status = %d, want 403: %s", w.Code, w.Body.String())
+	}
+
+	// Allowed namespace ("team-a") -> 201 Created.
+	adminTeamACtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_admin", Role: roleAdmin})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"workspaceName":"ws-1","namespace":"team-a","prompt":"hi","agentProfileId":"prof-custom-ns"}`)).WithContext(adminTeamACtx)
+	req.Header.Set("Idempotency-Key", "idem-ns-2")
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tasks in allowed namespace status = %d, want 201: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTaskDispatcherCustomHarnessHardening(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+	hs := newMemHarnessStore()
+	ctx := context.Background()
+
+	customImg := "ghcr.io/buddy-org/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	hID := "harness-hardened"
+	if _, err := hs.CreateHarness(ctx, "usr_admin", store.Harness{
+		ID:                hID,
+		Name:              "hardened",
+		Image:             customImg,
+		Entrypoint:        "/usr/local/bin/run",
+		Provider:          "openai",
+		RequiresWorkspace: true,
+		AllowedNamespaces: []string{"team-a"},
+		Enabled:           true,
+	}); err != nil {
+		t.Fatalf("CreateHarness: %v", err)
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	dispatcher := NewTaskDispatcher(memStore, fakeClient, &mockStreamExecutor{}, "worker-hardened")
+	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, &mockCapabilityLifecycle{})
+	dispatcher.SetHarnesses(hs)
+	dispatcher.SetCustomHarnesses(CustomHarnessConfig{
+		Enabled:           true,
+		RegistryAllowlist: []string{"ghcr.io/buddy-org"},
+		RuntimeClassName:  "kata",
+	})
+
+	var capturedSbx *sandboxesv1alpha1.Sandbox
+	go func() {
+		for i := 0; i < 50; i++ {
+			time.Sleep(5 * time.Millisecond)
+			var sbx sandboxesv1alpha1.Sandbox
+			if err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "sbx-exec-custom-1"}, &sbx); err == nil {
+				capturedSbx = sbx.DeepCopy()
+				sbx.Status.Phase = sandboxesv1alpha1.SandboxPhaseFailed
+				_ = fakeClient.Status().Update(ctx, &sbx)
+				return
+			}
+		}
+	}()
+
+	task := &store.Task{ID: "task-custom-1", UserID: "usr_1", Namespace: "team-a", WorkspaceName: "ws-1", Prompt: "hi", IdempotencyKey: "idem-custom-1", MaxAttempts: 1}
+	if _, _, err := memStore.CreateTask(ctx, task, "exec-custom-1"); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	exec := &store.Execution{ID: "exec-custom-1", TaskID: "task-custom-1"}
+	prof := &store.AgentProfile{ID: "prof-custom", HarnessType: "custom", HarnessID: &hID, ModelName: "gpt-5"}
+	res, runErr := dispatcher.executeHarness(ctx, task, exec, prof)
+
+	if capturedSbx == nil {
+		t.Fatalf("expected sandbox to be created (res=%+v, err=%v)", res, runErr)
+	}
+	sbx := *capturedSbx
+	if len(sbx.Spec.Command) != 2 || sbx.Spec.Command[0] != "/opt/buddy/bin/buddy-runner" || sbx.Spec.Command[1] != "wait" {
+		t.Fatalf("expected PID 1 override command, got %v", sbx.Spec.Command)
+	}
+	if len(sbx.Spec.Args) != 0 {
+		t.Fatalf("expected nil Args on custom harness sandbox, got %v", sbx.Spec.Args)
+	}
+	if sbx.Spec.RuntimeClassName == nil || *sbx.Spec.RuntimeClassName != "kata" {
+		t.Fatalf("expected RuntimeClassName kata, got %v", sbx.Spec.RuntimeClassName)
+	}
+	if sbx.Spec.Network.AllowInternetWeb == nil || *sbx.Spec.Network.AllowInternetWeb {
+		t.Fatalf("expected AllowInternetWeb=false, got %v", sbx.Spec.Network.AllowInternetWeb)
+	}
+	if !sbx.Spec.Network.AllowAPIBroker {
+		t.Fatal("expected AllowAPIBroker=true")
+	}
+	if sbx.Spec.Network.AllowDNS == nil || !*sbx.Spec.Network.AllowDNS {
+		t.Fatalf("expected AllowDNS=true, got %v", sbx.Spec.Network.AllowDNS)
 	}
 }

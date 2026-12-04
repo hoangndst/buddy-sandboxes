@@ -141,3 +141,95 @@ func TestHarnessMigrationAndStorePostgres(t *testing.T) {
 		t.Fatalf("expected ResolvedHarnessImage=%q, got %v", newImage, exec.ResolvedHarnessImage)
 	}
 }
+
+func TestPostgresCustomHarnessCreateUpdateDelete(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	id := fmt.Sprintf("harness-test-%d", time.Now().UnixNano())
+	created, err := db.CreateHarness(ctx, userID, Harness{
+		ID:                id,
+		Name:              "my-custom-agent",
+		Image:             "ghcr.io/buddy-org/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Entrypoint:        "/etc/buddy/agent/run.sh",
+		Provider:          "openai",
+		RequiresWorkspace: true,
+		ModelAllowlist:    []string{"gpt-5"},
+		AllowedNamespaces: []string{"team-a"},
+		Enabled:           true,
+	})
+	if err != nil {
+		t.Fatalf("CreateHarness failed: %v", err)
+	}
+	if created.ID != id || created.Builtin || len(created.AllowedNamespaces) != 1 || created.AllowedNamespaces[0] != "team-a" {
+		t.Fatalf("unexpected created harness: %+v", created)
+	}
+
+	// Duplicate ID returns ErrConflict.
+	if _, err := db.CreateHarness(ctx, userID, Harness{
+		ID:         id,
+		Name:       "dup",
+		Image:      created.Image,
+		Entrypoint: created.Entrypoint,
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate CreateHarness err = %v, want ErrConflict", err)
+	}
+
+	// Immutable fields (image, entrypoint, provider) cannot be patched on custom harnesses.
+	newImg := "ghcr.io/buddy-org/other@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if _, err := db.UpdateHarness(ctx, userID, id, HarnessUpdate{Image: &newImg}); !errors.Is(err, ErrCustomHarnessImmutable) {
+		t.Fatalf("UpdateHarness image on custom err = %v, want ErrCustomHarnessImmutable", err)
+	}
+
+	// AllowedNamespaces and Enabled can be patched.
+	disabled := false
+	updated, err := db.UpdateHarness(ctx, userID, id, HarnessUpdate{
+		Enabled:              &disabled,
+		HasAllowedNamespaces: true,
+		AllowedNamespaces:    []string{"team-a", "team-b"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateHarness failed: %v", err)
+	}
+	if updated.Enabled || len(updated.AllowedNamespaces) != 2 {
+		t.Fatalf("unexpected updated harness: %+v", updated)
+	}
+
+	// Deleting a builtin harness is forbidden.
+	if err := db.DeleteHarness(ctx, userID, "codex"); !errors.Is(err, ErrBuiltinHarnessDeleteForbidden) {
+		t.Fatalf("DeleteHarness builtin err = %v, want ErrBuiltinHarnessDeleteForbidden", err)
+	}
+
+	// Referencing harness in an active execution blocks deletion with ErrHarnessInUse / ErrConflict.
+	taskID := fmt.Sprintf("task-h-%d", time.Now().UnixNano())
+	execID := fmt.Sprintf("exec-h-%d", time.Now().UnixNano())
+	if _, _, err := db.CreateTask(ctx, &Task{
+		ID:             taskID,
+		UserID:         userID,
+		Namespace:      "team-a",
+		WorkspaceName:  "ws-1",
+		Prompt:         "hi",
+		IdempotencyKey: taskID,
+		MaxAttempts:    1,
+	}, execID); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	if err := db.RecordExecutionHarness(ctx, execID, id, created.Image); err != nil {
+		t.Fatalf("RecordExecutionHarness failed: %v", err)
+	}
+	if err := db.DeleteHarness(ctx, userID, id); !errors.Is(err, ErrHarnessInUse) || !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteHarness with active execution err = %v, want ErrHarnessInUse", err)
+	}
+
+	// Completing the execution allows deletion.
+	exitZero := 0
+	if _, err := db.CompleteExecution(ctx, execID, ExecutionResult{Status: "succeeded", ExitCode: &exitZero}, ""); err != nil {
+		t.Fatalf("CompleteExecution failed: %v", err)
+	}
+	if err := db.DeleteHarness(ctx, userID, id); err != nil {
+		t.Fatalf("DeleteHarness after completion failed: %v", err)
+	}
+	if _, err := db.GetHarness(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetHarness after delete err = %v, want ErrNotFound", err)
+	}
+}
