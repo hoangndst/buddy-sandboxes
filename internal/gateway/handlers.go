@@ -521,6 +521,8 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	resp := mapSandboxToResponse(&sbx)
 	if interactivePlan != nil {
 		resp.InteractiveCommand = interactivePlan.InteractiveCommand
+		resp.TaskPromptArgs = interactivePlan.TaskPromptArgs
+		resp.TaskPassthroughPrefixes = interactivePlan.TaskPassthroughPrefixes
 		resp.InitWorkspaceGit = interactivePlan.InitWorkspaceGit
 	}
 	w.Header().Set("Content-Type", "application/json")

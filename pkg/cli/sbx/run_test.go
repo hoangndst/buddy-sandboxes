@@ -392,10 +392,12 @@ func TestDetachedRunWithAgentFlag(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&createdReq)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(apiv1.SandboxResponse{
-				ID:                 "test-sbx-codex",
-				Phase:              "Running",
-				InteractiveCommand: []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"},
-				InitWorkspaceGit:   true,
+				ID:                      "test-sbx-codex",
+				Phase:                   "Running",
+				InteractiveCommand:      []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"},
+				TaskPromptArgs:          []string{"exec", "--skip-git-repo-check"},
+				TaskPassthroughPrefixes: []string{"exec"},
+				InitWorkspaceGit:        true,
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, testSandboxesAPIPath+"/"):
 			w.WriteHeader(http.StatusOK)
@@ -430,7 +432,8 @@ func TestDetachedRunWithAgentFlag(t *testing.T) {
 		t.Error("expected session to be created")
 	}
 	expectedCmd := []string{
-		"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "fix compiler errors",
+		"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox",
+		"exec", "--skip-git-repo-check", "fix compiler errors",
 	}
 	if !reflect.DeepEqual(sessionCmd, expectedCmd) {
 		t.Errorf("unexpected session command: got %v, want %v", sessionCmd, expectedCmd)

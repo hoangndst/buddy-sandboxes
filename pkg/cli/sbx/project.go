@@ -244,8 +244,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 
 	agentCommand := opts.AgentCommand
 	if opts.EntryPoint == "" && len(sandbox.InteractiveCommand) > 0 {
-		agentCommand = append([]string(nil), sandbox.InteractiveCommand...)
-		agentCommand = append(agentCommand, opts.TaskArgs...)
+		agentCommand = buildAgentSessionCommand(sandbox, opts.TaskArgs, opts.EntryPoint)
 	}
 
 	cancelPortForwards := startPortForwarders(ctx, c, ready.ID, opts.Ports)

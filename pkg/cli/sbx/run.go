@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -257,7 +258,7 @@ Detached runs start an idle container unless task arguments are provided after -
 				return fmt.Errorf("failed to create sandbox: %w", err)
 			}
 			if flagEntrypoint == "" && len(sbx.InteractiveCommand) > 0 {
-				agentCommand = append(append([]string(nil), sbx.InteractiveCommand...), taskArgs...)
+				agentCommand = buildAgentSessionCommand(sbx, taskArgs, flagEntrypoint)
 			}
 
 			if flagDetach {
@@ -467,6 +468,22 @@ func buildPlainCommand(taskArgs []string, entrypoint string) []string {
 		return append([]string(nil), taskArgs...)
 	}
 	return nil
+}
+
+func buildAgentSessionCommand(sbx *apiv1.SandboxResponse, taskArgs []string, entrypoint string) []string {
+	if entrypoint != "" {
+		return append([]string{entrypoint}, taskArgs...)
+	}
+	cmd := append([]string(nil), sbx.InteractiveCommand...)
+	if len(taskArgs) > 0 {
+		if len(sbx.TaskPromptArgs) > 0 && !slices.Contains(sbx.TaskPassthroughPrefixes, taskArgs[0]) {
+			cmd = append(cmd, sbx.TaskPromptArgs...)
+			cmd = append(cmd, strings.Join(taskArgs, " "))
+		} else {
+			cmd = append(cmd, taskArgs...)
+		}
+	}
+	return cmd
 }
 
 func filterEnvFlags(userEnvs []string) []apiv1.EnvVar {
