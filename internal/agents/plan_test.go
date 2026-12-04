@@ -442,3 +442,178 @@ func TestHarnessRegistryLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanInteractiveBuiltinHarnesses(t *testing.T) {
+	cases := []struct {
+		name             string
+		agent            *Agent
+		harness          *HarnessSpec
+		opts             InteractiveOptions
+		wantImage        string
+		wantProvider     string
+		wantInteractive  []string
+		wantContainerCmd []string
+		wantGitInit      bool
+		wantCustom       bool
+	}{
+		{
+			name: "codex with model",
+			agent: &Agent{
+				ID:          "agent-codex",
+				HarnessType: HarnessCodex,
+				Model:       "gpt-5",
+			},
+			wantImage:        DefaultAgentImageCodex,
+			wantProvider:     "openai",
+			wantInteractive:  []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "--model", "gpt-5"},
+			wantContainerCmd: []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"},
+			wantGitInit:      true,
+		},
+		{
+			name: "claude-code with model override",
+			agent: &Agent{
+				ID:          "agent-claude",
+				HarnessType: HarnessClaudeCode,
+				Model:       "claude-sonnet-4-5",
+			},
+			opts:             InteractiveOptions{ModelOverride: "claude-opus-4-1"},
+			wantImage:        DefaultAgentImageClaude,
+			wantProvider:     "anthropic",
+			wantInteractive:  []string{"claude", "--dangerously-skip-permissions", "--model", "claude-opus-4-1"},
+			wantContainerCmd: []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"},
+			wantGitInit:      true,
+		},
+		{
+			name: "opencode with anthropic model inference",
+			agent: &Agent{
+				ID:          "agent-opencode",
+				HarnessType: HarnessOpenCode,
+				Model:       "claude-sonnet-4-5",
+			},
+			wantImage:        DefaultAgentImageOpenCode,
+			wantProvider:     "anthropic",
+			wantInteractive:  []string{"opencode", "--model", "claude-sonnet-4-5"},
+			wantContainerCmd: []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"},
+			wantGitInit:      true,
+		},
+		{
+			name: "hermes",
+			agent: &Agent{
+				ID:          "agent-hermes",
+				HarnessType: HarnessHermes,
+				Model:       "gpt-4o",
+			},
+			wantImage:        DefaultAgentImageHermes,
+			wantProvider:     "openai",
+			wantInteractive:  []string{"hermes", "--model", "gpt-4o"},
+			wantContainerCmd: []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"},
+			wantGitInit:      true,
+		},
+		{
+			name: "shell",
+			agent: &Agent{
+				ID:          "agent-shell",
+				HarnessType: HarnessShell,
+			},
+			wantImage:        DefaultAgentImageBase,
+			wantProvider:     "",
+			wantInteractive:  []string{"/bin/bash"},
+			wantContainerCmd: []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"},
+			wantGitInit:      false,
+		},
+		{
+			name: "custom harness",
+			agent: &Agent{
+				ID:          "agent-custom",
+				HarnessType: "my-custom",
+				Model:       "gpt-4o",
+			},
+			harness: &HarnessSpec{
+				ID:                "my-custom",
+				Image:             "ghcr.io/org/custom-agent:v1",
+				Entrypoint:        "/usr/local/bin/my-agent",
+				Provider:          "openai",
+				RequiresWorkspace: true,
+				Builtin:           false,
+			},
+			wantImage:        "ghcr.io/org/custom-agent:v1",
+			wantProvider:     "openai",
+			wantInteractive:  []string{"/usr/local/bin/my-agent"},
+			wantContainerCmd: []string{"/opt/buddy/bin/buddy-runner", "wait"},
+			wantGitInit:      true,
+			wantCustom:       true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := PlanInteractive(tc.agent, tc.harness, tc.opts)
+			if err != nil {
+				t.Fatalf("PlanInteractive failed: %v", err)
+			}
+			if plan.Image != tc.wantImage {
+				t.Errorf("Image = %q, want %q", plan.Image, tc.wantImage)
+			}
+			if plan.Provider != tc.wantProvider {
+				t.Errorf("Provider = %q, want %q", plan.Provider, tc.wantProvider)
+			}
+			if plan.InitWorkspaceGit != tc.wantGitInit {
+				t.Errorf("InitWorkspaceGit = %v, want %v", plan.InitWorkspaceGit, tc.wantGitInit)
+			}
+			if plan.IsCustomHarness != tc.wantCustom {
+				t.Errorf("IsCustomHarness = %v, want %v", plan.IsCustomHarness, tc.wantCustom)
+			}
+			if len(plan.InteractiveCommand) != len(tc.wantInteractive) {
+				t.Fatalf("InteractiveCommand = %v, want %v", plan.InteractiveCommand, tc.wantInteractive)
+			}
+			for i := range tc.wantInteractive {
+				if plan.InteractiveCommand[i] != tc.wantInteractive[i] {
+					t.Errorf("InteractiveCommand[%d] = %q, want %q", i, plan.InteractiveCommand[i], tc.wantInteractive[i])
+				}
+			}
+			if len(plan.ContainerCommand) != len(tc.wantContainerCmd) {
+				t.Fatalf("ContainerCommand = %v, want %v", plan.ContainerCommand, tc.wantContainerCmd)
+			}
+			for i := range tc.wantContainerCmd {
+				if plan.ContainerCommand[i] != tc.wantContainerCmd[i] {
+					t.Errorf("ContainerCommand[%d] = %q, want %q", i, plan.ContainerCommand[i], tc.wantContainerCmd[i])
+				}
+			}
+		})
+	}
+}
+
+func TestPlanInteractiveValidation(t *testing.T) {
+	if _, err := PlanInteractive(nil, nil, InteractiveOptions{}); err == nil {
+		t.Fatal("expected error for nil agent")
+	}
+
+	// Model allowlist violation
+	agent := &Agent{
+		ID:          "agent-restricted",
+		HarnessType: HarnessCodex,
+		Model:       "gpt-5",
+	}
+	harness := &HarnessSpec{
+		ID:             HarnessCodex,
+		Image:          DefaultAgentImageCodex,
+		Provider:       "openai",
+		ModelAllowlist: []string{"gpt-4o"},
+		Builtin:        true,
+	}
+	if _, err := PlanInteractive(agent, harness, InteractiveOptions{}); err == nil {
+		t.Fatal("expected error when model is not in harness allowlist")
+	}
+
+	// Entrypoint override
+	plan, err := PlanInteractive(&Agent{
+		ID:          "agent-ep",
+		HarnessType: HarnessCodex,
+	}, nil, InteractiveOptions{Entrypoint: "/bin/zsh"})
+	if err != nil {
+		t.Fatalf("PlanInteractive with entrypoint override failed: %v", err)
+	}
+	if len(plan.InteractiveCommand) != 1 || plan.InteractiveCommand[0] != "/bin/zsh" {
+		t.Fatalf("expected entrypoint override [/bin/zsh], got %v", plan.InteractiveCommand)
+	}
+}

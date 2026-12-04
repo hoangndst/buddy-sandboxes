@@ -17,10 +17,11 @@ const (
 type CreateSandboxRequest struct {
 	Name                    string                `json:"name,omitempty"`
 	CreationID              string                `json:"creationID,omitempty"`
+	Agent                   string                `json:"agent,omitempty"`
 	Provider                string                `json:"provider,omitempty"`
 	CredentialKey           string                `json:"credentialKey,omitempty"`
 	Model                   string                `json:"model,omitempty"`
-	Image                   string                `json:"image"`
+	Image                   string                `json:"image,omitempty"`
 	Command                 []string              `json:"command,omitempty"`
 	Args                    []string              `json:"args,omitempty"`
 	WorkingDir              string                `json:"workingDir,omitempty"`
@@ -156,29 +157,33 @@ type NetworkSpec struct {
 
 // SandboxResponse represents the returned metadata and status of a sandbox.
 type SandboxResponse struct {
-	ID                    string            `json:"id"`
-	CreationID            string            `json:"creationID,omitempty"`
-	Name                  string            `json:"name"`
-	Namespace             string            `json:"namespace"`
-	Image                 string            `json:"image"`
-	RuntimeClassName      *string           `json:"runtimeClassName,omitempty"`
-	ShareProcessNamespace bool              `json:"shareProcessNamespace"`
-	Phase                 string            `json:"phase"`
-	FailureReason         string            `json:"failureReason,omitempty"`
-	FailureMessage        string            `json:"failureMessage,omitempty"`
-	Suspend               bool              `json:"suspend"`
-	SuspensionPhase       string            `json:"suspensionPhase"`
-	PodName               string            `json:"podName,omitempty"`
-	PodUID                string            `json:"podUID,omitempty"`
-	PodIP                 string            `json:"podIP,omitempty"`
-	Labels                map[string]string `json:"labels,omitempty"`
-	Workspace             *WorkspaceSpec    `json:"workspace,omitempty"`
-	StartTime             *time.Time        `json:"startTime,omitempty"`
-	CompletionTime        *time.Time        `json:"completionTime,omitempty"`
-	ExitCode              *int32            `json:"exitCode,omitempty"`
-	MCPServers            []MCPServerSpec   `json:"mcpServers,omitempty"`
-	Network               *NetworkSpec      `json:"network,omitempty"`
-	CreatedAt             time.Time         `json:"createdAt"`
+	ID                      string            `json:"id"`
+	CreationID              string            `json:"creationID,omitempty"`
+	Name                    string            `json:"name"`
+	Namespace               string            `json:"namespace"`
+	Image                   string            `json:"image"`
+	RuntimeClassName        *string           `json:"runtimeClassName,omitempty"`
+	ShareProcessNamespace   bool              `json:"shareProcessNamespace"`
+	Phase                   string            `json:"phase"`
+	FailureReason           string            `json:"failureReason,omitempty"`
+	FailureMessage          string            `json:"failureMessage,omitempty"`
+	Suspend                 bool              `json:"suspend"`
+	SuspensionPhase         string            `json:"suspensionPhase"`
+	PodName                 string            `json:"podName,omitempty"`
+	PodUID                  string            `json:"podUID,omitempty"`
+	PodIP                   string            `json:"podIP,omitempty"`
+	Labels                  map[string]string `json:"labels,omitempty"`
+	Workspace               *WorkspaceSpec    `json:"workspace,omitempty"`
+	StartTime               *time.Time        `json:"startTime,omitempty"`
+	CompletionTime          *time.Time        `json:"completionTime,omitempty"`
+	ExitCode                *int32            `json:"exitCode,omitempty"`
+	MCPServers              []MCPServerSpec   `json:"mcpServers,omitempty"`
+	Network                 *NetworkSpec      `json:"network,omitempty"`
+	InteractiveCommand      []string          `json:"interactiveCommand,omitempty"`
+	TaskPromptArgs          []string          `json:"taskPromptArgs,omitempty"`
+	TaskPassthroughPrefixes []string          `json:"taskPassthroughPrefixes,omitempty"`
+	InitWorkspaceGit        bool              `json:"initWorkspaceGit,omitempty"`
+	CreatedAt               time.Time         `json:"createdAt"`
 }
 
 // ListSandboxesResponse represents a paginated list of sandboxes.

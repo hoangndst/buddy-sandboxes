@@ -232,6 +232,20 @@ func NewServer(cfg Config) *Server {
 		s.harnessHandlers.SetCustomConfig(cfg.CustomHarnesses)
 	}
 
+	var agentReader AgentReader
+	if ar, ok := cfg.TaskStore.(AgentReader); ok {
+		agentReader = ar
+	}
+	var harnessReader HarnessReader
+	if cfg.HarnessStore != nil {
+		harnessReader = cfg.HarnessStore
+	} else if hr, ok := s.taskStore.(HarnessReader); ok {
+		harnessReader = hr
+	}
+	if agentReader != nil || harnessReader != nil || cfg.CustomHarnesses.Enabled {
+		s.handlers.SetAgentServices(agentReader, harnessReader, cfg.CustomHarnesses)
+	}
+
 	r := chi.NewRouter()
 	r.Use(wsTicketRequestScrubMiddleware)
 	r.Use(middleware.CleanPath)

@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1641,5 +1643,237 @@ func TestAdminUserSandboxesRouting(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(pfNotFoundRR, pfNotFoundReq)
 	if pfNotFoundRR.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for nonexistent sandbox portforward, got %d: %s", pfNotFoundRR.Code, pfNotFoundRR.Body.String())
+	}
+}
+
+func TestCreateSandboxWithAgent(t *testing.T) {
+	scheme := setupTestScheme(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	agentStore := newMemTaskStore()
+	harnessStore := newMemHarnessStore()
+
+	shellHarness := "shell"
+	codexHarness := "codex"
+	customHarnessID := "custom-cli"
+
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-shell-1",
+		Name:           "my-shell",
+		HarnessID:      &shellHarness,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "test-tenant",
+		Enabled:        true,
+	})
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-codex-1",
+		Name:           "my-codex",
+		HarnessID:      &codexHarness,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "test-tenant",
+		ModelName:      "gpt-4o",
+		Enabled:        true,
+	})
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-other-ns",
+		Name:           "other-agent",
+		HarnessID:      &shellHarness,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "other-tenant",
+		Enabled:        true,
+	})
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-disabled",
+		Name:           "disabled-agent",
+		HarnessID:      &shellHarness,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "test-tenant",
+		Enabled:        false,
+	})
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-custom-1",
+		Name:           "my-custom",
+		HarnessID:      &customHarnessID,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "test-tenant",
+		Enabled:        true,
+	})
+
+	_, _ = harnessStore.CreateHarness(context.Background(), "admin", store.Harness{
+		ID:                customHarnessID,
+		Name:              "Custom CLI",
+		Image:             "ghcr.io/allowed/custom@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Entrypoint:        "/usr/local/bin/custom-cli",
+		RequiresWorkspace: true,
+		Builtin:           false,
+		Enabled:           true,
+	})
+
+	handlers := NewHandlers(fakeClient, nil, nil)
+	handlers.SetAgentServices(agentStore, harnessStore, CustomHarnessConfig{
+		Enabled:           true,
+		RuntimeClassName:  "kata",
+		RegistryAllowlist: []string{"ghcr.io"},
+	})
+
+	principal := identity.Principal{
+		ID:        "user-1",
+		Namespace: "test-tenant",
+		Role:      identity.RoleUser,
+	}
+	ctx := WithPrincipal(WithTenantNamespace(context.Background(), "test-tenant"), principal)
+
+	t.Run("create by agent name with shell harness", func(t *testing.T) {
+		body := `{"name":"sbx-shell-1","agent":"my-shell"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp apiv1.SandboxResponse
+		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.Image != agents.DefaultAgentImageBase {
+			t.Errorf("Image = %q, want %q", resp.Image, agents.DefaultAgentImageBase)
+		}
+		if len(resp.InteractiveCommand) != 1 || resp.InteractiveCommand[0] != "/bin/bash" {
+			t.Errorf("InteractiveCommand = %v, want [/bin/bash]", resp.InteractiveCommand)
+		}
+		if resp.InitWorkspaceGit {
+			t.Error("expected InitWorkspaceGit=false for shell harness")
+		}
+		if resp.Labels["buddy.io/agent-id"] != "agent-shell-1" {
+			t.Errorf("expected buddy.io/agent-id=agent-shell-1, got %q", resp.Labels["buddy.io/agent-id"])
+		}
+	})
+
+	t.Run("rejects agent and image together", func(t *testing.T) {
+		body := `{"agent":"my-shell","image":"alpine:latest"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("rejects cross-namespace agent", func(t *testing.T) {
+		body := `{"agent":"agent-other-ns"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("rejects disabled agent", func(t *testing.T) {
+		body := `{"agent":"agent-disabled"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("returns 404 for unknown agent", func(t *testing.T) {
+		body := `{"agent":"does-not-exist"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("enforces custom harness hardening", func(t *testing.T) {
+		body := `{"name":"sbx-custom-1","agent":"agent-custom-1"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp apiv1.SandboxResponse
+		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.RuntimeClassName == nil || *resp.RuntimeClassName != "kata" {
+			t.Errorf("expected RuntimeClassName=kata, got %v", resp.RuntimeClassName)
+		}
+		if resp.Network == nil || resp.Network.AllowInternetWeb || !resp.Network.AllowAPIBroker || !resp.Network.AllowDNS {
+			t.Errorf("expected hardened network spec, got %+v", resp.Network)
+		}
+		if !resp.InitWorkspaceGit {
+			t.Error("expected InitWorkspaceGit=true for custom harness with RequiresWorkspace=true")
+		}
+		var sbx sandboxesv1alpha1.Sandbox
+		if err := fakeClient.Get(context.Background(), types.NamespacedName{Namespace: "test-tenant", Name: "sbx-custom-1"}, &sbx); err != nil {
+			t.Fatalf("get created sandbox: %v", err)
+		}
+		const runnerBin = "/opt/buddy/bin/buddy-runner"
+		if len(sbx.Spec.Command) != 2 || sbx.Spec.Command[0] != runnerBin || sbx.Spec.Command[1] != "wait" {
+			t.Errorf("expected hardened command [/opt/buddy/bin/buddy-runner wait], got %v", sbx.Spec.Command)
+		}
+	})
+
+	t.Run("provider-backed agent requires broker services", func(t *testing.T) {
+		body := `{"name":"sbx-codex-1","agent":"agent-codex-1","model":"gpt-5"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.CreateSandboxHandler(rr, req)
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 when provider broker unavailable, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+}
+
+func TestCreateSandboxWithAnthropicAgent(t *testing.T) {
+	scheme := setupTestScheme(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	agentStore := newMemTaskStore()
+	harnessStore := newMemHarnessStore()
+
+	claudeHarness := "claude-code"
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-claude-1",
+		Name:           "my-claude",
+		HarnessID:      &claudeHarness,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "test-tenant",
+		ModelName:      "claude-sonnet-4-5",
+		Enabled:        true,
+	})
+	creds := &namedProviderRecordResolverStub{
+		records: map[string]credentials.Record{
+			"anthropic/": {Key: "ant-secret"},
+		},
+	}
+	caps := &recordingCapabilityLifecycleStub{}
+	handlers := NewHandlers(fakeClient, nil, nil)
+	handlers.SetProviderServices(creds, caps)
+	handlers.SetAgentServices(agentStore, harnessStore, CustomHarnessConfig{})
+
+	ctx := WithPrincipal(WithTenantNamespace(context.Background(), "test-tenant"), identity.Principal{
+		ID:        "user-1",
+		Namespace: "test-tenant",
+		Role:      identity.RoleUser,
+	})
+	body := `{"name":"sbx-claude-1","agent":"agent-claude-1","model":"claude-opus-4-1"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+	rr := httptest.NewRecorder()
+	handlers.CreateSandboxHandler(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for anthropic claude-code agent, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp apiv1.SandboxResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.InteractiveCommand) != 4 || resp.InteractiveCommand[0] != "claude" || resp.InteractiveCommand[3] != "claude-opus-4-1" {
+		t.Fatalf("unexpected InteractiveCommand: %v", resp.InteractiveCommand)
 	}
 }

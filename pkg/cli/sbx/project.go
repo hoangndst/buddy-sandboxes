@@ -21,22 +21,23 @@ import (
 )
 
 type projectRunOptions struct {
-	Path          string
-	TaskArgs      []string
-	Preview       bool
-	Detach        bool
-	Remove        bool
-	NoSync        bool
-	Duration      time.Duration
-	Name          string
-	IdleCommand   string
-	IdleArgs      []string
-	EntryPoint    string
-	Ports         []string
-	EnvFlags      []string
-	Preset        Preset
-	CreateRequest *apiv1.CreateSandboxRequest
-	AgentCommand  []string
+	Path               string
+	TaskArgs           []string
+	Preview            bool
+	Detach             bool
+	Remove             bool
+	NoSync             bool
+	AllowDefaultDetach bool
+	InitWorkspaceGit   bool
+	Duration           time.Duration
+	Name               string
+	IdleCommand        string
+	IdleArgs           []string
+	EntryPoint         string
+	Ports              []string
+	EnvFlags           []string
+	CreateRequest      *apiv1.CreateSandboxRequest
+	AgentCommand       []string
 }
 
 const providerModeEnv = "BUDDY_PROVIDER_MODE"
@@ -47,7 +48,9 @@ func defaultSandboxNetworkSpec() *apiv1.NetworkSpec {
 	}
 }
 
-func splitRunArguments(args []string, dashAt int) (target, projectPath string, taskArgs []string, err error) {
+func splitRunArguments(
+	args []string, dashAt int, explicitTarget bool,
+) (target, projectPath string, taskArgs []string, err error) {
 	front := args
 	if dashAt >= 0 {
 		if dashAt > len(args) {
@@ -56,8 +59,17 @@ func splitRunArguments(args []string, dashAt int) (target, projectPath string, t
 		front = args[:dashAt]
 		taskArgs = append([]string(nil), args[dashAt:]...)
 	}
+	if explicitTarget {
+		if len(front) > 1 {
+			return "", "", nil, fmt.Errorf("task arguments must follow --")
+		}
+		if len(front) == 1 {
+			projectPath = front[0]
+		}
+		return "", projectPath, taskArgs, nil
+	}
 	if len(front) == 0 {
-		return "", "", nil, fmt.Errorf("an agent preset or image is required")
+		return "", "", nil, fmt.Errorf("either --agent or an image is required")
 	}
 	if len(front) > 2 {
 		return "", "", nil, fmt.Errorf("task arguments must follow --")
@@ -85,7 +97,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 		if opts.Remove {
 			return fmt.Errorf("--rm cannot be used with --detach")
 		}
-		if !opts.Preset.Pinned && opts.IdleCommand == "" {
+		if !opts.AllowDefaultDetach && opts.IdleCommand == "" {
 			return fmt.Errorf("detaching a custom image requires --idle-command")
 		}
 	}
@@ -157,21 +169,16 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 	if hasProject {
 		createReq.Workspace = &apiv1.WorkspaceSpec{Ephemeral: true, MountPath: "/workspace"}
 	}
-	if opts.Preset.Provider != "" {
-		createReq.Provider = opts.Preset.Provider
-		if createReq.Network == nil {
-			createReq.Network = defaultSandboxNetworkSpec()
-		}
-		createReq.Network.AllowAPIBroker = true
-	}
 	if opts.Detach {
-		if opts.Preset.Pinned {
-			createReq.Command = []string{"/bin/sh", "-c", "sleep infinity"}
+		if opts.AllowDefaultDetach {
+			if createReq.Agent == "" {
+				createReq.Command = []string{"/bin/sh", "-c", "sleep infinity"}
+			}
 		} else {
 			createReq.Command = []string{opts.IdleCommand}
 			createReq.Args = opts.IdleArgs
 		}
-	} else {
+	} else if createReq.Agent == "" {
 		createReq.Command = []string{
 			"/bin/sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done",
 		}
@@ -222,7 +229,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 		if err != nil {
 			return errors.Join(fmt.Errorf("upload project snapshot to Sandbox %q: %w", sandbox.ID, err), cleanupSetup())
 		}
-		if opts.Preset.InitWorkspaceGit {
+		if opts.InitWorkspaceGit || sandbox.InitWorkspaceGit {
 			if err := initializeWorkspace(ctx, c, ready.ID); err != nil {
 				return errors.Join(fmt.Errorf("initialize project workspace in Sandbox %q: %w", ready.ID, err), cleanupSetup())
 			}
@@ -235,8 +242,13 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 		return nil
 	}
 
+	agentCommand := opts.AgentCommand
+	if opts.EntryPoint == "" && len(sandbox.InteractiveCommand) > 0 {
+		agentCommand = buildAgentSessionCommand(sandbox, opts.TaskArgs, opts.EntryPoint)
+	}
+
 	cancelPortForwards := startPortForwarders(ctx, c, ready.ID, opts.Ports)
-	exitCode, execErr := executeSession(ctx, c, ready.ID, opts.AgentCommand, len(opts.TaskArgs) > 0)
+	exitCode, execErr := executeSession(ctx, c, ready.ID, agentCommand, len(opts.TaskArgs) > 0)
 	cancelPortForwards()
 
 	if ctx.Err() != nil || errors.Is(execErr, context.Canceled) {

@@ -285,6 +285,9 @@
       "CreateSandboxRequest": {
         "additionalProperties": false,
         "properties": {
+          "agent": {
+            "type": "string"
+          },
           "args": {
             "items": {
               "type": "string"
@@ -372,9 +375,6 @@
             "$ref": "#/components/schemas/WorkspaceSpec"
           }
         },
-        "required": [
-          "image"
-        ],
         "type": "object"
       },
       "CreateSessionRequest": {
@@ -1011,6 +1011,18 @@
           "image": {
             "type": "string"
           },
+          "initWorkspaceGit": {
+            "type": "boolean"
+          },
+          "interactiveCommand": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "labels": {
             "additionalProperties": {
               "type": "string"
@@ -1062,6 +1074,24 @@
           },
           "suspensionPhase": {
             "type": "string"
+          },
+          "taskPassthroughPrefixes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "taskPromptArgs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceSpec"
