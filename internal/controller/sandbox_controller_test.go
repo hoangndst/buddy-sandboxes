@@ -3258,6 +3258,32 @@ var _ = Describe("Sandbox Controller", func() {
 			Expect(foundMount).To(BeTrue())
 		})
 
+		It("should fail sandbox when Command requires /opt/buddy/bin without ToolsInitImage", func() {
+			r := &SandboxReconciler{
+				Client: k8sClient,
+				Scheme: k8sClient.Scheme(),
+			}
+			sbx := &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "tools-missing-sbx",
+					Namespace: "default",
+				},
+				Spec: sandboxesv1alpha1.SandboxSpec{
+					Image:   "alpine:latest",
+					Command: []string{"/opt/buddy/bin/buddy-runner", "wait"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, sbx)).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, sbx)
+			})
+
+			handled, err := r.validateAndInitSandbox(ctx, sbx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(handled).To(BeTrue())
+			Expect(sbx.Status.Phase).To(Equal(sandboxesv1alpha1.SandboxPhaseFailed))
+		})
+
 		It("should mount buddy-scratch memory volume at /run/buddy with 64Mi size limit", func() {
 			r := &SandboxReconciler{
 				Client: k8sClient,
