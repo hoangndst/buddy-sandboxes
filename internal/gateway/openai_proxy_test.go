@@ -1264,3 +1264,318 @@ func TestOpenAIProxyMediaReferenceReservation(t *testing.T) {
 		t.Fatalf("upstreamCalls=%d, want 2", upstreamCalls)
 	}
 }
+
+type trackingReadCloser struct {
+	io.Reader
+	closed bool
+}
+
+func (t *trackingReadCloser) Close() error {
+	t.closed = true
+	return nil
+}
+
+func TestOpenAIProxyChatTokenParamRetryJSONAndSSEAndCacheHit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		accept      string
+		contentType string
+		okBody      string
+		wantTokens  int64
+	}{
+		{
+			name:        "json",
+			accept:      "application/json",
+			contentType: "application/json",
+			okBody:      `{"id":"chatcmpl-1","usage":{"prompt_tokens":12,"completion_tokens":8}}`,
+			wantTokens:  20,
+		},
+		{
+			name:        "sse",
+			accept:      "text/event-stream",
+			contentType: "text/event-stream; charset=utf-8",
+			okBody:      "data: {\"id\":\"chatcmpl-2\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+			wantTokens:  20,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewCredentialSessionStore()
+			session := &credentialSession{
+				key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+				expiresAt: time.Now().Add(time.Hour),
+			}
+			store.byKey[session.key] = session
+
+			var upstreamBodies []map[string]any
+			var proxyTokens []string
+			var firstRespBody *trackingReadCloser
+			handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+				HMACSecret:   bytes.Repeat([]byte("a"), 32),
+				Store:        store,
+				SandboxState: staticSandboxAuthorizer{allowed: true},
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					token, _ := r.Context().Value(egressProxyTokenContextKey{}).(string)
+					proxyTokens = append(proxyTokens, token)
+					var payload map[string]any
+					if decErr := json.NewDecoder(r.Body).Decode(&payload); decErr != nil {
+						t.Fatalf("decode upstream body: %v", decErr)
+					}
+					upstreamBodies = append(upstreamBodies, payload)
+					if _, hasMaxTokens := payload["max_tokens"]; hasMaxTokens {
+						firstRespBody = &trackingReadCloser{
+							Reader: strings.NewReader(`{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}`),
+						}
+						return &http.Response{
+							StatusCode: http.StatusBadRequest,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       firstRespBody,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{tc.contentType}},
+						Body:       io.NopCloser(strings.NewReader(tc.okBody)),
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// First request: sends max_tokens -> 400 -> retries with max_completion_tokens -> 200.
+			req1 := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+				strings.NewReader(`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"max_tokens":256}`))
+			req1.Header.Set("Content-Type", "application/json")
+			req1.Header.Set("Accept", tc.accept)
+			req1 = withTestProviderRecordContext(req1, session, credentials.Record{Key: "sk-openai"})
+			res1 := httptest.NewRecorder()
+			handler.ServeHTTP(res1, req1)
+
+			if res1.Code != http.StatusOK || res1.Body.String() != tc.okBody {
+				t.Fatalf("req1 status=%d body=%q, want 200 %q", res1.Code, res1.Body.String(), tc.okBody)
+			}
+			if firstRespBody == nil || !firstRespBody.closed {
+				t.Fatal("first 400 response body was not closed before retry")
+			}
+			if len(upstreamBodies) != 2 {
+				t.Fatalf("upstream calls after first request = %d, want 2", len(upstreamBodies))
+			}
+			if _, ok := upstreamBodies[0]["max_tokens"]; !ok {
+				t.Fatalf("first upstream attempt missing max_tokens: %v", upstreamBodies[0])
+			}
+			if gotVal, ok := upstreamBodies[1]["max_completion_tokens"]; !ok || gotVal != float64(256) {
+				t.Fatalf("retry upstream attempt max_completion_tokens=%v ok=%v, want 256", gotVal, ok)
+			}
+			if _, ok := upstreamBodies[1]["max_tokens"]; ok {
+				t.Fatalf("retry upstream attempt still has max_tokens: %v", upstreamBodies[1])
+			}
+			if len(proxyTokens) != 2 || proxyTokens[0] == "" || proxyTokens[1] == "" {
+				t.Fatalf("missing egress proxy token on retry: %v", proxyTokens)
+			}
+
+			// Second request: capability cache hit rewrites pre-flight without 400 round-trip.
+			req2 := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+				strings.NewReader(`{"model":"gpt-5","messages":[{"role":"user","content":"again"}],"max_tokens":512}`))
+			req2.Header.Set("Content-Type", "application/json")
+			req2.Header.Set("Accept", tc.accept)
+			req2 = withTestProviderRecordContext(req2, session, credentials.Record{Key: "sk-openai"})
+			res2 := httptest.NewRecorder()
+			handler.ServeHTTP(res2, req2)
+
+			if res2.Code != http.StatusOK || res2.Body.String() != tc.okBody {
+				t.Fatalf("req2 status=%d body=%q, want 200 %q", res2.Code, res2.Body.String(), tc.okBody)
+			}
+			if len(upstreamBodies) != 3 {
+				t.Fatalf("upstream calls after second request = %d, want 3 (cache hit should skip 400)", len(upstreamBodies))
+			}
+			if gotVal, ok := upstreamBodies[2]["max_completion_tokens"]; !ok || gotVal != float64(512) {
+				t.Fatalf("cached upstream attempt max_completion_tokens=%v ok=%v, want 512", gotVal, ok)
+			}
+
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if session.reservedTokens != tc.wantTokens*2 || session.inFlight != 0 {
+				t.Fatalf("session reserved=%d inFlight=%d, want reserved=%d inFlight=0", session.reservedTokens, session.inFlight, tc.wantTokens*2)
+			}
+		})
+	}
+}
+
+func TestOpenAIProxyChatTokenParamReverseAndCacheInvalidation(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+
+	var upstreamBodies []map[string]any
+	phase := 1
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte("b"), 32),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var payload map[string]any
+			if decErr := json.NewDecoder(r.Body).Decode(&payload); decErr != nil {
+				t.Fatalf("decode upstream body: %v", decErr)
+			}
+			upstreamBodies = append(upstreamBodies, payload)
+			if phase == 1 {
+				// Phase 1: upstream prefers max_tokens and rejects max_completion_tokens.
+				if _, hasCompletion := payload["max_completion_tokens"]; hasCompletion {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Unsupported parameter: 'max_completion_tokens' is not supported with this model. Use 'max_tokens' instead.","param":"max_completion_tokens","code":"unsupported_parameter"}}`)),
+					}, nil
+				}
+			} else {
+				// Phase 2: upstream switched behavior and now rejects max_tokens in favor of max_completion_tokens.
+				if _, hasMaxTokens := payload["max_tokens"]; hasMaxTokens {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"'max_tokens' is not supported, use 'max_completion_tokens'"}}`)),
+					}, nil
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":5,"completion_tokens":5}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Client sends max_completion_tokens -> 400 -> retries with max_tokens -> 200 (caches max_tokens).
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"legacy-model","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":128}`))
+	req1.Header.Set("Content-Type", "application/json")
+	req1 = withTestProviderRecordContext(req1, session, credentials.Record{Key: "sk-openai", BaseURL: "https://custom.example.com/v1"})
+	res1 := httptest.NewRecorder()
+	handler.ServeHTTP(res1, req1)
+	if res1.Code != http.StatusOK || len(upstreamBodies) != 2 {
+		t.Fatalf("req1 status=%d upstreamCalls=%d", res1.Code, len(upstreamBodies))
+	}
+	if _, ok := upstreamBodies[1]["max_tokens"]; !ok {
+		t.Fatalf("req1 retry missing max_tokens: %v", upstreamBodies[1])
+	}
+
+	// 2. Flip upstream to phase 2: cached max_tokens is used pre-flight, gets 400, invalidates/updates cache to max_completion_tokens, retries -> 200.
+	phase = 2
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"legacy-model","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":256}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2 = withTestProviderRecordContext(req2, session, credentials.Record{Key: "sk-openai", BaseURL: "https://custom.example.com/v1"})
+	res2 := httptest.NewRecorder()
+	handler.ServeHTTP(res2, req2)
+	if res2.Code != http.StatusOK || len(upstreamBodies) != 4 {
+		t.Fatalf("req2 status=%d upstreamCalls=%d", res2.Code, len(upstreamBodies))
+	}
+	if _, ok := upstreamBodies[2]["max_tokens"]; !ok {
+		t.Fatalf("req2 first attempt should have used cached max_tokens: %v", upstreamBodies[2])
+	}
+	if _, ok := upstreamBodies[3]["max_completion_tokens"]; !ok {
+		t.Fatalf("req2 retry should have switched to max_completion_tokens: %v", upstreamBodies[3])
+	}
+
+	// 3. Subsequent request uses updated cache (max_completion_tokens) with no 400 round-trip.
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"legacy-model","messages":[{"role":"user","content":"hi"}],"max_tokens":64}`))
+	req3.Header.Set("Content-Type", "application/json")
+	req3 = withTestProviderRecordContext(req3, session, credentials.Record{Key: "sk-openai", BaseURL: "https://custom.example.com/v1"})
+	res3 := httptest.NewRecorder()
+	handler.ServeHTTP(res3, req3)
+	if res3.Code != http.StatusOK || len(upstreamBodies) != 5 {
+		t.Fatalf("req3 status=%d upstreamCalls=%d", res3.Code, len(upstreamBodies))
+	}
+	if _, ok := upstreamBodies[4]["max_completion_tokens"]; !ok {
+		t.Fatalf("req3 should have rewritten max_tokens -> max_completion_tokens from updated cache: %v", upstreamBodies[4])
+	}
+}
+
+func TestOpenAIProxyChatUnrelated400PassesThroughWithoutRetry(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+
+	largeUnrelatedErr := `{"error":{"message":"context length exceeded: ` + strings.Repeat("x", maxChatErrorProbeBytes+1024) + `","code":"context_length_exceeded"}}`
+	var upstreamCalls int
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte("c"), 32),
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			upstreamCalls++
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
+			hdr.Set("X-Request-ID", "req-err-400")
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(largeUnrelatedErr)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}],"max_tokens":128}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, credentials.Record{Key: "sk-openai"})
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400", res.Code)
+	}
+	if res.Header().Get("X-Request-ID") != "req-err-400" {
+		t.Fatalf("X-Request-ID=%q, want req-err-400", res.Header().Get("X-Request-ID"))
+	}
+	if res.Body.String() != largeUnrelatedErr {
+		t.Fatalf("body len=%d, want %d (verbatim pass-through)", res.Body.Len(), len(largeUnrelatedErr))
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("upstreamCalls=%d, want 1", upstreamCalls)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if session.reservedTokens != 0 || session.inFlight != 0 {
+		t.Fatalf("reservedTokens=%d inFlight=%d, want 0, 0", session.reservedTokens, session.inFlight)
+	}
+}
+
+func TestChatTokenParamCacheBoundsAndTTL(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	cache := newChatTokenParamCache(15*time.Minute, 2)
+	cache.now = func() time.Time { return now }
+
+	cache.set("api.openai.com", "m1", chatTokenParamMaxCompletionTokens)
+	cache.set("api.openai.com", "m2", chatTokenParamMaxTokens)
+	// Touch m1 so m2 becomes LRU.
+	if got := cache.get("API.OPENAI.COM", "m1"); got != chatTokenParamMaxCompletionTokens {
+		t.Fatalf("get(m1)=%v, want max_completion_tokens", got)
+	}
+	// Adding m3 evicts m2.
+	cache.set("api.openai.com", "m3", chatTokenParamMaxCompletionTokens)
+	if got := cache.get("api.openai.com", "m2"); got != chatTokenParamUnknown {
+		t.Fatalf("get(m2)=%v, want unknown after LRU eviction", got)
+	}
+	if got := cache.get("api.openai.com", "m1"); got != chatTokenParamMaxCompletionTokens {
+		t.Fatalf("get(m1)=%v, want max_completion_tokens", got)
+	}
+	// Advance past TTL.
+	now = now.Add(16 * time.Minute)
+	if got := cache.get("api.openai.com", "m1"); got != chatTokenParamUnknown {
+		t.Fatalf("get(m1) after TTL=%v, want unknown", got)
+	}
+}

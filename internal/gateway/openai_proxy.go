@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
@@ -40,6 +42,9 @@ const (
 	openAICompletionsSubpath    = "/completions"
 	openAIEmbeddingsSubpath     = "/embeddings"
 	openAIModerationsSubpath    = "/moderations"
+	chatTokenCacheTTL           = 15 * time.Minute
+	chatTokenCacheMaxEntries    = 1024
+	maxChatErrorProbeBytes      = 64 << 10
 )
 
 // OpenAIProxyConfig configures the fixed-origin provider broker.
@@ -58,10 +63,11 @@ type SandboxAuthorizer interface {
 }
 
 type openAIProxy struct {
-	store        *CredentialSessionStore
-	secret       []byte
-	client       *http.Client
-	sandboxState SandboxAuthorizer
+	store          *CredentialSessionStore
+	secret         []byte
+	client         *http.Client
+	sandboxState   SandboxAuthorizer
+	chatTokenCache *chatTokenParamCache
 }
 
 // NewOpenAIProxy creates a provider handler that forwards OpenAI-compatible endpoints.
@@ -96,10 +102,11 @@ func NewOpenAIProxy(cfg OpenAIProxyConfig) (http.Handler, error) {
 		cfg.Transport = transport
 	}
 	return &openAIProxy{
-		store:        cfg.Store,
-		secret:       append([]byte(nil), cfg.HMACSecret...),
-		client:       &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		sandboxState: cfg.SandboxState,
+		store:          cfg.Store,
+		secret:         append([]byte(nil), cfg.HMACSecret...),
+		client:         &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		sandboxState:   cfg.SandboxState,
+		chatTokenCache: newChatTokenParamCache(chatTokenCacheTTL, chatTokenCacheMaxEntries),
 	}, nil
 }
 
@@ -174,14 +181,74 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	body, chatState := p.prepareChatTokenParams(relPath, r.Method, hasBody, targetHost, body)
+	upstreamReq, err := buildOpenAIUpstreamRequest(ctx, r, upstreamURL, targetHost, proxyToken, cred, accept, body, hasBody)
+	if err != nil {
+		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	response, err := p.client.Do(upstreamReq)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
+		return
+	}
+	var probedBody []byte
+	var probeErr error
+	if chatState.eligible && response.StatusCode == http.StatusBadRequest {
+		probedBody, probeErr = io.ReadAll(io.LimitReader(response.Body, maxChatErrorProbeBytes))
+		if targetPref := detectChatTokenParamMismatch(probedBody, chatState.sentParam); targetPref != chatTokenParamUnknown && targetPref != chatState.sentParam {
+			if retryBody, rewritten := rewriteChatTokenParam(body, chatState.sentParam.keyName(), targetPref.keyName()); rewritten {
+				_ = response.Body.Close()
+				p.chatTokenCache.set(targetHost, chatState.model, targetPref)
+				retryReq, reqErr := buildOpenAIUpstreamRequest(ctx, r, upstreamURL, targetHost, proxyToken, cred, accept, retryBody, hasBody)
+				if reqErr != nil {
+					http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				response, err = p.client.Do(retryReq)
+				if err != nil {
+					http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
+					return
+				}
+				probedBody = nil
+				probeErr = nil
+			}
+		}
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode >= http.StatusBadRequest {
+		p.store.reconcileReservation(session, reservationID, reserve, 0)
+	}
+	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
+		http.Error(w, "Provider redirects are not supported", http.StatusBadGateway)
+		return
+	}
+	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
+		if value := response.Header.Get(name); value != "" && !strings.ContainsAny(value, "\r\n") {
+			w.Header().Set(name, value)
+		}
+	}
+	w.WriteHeader(response.StatusCode)
+	p.streamOpenAIResponse(w, response, probedBody, probeErr, cancel, session, reservationID, reserve)
+}
+
+func buildOpenAIUpstreamRequest(
+	ctx context.Context,
+	r *http.Request,
+	upstreamURL *url.URL,
+	targetHost, proxyToken string,
+	cred credentials.Record,
+	accept string,
+	body []byte,
+	hasBody bool,
+) (*http.Request, error) {
 	var reqBody io.Reader
 	if hasBody {
 		reqBody = bytes.NewReader(body)
 	}
 	upstreamReq, err := http.NewRequestWithContext(ctx, r.Method, upstreamURL.String(), reqBody)
 	if err != nil {
-		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
-		return
+		return nil, err
 	}
 	upstreamReq.Host = upstreamURL.Host
 	useAPIKey := false
@@ -210,30 +277,39 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			upstreamReq.Header.Set(name, value[0])
 		}
 	}
-	upstreamReq = upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), egressProxyTokenContextKey{}, proxyToken))
-	response, err := p.client.Do(upstreamReq)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode >= http.StatusBadRequest {
-		p.store.reconcileReservation(session, reservationID, reserve, 0)
-	}
-	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
-		http.Error(w, "Provider redirects are not supported", http.StatusBadGateway)
-		return
-	}
-	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
-		if value := response.Header.Get(name); value != "" && !strings.ContainsAny(value, "\r\n") {
-			w.Header().Set(name, value)
-		}
-	}
-	w.WriteHeader(response.StatusCode)
+	return upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), egressProxyTokenContextKey{}, proxyToken)), nil
+}
+
+func (p *openAIProxy) streamOpenAIResponse(
+	w http.ResponseWriter,
+	response *http.Response,
+	probedBody []byte,
+	probeErr error,
+	cancel context.CancelFunc,
+	session *credentialSession,
+	reservationID uint64,
+	reserve int64,
+) {
 	flusher, _ := w.(http.Flusher)
 	remaining := int64(maxProviderResponse)
-	buffer := make([]byte, 32<<10)
 	usageBody := make([]byte, 0, 16<<10)
+	if len(probedBody) > 0 {
+		if int64(len(probedBody)) > remaining {
+			probedBody = probedBody[:remaining]
+		}
+		usageBody = append(usageBody, probedBody...)
+		if _, writeErr := w.Write(probedBody); writeErr != nil {
+			return
+		}
+		remaining -= int64(len(probedBody))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if probeErr != nil {
+		return
+	}
+	buffer := make([]byte, 32<<10)
 	idleTimer := time.AfterFunc(time.Minute, cancel)
 	defer idleTimer.Stop()
 	for remaining > 0 {
@@ -727,4 +803,253 @@ func hasAnthropicMediaRef(m map[string]any) bool {
 	default:
 		return false
 	}
+}
+
+const (
+	chatParamMaxTokens           = "max_tokens"
+	chatParamMaxCompletionTokens = "max_completion_tokens"
+)
+
+type chatTokenParamPreference uint8
+
+const (
+	chatTokenParamUnknown chatTokenParamPreference = iota
+	chatTokenParamMaxTokens
+	chatTokenParamMaxCompletionTokens
+)
+
+func (p chatTokenParamPreference) keyName() string {
+	switch p {
+	case chatTokenParamMaxTokens:
+		return chatParamMaxTokens
+	case chatTokenParamMaxCompletionTokens:
+		return chatParamMaxCompletionTokens
+	default:
+		return ""
+	}
+}
+
+type chatTokenParamState struct {
+	eligible  bool
+	model     string
+	sentParam chatTokenParamPreference
+}
+
+type chatTokenParamCacheKey struct {
+	upstreamHost string
+	model        string
+}
+
+type chatTokenParamCacheEntry struct {
+	key       chatTokenParamCacheKey
+	pref      chatTokenParamPreference
+	expiresAt time.Time
+}
+
+type chatTokenParamCache struct {
+	mu         sync.Mutex
+	ttl        time.Duration
+	maxEntries int
+	now        func() time.Time
+	lru        *list.List
+	entries    map[chatTokenParamCacheKey]*list.Element
+}
+
+func newChatTokenParamCache(ttl time.Duration, maxEntries int) *chatTokenParamCache {
+	return &chatTokenParamCache{
+		ttl:        ttl,
+		maxEntries: maxEntries,
+		now:        time.Now,
+		lru:        list.New(),
+		entries:    make(map[chatTokenParamCacheKey]*list.Element),
+	}
+}
+
+func (c *chatTokenParamCache) get(host, model string) chatTokenParamPreference {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if c == nil || host == "" || model == "" {
+		return chatTokenParamUnknown
+	}
+	key := chatTokenParamCacheKey{upstreamHost: host, model: model}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.entries[key]
+	if !ok {
+		return chatTokenParamUnknown
+	}
+	entry := elem.Value.(*chatTokenParamCacheEntry)
+	if c.now().After(entry.expiresAt) {
+		c.lru.Remove(elem)
+		delete(c.entries, key)
+		return chatTokenParamUnknown
+	}
+	c.lru.MoveToFront(elem)
+	return entry.pref
+}
+
+func (c *chatTokenParamCache) set(host, model string, pref chatTokenParamPreference) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if c == nil || host == "" || model == "" || pref == chatTokenParamUnknown || c.maxEntries <= 0 {
+		return
+	}
+	key := chatTokenParamCacheKey{upstreamHost: host, model: model}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	expiresAt := c.now().Add(c.ttl)
+	if elem, ok := c.entries[key]; ok {
+		entry := elem.Value.(*chatTokenParamCacheEntry)
+		entry.pref = pref
+		entry.expiresAt = expiresAt
+		c.lru.MoveToFront(elem)
+		return
+	}
+	for len(c.entries) >= c.maxEntries {
+		oldest := c.lru.Back()
+		if oldest == nil {
+			break
+		}
+		c.lru.Remove(oldest)
+		delete(c.entries, oldest.Value.(*chatTokenParamCacheEntry).key)
+	}
+	entry := &chatTokenParamCacheEntry{key: key, pref: pref, expiresAt: expiresAt}
+	c.entries[key] = c.lru.PushFront(entry)
+}
+
+func (p *openAIProxy) prepareChatTokenParams(relPath, method string, hasBody bool, targetHost string, body []byte) ([]byte, chatTokenParamState) {
+	if relPath != openAIChatSubpath || method != http.MethodPost || !hasBody {
+		return body, chatTokenParamState{}
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body, chatTokenParamState{}
+	}
+	var model string
+	if rawModel, ok := fields["model"]; ok {
+		_ = json.Unmarshal(rawModel, &model)
+	}
+	_, hasMaxTokens := fields[chatParamMaxTokens]
+	_, hasMaxCompletion := fields[chatParamMaxCompletionTokens]
+	if hasMaxTokens == hasMaxCompletion {
+		return body, chatTokenParamState{model: model}
+	}
+	sentParam := chatTokenParamMaxTokens
+	if hasMaxCompletion {
+		sentParam = chatTokenParamMaxCompletionTokens
+	}
+	if cachedPref := p.chatTokenCache.get(targetHost, model); cachedPref != chatTokenParamUnknown && cachedPref != sentParam {
+		if rewritten, ok := rewriteChatTokenParam(body, sentParam.keyName(), cachedPref.keyName()); ok {
+			body = rewritten
+			sentParam = cachedPref
+		}
+	}
+	return body, chatTokenParamState{
+		eligible:  true,
+		model:     model,
+		sentParam: sentParam,
+	}
+}
+
+func rewriteChatTokenParam(body []byte, fromKey, toKey string) ([]byte, bool) {
+	if fromKey == "" || toKey == "" || fromKey == toKey {
+		return body, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body, false
+	}
+	raw, hasFrom := fields[fromKey]
+	if !hasFrom {
+		return body, false
+	}
+	if _, hasTo := fields[toKey]; hasTo {
+		return body, false
+	}
+	fields[toKey] = raw
+	delete(fields, fromKey)
+	rewritten, err := json.Marshal(fields)
+	if err != nil {
+		return body, false
+	}
+	return rewritten, true
+}
+
+func detectChatTokenParamMismatch(body []byte, sentParam chatTokenParamPreference) chatTokenParamPreference {
+	if sentParam == chatTokenParamUnknown || len(body) == 0 {
+		return chatTokenParamUnknown
+	}
+	var errEnvelope struct {
+		Error struct {
+			Message string `json:"message"`
+			Param   string `json:"param"`
+			Code    string `json:"code"`
+		} `json:"error"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	var param, code, msg string
+	if json.Unmarshal(body, &errEnvelope) == nil {
+		param = strings.ToLower(strings.TrimSpace(errEnvelope.Error.Param))
+		code = strings.ToLower(strings.TrimSpace(errEnvelope.Error.Code))
+		msg = errEnvelope.Error.Message
+		if msg == "" {
+			msg = errEnvelope.Message
+		}
+		if msg == "" {
+			msg = errEnvelope.Detail
+		}
+	}
+	if msg == "" {
+		msg = string(body)
+	}
+	lowerMsg := strings.ToLower(msg)
+
+	sentKey := sentParam.keyName()
+	var targetPref chatTokenParamPreference
+	var altKey string
+	switch sentParam {
+	case chatTokenParamMaxTokens:
+		targetPref = chatTokenParamMaxCompletionTokens
+		altKey = chatParamMaxCompletionTokens
+	case chatTokenParamMaxCompletionTokens:
+		targetPref = chatTokenParamMaxTokens
+		altKey = chatParamMaxTokens
+	default:
+		return chatTokenParamUnknown
+	}
+
+	if param != "" && param != sentKey {
+		return chatTokenParamUnknown
+	}
+	if !strings.Contains(lowerMsg, altKey) {
+		return chatTokenParamUnknown
+	}
+	if param == "" && !strings.Contains(lowerMsg, sentKey) {
+		return chatTokenParamUnknown
+	}
+	if isUnsupportedParamError(code, lowerMsg) {
+		return targetPref
+	}
+	return chatTokenParamUnknown
+}
+
+func isUnsupportedParamError(code, lowerMsg string) bool {
+	if code == "unsupported_parameter" || code == "unknown_parameter" {
+		return true
+	}
+	for _, marker := range []string{
+		"unsupported",
+		"not supported",
+		"unrecognized",
+		"unknown parameter",
+		"unknown field",
+		"deprecated",
+		"not allowed",
+		"not permitted",
+		"instead",
+	} {
+		if strings.Contains(lowerMsg, marker) {
+			return true
+		}
+	}
+	return false
 }
