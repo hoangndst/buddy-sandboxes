@@ -484,8 +484,33 @@ func (h *TaskHandlers) CreateAgentProfileHandler(w http.ResponseWriter, r *http.
 	if req.ID == "" {
 		req.ID = generateID("profile")
 	}
+	var harnessID *string
+	if req.HarnessID != nil && strings.TrimSpace(*req.HarnessID) != "" {
+		hid := strings.TrimSpace(*req.HarnessID)
+		if h.harnesses != nil {
+			harness, hErr := h.harnesses.GetHarness(r.Context(), hid)
+			if hErr != nil {
+				if errors.Is(hErr, store.ErrNotFound) {
+					http.Error(w, fmt.Sprintf("Harness %q not found", hid), http.StatusBadRequest)
+					return
+				}
+				http.Error(w, "Internal server error", http.StatusInternalServerError)
+				return
+			}
+			if req.HarnessType == "" {
+				if harness.Builtin {
+					req.HarnessType = harness.ID
+				} else {
+					req.HarnessType = agents.HarnessCustom
+				}
+			}
+		} else if req.HarnessType == "" {
+			req.HarnessType = agents.HarnessCustom
+		}
+		harnessID = &hid
+	}
 	if req.Name == "" || req.HarnessType == "" || req.ModelName == "" {
-		http.Error(w, "name, harnessType, and modelName are required", http.StatusBadRequest)
+		http.Error(w, "name, harnessType (or harnessId), and modelName are required", http.StatusBadRequest)
 		return
 	}
 
@@ -507,6 +532,7 @@ func (h *TaskHandlers) CreateAgentProfileHandler(w http.ResponseWriter, r *http.
 		Name:                       req.Name,
 		Description:                req.Description,
 		HarnessType:                req.HarnessType,
+		HarnessID:                  harnessID,
 		ModelName:                  req.ModelName,
 		SystemPrompt:               req.SystemPrompt,
 		VerificationCommand:        req.VerificationCommand,
@@ -612,6 +638,7 @@ func profileToResponse(p *store.AgentProfile) apiv1.AgentProfileResponse {
 		Name:                       p.Name,
 		Description:                p.Description,
 		HarnessType:                p.HarnessType,
+		HarnessID:                  p.HarnessID,
 		ModelName:                  p.ModelName,
 		SystemPrompt:               p.SystemPrompt,
 		VerificationCommand:        p.VerificationCommand,

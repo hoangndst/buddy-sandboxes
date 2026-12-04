@@ -406,6 +406,25 @@ func TestAdminCustomHarnessLifecycle(t *testing.T) {
 		t.Fatalf("unexpected created harness: %+v", created)
 	}
 
+	// Admin can create an agent profile referencing the registered custom harnessId.
+	profPayload := `{"name":"custom-prof","harnessId":"` + created.ID + `","modelName":"gpt-5"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agent-profiles", bytes.NewBufferString(profPayload)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/agent-profiles with harnessId status = %d: %s", w.Code, w.Body.String())
+	}
+	var profResp struct {
+		HarnessType string  `json:"harnessType"`
+		HarnessID   *string `json:"harnessId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &profResp); err != nil {
+		t.Fatalf("unmarshal profile response: %v", err)
+	}
+	if profResp.HarnessType != agents.HarnessCustom || profResp.HarnessID == nil || *profResp.HarnessID != created.ID {
+		t.Fatalf("unexpected profile harness fields: %+v", profResp)
+	}
+
 	// In-use custom harness returns 409 Conflict on DELETE.
 	hs.mu.Lock()
 	hs.inUse[created.ID] = true

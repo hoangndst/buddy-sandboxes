@@ -95,6 +95,9 @@
           "description": {
             "type": "string"
           },
+          "harnessId": {
+            "type": "string"
+          },
           "harnessType": {
             "type": "string"
           },
@@ -222,6 +225,9 @@
         "additionalProperties": false,
         "properties": {
           "description": {
+            "type": "string"
+          },
+          "harnessId": {
             "type": "string"
           },
           "harnessType": {
