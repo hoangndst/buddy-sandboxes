@@ -17,6 +17,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"golang.org/x/time/rate"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -90,6 +91,7 @@ type Server struct {
 	sessionIssueLimiter *RateLimiter
 	taskStore           TaskStore
 	taskHandlers        *TaskHandlers
+	harnessHandlers     *HarnessHandlers
 	taskDispatcher      *TaskDispatcher
 	dispatcherMu        sync.Mutex
 	dispatcherCancel    context.CancelFunc
@@ -123,6 +125,7 @@ type Config struct {
 	RateLimiter         *RateLimiter
 	TaskStore           TaskStore
 	TaskDispatcher      *TaskDispatcher
+	HarnessStore        store.HarnessStore
 }
 
 // NewServer creates a new Server instance.
@@ -206,7 +209,17 @@ func NewServer(cfg Config) *Server {
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
 			s.taskDispatcher.SetCredentials(s.providerCredentials, s.brokerCapabilities)
 		}
+		if cfg.HarnessStore != nil {
+			s.taskDispatcher.SetHarnesses(cfg.HarnessStore)
+		} else if hr, ok := s.taskStore.(HarnessReader); ok {
+			s.taskDispatcher.SetHarnesses(hr)
+		}
 		s.taskHandlers = NewTaskHandlers(s, s.taskStore, s.taskDispatcher)
+	}
+	if cfg.HarnessStore != nil {
+		s.harnessHandlers = NewHarnessHandlers(cfg.HarnessStore)
+	} else if hs, ok := s.taskStore.(store.HarnessStore); ok {
+		s.harnessHandlers = NewHarnessHandlers(hs)
 	}
 
 	r := chi.NewRouter()
@@ -378,6 +391,42 @@ func NewServer(cfg Config) *Server {
 				})
 				user.HandleFunc("/sandboxes", s.adminUserSandboxesHandler)
 				user.HandleFunc("/sandboxes/*", s.adminUserSandboxesHandler)
+			})
+		})
+
+		// 2b. Admin harnesses
+		sub.Route("/admin/harnesses", func(harnesses chi.Router) {
+			harnesses.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					actor, ok := PrincipalFromContext(r.Context())
+					if !ok || actor.Role != roleAdmin {
+						http.Error(w, "Forbidden", http.StatusForbidden)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			harnesses.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				if s.harnessHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				s.harnessHandlers.ListHarnesses(w, r)
+			})
+			harnesses.Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
+				if s.harnessHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				s.harnessHandlers.GetHarness(w, r, chi.URLParam(r, "id"))
+			})
+			harnesses.Patch("/{id}", func(w http.ResponseWriter, r *http.Request) {
+				if s.harnessHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				actor, _ := PrincipalFromContext(r.Context())
+				s.harnessHandlers.UpdateHarness(w, r, actor.ID, chi.URLParam(r, "id"))
 			})
 		})
 

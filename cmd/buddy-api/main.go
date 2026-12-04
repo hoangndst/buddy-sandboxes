@@ -252,6 +252,7 @@ func main() {
 		BrokerCapabilities:  brokerCapabilities,
 		StorageReady:        database.Ready,
 		TaskStore:           database,
+		HarnessStore:        database,
 	}
 
 	srv := gateway.NewServer(serverCfg)

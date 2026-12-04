@@ -116,6 +116,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return true
 	case routeInGroup(path, "/api/v1/admin/users"):
 		return sessionAdminUserRouteAllowed(method, path)
+	case routeInGroup(path, "/api/v1/admin/harnesses"):
+		return sessionAdminHarnessRouteAllowed(method, path)
 	case path == "/api/v1/agent-profiles" && method == http.MethodPost:
 		return true
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
@@ -140,7 +142,24 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 }
 
 func sessionRouteRequiresAdmin(method, path string) bool {
-	return routeInGroup(path, "/api/v1/admin/users") || (path == "/api/v1/agent-profiles" && method == http.MethodPost)
+	return routeInGroup(path, "/api/v1/admin/users") ||
+		routeInGroup(path, "/api/v1/admin/harnesses") ||
+		(path == "/api/v1/agent-profiles" && method == http.MethodPost)
+}
+
+func sessionAdminHarnessRouteAllowed(method, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != "admin" || parts[3] != "harnesses" {
+		return false
+	}
+	switch len(parts) {
+	case 4:
+		return method == http.MethodGet
+	case 5:
+		return method == http.MethodGet || method == http.MethodPatch
+	default:
+		return false
+	}
 }
 
 func sessionAdminUserRouteAllowed(method, path string) bool {
@@ -169,7 +188,7 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/harnesses"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true
