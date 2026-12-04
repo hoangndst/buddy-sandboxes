@@ -27,7 +27,7 @@ func TestProxyEnvVarsCapsTokenExpiryAtSevenDays(t *testing.T) {
 		Spec: sandboxesv1alpha1.SandboxSpec{
 			MaxDurationSeconds: &maxDur,
 			Network: sandboxesv1alpha1.NetworkSpec{
-				AllowInternetWeb: true,
+				AllowInternetWeb: ptrBool(true),
 				AllowedDomains:   []string{"github.com"},
 			},
 		},
