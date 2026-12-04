@@ -1,0 +1,347 @@
+package gateway
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+)
+
+const msgInternalServerError = "Internal server error"
+
+// AgentRouter returns a Chi router for /agents operations.
+func (h *TaskHandlers) AgentRouter() chi.Router {
+	r := chi.NewRouter()
+	r.Post("/", h.CreateAgentHandler)
+	r.Get("/", h.ListAgentsHandler)
+	r.Route("/{id}", func(agent chi.Router) {
+		agent.Get("/", func(w http.ResponseWriter, r *http.Request) {
+			h.GetAgentHandler(w, r, chi.URLParam(r, "id"))
+		})
+		agent.Patch("/", func(w http.ResponseWriter, r *http.Request) {
+			h.UpdateAgentHandler(w, r, chi.URLParam(r, "id"))
+		})
+		agent.Delete("/", func(w http.ResponseWriter, r *http.Request) {
+			h.DeleteAgentHandler(w, r, chi.URLParam(r, "id"))
+		})
+	})
+	return r
+}
+
+func (h *TaskHandlers) validateHarnessForAgent(r *http.Request, harnessID, ownerKind, ownerNamespace string) (string, int, string) {
+	hid := agents.CanonicalHarnessID(harnessID)
+	if hid == "" {
+		return "", http.StatusBadRequest, "harnessId is required"
+	}
+	if h.harnesses == nil {
+		return hid, 0, ""
+	}
+	harness, err := h.harnesses.GetHarness(r.Context(), hid)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", http.StatusBadRequest, fmt.Sprintf("Harness %q not found", hid)
+		}
+		return "", http.StatusInternalServerError, msgInternalServerError
+	}
+	if !harness.Enabled {
+		return "", http.StatusBadRequest, fmt.Sprintf("Harness %q is disabled", harness.ID)
+	}
+	if !harness.Builtin && !h.customHarnesses.Enabled {
+		return "", http.StatusForbidden, "Custom harnesses are disabled"
+	}
+	if len(harness.AllowedNamespaces) > 0 && ownerKind != agents.OwnerKindPlatform && !slices.Contains(harness.AllowedNamespaces, ownerNamespace) {
+		return "", http.StatusForbidden, fmt.Sprintf("Harness %q is not allowed in namespace %q", harness.ID, ownerNamespace)
+	}
+	return harness.ID, 0, ""
+}
+
+// CreateAgentHandler creates a new agent configuration.
+func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ns, _ := TenantNamespaceFromContext(r.Context())
+	if ns == "" {
+		ns = defaultTenantNamespace
+	}
+
+	var req apiv1.CreateAgentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, fmt.Sprintf("Invalid agent payload: %v", err), http.StatusBadRequest)
+		return
+	}
+
+	req.Name = strings.TrimSpace(req.Name)
+	req.ModelName = strings.TrimSpace(req.ModelName)
+	if req.Name == "" || strings.TrimSpace(req.HarnessID) == "" || req.ModelName == "" {
+		http.Error(w, "name, harnessId, and modelName are required", http.StatusBadRequest)
+		return
+	}
+
+	ownerKind := agents.NormalizeOwnerKind(req.OwnerKind)
+	if !agents.IsValidOwnerKind(ownerKind) {
+		http.Error(w, fmt.Sprintf("Invalid ownerKind %q", req.OwnerKind), http.StatusBadRequest)
+		return
+	}
+
+	ownerNamespace := strings.TrimSpace(req.OwnerNamespace)
+	if ownerKind != agents.OwnerKindPlatform && ownerNamespace == "" {
+		ownerNamespace = ns
+	}
+
+	candidate := &store.Agent{
+		OwnerKind:      ownerKind,
+		OwnerNamespace: ownerNamespace,
+	}
+	if !agents.CanManageAgent(principal, ns, candidate) {
+		http.Error(w, "Forbidden: cannot create agent with requested ownership", http.StatusForbidden)
+		return
+	}
+
+	harnessID, status, errMsg := h.validateHarnessForAgent(r, req.HarnessID, ownerKind, ownerNamespace)
+	if status != 0 {
+		http.Error(w, errMsg, status)
+		return
+	}
+
+	agentID := strings.TrimSpace(req.ID)
+	if agentID == "" {
+		agentID = generateID("agent")
+	}
+
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	maxSteps := 30
+	if req.MaxSteps != nil && *req.MaxSteps > 0 {
+		maxSteps = *req.MaxSteps
+	}
+	timeout := 3600
+	if req.TimeoutSeconds != nil && *req.TimeoutSeconds > 0 {
+		timeout = *req.TimeoutSeconds
+	}
+	verifyTimeout := 300
+	if req.VerificationTimeoutSeconds != nil && *req.VerificationTimeoutSeconds > 0 {
+		verifyTimeout = *req.VerificationTimeoutSeconds
+	}
+
+	agent := &store.Agent{
+		ID:                         agentID,
+		Name:                       req.Name,
+		Description:                req.Description,
+		HarnessType:                harnessID,
+		HarnessID:                  &harnessID,
+		OwnerKind:                  ownerKind,
+		OwnerNamespace:             ownerNamespace,
+		Enabled:                    enabled,
+		ModelName:                  req.ModelName,
+		SystemPrompt:               req.SystemPrompt,
+		VerificationCommand:        req.VerificationCommand,
+		MaxSteps:                   maxSteps,
+		TimeoutSeconds:             timeout,
+		VerificationTimeoutSeconds: verifyTimeout,
+	}
+
+	if err := h.store.CreateAgent(r.Context(), agent); err != nil {
+		switch {
+		case errors.Is(err, store.ErrConflict):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, store.ErrInvalidInput):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, fmt.Sprintf("Create agent: %v", err), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, agentToResponse(agent))
+}
+
+// GetAgentHandler retrieves a single agent by ID if visible to the caller.
+func (h *TaskHandlers) GetAgentHandler(w http.ResponseWriter, r *http.Request, id string) {
+	principal, _ := PrincipalFromContext(r.Context())
+	ns, _ := TenantNamespaceFromContext(r.Context())
+
+	agent, err := h.store.GetAgent(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "Agent not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, fmt.Sprintf("Get agent: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if !agents.CanViewAgent(principal, ns, agent) {
+		http.Error(w, "Agent not found", http.StatusNotFound)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, agentToResponse(agent))
+}
+
+// ListAgentsHandler returns all agents visible to the caller.
+func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request) {
+	principal, _ := PrincipalFromContext(r.Context())
+	ns, _ := TenantNamespaceFromContext(r.Context())
+
+	all, err := h.store.ListAgents(r.Context())
+	if err != nil {
+		http.Error(w, fmt.Sprintf("List agents: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	items := make([]apiv1.AgentResponse, 0, len(all))
+	for i := range all {
+		if agents.CanViewAgent(principal, ns, &all[i]) {
+			items = append(items, agentToResponse(&all[i]))
+		}
+	}
+
+	writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: items})
+}
+
+// UpdateAgentHandler applies a partial update to an agent.
+func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request, id string) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ns, _ := TenantNamespaceFromContext(r.Context())
+
+	existing, err := h.store.GetAgent(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "Agent not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, fmt.Sprintf("Get agent: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if !agents.CanViewAgent(principal, ns, existing) {
+		http.Error(w, "Agent not found", http.StatusNotFound)
+		return
+	}
+	if !agents.CanManageAgent(principal, ns, existing) {
+		http.Error(w, "Forbidden: cannot manage agent", http.StatusForbidden)
+		return
+	}
+
+	var req apiv1.UpdateAgentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, fmt.Sprintf("Invalid agent update payload: %v", err), http.StatusBadRequest)
+		return
+	}
+
+	patch := store.AgentUpdate{
+		Name:                       req.Name,
+		Description:                req.Description,
+		ModelName:                  req.ModelName,
+		SystemPrompt:               req.SystemPrompt,
+		VerificationCommand:        req.VerificationCommand,
+		MaxSteps:                   req.MaxSteps,
+		TimeoutSeconds:             req.TimeoutSeconds,
+		VerificationTimeoutSeconds: req.VerificationTimeoutSeconds,
+		Enabled:                    req.Enabled,
+	}
+
+	if req.HarnessID != nil {
+		hid, status, errMsg := h.validateHarnessForAgent(r, *req.HarnessID, existing.OwnerKind, existing.OwnerNamespace)
+		if status != 0 {
+			http.Error(w, errMsg, status)
+			return
+		}
+		patch.HarnessID = &hid
+	}
+
+	updated, err := h.store.UpdateAgent(r.Context(), id, patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			http.Error(w, "Agent not found", http.StatusNotFound)
+		case errors.Is(err, store.ErrInvalidInput):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, fmt.Sprintf("Update agent: %v", err), http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, agentToResponse(updated))
+}
+
+// DeleteAgentHandler deletes an unreferenced agent or soft-disables an agent referenced by tasks.
+func (h *TaskHandlers) DeleteAgentHandler(w http.ResponseWriter, r *http.Request, id string) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ns, _ := TenantNamespaceFromContext(r.Context())
+
+	existing, err := h.store.GetAgent(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "Agent not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, fmt.Sprintf("Get agent: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if !agents.CanViewAgent(principal, ns, existing) {
+		http.Error(w, "Agent not found", http.StatusNotFound)
+		return
+	}
+	if !agents.CanManageAgent(principal, ns, existing) {
+		http.Error(w, "Forbidden: cannot manage agent", http.StatusForbidden)
+		return
+	}
+
+	if err := h.store.DeleteAgent(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "Agent not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, fmt.Sprintf("Delete agent: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func agentToResponse(a *store.Agent) apiv1.AgentResponse {
+	harnessID := a.HarnessType
+	if a.HarnessID != nil && *a.HarnessID != "" {
+		harnessID = *a.HarnessID
+	}
+	return apiv1.AgentResponse{
+		ID:                         a.ID,
+		Name:                       a.Name,
+		Description:                a.Description,
+		HarnessID:                  harnessID,
+		OwnerKind:                  a.OwnerKind,
+		OwnerNamespace:             a.OwnerNamespace,
+		Enabled:                    a.Enabled,
+		ModelName:                  a.ModelName,
+		SystemPrompt:               a.SystemPrompt,
+		VerificationCommand:        a.VerificationCommand,
+		MaxSteps:                   a.MaxSteps,
+		TimeoutSeconds:             a.TimeoutSeconds,
+		VerificationTimeoutSeconds: a.VerificationTimeoutSeconds,
+		CreatedAt:                  a.CreatedAt,
+		UpdatedAt:                  a.UpdatedAt,
+	}
+}

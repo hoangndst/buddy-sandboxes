@@ -471,7 +471,7 @@ func NewServer(cfg Config) *Server {
 		if s.taskHandlers != nil {
 			sub.Mount("/tasks", s.taskHandlers.TaskRouter())
 			sub.Mount("/executions", s.taskHandlers.ExecutionRouter())
-			sub.Mount("/agent-profiles", s.taskHandlers.AgentProfileRouter())
+			sub.Mount("/agents", s.taskHandlers.AgentRouter())
 		}
 
 		// 5. Sandboxes

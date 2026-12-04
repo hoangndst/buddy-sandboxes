@@ -31,7 +31,7 @@ func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler
 			return
 		}
 		if sessionRouteAllowed(r.Method, cleanedPath) {
-			if sessionRouteRequiresAdmin(r.Method, cleanedPath) && p.Role != identity.RoleAdmin {
+			if sessionRouteRequiresAdmin(cleanedPath) && p.Role != identity.RoleAdmin {
 				rejectSessionRoute(store, p, w, r)
 				return
 			}
@@ -118,8 +118,6 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return sessionAdminUserRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/harnesses"):
 		return sessionAdminHarnessRouteAllowed(method, path)
-	case path == "/api/v1/agent-profiles" && method == http.MethodPost:
-		return true
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
 		return true
 	case strings.HasPrefix(path, "/api/v1/credentials/"):
@@ -141,10 +139,9 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 	}
 }
 
-func sessionRouteRequiresAdmin(method, path string) bool {
+func sessionRouteRequiresAdmin(path string) bool {
 	return routeInGroup(path, "/api/v1/admin/users") ||
-		routeInGroup(path, "/api/v1/admin/harnesses") ||
-		(path == "/api/v1/agent-profiles" && method == http.MethodPost)
+		routeInGroup(path, "/api/v1/admin/harnesses")
 }
 
 func sessionAdminHarnessRouteAllowed(method, path string) bool {
@@ -198,7 +195,7 @@ func sessionRouteIsClassified(method, route string) bool {
 		return true
 	case routeInGroup(route, "/api/v1/sandboxes"):
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
-	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agent-profiles"):
+	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"):
 		return true
 	default:
 		return false
@@ -228,8 +225,13 @@ func sessionTaskRouteAllowed(method, path string) bool {
 		}
 	case "executions":
 		return len(parts) == 4 && method == http.MethodGet || len(parts) == 5 && parts[4] == "logs" && method == http.MethodGet
-	case "agent-profiles":
-		return len(parts) == 3 && method == http.MethodGet || len(parts) == 4 && method == http.MethodGet
+	case "agents":
+		switch {
+		case len(parts) == 3:
+			return method == http.MethodGet || method == http.MethodPost
+		case len(parts) == 4:
+			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+		}
 	}
 	return false
 }

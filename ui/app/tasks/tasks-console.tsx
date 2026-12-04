@@ -12,13 +12,13 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 
-type Task = { id: string; workspaceName: string; prompt: string; status: string; createdAt: string; agentProfileId?: string };
+type Task = { id: string; workspaceName: string; prompt: string; status: string; createdAt: string; agentId?: string };
 
 export function TasksConsole() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [workspaceName, setWorkspaceName] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [agentProfileId, setAgentProfileId] = useState("");
+  const [agentId, setAgentId] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
   const [namespace, setNamespace] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("");
@@ -47,13 +47,13 @@ export function TasksConsole() {
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(""); setMessage("");
     try {
-      const payload = JSON.stringify({ workspaceName, prompt, ...(agentProfileId ? { agentProfileId } : {}), ...(targetBranch ? { targetBranch } : {}), ...(namespace ? { namespace } : {}), ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}) });
+      const payload = JSON.stringify({ workspaceName, prompt, agentId, ...(targetBranch ? { targetBranch } : {}), ...(namespace ? { namespace } : {}), ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}) });
       const key = submissionRef.current?.payload === payload ? submissionRef.current.key : crypto.randomUUID();
       submissionRef.current = { payload, key };
       const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
       if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
       submissionRef.current = null;
-      setWorkspaceName(""); setPrompt(""); setAgentProfileId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
+      setWorkspaceName(""); setPrompt(""); setAgentId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit task"); }
     finally { setBusy(false); }
   }
@@ -74,7 +74,7 @@ export function TasksConsole() {
     <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Submit a task</DialogTitle><DialogDescription>Send a prompt to the task runner for the named workspace.</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={create}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="task-workspace">Workspace name</FieldLabel><Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} required/></Field>
       <Field><FieldLabel htmlFor="task-prompt">Prompt</FieldLabel><Textarea id="task-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} required/></Field>
-      <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-profile">Agent profile ID (optional)</FieldLabel><Input id="task-profile" value={agentProfileId} onChange={(event) => setAgentProfileId(event.target.value)} placeholder="Use the default profile"/><FieldDescription>Choose a profile from Agent profiles.</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
+      <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent ID</FieldLabel><Input id="task-agent" value={agentId} onChange={(event) => setAgentId(event.target.value)} placeholder="e.g. agent-codex" required/><FieldDescription>Choose an agent ID from Agents.</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
       <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>

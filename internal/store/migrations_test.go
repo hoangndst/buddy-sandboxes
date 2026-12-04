@@ -151,3 +151,21 @@ func TestAgentsAndTasksMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentLegacyOwnerBackfillMigration(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/015_agent_legacy_owner_backfill.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	for _, required := range []string{
+		"UPDATE agents",
+		"SET owner_kind = 'platform'",
+		"WHERE owner_kind = 'user'",
+		"owner_namespace = ''",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("Legacy owner backfill migration missing %q", required)
+		}
+	}
+}

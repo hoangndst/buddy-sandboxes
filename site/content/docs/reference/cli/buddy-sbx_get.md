@@ -22,7 +22,7 @@ Supported resource types:
   - users      (aliases: user)
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
-  - profiles   (aliases: profile, agent-profile, agent-profiles)
+  - agents     (aliases: agent)
 
 ```
 buddy-sbx get <resource> [name] [flags]
@@ -61,8 +61,8 @@ buddy-sbx get <resource> [name] [flags]
   # List executions for a task
   buddy-sbx get executions --task task_01jfa3
 
-  # List agent profiles
-  buddy-sbx get profiles
+  # List agents
+  buddy-sbx get agents
 ```
 
 ### Options

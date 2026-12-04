@@ -34,14 +34,14 @@ type memTaskStore struct {
 	mu         sync.RWMutex
 	tasks      map[string]*store.Task
 	executions map[string]*store.Execution
-	profiles   map[string]*store.AgentProfile
+	agents     map[string]*store.Agent
 }
 
 func newMemTaskStore() *memTaskStore {
 	return &memTaskStore{
 		tasks:      make(map[string]*store.Task),
 		executions: make(map[string]*store.Execution),
-		profiles:   make(map[string]*store.AgentProfile),
+		agents:     make(map[string]*store.Agent),
 	}
 }
 
@@ -163,37 +163,119 @@ func (m *memTaskStore) ListExecutionsByTask(ctx context.Context, taskID string) 
 	return list, nil
 }
 
-func (m *memTaskStore) CreateAgentProfile(ctx context.Context, profile *store.AgentProfile) error {
+func (m *memTaskStore) CreateAgent(ctx context.Context, agent *store.Agent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if _, exists := m.agents[agent.ID]; exists {
+		return fmt.Errorf("%w: agent %q already exists", store.ErrConflict, agent.ID)
+	}
 	now := time.Now().UTC()
-	profile.CreatedAt = now
-	profile.UpdatedAt = now
-	m.profiles[profile.ID] = profile
+	cp := *agent
+	if cp.OwnerKind == "" {
+		cp.OwnerKind = "user"
+	}
+	if cp.MaxSteps <= 0 {
+		cp.MaxSteps = 30
+	}
+	if cp.TimeoutSeconds <= 0 {
+		cp.TimeoutSeconds = 3600
+	}
+	if cp.VerificationTimeoutSeconds <= 0 {
+		cp.VerificationTimeoutSeconds = 300
+	}
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	m.agents[cp.ID] = &cp
+	*agent = cp
 	return nil
 }
 
-func (m *memTaskStore) GetAgentProfile(ctx context.Context, id string) (*store.AgentProfile, error) {
+func (m *memTaskStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	p, ok := m.profiles[id]
+	a, ok := m.agents[id]
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	return p, nil
+	cp := *a
+	return &cp, nil
 }
 
-func (m *memTaskStore) ListAgentProfiles(ctx context.Context) ([]store.AgentProfile, error) {
+func (m *memTaskStore) ListAgents(ctx context.Context) ([]store.Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	list := make([]store.AgentProfile, 0, len(m.profiles))
-	for _, p := range m.profiles {
-		list = append(list, *p)
+	list := make([]store.Agent, 0, len(m.agents))
+	for _, a := range m.agents {
+		list = append(list, *a)
 	}
 	return list, nil
+}
+
+func (m *memTaskStore) UpdateAgent(ctx context.Context, id string, patch store.AgentUpdate) (*store.Agent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	a, ok := m.agents[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	if patch.Name != nil {
+		a.Name = *patch.Name
+	}
+	if patch.Description != nil {
+		a.Description = *patch.Description
+	}
+	if patch.HarnessID != nil {
+		hid := *patch.HarnessID
+		a.HarnessID = &hid
+		a.HarnessType = hid
+	}
+	if patch.ModelName != nil {
+		a.ModelName = *patch.ModelName
+	}
+	if patch.SystemPrompt != nil {
+		a.SystemPrompt = *patch.SystemPrompt
+	}
+	if patch.VerificationCommand != nil {
+		a.VerificationCommand = *patch.VerificationCommand
+	}
+	if patch.MaxSteps != nil {
+		a.MaxSteps = *patch.MaxSteps
+	}
+	if patch.TimeoutSeconds != nil {
+		a.TimeoutSeconds = *patch.TimeoutSeconds
+	}
+	if patch.VerificationTimeoutSeconds != nil {
+		a.VerificationTimeoutSeconds = *patch.VerificationTimeoutSeconds
+	}
+	if patch.Enabled != nil {
+		a.Enabled = *patch.Enabled
+	}
+	a.UpdatedAt = time.Now().UTC()
+	cp := *a
+	return &cp, nil
+}
+
+func (m *memTaskStore) DeleteAgent(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	a, ok := m.agents[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	for _, t := range m.tasks {
+		if t.AgentID != nil && *t.AgentID == id {
+			a.Enabled = false
+			a.UpdatedAt = time.Now().UTC()
+			return nil
+		}
+	}
+	delete(m.agents, id)
+	return nil
 }
 
 func (m *memTaskStore) ClaimNextExecution(ctx context.Context, workerID string) (*store.Execution, error) {
@@ -428,12 +510,45 @@ func TestTaskHandlersLifecycle(t *testing.T) {
 	handlers := NewTaskHandlers(nil, memStore, nil)
 
 	ctx := context.Background()
-	ctx = WithPrincipal(ctx, identity.Principal{ID: "usr_alice", Role: "member"})
+	ctx = WithPrincipal(ctx, identity.Principal{ID: "usr_alice", Role: identity.RoleUser, Namespace: "tenant-dev"})
 	ctx = WithTenantNamespace(ctx, "tenant-dev")
+
+	hid := "codex"
+	_ = memStore.CreateAgent(ctx, &store.Agent{
+		ID:             "agent-dev",
+		Name:           "Dev Agent",
+		HarnessID:      &hid,
+		HarnessType:    hid,
+		OwnerKind:      "user",
+		OwnerNamespace: "tenant-dev",
+		Enabled:        true,
+		ModelName:      "gpt-5",
+	})
+	_ = memStore.CreateAgent(ctx, &store.Agent{
+		ID:             "agent-disabled",
+		Name:           "Disabled Agent",
+		HarnessID:      &hid,
+		HarnessType:    hid,
+		OwnerKind:      "user",
+		OwnerNamespace: "tenant-dev",
+		Enabled:        false,
+		ModelName:      "gpt-5",
+	})
+	_ = memStore.CreateAgent(ctx, &store.Agent{
+		ID:             "agent-other-ns",
+		Name:           "Other NS Agent",
+		HarnessID:      &hid,
+		HarnessType:    hid,
+		OwnerKind:      "user",
+		OwnerNamespace: "tenant-other",
+		Enabled:        true,
+		ModelName:      "gpt-5",
+	})
 
 	// 1. Submit task without idempotency key -> 400
 	body, _ := json.Marshal(apiv1.CreateTaskRequest{
 		WorkspaceName: "repo-auth",
+		AgentID:       "agent-dev",
 		Prompt:        "Fix race condition",
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(body)).WithContext(ctx)
@@ -443,19 +558,59 @@ func TestTaskHandlersLifecycle(t *testing.T) {
 		t.Fatalf("expected 400 without Idempotency-Key, got %d", w.Code)
 	}
 
-	// 1b. Submit task with unknown agentProfileId -> 400
-	unknownProf := "unknown-profile"
-	badProfBody, _ := json.Marshal(apiv1.CreateTaskRequest{
-		WorkspaceName:  "repo-auth",
-		Prompt:         "Fix race condition",
-		AgentProfileID: &unknownProf,
+	// 1a. Submit task without agentId -> 400
+	missingAgentBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		WorkspaceName: "repo-auth",
+		Prompt:        "Fix race condition",
 	})
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(badProfBody)).WithContext(ctx)
-	req.Header.Set("Idempotency-Key", "idemp-bad-prof")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(missingAgentBody)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idemp-no-agent")
 	w = httptest.NewRecorder()
 	handlers.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 with unknown agentProfileId, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400 without agentId, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 1b. Submit task with unknown agentId -> 400
+	badAgentBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		WorkspaceName: "repo-auth",
+		Prompt:        "Fix race condition",
+		AgentID:       "unknown-agent",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(badAgentBody)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idemp-bad-agent")
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 with unknown agentId, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 1c. Submit task with disabled agentId -> 400
+	disabledAgentBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		WorkspaceName: "repo-auth",
+		Prompt:        "Fix race condition",
+		AgentID:       "agent-disabled",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(disabledAgentBody)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idemp-disabled-agent")
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 with disabled agentId, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 1d. Submit task with other-tenant agentId -> 403
+	otherAgentBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		WorkspaceName: "repo-auth",
+		Prompt:        "Fix race condition",
+		AgentID:       "agent-other-ns",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(otherAgentBody)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idemp-other-agent")
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 with other-tenant agentId, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// 2. Submit task successfully -> 201 Created
@@ -539,44 +694,139 @@ func TestTaskHandlersLifecycle(t *testing.T) {
 	}
 }
 
-func TestAgentProfileHandlers(t *testing.T) {
+func TestAgentHandlers(t *testing.T) {
 	memStore := newMemTaskStore()
 	handlers := NewTaskHandlers(nil, memStore, nil)
-	// 1. Non-admin cannot create profile
-	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_member", Role: "member"})
-	body, _ := json.Marshal(apiv1.CreateAgentProfileRequest{
-		ID:                  "profile-golang",
+
+	aliceCtx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "usr_alice", Role: identity.RoleUser, Namespace: "ns-alice",
+	}), "ns-alice")
+	bobCtx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "usr_bob", Role: identity.RoleUser, Namespace: "ns-bob",
+	}), "ns-bob")
+	adminCtx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "usr_admin", Role: identity.RoleAdmin, Namespace: "default",
+	}), "default")
+
+	// 1. Non-admin cannot create platform agent
+	platBody, _ := json.Marshal(apiv1.CreateAgentRequest{
+		ID:                  "agent-golang",
 		Name:                "Go Test Agent",
-		HarnessType:         "codex",
-		ModelName:           "claude-3-7-sonnet",
+		HarnessID:           "codex",
+		OwnerKind:           "platform",
+		ModelName:           "gpt-5",
 		VerificationCommand: "go test ./...",
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-profiles", bytes.NewReader(body)).WithContext(memberCtx)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(platBody)).WithContext(aliceCtx)
 	w := httptest.NewRecorder()
 	handlers.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden for non-admin, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 Forbidden for non-admin creating platform agent, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// 2. Admin can create profile
-	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_admin", Role: "admin"})
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/agent-profiles", bytes.NewReader(body)).WithContext(adminCtx)
+	// 2. Admin can create platform agent
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(platBody)).WithContext(adminCtx)
 	w = httptest.NewRecorder()
 	handlers.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// 3. Get profile (any authenticated user)
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/agent-profiles/profile-golang", nil).WithContext(memberCtx)
+	// 3. Tenant user can view platform agent, cannot patch/delete it
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-golang", nil).WithContext(aliceCtx)
 	w = httptest.NewRecorder()
 	handlers.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", w.Code)
 	}
-	var prof apiv1.AgentProfileResponse
-	_ = json.NewDecoder(w.Body).Decode(&prof)
-	if prof.VerificationCommand != "go test ./..." {
-		t.Fatalf("unexpected verification command: %s", prof.VerificationCommand)
+	var got apiv1.AgentResponse
+	_ = json.NewDecoder(w.Body).Decode(&got)
+	if got.VerificationCommand != "go test ./..." || !got.Enabled {
+		t.Fatalf("unexpected agent response: %+v", got)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-golang", nil).WithContext(aliceCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden deleting platform agent as user, got %d", w.Code)
+	}
+
+	// 4. Tenant user can create, patch, and hard-delete own namespace agent
+	userBody, _ := json.Marshal(apiv1.CreateAgentRequest{
+		ID:        "agent-alice",
+		Name:      "Alice Agent",
+		HarnessID: "codex",
+		ModelName: "gpt-5",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(userBody)).WithContext(aliceCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created for user agent, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Cross-tenant user cannot see Alice's agent
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-alice", nil).WithContext(bobCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-tenant get, got %d", w.Code)
+	}
+
+	// Alice patches her agent
+	newName := "Alice Updated"
+	patchBody, _ := json.Marshal(apiv1.UpdateAgentRequest{Name: &newName})
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/agent-alice", bytes.NewReader(patchBody)).WithContext(aliceCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on patch, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Alice deletes unreferenced agent -> 204 No Content, hard-deleted
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-alice", nil).WithContext(aliceCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 No Content on delete, got %d", w.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-alice", nil).WithContext(aliceCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after hard delete, got %d", w.Code)
+	}
+
+	// 5. Delete referenced agent -> 204 No Content, soft-disabled
+	taskBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		WorkspaceName: "repo-auth",
+		AgentID:       "agent-golang",
+		Prompt:        "Run tests",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(taskBody)).WithContext(aliceCtx)
+	req.Header.Set("Idempotency-Key", "idemp-ref-agent")
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", w.Code, w.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-golang", nil).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 No Content on soft-disable delete, got %d", w.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-golang", nil).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	handlers.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK getting soft-disabled agent, got %d", w.Code)
+	}
+	var disabledResp apiv1.AgentResponse
+	_ = json.NewDecoder(w.Body).Decode(&disabledResp)
+	if disabledResp.Enabled {
+		t.Fatalf("expected agent to be disabled after delete while referenced by task")
 	}
 }

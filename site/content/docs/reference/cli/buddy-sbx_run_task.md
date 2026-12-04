@@ -23,20 +23,20 @@ buddy-sbx run task [flags]
 
 ```
   # Submit a task against a workspace
-  buddy-sbx run task --workspace repo-auth --prompt "Fix race condition in auth.go"
+  buddy-sbx run task --workspace repo-auth --agent agent-go --prompt "Fix race condition in auth.go"
 
-  # Submit a task with a specific agent profile and branch
-  buddy-sbx run task --workspace repo-auth --prompt "Add unit tests" --profile profile-golang --branch fix/auth-tests
+  # Submit a task with a specific agent and branch
+  buddy-sbx run task --workspace repo-auth --agent agent-golang --prompt "Add unit tests" --branch fix/auth-tests
 ```
 
 ### Options
 
 ```
+  -a, --agent string             Agent ID (required)
   -b, --branch string            Target Git branch
   -h, --help                     help for task
       --idempotency-key string   Client idempotency key (defaults to generated timestamp)
       --max-attempts int         Maximum retry attempts (default 1)
-      --profile string           Agent profile ID
   -p, --prompt string            Autonomous task prompt/instructions (required)
   -w, --workspace string         Workspace name (required)
 ```

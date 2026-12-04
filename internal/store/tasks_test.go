@@ -601,23 +601,24 @@ func TestRecordExecutionSnapshotPostgres(t *testing.T) {
 	ctx := t.Context()
 
 	agentID := fmt.Sprintf("agent_snap_%d", time.Now().UnixNano())
-	if err := db.CreateAgentProfile(ctx, &AgentProfile{
+	if err := db.CreateAgent(ctx, &Agent{
 		ID:             agentID,
 		Name:           "Snapshot Agent",
 		HarnessType:    "claude",
 		OwnerKind:      "namespace",
 		OwnerNamespace: "team-alpha",
+		Enabled:        true,
 		ModelName:      "claude-sonnet-4-5",
 	}); err != nil {
-		t.Fatalf("create agent profile: %v", err)
+		t.Fatalf("create agent: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM agents WHERE id=$1", agentID)
 	})
 
-	gotAgent, err := db.GetAgentProfile(ctx, agentID)
+	gotAgent, err := db.GetAgent(ctx, agentID)
 	if err != nil {
-		t.Fatalf("get agent profile: %v", err)
+		t.Fatalf("get agent: %v", err)
 	}
 	if gotAgent.HarnessID == nil || *gotAgent.HarnessID != "claude-code" {
 		t.Fatalf("expected canonical harnessId claude-code, got %v", gotAgent.HarnessID)
@@ -633,7 +634,7 @@ func TestRecordExecutionSnapshotPostgres(t *testing.T) {
 		ID:             taskID,
 		UserID:         userID,
 		Namespace:      "team-alpha",
-		AgentProfileID: &agentID,
+		AgentID:        &agentID,
 		WorkspaceName:  "ws-snap",
 		Prompt:         "snapshot test",
 		TargetBranch:   &baseRef,

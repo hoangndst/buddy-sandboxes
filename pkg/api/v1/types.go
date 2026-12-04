@@ -267,12 +267,12 @@ const (
 
 // CreateTaskRequest defines the payload to submit an autonomous task.
 type CreateTaskRequest struct {
-	Namespace      string  `json:"namespace,omitempty"`
-	WorkspaceName  string  `json:"workspaceName"`
-	AgentProfileID *string `json:"agentProfileId,omitempty"`
-	Prompt         string  `json:"prompt"`
-	TargetBranch   *string `json:"targetBranch,omitempty"`
-	MaxAttempts    *int    `json:"maxAttempts,omitempty"`
+	Namespace     string  `json:"namespace,omitempty"`
+	WorkspaceName string  `json:"workspaceName"`
+	AgentID       string  `json:"agentId"`
+	Prompt        string  `json:"prompt"`
+	TargetBranch  *string `json:"targetBranch,omitempty"`
+	MaxAttempts   *int    `json:"maxAttempts,omitempty"`
 }
 
 // TaskResponse represents the API response for a task.
@@ -280,7 +280,7 @@ type TaskResponse struct {
 	ID                string     `json:"id"`
 	UserID            string     `json:"userId"`
 	Namespace         string     `json:"namespace"`
-	AgentProfileID    *string    `json:"agentProfileId,omitempty"`
+	AgentID           *string    `json:"agentId,omitempty"`
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
@@ -327,13 +327,15 @@ type ListExecutionsResponse struct {
 	Executions []ExecutionResponse `json:"executions"`
 }
 
-// AgentProfileResponse represents an agent harness profile.
-type AgentProfileResponse struct {
+// AgentResponse represents a persisted agent configuration.
+type AgentResponse struct {
 	ID                         string    `json:"id"`
 	Name                       string    `json:"name"`
 	Description                string    `json:"description,omitempty"`
-	HarnessType                string    `json:"harnessType"`
-	HarnessID                  *string   `json:"harnessId,omitempty"`
+	HarnessID                  string    `json:"harnessId"`
+	OwnerKind                  string    `json:"ownerKind"`
+	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
+	Enabled                    bool      `json:"enabled"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`
 	VerificationCommand        string    `json:"verificationCommand,omitempty"`
@@ -344,22 +346,38 @@ type AgentProfileResponse struct {
 	UpdatedAt                  time.Time `json:"updatedAt"`
 }
 
-// CreateAgentProfileRequest defines the payload to register an agent profile.
-type CreateAgentProfileRequest struct {
-	ID                         string  `json:"id"`
-	Name                       string  `json:"name"`
-	Description                string  `json:"description,omitempty"`
-	HarnessType                string  `json:"harnessType"`
+// CreateAgentRequest defines the payload to create an agent.
+type CreateAgentRequest struct {
+	ID                         string `json:"id,omitempty"`
+	Name                       string `json:"name"`
+	Description                string `json:"description,omitempty"`
+	HarnessID                  string `json:"harnessId"`
+	OwnerKind                  string `json:"ownerKind,omitempty"`
+	OwnerNamespace             string `json:"ownerNamespace,omitempty"`
+	Enabled                    *bool  `json:"enabled,omitempty"`
+	ModelName                  string `json:"modelName"`
+	SystemPrompt               string `json:"systemPrompt,omitempty"`
+	VerificationCommand        string `json:"verificationCommand,omitempty"`
+	MaxSteps                   *int   `json:"maxSteps,omitempty"`
+	TimeoutSeconds             *int   `json:"timeoutSeconds,omitempty"`
+	VerificationTimeoutSeconds *int   `json:"verificationTimeoutSeconds,omitempty"`
+}
+
+// UpdateAgentRequest defines the payload to patch an existing agent.
+type UpdateAgentRequest struct {
+	Name                       *string `json:"name,omitempty"`
+	Description                *string `json:"description,omitempty"`
 	HarnessID                  *string `json:"harnessId,omitempty"`
-	ModelName                  string  `json:"modelName"`
-	SystemPrompt               string  `json:"systemPrompt,omitempty"`
-	VerificationCommand        string  `json:"verificationCommand,omitempty"`
+	ModelName                  *string `json:"modelName,omitempty"`
+	SystemPrompt               *string `json:"systemPrompt,omitempty"`
+	VerificationCommand        *string `json:"verificationCommand,omitempty"`
 	MaxSteps                   *int    `json:"maxSteps,omitempty"`
 	TimeoutSeconds             *int    `json:"timeoutSeconds,omitempty"`
 	VerificationTimeoutSeconds *int    `json:"verificationTimeoutSeconds,omitempty"`
+	Enabled                    *bool   `json:"enabled,omitempty"`
 }
 
-// ListAgentProfilesResponse represents a list of agent profiles.
-type ListAgentProfilesResponse struct {
-	Profiles []AgentProfileResponse `json:"profiles"`
+// ListAgentsResponse represents a list of agents.
+type ListAgentsResponse struct {
+	Agents []AgentResponse `json:"agents"`
 }

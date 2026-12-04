@@ -264,27 +264,42 @@ type GetExecutionLogsOutput struct {
 	Body        []byte
 }
 
-type CreateAgentProfileInput struct {
-	Body apiv1.CreateAgentProfileRequest
+type CreateAgentInput struct {
+	Body apiv1.CreateAgentRequest
 }
 
-type CreateAgentProfileOutput struct {
-	Body apiv1.AgentProfileResponse
+type CreateAgentOutput struct {
+	Body apiv1.AgentResponse
 }
 
-type ListAgentProfilesInput struct{}
+type ListAgentsInput struct{}
 
-type ListAgentProfilesOutput struct {
-	Body apiv1.ListAgentProfilesResponse
+type ListAgentsOutput struct {
+	Body apiv1.ListAgentsResponse
 }
 
-type GetAgentProfileInput struct {
-	ID string `path:"id" doc:"Unique agent harness profile identifier" minLength:"1"`
+type GetAgentInput struct {
+	ID string `path:"id" doc:"Unique agent identifier" minLength:"1"`
 }
 
-type GetAgentProfileOutput struct {
-	Body apiv1.AgentProfileResponse
+type GetAgentOutput struct {
+	Body apiv1.AgentResponse
 }
+
+type UpdateAgentInput struct {
+	ID   string `path:"id" doc:"Unique agent identifier" minLength:"1"`
+	Body apiv1.UpdateAgentRequest
+}
+
+type UpdateAgentOutput struct {
+	Body apiv1.AgentResponse
+}
+
+type DeleteAgentInput struct {
+	ID string `path:"id" doc:"Unique agent identifier" minLength:"1"`
+}
+
+type DeleteAgentOutput struct{}
 
 // Identity and Credential Inputs and Outputs
 
@@ -877,39 +892,63 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "createAgentProfile",
+		OperationID:   "createAgent",
 		Method:        http.MethodPost,
-		Path:          "/api/v1/agent-profiles",
-		Summary:       "Create agent harness profile (Admin)",
-		Description:   "Registers a new agent harness configuration profile in the control plane.",
+		Path:          "/api/v1/agents",
+		Summary:       "Create agent",
+		Description:   "Registers a new agent configuration in the control plane.",
 		DefaultStatus: http.StatusCreated,
-		Tags:          []string{"AgentProfiles"},
-	}, func(ctx context.Context, input *CreateAgentProfileInput) (*CreateAgentProfileOutput, error) {
-		return &CreateAgentProfileOutput{}, nil
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *CreateAgentInput) (*CreateAgentOutput, error) {
+		return &CreateAgentOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "listAgentProfiles",
+		OperationID:   "listAgents",
 		Method:        http.MethodGet,
-		Path:          "/api/v1/agent-profiles",
-		Summary:       "List agent harness profiles",
-		Description:   "Lists predefined agent harness profiles configured in the control plane.",
+		Path:          "/api/v1/agents",
+		Summary:       "List agents",
+		Description:   "Lists agents visible to the authenticated caller.",
 		DefaultStatus: http.StatusOK,
-		Tags:          []string{"AgentProfiles"},
-	}, func(ctx context.Context, input *ListAgentProfilesInput) (*ListAgentProfilesOutput, error) {
-		return &ListAgentProfilesOutput{}, nil
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *ListAgentsInput) (*ListAgentsOutput, error) {
+		return &ListAgentsOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "getAgentProfile",
+		OperationID:   "getAgent",
 		Method:        http.MethodGet,
-		Path:          "/api/v1/agent-profiles/{id}",
-		Summary:       "Inspect agent profile",
-		Description:   "Retrieves model routing, timeout budgets, and harness configuration for an agent profile by ID.",
+		Path:          "/api/v1/agents/{id}",
+		Summary:       "Inspect agent",
+		Description:   "Retrieves model routing, timeout budgets, and harness configuration for an agent by ID.",
 		DefaultStatus: http.StatusOK,
-		Tags:          []string{"AgentProfiles"},
-	}, func(ctx context.Context, input *GetAgentProfileInput) (*GetAgentProfileOutput, error) {
-		return &GetAgentProfileOutput{}, nil
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *GetAgentInput) (*GetAgentOutput, error) {
+		return &GetAgentOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateAgent",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/agents/{id}",
+		Summary:       "Update agent",
+		Description:   "Partially updates an agent configuration.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *UpdateAgentInput) (*UpdateAgentOutput, error) {
+		return &UpdateAgentOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteAgent",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/agents/{id}",
+		Summary:       "Delete agent",
+		Description:   "Deletes an unreferenced agent or soft-disables an agent referenced by historic tasks.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *DeleteAgentInput) (*DeleteAgentOutput, error) {
+		return &DeleteAgentOutput{}, nil
 	})
 
 	// --- Identity & Credentials ---

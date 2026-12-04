@@ -33,7 +33,7 @@ func TestTaskDispatcherDeterministicVerificationGate(t *testing.T) {
 	defer cancel()
 
 	// Register profile with verification command
-	_ = memStore.CreateAgentProfile(ctx, &store.AgentProfile{
+	_ = memStore.CreateAgent(ctx, &store.Agent{
 		ID:                  "prof-test",
 		Name:                "Test Profile",
 		HarnessType:         "codex",
@@ -50,13 +50,13 @@ func TestTaskDispatcherDeterministicVerificationGate(t *testing.T) {
 		WorkspaceName:  "ws-repo",
 		Prompt:         "Fix bug",
 		IdempotencyKey: "key-1",
-		AgentProfileID: &profID,
+		AgentID:        &profID,
 		MaxAttempts:    1,
 	}
 	_, _, _ = memStore.CreateTask(ctx, task1, "exec-vfail-1")
 
 	// Set custom runner that simulates exit 0 but failed verification
-	dispatcher.SetRunnerFunc(func(ctx context.Context, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error) {
+	dispatcher.SetRunnerFunc(func(ctx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
 		exitZero := 0
 		verifyFailed := false
 		return store.ExecutionResult{
@@ -100,12 +100,12 @@ func TestTaskDispatcherDeterministicVerificationGate(t *testing.T) {
 		WorkspaceName:  "ws-repo-2",
 		Prompt:         "Fix bug 2",
 		IdempotencyKey: "key-2",
-		AgentProfileID: &profID,
+		AgentID:        &profID,
 		MaxAttempts:    1,
 	}
 	_, _, _ = memStore.CreateTask(ctx, task2, "exec-vpass-1")
 
-	dispatcher.SetRunnerFunc(func(ctx context.Context, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error) {
+	dispatcher.SetRunnerFunc(func(ctx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
 		exitZero := 0
 		verifyPassed := true
 		return store.ExecutionResult{
@@ -614,7 +614,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 		ID:     "exec-img-1",
 		TaskID: "task-img",
 	}
-	profile := &store.AgentProfile{
+	profile := &store.Agent{
 		HarnessType: "codex",
 	}
 	_, _, _ = memStore.CreateTask(ctx, task, exec.ID)
@@ -634,7 +634,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, nil, "worker-1")
 	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, &mockCapabilityLifecycle{})
-	plan, err := agents.Plan(task, agents.AgentFromProfile(profile), nil)
+	plan, err := agents.Plan(task, agents.AgentFromStore(profile), nil)
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
@@ -656,7 +656,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 		ID:     "exec-img-2",
 		TaskID: "task-img-2",
 	}
-	profile2 := &store.AgentProfile{
+	profile2 := &store.Agent{
 		HarnessType: "claude-code",
 	}
 	_, _, _ = memStore.CreateTask(ctx, task2, exec2.ID)
@@ -679,7 +679,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 		}
 	}()
 
-	plan2, err := agents.Plan(task2, agents.AgentFromProfile(profile2), nil)
+	plan2, err := agents.Plan(task2, agents.AgentFromStore(profile2), nil)
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
@@ -760,7 +760,7 @@ func TestAcquireRunnerDedicatedWorkspaceProviderCredentials(t *testing.T) {
 		ID:     "exec-cred-1",
 		TaskID: "task-cred",
 	}
-	profile := &store.AgentProfile{
+	profile := &store.Agent{
 		HarnessType: "codex",
 		ModelName:   "gpt-4o",
 	}
@@ -787,7 +787,7 @@ func TestAcquireRunnerDedicatedWorkspaceProviderCredentials(t *testing.T) {
 		}
 	}()
 
-	plan, err := agents.Plan(task, agents.AgentFromProfile(profile), nil)
+	plan, err := agents.Plan(task, agents.AgentFromStore(profile), nil)
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
@@ -838,12 +838,12 @@ func TestTaskDispatcherFailsOnMissingOrInvalidProfile(t *testing.T) {
 	// 1. Task references non-existent profile
 	missingProfID := "prof-does-not-exist"
 	task := &store.Task{
-		ID:             "task-missing-prof",
-		Namespace:      "default",
-		WorkspaceName:  "ws-missing",
-		Prompt:         "do something",
-		AgentProfileID: &missingProfID,
-		MaxAttempts:    1,
+		ID:            "task-missing-prof",
+		Namespace:     "default",
+		WorkspaceName: "ws-missing",
+		Prompt:        "do something",
+		AgentID:       &missingProfID,
+		MaxAttempts:   1,
 	}
 	_, _, err := memStore.CreateTask(ctx, task, "exec-missing-prof-1")
 	if err != nil {
@@ -861,8 +861,8 @@ func TestTaskDispatcherFailsOnMissingOrInvalidProfile(t *testing.T) {
 	if exec.Status != testStatusFailed {
 		t.Fatalf("expected status failed, got %s", exec.Status)
 	}
-	if exec.ErrorMessage == nil || !strings.Contains(*exec.ErrorMessage, "fetch agent profile") {
-		t.Fatalf("expected fetch agent profile error, got %v", exec.ErrorMessage)
+	if exec.ErrorMessage == nil || !strings.Contains(*exec.ErrorMessage, "fetch agent") {
+		t.Fatalf("expected fetch agent error, got %v", exec.ErrorMessage)
 	}
 
 	// 2. Direct executeHarness with nil profile
@@ -872,7 +872,7 @@ func TestTaskDispatcherFailsOnMissingOrInvalidProfile(t *testing.T) {
 	}
 
 	// 3. Direct executeHarness with unsupported harness
-	invalidProf := &store.AgentProfile{
+	invalidProf := &store.Agent{
 		HarnessType: "unsupported-tool",
 	}
 	resInvalid, _ := dispatcher.executeHarness(ctx, task, exec, invalidProf)
@@ -945,7 +945,7 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 	_, _, _ = memStore.CreateTask(ctx, task, execCodex.ID)
 
 	// Case A: Codex harness with model
-	codexProf := &store.AgentProfile{
+	codexProf := &store.Agent{
 		HarnessType: "codex",
 		ModelName:   "o3-mini",
 	}
@@ -1002,7 +1002,7 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 		TaskID: "task-fmt-claude",
 	}
 	_, _, _ = memStore.CreateTask(ctx, taskClaude, execClaude.ID)
-	claudeProf := &store.AgentProfile{
+	claudeProf := &store.Agent{
 		HarnessType: "claude",
 		ModelName:   "claude-3-7-sonnet",
 	}
@@ -1224,12 +1224,12 @@ func TestDedicatedRunnerResourceSanitizationAndBinding(t *testing.T) {
 	}
 	_ = fakeClient.Create(ctx, sbxRunning)
 
-	profile := &store.AgentProfile{
+	profile := &store.Agent{
 		HarnessType: "codex",
 		ModelName:   "o3-mini",
 	}
 
-	plan, _ := agents.Plan(task, agents.AgentFromProfile(profile), nil)
+	plan, _ := agents.Plan(task, agents.AgentFromStore(profile), nil)
 	runner, err := dispatcher.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, plan)
 	if err != nil {
 		t.Fatalf("acquireDedicatedWorkspaceRunner failed: %v", err)
@@ -1271,19 +1271,19 @@ func TestAcquireRunnerRejectsNoWorkspaceForCodexAndClaude(t *testing.T) {
 		TaskID: task.ID,
 	}
 
-	codexProf := &store.AgentProfile{
+	codexProf := &store.Agent{
 		HarnessType: "codex",
 	}
-	planCodex, _ := agents.Plan(task, agents.AgentFromProfile(codexProf), nil)
+	planCodex, _ := agents.Plan(task, agents.AgentFromStore(codexProf), nil)
 	_, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, planCodex)
 	if errCodex == nil || !strings.Contains(errCodex.Error(), "requires an explicit workspace") {
 		t.Fatalf("expected codex to fail with workspace required error, got %v", errCodex)
 	}
 
-	claudeProf := &store.AgentProfile{
+	claudeProf := &store.Agent{
 		HarnessType: "claude-code",
 	}
-	planClaude, _ := agents.Plan(task, agents.AgentFromProfile(claudeProf), nil)
+	planClaude, _ := agents.Plan(task, agents.AgentFromStore(claudeProf), nil)
 	_, errClaude := dispatcher.acquireRunner(ctx, task, exec, claudeProf, planClaude)
 	if errClaude == nil || !strings.Contains(errClaude.Error(), "requires an explicit workspace") {
 		t.Fatalf("expected claude to fail with workspace required error, got %v", errClaude)
@@ -1301,7 +1301,7 @@ func TestDispatcherMissingCredentialsFailsImmediatelyWithoutRetry(t *testing.T) 
 
 	ctx := context.Background()
 	profID := "prof-codex-nocreds"
-	_ = memStore.CreateAgentProfile(ctx, &store.AgentProfile{
+	_ = memStore.CreateAgent(ctx, &store.Agent{
 		ID:          profID,
 		Name:        "Codex Profile",
 		HarnessType: "codex",
@@ -1309,12 +1309,12 @@ func TestDispatcherMissingCredentialsFailsImmediatelyWithoutRetry(t *testing.T) 
 	})
 
 	task := &store.Task{
-		ID:             "task-nocreds",
-		Namespace:      "default",
-		WorkspaceName:  "ws-codex",
-		Prompt:         "Fix tests",
-		AgentProfileID: &profID,
-		MaxAttempts:    3,
+		ID:            "task-nocreds",
+		Namespace:     "default",
+		WorkspaceName: "ws-codex",
+		Prompt:        "Fix tests",
+		AgentID:       &profID,
+		MaxAttempts:   3,
 	}
 	_, _, err := memStore.CreateTask(ctx, task, "exec-nocreds-1")
 	if err != nil {
@@ -1364,7 +1364,7 @@ func TestDispatcherCancelTaskExecution(t *testing.T) {
 	}
 
 	cancelledCh := make(chan struct{})
-	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error) {
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
 		select {
 		case <-execCtx.Done():
 			close(cancelledCh)
@@ -1397,11 +1397,11 @@ type errorInjectingTaskStore struct {
 	getProfileErr error
 }
 
-func (s *errorInjectingTaskStore) GetAgentProfile(ctx context.Context, id string) (*store.AgentProfile, error) {
+func (s *errorInjectingTaskStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
 	if s.getProfileErr != nil {
 		return nil, s.getProfileErr
 	}
-	return s.memTaskStore.GetAgentProfile(ctx, id)
+	return s.memTaskStore.GetAgent(ctx, id)
 }
 
 func TestTransientDatabaseErrorDoesNotStopRetries(t *testing.T) {
@@ -1417,12 +1417,12 @@ func TestTransientDatabaseErrorDoesNotStopRetries(t *testing.T) {
 
 	profID := "prof-some"
 	task1 := &store.Task{
-		ID:             "task-transient",
-		Namespace:      "default",
-		WorkspaceName:  "ws-retry",
-		Prompt:         "Fix bug",
-		AgentProfileID: &profID,
-		MaxAttempts:    3,
+		ID:            "task-transient",
+		Namespace:     "default",
+		WorkspaceName: "ws-retry",
+		Prompt:        "Fix bug",
+		AgentID:       &profID,
+		MaxAttempts:   3,
 	}
 	_, _, err := storeTransient.CreateTask(ctx, task1, "exec-transient-1")
 	if err != nil {
@@ -1456,12 +1456,12 @@ func TestTransientDatabaseErrorDoesNotStopRetries(t *testing.T) {
 	dispPermanent := NewTaskDispatcher(storePermanent, nil, nil, "worker-noretry")
 
 	task2 := &store.Task{
-		ID:             "task-permanent",
-		Namespace:      "default",
-		WorkspaceName:  "ws-retry",
-		Prompt:         "Fix bug",
-		AgentProfileID: &profID,
-		MaxAttempts:    3,
+		ID:            "task-permanent",
+		Namespace:     "default",
+		WorkspaceName: "ws-retry",
+		Prompt:        "Fix bug",
+		AgentID:       &profID,
+		MaxAttempts:   3,
 	}
 	_, _, err = storePermanent.CreateTask(ctx, task2, "exec-perm-1")
 	if err != nil {
@@ -1505,7 +1505,7 @@ func TestTaskDispatcherPreservesTerminalResultOnShutdown(t *testing.T) {
 
 	exitCode := 0
 	// Runner simulates finishing successfully right as the gateway triggers shutdown
-	disp.runnerFunc = func(runCtx context.Context, e *store.Execution, p *store.AgentProfile) (store.ExecutionResult, error) {
+	disp.runnerFunc = func(runCtx context.Context, e *store.Execution, p *store.Agent) (store.ExecutionResult, error) {
 		parentCancel() // Trigger shutdown
 		return store.ExecutionResult{
 			Status:    statusSucceeded,
@@ -1552,7 +1552,7 @@ func TestTaskDispatcherShutdownLeavesContextCanceledForSweeper(t *testing.T) {
 	}
 
 	// Runner simulates failure due to context cancellation during gateway shutdown
-	disp.runnerFunc = func(runCtx context.Context, e *store.Execution, p *store.AgentProfile) (store.ExecutionResult, error) {
+	disp.runnerFunc = func(runCtx context.Context, e *store.Execution, p *store.Agent) (store.ExecutionResult, error) {
 		parentCancel() // cancel parent context (shutdown)
 		exitCode := 1
 		return store.ExecutionResult{
@@ -1618,7 +1618,7 @@ func TestTaskDispatcherNonRetryableOnExit78(t *testing.T) {
 
 	disp := NewTaskDispatcher(memStore, nil, nil, "worker-exit78")
 	// Custom runner returning exit code 78
-	disp.SetRunnerFunc(func(ctx context.Context, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error) {
+	disp.SetRunnerFunc(func(ctx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
 		exit78 := 78
 		return store.ExecutionResult{
 			Status:       statusFailed,
@@ -1677,7 +1677,7 @@ func TestTaskDispatcherExecutionDeadlineAndImageOverrides(t *testing.T) {
 		ID:     "exec-override-1",
 		TaskID: "task-override-1",
 	}
-	profile := &store.AgentProfile{
+	profile := &store.Agent{
 		HarnessType:                "codex",
 		ModelName:                  "gpt-4o",
 		TimeoutSeconds:             1000,
@@ -1695,7 +1695,7 @@ func TestTaskDispatcherExecutionDeadlineAndImageOverrides(t *testing.T) {
 		t.Fatalf("expected harness image from env override, got %+v", harness)
 	}
 
-	plan, err := agents.PlanWithExecution(task, exec, agents.AgentFromProfile(profile), harness)
+	plan, err := agents.PlanWithExecution(task, exec, agents.AgentFromStore(profile), harness)
 	if err != nil {
 		t.Fatalf("PlanWithExecution failed: %v", err)
 	}
@@ -1785,7 +1785,7 @@ func TestTaskDispatcherMissingOrCorruptResultRecordFailsTask(t *testing.T) {
 		ID:     "exec-missing-res",
 		TaskID: "task-missing-res",
 	}
-	profile := &store.AgentProfile{
+	profile := &store.Agent{
 		HarnessType: "codex",
 	}
 	_, _, _ = memStore.CreateTask(ctx, task, exec.ID)
@@ -1841,7 +1841,7 @@ func TestTaskDispatcherTimeoutMapsToExit124(t *testing.T) {
 		ID:     "exec-timeout-test",
 		TaskID: "task-timeout-test",
 	}
-	profile := &store.AgentProfile{
+	profile := &store.Agent{
 		HarnessType: "codex",
 	}
 	_, _, _ = memStore.CreateTask(ctx, task, exec.ID)
@@ -1870,13 +1870,13 @@ func TestTaskDispatcherRecordsExecutionSnapshot(t *testing.T) {
 	ctx := context.Background()
 
 	agentID := "agent-snap-1"
-	if err := memStore.CreateAgentProfile(ctx, &store.AgentProfile{
+	if err := memStore.CreateAgent(ctx, &store.Agent{
 		ID:          agentID,
 		Name:        "Snapshot Agent",
 		HarnessType: "codex",
 		ModelName:   "gpt-5",
 	}); err != nil {
-		t.Fatalf("CreateAgentProfile: %v", err)
+		t.Fatalf("CreateAgent: %v", err)
 	}
 
 	baseRef := "main"
@@ -1884,7 +1884,7 @@ func TestTaskDispatcherRecordsExecutionSnapshot(t *testing.T) {
 		ID:             "task-snap-disp",
 		UserID:         "user-1",
 		Namespace:      "default",
-		AgentProfileID: &agentID,
+		AgentID:        &agentID,
 		WorkspaceName:  "ws-snap-disp",
 		Prompt:         "snapshot test",
 		TargetBranch:   &baseRef,

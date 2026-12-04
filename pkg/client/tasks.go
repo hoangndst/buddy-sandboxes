@@ -214,22 +214,25 @@ func (c *Client) GetExecutionLogs(ctx context.Context, executionID string) (stri
 	return string(body), nil
 }
 
-// CreateAgentProfile registers an agent profile.
-func (c *Client) CreateAgentProfile(
-	ctx context.Context,
-	req *apiv1.CreateAgentProfileRequest,
-) (*apiv1.AgentProfileResponse, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal create agent profile request: %w", err)
+func doJSONRequest[T any](
+	ctx context.Context, c *Client, method, endpoint string, payload any, wantStatus int, actionName string,
+) (*T, error) {
+	var bodyReader io.Reader
+	if payload != nil {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("marshal %s request: %w", actionName, err)
+		}
+		bodyReader = bytes.NewReader(body)
 	}
 
-	endpoint := fmt.Sprintf("%s/api/v1/agent-profiles", c.endpoint)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
+	if payload != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
 	c.setHeaders(httpReq)
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -238,26 +241,62 @@ func (c *Client) CreateAgentProfile(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusCreated {
+	if resp.StatusCode != wantStatus {
 		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("create agent profile failed (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("%s failed (status %d): %s", actionName, resp.StatusCode, string(respBody))
 	}
 
-	var profResp apiv1.AgentProfileResponse
-	if err := json.NewDecoder(resp.Body).Decode(&profResp); err != nil {
-		return nil, fmt.Errorf("decode create agent profile response: %w", err)
+	var result T
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decode %s response: %w", actionName, err)
 	}
-	return &profResp, nil
+	return &result, nil
 }
 
-// GetAgentProfile retrieves an agent profile by ID.
-func (c *Client) GetAgentProfile(ctx context.Context, profileID string) (*apiv1.AgentProfileResponse, error) {
-	endpoint := fmt.Sprintf("%s/api/v1/agent-profiles/%s", c.endpoint, url.PathEscape(profileID))
-	return getJSONResource[apiv1.AgentProfileResponse](ctx, c, endpoint, "get agent profile")
+// CreateAgent registers an agent configuration.
+func (c *Client) CreateAgent(ctx context.Context, req *apiv1.CreateAgentRequest) (*apiv1.AgentResponse, error) {
+	endpoint := fmt.Sprintf("%s/api/v1/agents", c.endpoint)
+	return doJSONRequest[apiv1.AgentResponse](ctx, c, http.MethodPost, endpoint, req, http.StatusCreated, "create agent")
 }
 
-// ListAgentProfiles retrieves all agent profiles.
-func (c *Client) ListAgentProfiles(ctx context.Context) (*apiv1.ListAgentProfilesResponse, error) {
-	endpoint := fmt.Sprintf("%s/api/v1/agent-profiles", c.endpoint)
-	return getJSONResource[apiv1.ListAgentProfilesResponse](ctx, c, endpoint, "list agent profiles")
+// GetAgent retrieves an agent by ID.
+func (c *Client) GetAgent(ctx context.Context, agentID string) (*apiv1.AgentResponse, error) {
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s", c.endpoint, url.PathEscape(agentID))
+	return getJSONResource[apiv1.AgentResponse](ctx, c, endpoint, "get agent")
+}
+
+// ListAgents retrieves all visible agents.
+func (c *Client) ListAgents(ctx context.Context) (*apiv1.ListAgentsResponse, error) {
+	endpoint := fmt.Sprintf("%s/api/v1/agents", c.endpoint)
+	return getJSONResource[apiv1.ListAgentsResponse](ctx, c, endpoint, "list agents")
+}
+
+// UpdateAgent partially updates an existing agent.
+func (c *Client) UpdateAgent(
+	ctx context.Context, agentID string, req *apiv1.UpdateAgentRequest,
+) (*apiv1.AgentResponse, error) {
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s", c.endpoint, url.PathEscape(agentID))
+	return doJSONRequest[apiv1.AgentResponse](ctx, c, http.MethodPatch, endpoint, req, http.StatusOK, "update agent")
+}
+
+// DeleteAgent deletes an unreferenced agent or soft-disables a referenced agent.
+func (c *Client) DeleteAgent(ctx context.Context, agentID string) error {
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s", c.endpoint, url.PathEscape(agentID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	c.setHeaders(httpReq)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusNoContent {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("delete agent failed (status %d): %s", resp.StatusCode, string(respBody))
+	}
+	return nil
 }

@@ -300,7 +300,7 @@ func TestDispatcherResolvesHarnessAndRecordsSnapshot(t *testing.T) {
 
 	task := &store.Task{ID: "task-h-1", UserID: "usr_1", Namespace: "default", WorkspaceName: "ws-1", Prompt: "hi"}
 	exec := &store.Execution{ID: "exec-h-1", TaskID: "task-h-1"}
-	codexProf := &store.AgentProfile{ID: "prof-codex", HarnessType: "codex", ModelName: "gpt-4o"}
+	codexProf := &store.Agent{ID: "prof-codex", HarnessType: "codex", ModelName: "gpt-4o"}
 
 	res, err := dispatcher.executeHarness(ctx, task, exec, codexProf)
 	if err == nil || res.Status != statusFailed {
@@ -328,7 +328,7 @@ func TestDispatcherResolvesHarnessAndRecordsSnapshot(t *testing.T) {
 
 	task2 := &store.Task{ID: "task-h-2", UserID: "usr_1", Namespace: "default", WorkspaceName: "ws-2", Prompt: "hi"}
 	exec2 := &store.Execution{ID: "exec-h-2", TaskID: "task-h-2"}
-	openCodeProf := &store.AgentProfile{ID: "prof-opencode", HarnessType: "opencode", ModelName: "claude-sonnet-4-5"}
+	openCodeProf := &store.Agent{ID: "prof-opencode", HarnessType: "opencode", ModelName: "claude-sonnet-4-5"}
 	_, _ = dispatcher.executeHarness(ctx, task2, exec2, openCodeProf)
 
 	snap, ok := hs.snapshots["exec-h-2"]
@@ -406,23 +406,22 @@ func TestAdminCustomHarnessLifecycle(t *testing.T) {
 		t.Fatalf("unexpected created harness: %+v", created)
 	}
 
-	// Admin can create an agent profile referencing the registered custom harnessId.
-	profPayload := `{"name":"custom-prof","harnessId":"` + created.ID + `","modelName":"gpt-5"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/agent-profiles", bytes.NewBufferString(profPayload)).WithContext(adminCtx)
+	// Admin can create an agent referencing the registered custom harnessId.
+	profPayload := `{"name":"custom-prof","harnessId":"` + created.ID + `","ownerKind":"platform","modelName":"gpt-5"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewBufferString(profPayload)).WithContext(adminCtx)
 	w = httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/agent-profiles with harnessId status = %d: %s", w.Code, w.Body.String())
+		t.Fatalf("POST /api/v1/agents with harnessId status = %d: %s", w.Code, w.Body.String())
 	}
 	var profResp struct {
-		HarnessType string  `json:"harnessType"`
-		HarnessID   *string `json:"harnessId"`
+		HarnessID string `json:"harnessId"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &profResp); err != nil {
-		t.Fatalf("unmarshal profile response: %v", err)
+		t.Fatalf("unmarshal agent response: %v", err)
 	}
-	if profResp.HarnessType != agents.HarnessCustom || profResp.HarnessID == nil || *profResp.HarnessID != created.ID {
-		t.Fatalf("unexpected profile harness fields: %+v", profResp)
+	if profResp.HarnessID != created.ID {
+		t.Fatalf("unexpected agent harnessId: %+v", profResp)
 	}
 
 	// In-use custom harness returns 409 Conflict on DELETE.
@@ -472,14 +471,16 @@ func TestTaskSubmissionNamespaceGating(t *testing.T) {
 		t.Fatalf("CreateHarness: %v", err)
 	}
 	hID := "harness-ns-gated"
-	if err := ts.CreateAgentProfile(context.Background(), &store.AgentProfile{
+	if err := ts.CreateAgent(context.Background(), &store.Agent{
 		ID:          "prof-custom-ns",
 		Name:        "custom-ns",
 		HarnessType: "custom",
 		HarnessID:   &hID,
+		OwnerKind:   "platform",
+		Enabled:     true,
 		ModelName:   "gpt-5",
 	}); err != nil {
-		t.Fatalf("CreateAgentProfile: %v", err)
+		t.Fatalf("CreateAgent: %v", err)
 	}
 
 	srv := NewServer(Config{
@@ -492,7 +493,7 @@ func TestTaskSubmissionNamespaceGating(t *testing.T) {
 
 	// Disallowed namespace ("default") -> 403 Forbidden.
 	userDefaultCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_1", Role: identity.RoleUser, Namespace: "default"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"workspaceName":"ws-1","prompt":"hi","agentProfileId":"prof-custom-ns"}`)).WithContext(userDefaultCtx)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"workspaceName":"ws-1","prompt":"hi","agentId":"prof-custom-ns"}`)).WithContext(userDefaultCtx)
 	req.Header.Set("Idempotency-Key", "idem-ns-1")
 	w := httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
@@ -502,7 +503,7 @@ func TestTaskSubmissionNamespaceGating(t *testing.T) {
 
 	// Allowed namespace ("team-a") -> 201 Created.
 	adminTeamACtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_admin", Role: roleAdmin})
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"workspaceName":"ws-1","namespace":"team-a","prompt":"hi","agentProfileId":"prof-custom-ns"}`)).WithContext(adminTeamACtx)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"workspaceName":"ws-1","namespace":"team-a","prompt":"hi","agentId":"prof-custom-ns"}`)).WithContext(adminTeamACtx)
 	req.Header.Set("Idempotency-Key", "idem-ns-2")
 	w = httptest.NewRecorder()
 	srv.router.ServeHTTP(w, req)
@@ -561,7 +562,7 @@ func TestTaskDispatcherCustomHarnessHardening(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 	exec := &store.Execution{ID: "exec-custom-1", TaskID: "task-custom-1"}
-	prof := &store.AgentProfile{ID: "prof-custom", HarnessType: "custom", HarnessID: &hID, ModelName: "gpt-5"}
+	prof := &store.Agent{ID: "prof-custom", HarnessType: "custom", HarnessID: &hID, ModelName: "gpt-5"}
 	res, runErr := dispatcher.executeHarness(ctx, task, exec, prof)
 
 	if capturedSbx == nil {

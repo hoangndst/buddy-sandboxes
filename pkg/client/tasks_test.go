@@ -132,3 +132,69 @@ func TestClientListTasksWithCustomLimitNormalizesPageSize(t *testing.T) {
 		t.Fatalf("expected all %d tasks retrieved despite requested limit 200, got %d", totalTasks, len(resp.Tasks))
 	}
 }
+
+func TestClientAgentsCRUD(t *testing.T) {
+	const agentPath = "/api/v1/agents/agent-1"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/agents" && r.Method == http.MethodPost:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(apiv1.AgentResponse{
+				ID:        "agent-1",
+				Name:      "Codex",
+				HarnessID: "codex",
+				OwnerKind: "user",
+				Enabled:   true,
+				ModelName: "gpt-5",
+			})
+		case r.URL.Path == "/api/v1/agents" && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(apiv1.ListAgentsResponse{
+				Agents: []apiv1.AgentResponse{{ID: "agent-1", Name: "Codex", HarnessID: "codex", Enabled: true}},
+			})
+		case r.URL.Path == agentPath && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(apiv1.AgentResponse{ID: "agent-1", Name: "Codex", HarnessID: "codex", Enabled: true})
+		case r.URL.Path == agentPath && r.Method == http.MethodPatch:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(apiv1.AgentResponse{ID: "agent-1", Name: "Updated", HarnessID: "codex", Enabled: true})
+		case r.URL.Path == agentPath && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	c, err := NewClient(Config{Endpoint: server.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatalf("NewClient error: %v", err)
+	}
+
+	created, err := c.CreateAgent(context.Background(), &apiv1.CreateAgentRequest{
+		ID:        "agent-1",
+		Name:      "Codex",
+		HarnessID: "codex",
+		ModelName: "gpt-5",
+	})
+	if err != nil || created.ID != "agent-1" {
+		t.Fatalf("CreateAgent failed: %v, %+v", err, created)
+	}
+	list, err := c.ListAgents(context.Background())
+	if err != nil || len(list.Agents) != 1 {
+		t.Fatalf("ListAgents failed: %v, %+v", err, list)
+	}
+	got, err := c.GetAgent(context.Background(), "agent-1")
+	if err != nil || got.ID != "agent-1" {
+		t.Fatalf("GetAgent failed: %v, %+v", err, got)
+	}
+	newName := "Updated"
+	updated, err := c.UpdateAgent(context.Background(), "agent-1", &apiv1.UpdateAgentRequest{Name: &newName})
+	if err != nil || updated.Name != "Updated" {
+		t.Fatalf("UpdateAgent failed: %v, %+v", err, updated)
+	}
+	if err := c.DeleteAgent(context.Background(), "agent-1"); err != nil {
+		t.Fatalf("DeleteAgent failed: %v", err)
+	}
+}

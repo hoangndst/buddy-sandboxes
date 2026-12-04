@@ -44,7 +44,7 @@ func TestGenerateOpenAPISpec(t *testing.T) {
 		"Sandboxes",
 		"Sessions",
 		"Tasks",
-		"AgentProfiles",
+		"Agents",
 		"Identity",
 		"Credentials",
 		"Admin",
@@ -216,9 +216,9 @@ func TestOpenAPIContractDetails(t *testing.T) {
 		t.Errorf("expected no parameters for ListSandboxes, got %+v", listSbxOp.Parameters)
 	}
 
-	// 6. Verify GetAgentProfile uses /api/v1/agent-profiles/{id}
-	if _, ok := parsed.Paths["/api/v1/agent-profiles/{id}"]["get"]; !ok {
-		t.Errorf("expected GET /api/v1/agent-profiles/{id} operation")
+	// 6. Verify GetAgent uses /api/v1/agents/{id}
+	if _, ok := parsed.Paths["/api/v1/agents/{id}"]["get"]; !ok {
+		t.Errorf("expected GET /api/v1/agents/{id} operation")
 	}
 
 	// 7. Verify default error responses use text/plain
@@ -460,10 +460,12 @@ func TestOpenAPIRouteCoverageContract(t *testing.T) {
 		IdempotencyKey: "test-key-1",
 	}
 	_, _, _ = memStore.CreateTask(context.Background(), testTask, "usr_0123456789abcdef")
-	_ = memStore.CreateAgentProfile(context.Background(), &store.AgentProfile{
+	_ = memStore.CreateAgent(context.Background(), &store.Agent{
 		ID:          "usr_0123456789abcdef",
-		Name:        "Test Profile",
+		Name:        "Test Agent",
 		HarnessType: "codex",
+		OwnerKind:   "platform",
+		Enabled:     true,
 		ModelName:   "claude-3-7-sonnet",
 	})
 
