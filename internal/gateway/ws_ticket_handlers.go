@@ -102,7 +102,7 @@ func (h *WSTicketHandlers) Issue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sess, err := h.sessionStore.GetSession(r.Context(), bits[1])
-		if err != nil || sess == nil || sess.Namespace != p.Namespace || sess.SandboxName != bits[0] {
+		if err != nil || sess == nil || sess.Namespace != p.Namespace || sess.SandboxName != bits[0] || sess.SandboxUID != string(sandbox.UID) {
 			http.NotFound(w, r)
 			return
 		}

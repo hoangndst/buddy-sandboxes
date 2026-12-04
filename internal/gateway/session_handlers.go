@@ -40,16 +40,15 @@ func NewSessionHandlers(server *Server, store *sessions.Store, hub *SessionHub) 
 	}
 }
 
-func (h *SessionHandlers) validateRunningSandbox(w http.ResponseWriter, r *http.Request, sandboxName string) (string, *sandboxesv1alpha1.Sandbox, bool) {
-	if h.server.IsDraining() {
-		w.Header().Set("Retry-After", "5")
-		http.Error(w, "Gateway is shutting down", http.StatusServiceUnavailable)
-		return "", nil, false
-	}
-
+func (h *SessionHandlers) resolveSandbox(w http.ResponseWriter, r *http.Request, sandboxName string) (string, *sandboxesv1alpha1.Sandbox, bool) {
 	ns, ok := TenantNamespaceFromContext(r.Context())
 	if !ok || ns == "" {
 		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
+		return "", nil, false
+	}
+
+	if h.server == nil || h.server.client == nil {
+		http.Error(w, "Sandbox client not configured", http.StatusInternalServerError)
 		return "", nil, false
 	}
 
@@ -63,7 +62,22 @@ func (h *SessionHandlers) validateRunningSandbox(w http.ResponseWriter, r *http.
 		return "", nil, false
 	}
 
-	if rejectSuspendedPodAccess(w, &sbx) {
+	return ns, &sbx, true
+}
+
+func (h *SessionHandlers) validateRunningSandbox(w http.ResponseWriter, r *http.Request, sandboxName string) (string, *sandboxesv1alpha1.Sandbox, bool) {
+	if h.server.IsDraining() {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "Gateway is shutting down", http.StatusServiceUnavailable)
+		return "", nil, false
+	}
+
+	ns, sbx, ok := h.resolveSandbox(w, r, sandboxName)
+	if !ok {
+		return "", nil, false
+	}
+
+	if rejectSuspendedPodAccess(w, sbx) {
 		return "", nil, false
 	}
 
@@ -72,7 +86,7 @@ func (h *SessionHandlers) validateRunningSandbox(w http.ResponseWriter, r *http.
 		return "", nil, false
 	}
 
-	return ns, &sbx, true
+	return ns, sbx, true
 }
 
 // CreateSession handles POST /api/v1/sandboxes/:sandboxName/sessions
@@ -129,6 +143,7 @@ func (h *SessionHandlers) CreateSession(w http.ResponseWriter, r *http.Request, 
 		UserID:      userID,
 		Namespace:   ns,
 		SandboxName: sandboxName,
+		SandboxUID:  string(sbx.UID),
 		Command:     req.Command,
 		WorkingDir:  workingDir,
 		TTY:         useTTY,
@@ -295,6 +310,10 @@ func (h *SessionHandlers) reconcilePersistedSession(ctx context.Context, sess *s
 		}
 		return
 	}
+	if sandbox.UID != "" && sess.SandboxUID != string(sandbox.UID) {
+		h.persistReconciledState(ctx, sess, apiv1.SessionStateTerminated, nil)
+		return
+	}
 	podName := sandbox.Status.PodName
 	if podName == "" {
 		podName = sandbox.Name
@@ -351,17 +370,34 @@ func setSessionCompletion(sess *sessions.Session, state apiv1.SessionState, exit
 	sess.UpdatedAt = completed
 }
 
-// ListSessions handles GET /api/v1/sandboxes/:sandboxName/sessions
-func (h *SessionHandlers) ListSessions(w http.ResponseWriter, r *http.Request, sandboxName string) {
-	ns, ok := TenantNamespaceFromContext(r.Context())
-	if !ok || ns == "" {
-		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
+// TerminateSandboxSessions marks all non-terminal sessions for a sandbox UID as terminated.
+func (h *SessionHandlers) TerminateSandboxSessions(ctx context.Context, namespace, sandboxName, sandboxUID string) {
+	if h.store != nil {
+		_ = h.store.TerminateActiveSessionsForSandbox(ctx, namespace, sandboxName, sandboxUID)
 		return
 	}
+	now := time.Now().UTC()
+	h.memMu.Lock()
+	for _, sess := range h.memSessions {
+		if sess.Namespace == namespace && sess.SandboxName == sandboxName && sess.SandboxUID == sandboxUID &&
+			(sess.State == apiv1.SessionStatePending || sess.State == apiv1.SessionStateRunning) {
+			setSessionCompletion(sess, apiv1.SessionStateTerminated, nil, now)
+		}
+	}
+	h.memMu.Unlock()
+}
+
+// ListSessions handles GET /api/v1/sandboxes/:sandboxName/sessions
+func (h *SessionHandlers) ListSessions(w http.ResponseWriter, r *http.Request, sandboxName string) {
+	ns, sbx, ok := h.resolveSandbox(w, r, sandboxName)
+	if !ok {
+		return
+	}
+	sandboxUID := string(sbx.UID)
 
 	var sessionList []sessions.Session
 	if h.store != nil {
-		list, err := h.store.ListSessions(r.Context(), ns, sandboxName)
+		list, err := h.store.ListSessions(r.Context(), ns, sandboxName, sandboxUID)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Failed to list sessions: %v", err), http.StatusInternalServerError)
 			return
@@ -370,7 +406,7 @@ func (h *SessionHandlers) ListSessions(w http.ResponseWriter, r *http.Request, s
 	} else {
 		h.memMu.RLock()
 		for _, s := range h.memSessions {
-			if s.Namespace == ns && s.SandboxName == sandboxName {
+			if s.Namespace == ns && s.SandboxName == sandboxName && s.SandboxUID == sandboxUID {
 				sessionList = append(sessionList, *s)
 			}
 		}
@@ -391,9 +427,8 @@ func (h *SessionHandlers) ListSessions(w http.ResponseWriter, r *http.Request, s
 
 // GetSession handles GET /api/v1/sandboxes/:sandboxName/sessions/:sessionID
 func (h *SessionHandlers) GetSession(w http.ResponseWriter, r *http.Request, sandboxName, sessionID string) {
-	ns, ok := TenantNamespaceFromContext(r.Context())
-	if !ok || ns == "" {
-		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
+	ns, sbx, ok := h.resolveSandbox(w, r, sandboxName)
+	if !ok {
 		return
 	}
 
@@ -414,7 +449,7 @@ func (h *SessionHandlers) GetSession(w http.ResponseWriter, r *http.Request, san
 		h.memMu.RUnlock()
 	}
 
-	if sess == nil || sess.Namespace != ns || sess.SandboxName != sandboxName {
+	if sess == nil || sess.Namespace != ns || sess.SandboxName != sandboxName || sess.SandboxUID != string(sbx.UID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -426,9 +461,8 @@ func (h *SessionHandlers) GetSession(w http.ResponseWriter, r *http.Request, san
 
 // DeleteSession handles DELETE /api/v1/sandboxes/:sandboxName/sessions/:sessionID
 func (h *SessionHandlers) DeleteSession(w http.ResponseWriter, r *http.Request, sandboxName, sessionID string) {
-	ns, ok := TenantNamespaceFromContext(r.Context())
-	if !ok || ns == "" {
-		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
+	ns, sbx, ok := h.resolveSandbox(w, r, sandboxName)
+	if !ok {
 		return
 	}
 
@@ -449,7 +483,7 @@ func (h *SessionHandlers) DeleteSession(w http.ResponseWriter, r *http.Request, 
 		h.memMu.RUnlock()
 	}
 
-	if sess == nil || sess.Namespace != ns || sess.SandboxName != sandboxName {
+	if sess == nil || sess.Namespace != ns || sess.SandboxName != sandboxName || sess.SandboxUID != string(sbx.UID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -458,9 +492,8 @@ func (h *SessionHandlers) DeleteSession(w http.ResponseWriter, r *http.Request, 
 
 	// Actively terminate supervisor process in the pod before reporting termination
 	if sess.State == apiv1.SessionStateRunning || sess.State == apiv1.SessionStatePending {
-		var sbx sandboxesv1alpha1.Sandbox
 		podName := sandboxName
-		if err := h.server.client.Get(r.Context(), types.NamespacedName{Namespace: ns, Name: sandboxName}, &sbx); err == nil && sbx.Status.PodName != "" {
+		if sbx.Status.PodName != "" {
 			podName = sbx.Status.PodName
 		}
 
@@ -522,7 +555,7 @@ func (h *SessionHandlers) StreamSession(w http.ResponseWriter, r *http.Request, 
 		h.memMu.RUnlock()
 	}
 
-	if sess == nil || sess.Namespace != ns || sess.SandboxName != sandboxName {
+	if sess == nil || sess.Namespace != ns || sess.SandboxName != sandboxName || sess.SandboxUID != string(sbx.UID) {
 		http.NotFound(w, r)
 		return
 	}

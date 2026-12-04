@@ -199,6 +199,7 @@ func NewServer(cfg Config) *Server {
 		s.sessionHub = NewSessionHub(cfg.RemoteExecutor, cfg.SessionStore)
 	}
 	s.sessionHandlers = NewSessionHandlers(s, cfg.SessionStore, s.sessionHub)
+	s.handlers.SetSessionTerminator(s.sessionHandlers)
 
 	s.taskStore = cfg.TaskStore
 	if s.taskStore != nil {

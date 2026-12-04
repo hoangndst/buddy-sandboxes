@@ -190,13 +190,17 @@ func TestDeleteSessionReportsStopFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockExec := &dummyMockRemoteExecutor{stopCode: tc.code, stopErr: tc.err}
+			sandbox := &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "tenant", UID: "sbx-uid-1"},
+				Status:     sandboxesv1alpha1.SandboxStatus{PodName: "sandbox-pod"},
+			}
 			server := NewServer(Config{
-				Client:         fake.NewClientBuilder().WithScheme(setupTestScheme(t)).Build(),
+				Client:         fake.NewClientBuilder().WithScheme(setupTestScheme(t)).WithObjects(sandbox).Build(),
 				RemoteExecutor: mockExec,
 			})
 			handlers := NewSessionHandlers(server, nil, nil)
 			handlers.memSessions["session"] = &sessions.Session{
-				Namespace: "tenant", SandboxName: "sandbox", State: apiv1.SessionStateRunning,
+				Namespace: "tenant", SandboxName: "sandbox", SandboxUID: "sbx-uid-1", State: apiv1.SessionStateRunning,
 			}
 			req := httptest.NewRequest(http.MethodDelete, "/", nil)
 			req = req.WithContext(WithTenantNamespace(req.Context(), "tenant"))
@@ -479,5 +483,167 @@ func TestStreamSessionRegistersWithServer(t *testing.T) {
 	}
 	if !deregistered {
 		t.Fatalf("expected stream session to be deregistered after websocket close")
+	}
+}
+
+func TestSessionIsolationAcrossSandboxDeleteAndRecreate(t *testing.T) {
+	scheme := setupTestScheme(t)
+	sbx1 := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "reused-box",
+			Namespace: "tenant",
+			UID:       "uid-1",
+		},
+		Status: sandboxesv1alpha1.SandboxStatus{
+			Phase:   sandboxesv1alpha1.SandboxPhaseRunning,
+			PodName: "reused-box-pod-1",
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx1).Build()
+	mockExec := &dummyMockRemoteExecutor{unblock: make(chan struct{}, 1)}
+	server := NewServer(Config{
+		Client:         fakeClient,
+		RemoteExecutor: mockExec,
+		Auth:           NewStaticTokenAuthenticator(map[string]string{"test-token": "tenant"}),
+	})
+	h := server.sessionHandlers
+
+	// Seed a legacy session with empty SandboxUID to verify it never leaks into UID-scoped sandboxes.
+	h.memSessions["sess-legacy"] = &sessions.Session{
+		ID:          "sess-legacy",
+		Namespace:   "tenant",
+		SandboxName: "reused-box",
+		SandboxUID:  "",
+		State:       apiv1.SessionStateRunning,
+	}
+
+	tenantCtx := WithTenantNamespace(context.Background(), "tenant")
+
+	// Create session on uid-1
+	createBody, _ := json.Marshal(apiv1.CreateSessionRequest{Command: []string{"sleep", "60"}})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes/reused-box/sessions", bytes.NewReader(createBody)).WithContext(tenantCtx)
+	createReq.Header.Set("Authorization", "Bearer test-token")
+	createRR := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(createRR, createReq)
+	if createRR.Code != http.StatusCreated {
+		t.Fatalf("create on uid-1 returned %d: %s", createRR.Code, createRR.Body.String())
+	}
+	var created1 apiv1.SessionResponse
+	if err := json.NewDecoder(createRR.Body).Decode(&created1); err != nil {
+		t.Fatalf("decode create1: %v", err)
+	}
+	if h.memSessions[created1.ID].SandboxUID != "uid-1" {
+		t.Fatalf("expected SandboxUID uid-1, got %q", h.memSessions[created1.ID].SandboxUID)
+	}
+
+	// List on uid-1 returns only created1 (not sess-legacy)
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/reused-box/sessions", nil).WithContext(tenantCtx)
+	listReq.Header.Set("Authorization", "Bearer test-token")
+	listRR := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(listRR, listReq)
+	if listRR.Code != http.StatusOK {
+		t.Fatalf("list on uid-1 returned %d: %s", listRR.Code, listRR.Body.String())
+	}
+	var list1 apiv1.ListSessionsResponse
+	if err := json.NewDecoder(listRR.Body).Decode(&list1); err != nil {
+		t.Fatalf("decode list1: %v", err)
+	}
+	if len(list1.Sessions) != 1 || list1.Sessions[0].ID != created1.ID {
+		t.Fatalf("expected only uid-1 session, got %+v", list1.Sessions)
+	}
+
+	// DeleteSandboxHandler terminates uid-1 session in memSessions
+	delSbxReq := httptest.NewRequest(http.MethodDelete, "/api/v1/sandboxes/reused-box", nil).WithContext(tenantCtx)
+	delSbxReq.Header.Set("Authorization", "Bearer test-token")
+	delSbxRR := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(delSbxRR, delSbxReq)
+	if delSbxRR.Code != http.StatusNoContent {
+		t.Fatalf("delete sandbox returned %d: %s", delSbxRR.Code, delSbxRR.Body.String())
+	}
+	h.memMu.RLock()
+	uid1State := h.memSessions[created1.ID].State
+	h.memMu.RUnlock()
+	if uid1State != apiv1.SessionStateTerminated {
+		t.Fatalf("expected uid-1 session to be terminated after sandbox delete, got %s", uid1State)
+	}
+
+	// Recreate sandbox with same name and new UID (uid-2)
+	sbx2 := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "reused-box",
+			Namespace: "tenant",
+			UID:       "uid-2",
+		},
+		Status: sandboxesv1alpha1.SandboxStatus{
+			Phase:   sandboxesv1alpha1.SandboxPhaseRunning,
+			PodName: "reused-box-pod-2",
+		},
+	}
+	if err := fakeClient.Create(context.Background(), sbx2); err != nil {
+		t.Fatalf("create recreated sandbox: %v", err)
+	}
+
+	// List on uid-2 must NOT return uid-1 or legacy sessions
+	listReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/reused-box/sessions", nil).WithContext(tenantCtx)
+	listReq2.Header.Set("Authorization", "Bearer test-token")
+	listRR2 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(listRR2, listReq2)
+	if listRR2.Code != http.StatusOK {
+		t.Fatalf("list on uid-2 returned %d: %s", listRR2.Code, listRR2.Body.String())
+	}
+	var list2 apiv1.ListSessionsResponse
+	if err := json.NewDecoder(listRR2.Body).Decode(&list2); err != nil {
+		t.Fatalf("decode list2: %v", err)
+	}
+	if len(list2.Sessions) != 0 {
+		t.Fatalf("expected 0 sessions on recreated sandbox, got %+v", list2.Sessions)
+	}
+
+	// Get/Delete/Stream on uid-2 for old uid-1 or legacy session IDs must return 404
+	for _, oldID := range []string{created1.ID, "sess-legacy"} {
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			req := httptest.NewRequest(method, "/api/v1/sandboxes/reused-box/sessions/"+oldID, nil).WithContext(tenantCtx)
+			req.Header.Set("Authorization", "Bearer test-token")
+			rr := httptest.NewRecorder()
+			server.httpServer.Handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusNotFound {
+				t.Fatalf("%s for old session %s on recreated sandbox returned %d, want 404", method, oldID, rr.Code)
+			}
+		}
+		streamReq := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/reused-box/sessions/"+oldID+"/stream", nil).WithContext(tenantCtx)
+		streamReq.Header.Set("Authorization", "Bearer test-token")
+		streamRR := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(streamRR, streamReq)
+		if streamRR.Code != http.StatusNotFound {
+			t.Fatalf("stream for old session %s on recreated sandbox returned %d, want 404", oldID, streamRR.Code)
+		}
+	}
+}
+
+func TestReconcileActiveSessionDetectsReplacedSandboxUID(t *testing.T) {
+	scheme := setupTestScheme(t)
+	sandbox := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "tenant", UID: "new-sbx-uid"},
+		Status:     sandboxesv1alpha1.SandboxStatus{PodName: "sandbox-pod"},
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sandbox).Build()
+	kube := kubefake.NewSimpleClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox-pod", Namespace: "tenant", UID: "pod-uid"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	})
+	server := NewServer(Config{
+		Client:         client,
+		KubeClient:     kube,
+		RemoteExecutor: &failingMockExecutor{exitJSON: `{"exitCode":0}`},
+	})
+	h := server.sessionHandlers
+	sess := &sessions.Session{
+		ID: "session", Namespace: "tenant", SandboxName: "sandbox", SandboxUID: "old-sbx-uid", State: apiv1.SessionStateRunning,
+	}
+	h.memSessions[sess.ID] = sess
+
+	h.reconcilePersistedSession(t.Context(), sess)
+	if sess.State != apiv1.SessionStateTerminated {
+		t.Fatalf("session for replaced sandbox UID remained %q", sess.State)
 	}
 }
