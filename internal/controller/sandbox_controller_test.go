@@ -123,10 +123,10 @@ var _ = Describe("Sandbox Controller", func() {
 						MountPath: "/workspace",
 					},
 					Network: sandboxesv1alpha1.NetworkSpec{
-						AllowInternetWeb:     true,
-						AllowDNS:             true,
-						BlockClusterInternal: true,
-						BlockMetadataService: true,
+						AllowInternetWeb:     ptrBool(true),
+						AllowDNS:             ptrBool(true),
+						BlockClusterInternal: ptrBool(true),
+						BlockMetadataService: ptrBool(true),
 					},
 				},
 			}
@@ -1594,8 +1594,8 @@ var _ = Describe("Sandbox Controller", func() {
 					Args:    []string{"echo test"},
 					Network: sandboxesv1alpha1.NetworkSpec{
 						AllowAPIBroker:   true,
-						AllowInternetWeb: true,
-						AllowDNS:         true,
+						AllowInternetWeb: ptrBool(true),
+						AllowDNS:         ptrBool(true),
 						AllowedDomains:   []string{"github.com", "*.npmjs.org"},
 					},
 					Workspace: sandboxesv1alpha1.WorkspaceSpec{
@@ -1701,8 +1701,8 @@ var _ = Describe("Sandbox Controller", func() {
 					Command: []string{"/bin/sh", "-c"},
 					Args:    []string{"echo test"},
 					Network: sandboxesv1alpha1.NetworkSpec{
-						AllowInternetWeb: true,
-						AllowDNS:         true,
+						AllowInternetWeb: ptrBool(true),
+						AllowDNS:         ptrBool(true),
 						AllowedDomains:   []string{"github.com"},
 					},
 				},

@@ -186,11 +186,18 @@ func (r *SandboxReconciler) resolveNetwork(ctx context.Context, sandbox *sandbox
 	return &ResolvedNetwork{
 		PolicyName:           fmt.Sprintf("%s-netpol", sandbox.Name),
 		AllowedDomains:       net.AllowedDomains,
-		AllowInternetWeb:     net.AllowInternetWeb,
-		AllowDNS:             net.AllowDNS,
-		BlockClusterInternal: net.BlockClusterInternal,
-		BlockMetadataService: net.BlockMetadataService,
+		AllowInternetWeb:     boolOrTrue(net.AllowInternetWeb),
+		AllowDNS:             boolOrTrue(net.AllowDNS),
+		BlockClusterInternal: boolOrTrue(net.BlockClusterInternal),
+		BlockMetadataService: boolOrTrue(net.BlockMetadataService),
 		AllowAPIBroker:       net.AllowAPIBroker,
 		IsProfileRef:         false,
 	}, nil
+}
+
+func boolOrTrue(v *bool) bool {
+	if v == nil {
+		return true
+	}
+	return *v
 }

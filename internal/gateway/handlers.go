@@ -307,18 +307,18 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	if req.Network != nil {
 		sbx.Spec.Network = sandboxesv1alpha1.NetworkSpec{
 			AllowAPIBroker:       req.Network.AllowAPIBroker,
-			AllowInternetWeb:     req.Network.AllowInternetWeb,
-			AllowDNS:             req.Network.AllowDNS,
-			BlockClusterInternal: req.Network.BlockClusterInternal,
-			BlockMetadataService: req.Network.BlockMetadataService,
+			AllowInternetWeb:     boolPtr(req.Network.AllowInternetWeb),
+			AllowDNS:             boolPtr(req.Network.AllowDNS),
+			BlockClusterInternal: boolPtr(req.Network.BlockClusterInternal),
+			BlockMetadataService: boolPtr(req.Network.BlockMetadataService),
 			AllowedDomains:       req.Network.AllowedDomains,
 		}
 	} else {
 		sbx.Spec.Network = sandboxesv1alpha1.NetworkSpec{
-			AllowInternetWeb:     true,
-			AllowDNS:             true,
-			BlockClusterInternal: true,
-			BlockMetadataService: true,
+			AllowInternetWeb:     boolPtr(true),
+			AllowDNS:             boolPtr(true),
+			BlockClusterInternal: boolPtr(true),
+			BlockMetadataService: boolPtr(true),
 		}
 	}
 
@@ -1124,10 +1124,10 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		MCPServers:            mcpServers,
 		Network: &apiv1.NetworkSpec{
 			AllowAPIBroker:       sbx.Spec.Network.AllowAPIBroker,
-			AllowInternetWeb:     sbx.Spec.Network.AllowInternetWeb,
-			AllowDNS:             sbx.Spec.Network.AllowDNS,
-			BlockClusterInternal: sbx.Spec.Network.BlockClusterInternal,
-			BlockMetadataService: sbx.Spec.Network.BlockMetadataService,
+			AllowInternetWeb:     derefBoolOrTrue(sbx.Spec.Network.AllowInternetWeb),
+			AllowDNS:             derefBoolOrTrue(sbx.Spec.Network.AllowDNS),
+			BlockClusterInternal: derefBoolOrTrue(sbx.Spec.Network.BlockClusterInternal),
+			BlockMetadataService: derefBoolOrTrue(sbx.Spec.Network.BlockMetadataService),
 			AllowedDomains:       sbx.Spec.Network.AllowedDomains,
 		},
 		StartTime:      startTime,
@@ -1136,6 +1136,17 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		CreatedAt:      sbx.CreationTimestamp.Time,
 		CreationID:     sbx.Annotations[sandboxCreationIDAnnotation],
 	}
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func derefBoolOrTrue(v *bool) bool {
+	if v == nil {
+		return true
+	}
+	return *v
 }
 
 func hasInitContainer(pod *corev1.Pod, name string) bool {

@@ -252,25 +252,25 @@ type NetworkSpec struct {
 	// Defaults to true to allow git and package downloads.
 	// +kubebuilder:default=true
 	// +optional
-	AllowInternetWeb bool `json:"allowInternetWeb,omitempty"`
+	AllowInternetWeb *bool `json:"allowInternetWeb,omitempty"`
 
 	// AllowDNS permits outbound DNS traffic to CoreDNS.
 	// Defaults to true.
 	// +kubebuilder:default=true
 	// +optional
-	AllowDNS bool `json:"allowDNS,omitempty"`
+	AllowDNS *bool `json:"allowDNS,omitempty"`
 
 	// BlockClusterInternal blocks egress to private RFC1918 subnets and cluster internal ranges.
 	// Defaults to true.
 	// +kubebuilder:default=true
 	// +optional
-	BlockClusterInternal bool `json:"blockClusterInternal,omitempty"`
+	BlockClusterInternal *bool `json:"blockClusterInternal,omitempty"`
 
 	// BlockMetadataService blocks egress to cloud instance metadata at 169.254.169.254/32.
 	// Defaults to true.
 	// +kubebuilder:default=true
 	// +optional
-	BlockMetadataService bool `json:"blockMetadataService,omitempty"`
+	BlockMetadataService *bool `json:"blockMetadataService,omitempty"`
 
 	// AllowedDomains specifies declarative FQDNs and wildcard domains permitted for egress.
 	// When populated, direct open internet access is blocked and traffic is routed strictly

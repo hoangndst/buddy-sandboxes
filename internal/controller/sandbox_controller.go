@@ -821,7 +821,10 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 		return err
 	}
 
-	netSpec := sandbox.Spec.Network
+	netSpec, err := r.resolveNetwork(ctx, sandbox)
+	if err != nil {
+		return err
+	}
 
 	egressRules := []networkingv1.NetworkPolicyEgressRule{}
 
