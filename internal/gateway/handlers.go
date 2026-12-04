@@ -87,6 +87,10 @@ func newCreationID() (string, error) {
 }
 
 // Handlers holds dependency references for REST route handlers.
+type sandboxSessionTerminator interface {
+	TerminateSandboxSessions(ctx context.Context, namespace, sandboxName, sandboxUID string)
+}
+
 type Handlers struct {
 	client              client.Client
 	kubeClient          kubernetes.Interface
@@ -94,10 +98,15 @@ type Handlers struct {
 	providerCredentials credentials.ProviderCredentialPolicy
 	brokerCapabilities  credentials.ProviderCapabilityLifecycle
 	gitCredentials      credentials.GitSandboxCredentialService
+	sessionTerminator   sandboxSessionTerminator
 }
 
 func (h *Handlers) SetGitCredentials(store credentials.GitSandboxCredentialService) {
 	h.gitCredentials = store
+}
+
+func (h *Handlers) SetSessionTerminator(terminator sandboxSessionTerminator) {
+	h.sessionTerminator = terminator
 }
 
 // NewHandlers creates a new Handlers instance.
@@ -582,6 +591,9 @@ func (h *Handlers) DeleteSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	h.revokeProviderCapabilities(r.Context(), ns, id, sbx.Annotations[sandboxCreationIDAnnotation])
 	if h.gitCredentials != nil {
 		_ = h.gitCredentials.RevokeSandbox(r.Context(), ns, id, string(sbx.UID), sbx.Annotations[sandboxCreationIDAnnotation])
+	}
+	if h.sessionTerminator != nil {
+		h.sessionTerminator.TerminateSandboxSessions(r.Context(), ns, id, string(sbx.UID))
 	}
 
 	w.WriteHeader(http.StatusNoContent)

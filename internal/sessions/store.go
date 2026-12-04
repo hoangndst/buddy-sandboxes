@@ -21,6 +21,7 @@ type Session struct {
 	UserID      string             `json:"userId"`
 	Namespace   string             `json:"namespace"`
 	SandboxName string             `json:"sandboxName"`
+	SandboxUID  string             `json:"sandboxUid,omitempty"`
 	Command     []string           `json:"command"`
 	WorkingDir  string             `json:"workingDir"`
 	TTY         bool               `json:"tty"`
@@ -79,10 +80,10 @@ func (s *Store) CreateSession(ctx context.Context, session *Session) error {
 
 	query := `
 		INSERT INTO sandbox_sessions (
-			id, user_id, namespace, sandbox_name, command, working_dir, tty,
+			id, user_id, namespace, sandbox_name, sandbox_uid, command, working_dir, tty,
 			state, exit_code, pid, created_at, started_at, completed_at, updated_at, metadata
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 		)
 	`
 	_, err = s.pool.Exec(ctx, query,
@@ -90,6 +91,7 @@ func (s *Store) CreateSession(ctx context.Context, session *Session) error {
 		session.UserID,
 		session.Namespace,
 		session.SandboxName,
+		session.SandboxUID,
 		cmdJSON,
 		session.WorkingDir,
 		session.TTY,
@@ -112,7 +114,7 @@ func (s *Store) CreateSession(ctx context.Context, session *Session) error {
 func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	query := `
 		SELECT
-			id, user_id, namespace, sandbox_name, command, working_dir, tty,
+			id, user_id, namespace, sandbox_name, sandbox_uid, command, working_dir, tty,
 			state, exit_code, pid, created_at, started_at, completed_at, updated_at, metadata
 		FROM sandbox_sessions
 		WHERE id = $1
@@ -129,6 +131,7 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 		&sess.UserID,
 		&sess.Namespace,
 		&sess.SandboxName,
+		&sess.SandboxUID,
 		&cmdRaw,
 		&sess.WorkingDir,
 		&sess.TTY,
@@ -159,17 +162,17 @@ func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	return &sess, nil
 }
 
-// ListSessions lists all sessions associated with a specific sandbox ordered by creation time descending.
-func (s *Store) ListSessions(ctx context.Context, namespace, sandboxName string) ([]Session, error) {
+// ListSessions lists all sessions associated with a specific sandbox UID ordered by creation time descending.
+func (s *Store) ListSessions(ctx context.Context, namespace, sandboxName, sandboxUID string) ([]Session, error) {
 	query := `
 		SELECT
-			id, user_id, namespace, sandbox_name, command, working_dir, tty,
+			id, user_id, namespace, sandbox_name, sandbox_uid, command, working_dir, tty,
 			state, exit_code, pid, created_at, started_at, completed_at, updated_at, metadata
 		FROM sandbox_sessions
-		WHERE namespace = $1 AND sandbox_name = $2
+		WHERE namespace = $1 AND sandbox_name = $2 AND sandbox_uid = $3
 		ORDER BY created_at DESC
 	`
-	rows, err := s.pool.Query(ctx, query, namespace, sandboxName)
+	rows, err := s.pool.Query(ctx, query, namespace, sandboxName, sandboxUID)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions for %s/%s: %w", namespace, sandboxName, err)
 	}
@@ -188,6 +191,7 @@ func (s *Store) ListSessions(ctx context.Context, namespace, sandboxName string)
 			&sess.UserID,
 			&sess.Namespace,
 			&sess.SandboxName,
+			&sess.SandboxUID,
 			&cmdRaw,
 			&sess.WorkingDir,
 			&sess.TTY,
@@ -265,15 +269,15 @@ func (s *Store) UpdateSessionState(ctx context.Context, id string, state apiv1.S
 	return nil
 }
 
-// TerminateActiveSessionsForSandbox marks all non-terminal sessions for a sandbox as 'terminated'.
-func (s *Store) TerminateActiveSessionsForSandbox(ctx context.Context, namespace, sandboxName string) error {
+// TerminateActiveSessionsForSandbox marks all non-terminal sessions for a sandbox UID as 'terminated'.
+func (s *Store) TerminateActiveSessionsForSandbox(ctx context.Context, namespace, sandboxName, sandboxUID string) error {
 	now := time.Now().UTC()
 	query := `
 		UPDATE sandbox_sessions
-		SET state = 'terminated', completed_at = COALESCE(completed_at, $3), updated_at = $3
-		WHERE namespace = $1 AND sandbox_name = $2 AND state IN ('pending', 'running')
+		SET state = 'terminated', completed_at = COALESCE(completed_at, $4), updated_at = $4
+		WHERE namespace = $1 AND sandbox_name = $2 AND sandbox_uid = $3 AND state IN ('pending', 'running')
 	`
-	_, err := s.pool.Exec(ctx, query, namespace, sandboxName, now)
+	_, err := s.pool.Exec(ctx, query, namespace, sandboxName, sandboxUID, now)
 	if err != nil {
 		return fmt.Errorf("terminate sessions for %s/%s: %w", namespace, sandboxName, err)
 	}

@@ -23,7 +23,8 @@ func TestSessionDefaults(t *testing.T) {
 	}
 }
 
-func TestSessionsIntegrationPostgres(t *testing.T) {
+func setupPostgresSessionTest(t *testing.T) (*Store, string, string, string) {
+	t.Helper()
 	dsn := os.Getenv("BUDDY_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("BUDDY_TEST_POSTGRES_DSN is required for PostgreSQL integration tests")
@@ -33,13 +34,13 @@ func TestSessionsIntegrationPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect to postgres: %v", err)
 	}
-	defer db.Close()
+	t.Cleanup(db.Close)
 
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	userID := "usr_session_test_" + time.Now().Format("150405")
+	userID := "usr_session_test_" + time.Now().Format("150405.000000")
 	userNs := "ns_" + userID
 	sbxName := "sbx_" + userID
 	_, _ = db.Pool.Exec(ctx, "INSERT INTO namespace_registry(name) VALUES($1) ON CONFLICT DO NOTHING", userNs)
@@ -51,14 +52,21 @@ func TestSessionsIntegrationPostgres(t *testing.T) {
 		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE id=$1", userID)
 	})
 
-	sessStore := NewStore(db.Pool)
+	return NewStore(db.Pool), userID, userNs, sbxName
+}
+
+func TestSessionsIntegrationPostgres(t *testing.T) {
+	ctx := t.Context()
+	sessStore, userID, userNs, sbxName := setupPostgresSessionTest(t)
 
 	sessID := "sess_" + time.Now().Format("150405999")
+	sbxUID := "uid-1"
 	sess := &Session{
 		ID:          sessID,
 		UserID:      userID,
 		Namespace:   userNs,
 		SandboxName: sbxName,
+		SandboxUID:  sbxUID,
 		Command:     []string{"sh", "-c", "echo hello"},
 		WorkingDir:  "/workspace",
 		TTY:         true,
@@ -74,7 +82,7 @@ func TestSessionsIntegrationPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession failed: %v", err)
 	}
-	if retrieved.ID != sessID || retrieved.State != apiv1.SessionStatePending {
+	if retrieved.ID != sessID || retrieved.State != apiv1.SessionStatePending || retrieved.SandboxUID != sbxUID {
 		t.Fatalf("unexpected retrieved session: %+v", retrieved)
 	}
 	if len(retrieved.Command) != 3 || retrieved.Command[2] != "echo hello" {
@@ -104,7 +112,7 @@ func TestSessionsIntegrationPostgres(t *testing.T) {
 		t.Fatalf("unexpected state after completed: %+v, err=%v", retrieved, err)
 	}
 
-	list, err := sessStore.ListSessions(ctx, userNs, sbxName)
+	list, err := sessStore.ListSessions(ctx, userNs, sbxName, sbxUID)
 	if err != nil {
 		t.Fatalf("ListSessions failed: %v", err)
 	}
@@ -119,17 +127,54 @@ func TestSessionsIntegrationPostgres(t *testing.T) {
 		UserID:      userID,
 		Namespace:   userNs,
 		SandboxName: sbxName,
+		SandboxUID:  sbxUID,
 		Command:     []string{"sleep", "10"},
 		State:       apiv1.SessionStateRunning,
 	}
 	if err := sessStore.CreateSession(ctx, sess2); err != nil {
 		t.Fatalf("CreateSession 2 failed: %v", err)
 	}
-	if err := sessStore.TerminateActiveSessionsForSandbox(ctx, userNs, sbxName); err != nil {
+	if err := sessStore.TerminateActiveSessionsForSandbox(ctx, userNs, sbxName, sbxUID); err != nil {
 		t.Fatalf("TerminateActiveSessionsForSandbox failed: %v", err)
 	}
 	retrieved2, _ := sessStore.GetSession(ctx, sessID2)
 	if retrieved2.State != apiv1.SessionStateTerminated {
 		t.Fatalf("expected terminated state, got %s", retrieved2.State)
+	}
+}
+
+func TestSessionsSandboxUIDIsolationPostgres(t *testing.T) {
+	ctx := t.Context()
+	sessStore, userID, userNs, sbxName := setupPostgresSessionTest(t)
+	baseID := "sess_uid_" + time.Now().Format("150405999")
+
+	for _, s := range []*Session{
+		{ID: baseID + "_legacy", UserID: userID, Namespace: userNs, SandboxName: sbxName, SandboxUID: "", Command: []string{"sleep", "5"}, State: apiv1.SessionStateRunning},
+		{ID: baseID + "_uid1", UserID: userID, Namespace: userNs, SandboxName: sbxName, SandboxUID: "uid-1", Command: []string{"sleep", "5"}, State: apiv1.SessionStateRunning},
+		{ID: baseID + "_uid2", UserID: userID, Namespace: userNs, SandboxName: sbxName, SandboxUID: "uid-2", Command: []string{"sleep", "5"}, State: apiv1.SessionStateRunning},
+	} {
+		if err := sessStore.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession %s failed: %v", s.ID, err)
+		}
+	}
+
+	recreatedList, err := sessStore.ListSessions(ctx, userNs, sbxName, "uid-2")
+	if err != nil {
+		t.Fatalf("ListSessions for uid-2 failed: %v", err)
+	}
+	if len(recreatedList) != 1 || recreatedList[0].ID != baseID+"_uid2" {
+		t.Fatalf("expected only uid-2 session, got: %+v", recreatedList)
+	}
+
+	if err := sessStore.TerminateActiveSessionsForSandbox(ctx, userNs, sbxName, "uid-1"); err != nil {
+		t.Fatalf("TerminateActiveSessionsForSandbox failed: %v", err)
+	}
+	uid1Sess, err := sessStore.GetSession(ctx, baseID+"_uid1")
+	if err != nil || uid1Sess.State != apiv1.SessionStateTerminated {
+		t.Fatalf("expected uid-1 session terminated, got %+v, err=%v", uid1Sess, err)
+	}
+	uid2Sess, err := sessStore.GetSession(ctx, baseID+"_uid2")
+	if err != nil || uid2Sess.State != apiv1.SessionStateRunning {
+		t.Fatalf("expected uid-2 session to remain running, got %+v, err=%v", uid2Sess, err)
 	}
 }

@@ -105,3 +105,21 @@ func TestProviderOptionsSyncMigrationPreservesMergedOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionSandboxUIDMigrationAddsColumnAndIndex(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/014_session_sandbox_uid.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	for _, required := range []string{
+		"sandbox_sessions",
+		"sandbox_uid text NOT NULL DEFAULT ''",
+		"sandbox_sessions_uid_idx",
+		"(namespace, sandbox_name, sandbox_uid, state)",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("Session sandbox UID migration missing %q", required)
+		}
+	}
+}

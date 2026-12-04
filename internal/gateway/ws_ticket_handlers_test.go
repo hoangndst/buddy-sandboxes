@@ -160,3 +160,43 @@ func TestIssueSessionStreamTicketHandlesMissingSession(t *testing.T) {
 		t.Fatalf("ticket issued %d times for a missing session", issuer.issued)
 	}
 }
+
+func TestIssueSessionStreamTicketRejectsMismatchedSandboxUID(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sessionUID string
+	}{
+		{name: "previous sandbox uid", sessionUID: "uid-old"},
+		{name: "legacy empty uid", sessionUID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer := &wsTicketIssuerStub{}
+			scheme := setupTestScheme(t)
+			sandbox := &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "tenant", UID: "uid-new"},
+				Status:     sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseRunning},
+			}
+			server := &Server{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(sandbox).Build()}
+			handler := NewWSTicketHandlers(issuer, server)
+			handler.sessionStore = wsTicketSessionStoreStub{session: &sessions.Session{
+				ID: "session-1", Namespace: "tenant", SandboxName: "sandbox", SandboxUID: tc.sessionUID, State: apiv1.SessionStateRunning,
+			}}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/ws-tickets", strings.NewReader(sessionStreamTicketRequest))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(WithPrincipal(req.Context(), identity.Principal{
+				ID: "user-1", Namespace: "tenant", TokenID: "token-1", TokenKind: identity.TokenKindSession,
+			}))
+			resp := httptest.NewRecorder()
+
+			handler.Issue(resp, req)
+
+			if resp.Code != http.StatusNotFound {
+				t.Fatalf("ticket issuance returned %d, want 404: %s", resp.Code, resp.Body.String())
+			}
+			if issuer.issued != 0 {
+				t.Fatalf("ticket issued %d times for mismatched sandbox UID", issuer.issued)
+			}
+		})
+	}
+}
