@@ -22,6 +22,8 @@ import (
 func newRunCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
+		flagAgent                 string
+		flagImage                 string
 		flagName                  string
 		flagDetach                bool
 		flagRm                    bool
@@ -55,20 +57,21 @@ func newRunCmd(opts ...*RootOptions) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "run <preset|image> [local-path] [flags] [-- task args...]",
+		Use:   "run [--agent <name> | --image <image> | <image>] [local-path] [flags] [-- task args...]",
 		Short: "Run an AI agent or container in an isolated sandbox",
-		Long: `Run provisions an isolated sandbox, streams the selected agent's terminal to the local terminal,
-and handles port forwarding. When a local path is supplied, buddy-sbx uploads a filtered project snapshot
-and synchronizes changes back after the agent exits. Provider-backed project runs use the in-cluster provider broker.
-Persistent project runs are retained by default. Detached runs start an idle container, not an agent process.
+		Long: `Run provisions an isolated sandbox, streams the selected agent's or container's terminal to the local terminal,
+and handles port forwarding. Use --agent to launch a managed agent configured in the gateway, or supply a container
+image with --image or as a positional argument. When a local path is supplied, buddy-sbx uploads a filtered project
+snapshot and synchronizes changes back after the session exits. Persistent project runs are retained by default.
+Detached runs start an idle container unless task arguments are provided after --.`,
+		Example: `  # Run an interactive managed agent sandbox
+  buddy-sbx run --agent my-codex
 
-Supported presets:
-  claude  - Runs Claude Code assistant
-  codex   - Runs Buddy's version-pinned Codex image
-  aider   - Runs Aider coding assistant
-  shell   - Opens an interactive bash shell in an isolated environment`,
-		Example: `  # Run an ephemeral sandbox with interactive shell
-  buddy-sbx run --name my-box --rm alpine:latest -- /bin/sh
+  # Run a managed agent against a local project directory
+  buddy-sbx run --agent my-claude ./my-repo
+
+  # Run an ephemeral sandbox with interactive shell
+  buddy-sbx run --name my-box --rm --image alpine:latest -- /bin/sh
 
   # Run a background detached sandbox with port mapping
   buddy-sbx run -d -p 8080:8080 --name web-agent node:20 -- npm start
@@ -78,14 +81,23 @@ Supported presets:
 
   # Run with automated Git repository clone into persistent workspace
   buddy-sbx run --git-url https://github.com/org/repo.git --pvc my-pvc alpine:latest`,
-		Args: cobra.MinimumNArgs(1),
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			target, projectPath, taskArgs, err := splitRunArguments(args, cmd.Flags().ArgsLenAtDash())
+			if flagAgent != "" && flagImage != "" {
+				return fmt.Errorf("--agent and --image cannot be used together")
+			}
+			explicitTarget := flagAgent != "" || flagImage != ""
+			target, projectPath, taskArgs, err := splitRunArguments(args, cmd.Flags().ArgsLenAtDash(), explicitTarget)
 			if err != nil {
 				return err
 			}
+			image := flagImage
+			if image == "" {
+				image = target
+			}
+			isAgent := flagAgent != ""
 			if flagDuration < 0 {
 				return fmt.Errorf("--duration cannot be negative")
 			}
@@ -112,20 +124,19 @@ Supported presets:
 				mcpServers = append(mcpServers, *server)
 			}
 
-			preset := ResolvePresetOrImage(target)
 			if flagReadOnly {
 				return fmt.Errorf("--read-only is invalid: container workspaces require write access " +
 					"for git initialization and agent caches; use --no-sync to prevent modifications to your local project directory")
 			}
-			if flagModel != "" && !preset.SupportsModel {
-				return fmt.Errorf("--model is only supported for AI agent presets")
+			if flagModel != "" && !isAgent {
+				return fmt.Errorf("--model is only supported with --agent")
 			}
-			if flagProviderTTL > 0 && preset.Provider == "" {
-				return fmt.Errorf("--provider-ttl is only supported for provider-backed presets")
+			if flagProviderTTL > 0 && !isAgent {
+				return fmt.Errorf("--provider-ttl is only supported with --agent")
 			}
 			if flagCredentialKey != "" {
-				if preset.Provider == "" {
-					return fmt.Errorf("--credential-key is only supported for provider-backed presets")
+				if !isAgent {
+					return fmt.Errorf("--credential-key is only supported with --agent")
 				}
 				if err := credentials.ValidateCredentialName(flagCredentialKey); err != nil {
 					return err
@@ -169,7 +180,7 @@ Supported presets:
 			if !flagDetach && (flagIdleCommand != "" || len(flagIdleArgs) != 0) {
 				return fmt.Errorf("--idle-command and --idle-arg require --detach")
 			}
-			if requiresCustomProjectCommand(projectPath, preset, flagEntrypoint, taskArgs, flagPreview, flagDetach) {
+			if requiresCustomProjectCommand(projectPath, isAgent, flagEntrypoint, taskArgs, flagPreview, flagDetach) {
 				return fmt.Errorf("a custom image project run requires a command after -- or --entrypoint")
 			}
 			for _, env := range flagEnv {
@@ -185,13 +196,13 @@ Supported presets:
 				}
 			}
 
-			presetForCreate := preset
-			presetForCreate.RequiredEnv = nil
-			buildArgs := []string{target}
+			var runArgs []string
 			if projectPath == "" && !flagDetach && !flagPreview {
-				buildArgs = append(buildArgs, taskArgs...)
+				runArgs = taskArgs
+			} else if flagDetach {
+				runArgs = taskArgs
 			}
-			createReq := buildRunConfig(presetForCreate, buildArgs, flagDetach, flagEntrypoint, flagName,
+			createReq := buildRunConfig(flagAgent, image, runArgs, flagDetach, flagEntrypoint, flagName,
 				flagEnv, flagCPU, flagMemory, flagDuration, flagShareProcessNamespace, flagRuntimeClass,
 				gitURL, gitBranch, flagGitDepth, flagGitSubpath, flagPVC)
 			if createReq.Workspace != nil && createReq.Workspace.Git != nil {
@@ -201,13 +212,6 @@ Supported presets:
 				}
 			}
 			createReq.MCPServers = mcpServers
-			if preset.Provider != "" {
-				createReq.Provider = preset.Provider
-				if createReq.Network == nil {
-					createReq.Network = defaultSandboxNetworkSpec()
-				}
-				createReq.Network.AllowAPIBroker = true
-			}
 			if flagModel != "" {
 				createReq.Model = flagModel
 			}
@@ -232,7 +236,7 @@ Supported presets:
 			if err != nil {
 				return err
 			}
-			agentCommand := BuildAgentCommand(preset, taskArgs, flagModel, flagEntrypoint)
+			agentCommand := buildPlainCommand(taskArgs, flagEntrypoint)
 			if projectPath != "" || flagPreview {
 				removeOnExit := len(taskArgs) > 0
 				if flagRmExplicit {
@@ -240,10 +244,10 @@ Supported presets:
 				}
 				return runProjectWorkflow(ctx, c, projectRunOptions{
 					Path: projectPath, TaskArgs: taskArgs, Preview: flagPreview,
-					Detach: flagDetach,
+					Detach: flagDetach, AllowDefaultDetach: isAgent,
 					Remove: removeOnExit, Duration: flagDuration, Name: flagName,
 					IdleCommand: flagIdleCommand, IdleArgs: flagIdleArgs, EntryPoint: flagEntrypoint,
-					Ports: flagPorts, EnvFlags: flagEnv, Preset: preset, CreateRequest: createReq,
+					Ports: flagPorts, EnvFlags: flagEnv, CreateRequest: createReq,
 					AgentCommand: agentCommand, NoSync: flagNoSync,
 				})
 			}
@@ -251,6 +255,9 @@ Supported presets:
 			sbx, err := c.CreateSandbox(ctx, createReq)
 			if err != nil {
 				return fmt.Errorf("failed to create sandbox: %w", err)
+			}
+			if flagEntrypoint == "" && len(sbx.InteractiveCommand) > 0 {
+				agentCommand = append(append([]string(nil), sbx.InteractiveCommand...), taskArgs...)
 			}
 
 			if flagDetach {
@@ -303,6 +310,8 @@ Supported presets:
 		},
 	}
 
+	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID or name to launch in an interactive sandbox")
+	cmd.Flags().StringVar(&flagImage, "image", "", "Container image to run (alternative to positional image)")
 	cmd.Flags().StringVarP(&flagName, "name", "n", "", "Assign a name to the sandbox (RFC 1123)")
 	cmd.Flags().BoolVarP(&flagDetach, "detach", "d", false, "Run sandbox in background and print ID")
 	cmd.Flags().BoolVar(&flagRm, "rm", false, "Remove the sandbox when the attached run ends")
@@ -342,7 +351,8 @@ Supported presets:
 	cmd.Flags().StringVar(&flagIdleCommand, "idle-command", "", "Keeper executable for detached custom images")
 	cmd.Flags().StringArrayVar(&flagIdleArgs, "idle-arg", nil,
 		"Argument for the detached custom-image keeper (repeatable)")
-	cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model override for AI agent presets (e.g. gpt-4o, o3-mini)")
+	cmd.Flags().StringVarP(&flagModel, "model", "m", "",
+		"Model override when running with --agent (e.g. gpt-4o, claude-sonnet-4-5)")
 	cmd.Flags().BoolVar(&flagNoSync, "no-sync", false,
 		"Execute without synchronizing workspace modifications back to the local repository")
 	cmd.Flags().BoolVar(&flagReadOnly, "read-only", false,
@@ -444,33 +454,70 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 }
 
 func requiresCustomProjectCommand(
-	projectPath string, preset Preset, entrypoint string, taskArgs []string, preview, detach bool,
+	projectPath string, isAgent bool, entrypoint string, taskArgs []string, preview, detach bool,
 ) bool {
-	return projectPath != "" && len(preset.Command) == 0 && entrypoint == "" && len(taskArgs) == 0 && !preview && !detach
+	return projectPath != "" && !isAgent && entrypoint == "" && len(taskArgs) == 0 && !preview && !detach
 }
 
-func buildRunConfig(preset Preset, args []string, detach bool, entrypoint, name string,
+func buildPlainCommand(taskArgs []string, entrypoint string) []string {
+	if entrypoint != "" {
+		return append([]string{entrypoint}, taskArgs...)
+	}
+	if len(taskArgs) > 0 {
+		return append([]string(nil), taskArgs...)
+	}
+	return nil
+}
+
+func filterEnvFlags(userEnvs []string) []apiv1.EnvVar {
+	if len(userEnvs) == 0 {
+		return nil
+	}
+	var envs []apiv1.EnvVar
+	seen := make(map[string]bool, len(userEnvs))
+	for _, entry := range userEnvs {
+		name := entry
+		val := ""
+		hasVal := false
+		if strings.Contains(entry, "=") {
+			parts := strings.SplitN(entry, "=", 2)
+			name = parts[0]
+			val = parts[1]
+			hasVal = true
+		} else if envVal, exists := os.LookupEnv(entry); exists {
+			val = envVal
+			hasVal = true
+		}
+		if credentials.IsManagedProviderEnv(name) {
+			continue
+		}
+		if !seen[name] && hasVal {
+			seen[name] = true
+			envs = append(envs, apiv1.EnvVar{Name: name, Value: val})
+		}
+	}
+	return envs
+}
+
+func buildRunConfig(agent, image string, taskArgs []string, detach bool, entrypoint, name string,
 	envFlags []string, cpu, memory string, duration time.Duration,
 	shareProcessNamespace bool, runtimeClass string, gitURL, gitBranch string, gitDepth int32,
 	gitSubpath, pvc string) *apiv1.CreateSandboxRequest {
 
 	var containerCmd, containerArgs []string
 
-	if detach && len(args) > 1 {
-		if entrypoint != "" {
-			containerCmd = []string{entrypoint}
-		} else if len(preset.Command) > 0 {
-			containerCmd = preset.Command
+	if agent == "" {
+		if detach && len(taskArgs) > 0 {
+			if entrypoint != "" {
+				containerCmd = []string{entrypoint}
+			}
+			containerArgs = taskArgs
+		} else {
+			containerCmd = []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"}
 		}
-		containerArgs = args[1:]
-	} else {
-		containerCmd = []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"}
 	}
 
-	envVars, warnings := FilterWhitelistedEnv(preset, envFlags)
-	for _, w := range warnings {
-		_, _ = fmt.Fprintln(os.Stderr, "WARNING: "+w)
-	}
+	envVars := filterEnvFlags(envFlags)
 
 	var resources *apiv1.ResourceRequirements
 	if cpu != "" || memory != "" {
@@ -508,7 +555,8 @@ func buildRunConfig(preset Preset, args []string, detach bool, entrypoint, name 
 
 	req := &apiv1.CreateSandboxRequest{
 		Name:                  name,
-		Image:                 preset.Image,
+		Agent:                 agent,
+		Image:                 image,
 		Command:               containerCmd,
 		Args:                  containerArgs,
 		Env:                   envVars,

@@ -121,6 +121,124 @@ type RunPlan struct {
 	Env                        map[string]string
 }
 
+// InteractiveOptions customizes an interactive sandbox plan.
+type InteractiveOptions struct {
+	ModelOverride string
+	Entrypoint    string
+}
+
+// InteractivePlan describes the resolved parameters for an interactive agent sandbox.
+type InteractivePlan struct {
+	Image              string
+	Provider           string
+	ContainerCommand   []string
+	InteractiveCommand []string
+	RequiresWorkspace  bool
+	InitWorkspaceGit   bool
+	IsCustomHarness    bool
+	TimeoutSeconds     int
+	Env                map[string]string
+}
+
+// PlanInteractive computes a pure, deterministic InteractivePlan from an agent and optional harness.
+// It performs zero disk I/O, zero network calls, and zero environment lookups.
+func PlanInteractive(agent *Agent, harness *HarnessSpec, opts InteractiveOptions) (InteractivePlan, error) {
+	if agent == nil {
+		return InteractivePlan{}, errors.New("agent is required")
+	}
+
+	effectiveAgent := *agent
+	if modelOverride := strings.TrimSpace(opts.ModelOverride); modelOverride != "" {
+		effectiveAgent.Model = modelOverride
+	}
+
+	if effectiveAgent.Model != "" {
+		if err := credentials.ValidateModelName(effectiveAgent.Model); err != nil {
+			return InteractivePlan{}, fmt.Errorf("invalid model name %q: %w", effectiveAgent.Model, err)
+		}
+	}
+
+	spec, err := resolveHarnessSpec(&effectiveAgent, harness)
+	if err != nil {
+		return InteractivePlan{}, err
+	}
+
+	if err := checkModelAllowlist(effectiveAgent.Model, spec.ModelAllowlist); err != nil {
+		return InteractivePlan{}, err
+	}
+	if err := checkModelAllowlist(effectiveAgent.Model, effectiveAgent.ModelAllowlist); err != nil {
+		return InteractivePlan{}, err
+	}
+
+	provider, err := resolveHarnessProvider(spec, &effectiveAgent)
+	if err != nil {
+		return InteractivePlan{}, err
+	}
+
+	timeoutSeconds := effectiveAgent.TimeoutSeconds
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 1800
+	}
+
+	containerCommand := []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"}
+	if !spec.Builtin {
+		containerCommand = []string{"/opt/buddy/bin/buddy-runner", "wait"}
+	}
+
+	interactiveCommand := resolveInteractiveCommand(spec, effectiveAgent.Model, opts.Entrypoint)
+
+	return InteractivePlan{
+		Image:              spec.Image,
+		Provider:           provider,
+		ContainerCommand:   containerCommand,
+		InteractiveCommand: interactiveCommand,
+		RequiresWorkspace:  spec.RequiresWorkspace,
+		InitWorkspaceGit:   spec.RequiresWorkspace,
+		IsCustomHarness:    !spec.Builtin,
+		TimeoutSeconds:     timeoutSeconds,
+		Env:                sanitizeAgentEnv(effectiveAgent.Env),
+	}, nil
+}
+
+func resolveInteractiveCommand(spec HarnessSpec, model, entrypointOverride string) []string {
+	if ep := strings.TrimSpace(entrypointOverride); ep != "" {
+		return []string{ep}
+	}
+
+	var cmd []string
+	switch CanonicalHarnessID(spec.ID) {
+	case HarnessClaudeCode:
+		cmd = []string{"claude", "--dangerously-skip-permissions"}
+		if model != "" {
+			cmd = append(cmd, "--model", model)
+		}
+	case HarnessCodex:
+		cmd = []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"}
+		if model != "" {
+			cmd = append(cmd, "--model", model)
+		}
+	case HarnessOpenCode:
+		cmd = []string{"opencode"}
+		if model != "" {
+			cmd = append(cmd, "--model", model)
+		}
+	case HarnessHermes:
+		cmd = []string{"hermes"}
+		if model != "" {
+			cmd = append(cmd, "--model", model)
+		}
+	case HarnessShell:
+		cmd = []string{"/bin/bash"}
+	default:
+		if ep := strings.TrimSpace(spec.Entrypoint); ep != "" {
+			cmd = []string{ep}
+		} else {
+			cmd = []string{"/bin/sh"}
+		}
+	}
+	return cmd
+}
+
 // Plan computes a pure, deterministic RunPlan from task, agent, and optional harness.
 // It performs zero disk I/O, zero network calls, and zero environment lookups.
 func Plan(task *store.Task, agent *Agent, harness *HarnessSpec) (RunPlan, error) {

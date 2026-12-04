@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,8 +29,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitrepo"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
@@ -86,6 +90,12 @@ func newCreationID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(data), nil
 }
 
+// AgentReader defines read operations for resolving agents during sandbox creation.
+type AgentReader interface {
+	GetAgent(ctx context.Context, id string) (*store.Agent, error)
+	ListAgents(ctx context.Context) ([]store.Agent, error)
+}
+
 // Handlers holds dependency references for REST route handlers.
 type sandboxSessionTerminator interface {
 	TerminateSandboxSessions(ctx context.Context, namespace, sandboxName, sandboxUID string)
@@ -99,6 +109,9 @@ type Handlers struct {
 	brokerCapabilities  credentials.ProviderCapabilityLifecycle
 	gitCredentials      credentials.GitSandboxCredentialService
 	sessionTerminator   sandboxSessionTerminator
+	agents              AgentReader
+	harnesses           HarnessReader
+	customHarnesses     CustomHarnessConfig
 }
 
 func (h *Handlers) SetGitCredentials(store credentials.GitSandboxCredentialService) {
@@ -107,6 +120,13 @@ func (h *Handlers) SetGitCredentials(store credentials.GitSandboxCredentialServi
 
 func (h *Handlers) SetSessionTerminator(terminator sandboxSessionTerminator) {
 	h.sessionTerminator = terminator
+}
+
+// SetAgentServices configures agent/harness stores and custom harness settings for interactive sandboxes.
+func (h *Handlers) SetAgentServices(agentStore AgentReader, harnessStore HarnessReader, customHarnesses CustomHarnessConfig) {
+	h.agents = agentStore
+	h.harnesses = harnessStore
+	h.customHarnesses = customHarnesses
 }
 
 // NewHandlers creates a new Handlers instance.
@@ -140,7 +160,17 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if req.Image == "" {
+	var interactivePlan *agents.InteractivePlan
+	var resolvedAgentID string
+	if strings.TrimSpace(req.Agent) != "" {
+		plan, agentID, statusCode, errMsg := h.prepareAgentSandboxRequest(r.Context(), ns, &req)
+		if statusCode != 0 {
+			http.Error(w, errMsg, statusCode)
+			return
+		}
+		interactivePlan = plan
+		resolvedAgentID = agentID
+	} else if req.Image == "" {
 		http.Error(w, "image is required", http.StatusBadRequest)
 		return
 	}
@@ -264,6 +294,9 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Invalid labels: %v", err), http.StatusBadRequest)
 		return
+	}
+	if resolvedAgentID != "" {
+		mergedLabels["buddy.io/agent-id"] = resolvedAgentID
 	}
 
 	sbx := sandboxesv1alpha1.Sandbox{
@@ -482,9 +515,212 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	resp := mapSandboxToResponse(&sbx)
+	if interactivePlan != nil {
+		resp.InteractiveCommand = interactivePlan.InteractiveCommand
+		resp.InitWorkspaceGit = interactivePlan.InitWorkspaceGit
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (h *Handlers) prepareAgentSandboxRequest(
+	ctx context.Context, ns string, req *apiv1.CreateSandboxRequest,
+) (*agents.InteractivePlan, string, int, string) {
+	if strings.TrimSpace(req.Image) != "" {
+		return nil, "", http.StatusBadRequest, "image cannot be specified when agent is set"
+	}
+	if h.agents == nil {
+		return nil, "", http.StatusServiceUnavailable, "Agent store is unavailable"
+	}
+	principal, hasPrincipal := PrincipalFromContext(ctx)
+	if !hasPrincipal || principal.ID == "" || principal.Namespace != ns {
+		return nil, "", http.StatusForbidden, "Agent sandboxes require a user identity"
+	}
+
+	agentRecord, status, errMsg := h.lookupAgentForSandbox(ctx, principal, ns, strings.TrimSpace(req.Agent))
+	if status != 0 {
+		return nil, "", status, errMsg
+	}
+	if !agents.CanViewAgent(principal, ns, agentRecord) {
+		return nil, "", http.StatusForbidden, fmt.Sprintf("Forbidden: cannot use agent %q", req.Agent)
+	}
+	if !agentRecord.Enabled {
+		return nil, "", http.StatusBadRequest, fmt.Sprintf("Agent %q is disabled", agentRecord.ID)
+	}
+	if !agents.CanUseAgent(principal, ns, agentRecord) {
+		return nil, "", http.StatusForbidden, fmt.Sprintf("Forbidden: cannot use agent %q", req.Agent)
+	}
+
+	harnessSpec, status, errMsg := h.resolveHarnessForSandbox(ctx, ns, agentRecord)
+	if status != 0 {
+		return nil, "", status, errMsg
+	}
+
+	plan, err := agents.PlanInteractive(agents.AgentFromStore(agentRecord), harnessSpec, agents.InteractiveOptions{
+		ModelOverride: req.Model,
+	})
+	if err != nil {
+		return nil, "", http.StatusBadRequest, err.Error()
+	}
+
+	if err := applyInteractivePlanToRequest(req, agentRecord, plan, h.customHarnesses); err != nil {
+		return nil, "", http.StatusBadRequest, err.Error()
+	}
+	return &plan, agentRecord.ID, 0, ""
+}
+
+func (h *Handlers) lookupAgentForSandbox(
+	ctx context.Context, principal identity.Principal, ns, rawAgent string,
+) (*store.Agent, int, string) {
+	agentRecord, err := h.agents.GetAgent(ctx, rawAgent)
+	if err == nil {
+		return agentRecord, 0, ""
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, http.StatusInternalServerError, msgInternalServerError
+	}
+
+	list, listErr := h.agents.ListAgents(ctx)
+	if listErr != nil {
+		return nil, http.StatusInternalServerError, msgInternalServerError
+	}
+	var matched *store.Agent
+	for i := range list {
+		candidate := list[i]
+		if !strings.EqualFold(strings.TrimSpace(candidate.Name), rawAgent) {
+			continue
+		}
+		if !agents.CanViewAgent(principal, ns, &candidate) {
+			continue
+		}
+		if matched == nil || (candidate.OwnerKind != agents.OwnerKindPlatform && matched.OwnerKind == agents.OwnerKindPlatform) {
+			copyCandidate := candidate
+			matched = &copyCandidate
+		}
+	}
+	if matched == nil {
+		return nil, http.StatusNotFound, fmt.Sprintf("Agent %q not found", rawAgent)
+	}
+	return matched, 0, ""
+}
+
+func (h *Handlers) resolveHarnessForSandbox(
+	ctx context.Context, ns string, agentRecord *store.Agent,
+) (*agents.HarnessSpec, int, string) {
+	harnessID := agents.CanonicalHarnessID(agentRecord.HarnessType)
+	if agentRecord.HarnessID != nil && strings.TrimSpace(*agentRecord.HarnessID) != "" {
+		harnessID = strings.TrimSpace(*agentRecord.HarnessID)
+	}
+	if h.harnesses == nil {
+		builtin, ok := agents.BuiltinHarness(harnessID)
+		if !ok {
+			return nil, http.StatusBadRequest, fmt.Sprintf("Harness %q not found", harnessID)
+		}
+		return agents.ResolveHarness(builtin), 0, ""
+	}
+
+	rec, err := h.harnesses.GetHarness(ctx, harnessID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, http.StatusBadRequest, fmt.Sprintf("Harness %q not found", harnessID)
+		}
+		return nil, http.StatusInternalServerError, msgInternalServerError
+	}
+	if !rec.Enabled {
+		return nil, http.StatusBadRequest, fmt.Sprintf("Harness %q is disabled", rec.ID)
+	}
+	if !rec.Builtin && !h.customHarnesses.Enabled {
+		return nil, http.StatusForbidden, msgCustomHarnessesDisabled
+	}
+	if len(rec.AllowedNamespaces) > 0 && !slices.Contains(rec.AllowedNamespaces, ns) {
+		return nil, http.StatusForbidden, fmt.Sprintf("Harness %q is not allowed in namespace %q", rec.ID, ns)
+	}
+	if !rec.Builtin {
+		if strings.TrimSpace(h.customHarnesses.RuntimeClassName) == "" || len(h.customHarnesses.RegistryAllowlist) == 0 {
+			return nil, http.StatusServiceUnavailable, "Custom harness runtime class and registry allowlist are not configured"
+		}
+		if err := agents.ValidateCustomImage(rec.Image, h.customHarnesses.RegistryAllowlist); err != nil {
+			return nil, http.StatusBadRequest, fmt.Sprintf("Custom harness %q image failed validation: %v", rec.ID, err)
+		}
+		if err := agents.ValidateEntrypoint(rec.Entrypoint); err != nil {
+			return nil, http.StatusBadRequest, fmt.Sprintf("Custom harness %q entrypoint failed validation: %v", rec.ID, err)
+		}
+	}
+
+	return agents.ResolveHarness(&agents.HarnessSpec{
+		ID:                rec.ID,
+		Name:              rec.Name,
+		Image:             rec.Image,
+		Entrypoint:        rec.Entrypoint,
+		Provider:          rec.Provider,
+		RequiresWorkspace: rec.RequiresWorkspace,
+		ModelAllowlist:    rec.ModelAllowlist,
+		AllowedNamespaces: rec.AllowedNamespaces,
+		Builtin:           rec.Builtin,
+		SpecVersion:       rec.SpecVersion,
+	}), 0, ""
+}
+
+const msgCustomHarnessesDisabled = "Custom harnesses are disabled"
+
+func applyInteractivePlanToRequest(
+	req *apiv1.CreateSandboxRequest,
+	agentRecord *store.Agent,
+	plan agents.InteractivePlan,
+	customCfg CustomHarnessConfig,
+) error {
+	req.Image = plan.Image
+	if plan.Provider != "" {
+		if req.Provider != "" && !strings.EqualFold(strings.TrimSpace(req.Provider), plan.Provider) {
+			return fmt.Errorf("provider %q does not match agent harness provider %q", req.Provider, plan.Provider)
+		}
+		req.Provider = plan.Provider
+		if req.Network == nil {
+			req.Network = &apiv1.NetworkSpec{
+				AllowInternetWeb:     true,
+				AllowDNS:             true,
+				BlockClusterInternal: true,
+				BlockMetadataService: true,
+			}
+		}
+		req.Network.AllowAPIBroker = true
+	}
+	if strings.TrimSpace(req.Model) == "" && strings.TrimSpace(agentRecord.ModelName) != "" {
+		req.Model = strings.TrimSpace(agentRecord.ModelName)
+	}
+	if len(req.Command) == 0 {
+		req.Command = plan.ContainerCommand
+	}
+	if req.MaxDurationSeconds == nil && plan.TimeoutSeconds > 0 {
+		dur := int64(plan.TimeoutSeconds)
+		req.MaxDurationSeconds = &dur
+	}
+	if plan.IsCustomHarness {
+		rc := strings.TrimSpace(customCfg.RuntimeClassName)
+		req.RuntimeClassName = &rc
+		req.Command = []string{"/opt/buddy/bin/buddy-runner", "wait"}
+		req.Args = nil
+		req.Network = &apiv1.NetworkSpec{
+			AllowAPIBroker:       true,
+			AllowInternetWeb:     false,
+			AllowDNS:             true,
+			BlockClusterInternal: true,
+			BlockMetadataService: true,
+		}
+	}
+	if len(plan.Env) > 0 {
+		existing := make(map[string]bool, len(req.Env))
+		for _, e := range req.Env {
+			existing[e.Name] = true
+		}
+		for k, v := range plan.Env {
+			if !existing[k] {
+				req.Env = append(req.Env, apiv1.EnvVar{Name: k, Value: v})
+			}
+		}
+	}
+	return nil
 }
 
 // ListSandboxesHandler handles GET /api/v1/sandboxes.

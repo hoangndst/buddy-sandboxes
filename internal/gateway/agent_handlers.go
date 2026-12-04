@@ -54,7 +54,7 @@ func (h *TaskHandlers) validateHarnessForAgent(r *http.Request, harnessID, owner
 		return "", http.StatusBadRequest, fmt.Sprintf("Harness %q is disabled", harness.ID)
 	}
 	if !harness.Builtin && !h.customHarnesses.Enabled {
-		return "", http.StatusForbidden, "Custom harnesses are disabled"
+		return "", http.StatusForbidden, msgCustomHarnessesDisabled
 	}
 	if len(harness.AllowedNamespaces) > 0 && ownerKind != agents.OwnerKindPlatform && !slices.Contains(harness.AllowedNamespaces, ownerNamespace) {
 		return "", http.StatusForbidden, fmt.Sprintf("Harness %q is not allowed in namespace %q", harness.ID, ownerNamespace)

@@ -198,20 +198,21 @@ func projectResultArchive(t *testing.T, name, body string) []byte {
 }
 
 func projectWorkflowOptions(project string, remove bool) projectRunOptions {
-	preset := ResolvePresetOrImage("shell")
 	return projectRunOptions{
 		Path: project, Name: "project-name", Remove: remove, Duration: 5 * time.Minute,
-		Preset: preset, CreateRequest: &apiv1.CreateSandboxRequest{Image: preset.Image},
-		AgentCommand: append([]string(nil), preset.Command...),
+		AllowDefaultDetach: true,
+		CreateRequest:      &apiv1.CreateSandboxRequest{Image: "ubuntu:24.04"},
+		AgentCommand:       []string{"/bin/bash"},
 	}
 }
 
 func codexProjectWorkflowOptions(project string) projectRunOptions {
-	preset := ResolvePresetOrImage("codex")
 	return projectRunOptions{
 		Path: project, Name: "project-name", Duration: 5 * time.Minute,
-		Preset: preset, CreateRequest: &apiv1.CreateSandboxRequest{Image: preset.Image},
-		AgentCommand: append([]string(nil), preset.Command...),
+		AllowDefaultDetach: true,
+		InitWorkspaceGit:   true,
+		CreateRequest:      &apiv1.CreateSandboxRequest{Agent: "agent-codex"},
+		AgentCommand:       []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"},
 	}
 }
 
@@ -271,9 +272,8 @@ func TestRunProjectWorkflowBrokeredCodexDoesNotForwardKey(t *testing.T) {
 	if !state.uploaded || !state.downloaded || state.execCount != 2 {
 		t.Fatalf("unexpected brokered project lifecycle: %+v", state)
 	}
-	if state.command == nil || state.command.Provider != "openai" || state.command.Network == nil ||
-		!state.command.Network.AllowAPIBroker {
-		t.Fatalf("Codex Sandbox lacks broker network access: %#v", state.command)
+	if state.command == nil || state.command.Agent != "agent-codex" {
+		t.Fatalf("expected agent-codex in CreateSandboxRequest, got: %#v", state.command)
 	}
 	for _, env := range state.command.Env {
 		if env.Name == "OPENAI_API_KEY" {
@@ -442,7 +442,7 @@ func TestSplitRunArguments(t *testing.T) {
 		{name: "reject extra positional", args: []string{"codex", ".", "Fix"}, dash: -1, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			target, project, task, err := splitRunArguments(tc.args, tc.dash)
+			target, project, task, err := splitRunArguments(tc.args, tc.dash, false)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
 			}
@@ -453,6 +453,10 @@ func TestSplitRunArguments(t *testing.T) {
 				t.Fatalf("got target=%q project=%q task=%q", target, project, task)
 			}
 		})
+	}
+	target, project, task, err := splitRunArguments([]string{".", "Fix"}, 1, true)
+	if err != nil || target != "" || project != "." || !reflect.DeepEqual(task, []string{"Fix"}) {
+		t.Fatalf("explicitTarget split failed: target=%q project=%q task=%v err=%v", target, project, task, err)
 	}
 }
 
@@ -568,7 +572,7 @@ func TestRunProjectWorkflowCancellationAbortsSync(t *testing.T) {
 	}
 }
 
-func TestRunProjectWorkflowGenericProviderPreset(t *testing.T) {
+func TestRunProjectWorkflowAgentInitGit(t *testing.T) {
 	project := t.TempDir()
 	if err := os.WriteFile(filepath.Join(project, "source.txt"), []byte("source"), 0o600); err != nil {
 		t.Fatal(err)
@@ -577,22 +581,17 @@ func TestRunProjectWorkflowGenericProviderPreset(t *testing.T) {
 	defer closeServer()
 
 	opts := projectWorkflowOptions(project, false)
-	opts.Preset = Preset{
-		Name:             "opencode",
-		Image:            "ghcr.io/example/opencode:1.0.0",
-		Command:          []string{"opencode"},
-		Provider:         "anthropic",
-		SupportsModel:    true,
-		Pinned:           true,
-		InitWorkspaceGit: true,
+	opts.InitWorkspaceGit = true
+	opts.CreateRequest = &apiv1.CreateSandboxRequest{
+		Agent: "opencode-agent",
+		Model: "claude-3-7-sonnet",
 	}
-	opts.AgentCommand = BuildAgentCommand(opts.Preset, opts.TaskArgs, "claude-3-7-sonnet", "")
+	opts.AgentCommand = []string{"opencode", "--model", "claude-3-7-sonnet"}
 	if err := runProjectWorkflow(context.Background(), c, opts); err != nil {
-		t.Fatalf("generic provider-backed project run failed: %v", err)
+		t.Fatalf("agent project run failed: %v", err)
 	}
-	if state.command == nil || state.command.Provider != "anthropic" || state.command.Network == nil ||
-		!state.command.Network.AllowAPIBroker {
-		t.Fatalf("generic provider-backed preset lacks provider/broker config: %#v", state.command)
+	if state.command == nil || state.command.Agent != "opencode-agent" || state.command.Model != "claude-3-7-sonnet" {
+		t.Fatalf("expected agent and model in create request: %#v", state.command)
 	}
 	if state.execCount != 2 {
 		t.Fatalf("expected git init + agent exec (2 execs), got %d", state.execCount)

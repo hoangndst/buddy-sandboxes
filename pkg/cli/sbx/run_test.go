@@ -17,31 +17,29 @@ import (
 const testSandboxesAPIPath = "/api/v1/sandboxes"
 
 func TestBuildRunConfigRuntimeClass(t *testing.T) {
-	preset := ResolvePresetOrImage("golang:1.25")
-
 	// 1. Without runtime class
-	req := buildRunConfig(preset, []string{"golang:1.25"}, true, "", "test-sbx",
+	req := buildRunConfig("", "golang:1.25", nil, true, "", "test-sbx",
 		nil, "1", "1Gi", 30*time.Minute, false, "", "", "", 0, "", "")
 	if req.RuntimeClassName != nil {
 		t.Errorf("expected RuntimeClassName to be nil, got %v", *req.RuntimeClassName)
 	}
 
 	// 2. With runtime class gvisor
-	reqGvisor := buildRunConfig(preset, []string{"golang:1.25"}, true, "", "test-sbx",
+	reqGvisor := buildRunConfig("", "golang:1.25", nil, true, "", "test-sbx",
 		nil, "1", "1Gi", 30*time.Minute, false, "gvisor", "", "", 0, "", "")
 	if reqGvisor.RuntimeClassName == nil || *reqGvisor.RuntimeClassName != "gvisor" {
 		t.Errorf("expected RuntimeClassName to be 'gvisor', got %v", reqGvisor.RuntimeClassName)
 	}
 
 	// 3. With runtime class kata
-	reqKata := buildRunConfig(preset, []string{"golang:1.25"}, false, "", "test-sbx",
+	reqKata := buildRunConfig("", "golang:1.25", nil, false, "", "test-sbx",
 		nil, "", "", 0, false, "kata-containers", "", "", 0, "", "")
 	if reqKata.RuntimeClassName == nil || *reqKata.RuntimeClassName != "kata-containers" {
 		t.Errorf("expected RuntimeClassName to be 'kata-containers', got %v", reqKata.RuntimeClassName)
 	}
 
 	// 4. With Git repository and PVC
-	reqGit := buildRunConfig(preset, []string{"golang:1.25"}, true, "", "test-sbx",
+	reqGit := buildRunConfig("", "golang:1.25", nil, true, "", "test-sbx",
 		nil, "", "", 0, false, "", "https://github.com/example/repo.git", "main", 1, "sub", "test-pvc")
 	if reqGit.Workspace == nil {
 		t.Fatalf("expected Workspace to be populated")
@@ -159,19 +157,21 @@ func TestRunRejectsCustomProjectImageWithoutCommandBeforeClientSetup(t *testing.
 }
 
 func TestCustomProjectCommandRequirementAllowsDetachedKeeper(t *testing.T) {
-	preset := ResolvePresetOrImage("example.invalid/custom:latest")
-	if !requiresCustomProjectCommand(".", preset, "", nil, false, false) {
+	if !requiresCustomProjectCommand(".", false, "", nil, false, false) {
 		t.Fatal("attached custom-image project without a command should be rejected")
 	}
-	if requiresCustomProjectCommand(".", preset, "", nil, false, true) {
+	if requiresCustomProjectCommand(".", false, "", nil, false, true) {
 		t.Fatal("detached custom-image project with an idle keeper should not require an agent command")
+	}
+	if requiresCustomProjectCommand(".", true, "", nil, false, false) {
+		t.Fatal("attached --agent project should not require an explicit command")
 	}
 }
 
 func TestRunRejectsProviderKeyEnvironmentForwarding(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-test")
 	cmd := newRunCmd()
-	cmd.SetArgs([]string{"codex", "--env", "OPENAI_API_KEY=sk-test"})
+	cmd.SetArgs([]string{"--agent", "codex-agent", "--env", "OPENAI_API_KEY=sk-test"})
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "managed by Buddy") {
 		t.Fatalf("expected provider key forwarding to be rejected, got %v", err)
@@ -179,9 +179,8 @@ func TestRunRejectsProviderKeyEnvironmentForwarding(t *testing.T) {
 }
 
 func TestBuildRunConfigProcessNamespaceAndDuration(t *testing.T) {
-	preset := ResolvePresetOrImage("golang:1.25")
 	build := func(duration time.Duration, share bool) *apiv1.CreateSandboxRequest {
-		return buildRunConfig(preset, []string{"golang:1.25"}, true, "", "test-sbx",
+		return buildRunConfig("", "golang:1.25", nil, true, "", "test-sbx",
 			nil, "", "", duration, share, "", "", "", 0, "", "")
 	}
 
@@ -259,12 +258,12 @@ func TestRunCommandNoSyncAndReadOnlyFlags(t *testing.T) {
 
 func TestRunCommandModelValidation(t *testing.T) {
 	cmd := newRunCmd()
-	if err := cmd.ParseFlags([]string{"--model", "gpt-4o", "shell"}); err != nil {
+	if err := cmd.ParseFlags([]string{"--model", "gpt-4o", "ubuntu:24.04"}); err != nil {
 		t.Fatalf("unexpected error parsing flags: %v", err)
 	}
-	err := cmd.RunE(cmd, []string{"shell"})
-	if err == nil || !strings.Contains(err.Error(), "--model is only supported for AI agent presets") {
-		t.Errorf("expected error about --model on shell, got: %v", err)
+	err := cmd.RunE(cmd, []string{"ubuntu:24.04"})
+	if err == nil || !strings.Contains(err.Error(), "--model is only supported with --agent") {
+		t.Errorf("expected error about --model without --agent, got: %v", err)
 	}
 }
 
@@ -325,7 +324,7 @@ func TestDetachedRunWithCommandCreatesSession(t *testing.T) {
 
 	cmd := newRunCmd()
 	cmd.SetArgs([]string{
-		"shell", "--git-url", "https://github.com/example/repo.git", "--git-subpath", "src", "-d", "--",
+		"ubuntu:24.04", "--git-url", "https://github.com/example/repo.git", "--git-subpath", "src", "-d", "--",
 		"echo", "hello-detached",
 	})
 	err := cmd.Execute()
@@ -339,7 +338,7 @@ func TestDetachedRunWithCommandCreatesSession(t *testing.T) {
 	if !createdSession {
 		t.Error("expected session to be created")
 	}
-	want := []string{"/bin/bash", "echo", "hello-detached"}
+	want := []string{"echo", "hello-detached"}
 	if !reflect.DeepEqual(sessionCmd, want) {
 		t.Errorf("unexpected session command: got %v, want %v", sessionCmd, want)
 	}
@@ -382,15 +381,36 @@ func TestDetachedRunWithEntrypointOverridesSessionCommand(t *testing.T) {
 	}
 }
 
-func TestDetachedRunWithAgentPresetCodex(t *testing.T) {
-	var createdSandbox bool
+func TestDetachedRunWithAgentFlag(t *testing.T) {
+	var createdReq apiv1.CreateSandboxRequest
 	var createdSession bool
 	var sessionCmd []string
 
-	var sessionWorkingDir string
-	server := newDetachedTestServer(
-		t, "test-sbx-codex", "sess-codex", &createdSandbox, &createdSession, &sessionCmd, &sessionWorkingDir,
-	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == testSandboxesAPIPath:
+			_ = json.NewDecoder(r.Body).Decode(&createdReq)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(apiv1.SandboxResponse{
+				ID:                 "test-sbx-codex",
+				Phase:              "Running",
+				InteractiveCommand: []string{"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"},
+				InitWorkspaceGit:   true,
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, testSandboxesAPIPath+"/"):
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(apiv1.SandboxResponse{ID: "test-sbx-codex", Phase: "Running"})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/sessions"):
+			createdSession = true
+			var sreq apiv1.CreateSessionRequest
+			_ = json.NewDecoder(r.Body).Decode(&sreq)
+			sessionCmd = sreq.Command
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(apiv1.SessionResponse{ID: "sess-codex"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
 	defer server.Close()
 
 	oldEndpoint := flagEndpoint
@@ -398,21 +418,19 @@ func TestDetachedRunWithAgentPresetCodex(t *testing.T) {
 	defer func() { flagEndpoint = oldEndpoint }()
 
 	cmd := newRunCmd()
-	cmd.SetArgs([]string{"codex", "-d", "--", "fix compiler errors"})
-	err := cmd.Execute()
-	if err != nil {
-		t.Fatalf("expected detached run with codex preset to succeed, got error: %v", err)
+	cmd.SetArgs([]string{"--agent", "codex-agent", "--model", "gpt-5", "-d", "--", "fix compiler errors"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected detached run with --agent to succeed, got error: %v", err)
 	}
 
-	if !createdSandbox {
-		t.Error("expected sandbox to be created")
+	if createdReq.Agent != "codex-agent" || createdReq.Model != "gpt-5" || createdReq.Image != "" {
+		t.Fatalf("unexpected CreateSandboxRequest: %+v", createdReq)
 	}
 	if !createdSession {
 		t.Error("expected session to be created")
 	}
 	expectedCmd := []string{
-		"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox",
-		"exec", "--skip-git-repo-check", "fix compiler errors",
+		"codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "fix compiler errors",
 	}
 	if !reflect.DeepEqual(sessionCmd, expectedCmd) {
 		t.Errorf("unexpected session command: got %v, want %v", sessionCmd, expectedCmd)
@@ -447,7 +465,7 @@ func TestDetachedRunWithoutCommandPreservesIdleKeeper(t *testing.T) {
 	defer func() { flagEndpoint = oldEndpoint }()
 
 	cmd := newRunCmd()
-	cmd.SetArgs([]string{"shell", "-d"})
+	cmd.SetArgs([]string{"--image", "ubuntu:24.04", "-d"})
 	err := cmd.Execute()
 	if err != nil {
 		t.Fatalf("expected detached run without command to succeed, got error: %v", err)
@@ -468,45 +486,64 @@ func TestDetachedRunWithoutCommandPreservesIdleKeeper(t *testing.T) {
 }
 
 func TestBuildRunConfigDetachedCommandSelection(t *testing.T) {
-	preset := ResolvePresetOrImage("shell")
-
 	// Detached without command: idle keeper
-	reqIdle := buildRunConfig(preset, []string{"shell"}, true, "", "test-sbx",
+	reqIdle := buildRunConfig("", "ubuntu:24.04", nil, true, "", "test-sbx",
 		nil, "", "", 0, false, "", "", "", 0, "", "")
 	expectedIdleCmd := []string{"/bin/sh", "-c", "trap : TERM INT; sleep infinity & wait"}
 	if len(reqIdle.Command) != len(expectedIdleCmd) || reqIdle.Command[2] != expectedIdleCmd[2] {
 		t.Errorf("expected idle keeper for detached run without task args, got: %v", reqIdle.Command)
 	}
 
-	// Detached with task command: preset command
-	reqTask := buildRunConfig(preset, []string{"shell", "echo", "run-task"}, true, "", "test-sbx",
+	// Detached with entrypoint and task command
+	reqTask := buildRunConfig("", "ubuntu:24.04", []string{"echo", "run-task"}, true, "/bin/bash", "test-sbx",
 		nil, "", "", 0, false, "", "", "", 0, "", "")
 	if len(reqTask.Command) != 1 || reqTask.Command[0] != "/bin/bash" {
-		t.Errorf("expected preset command /bin/bash for detached run with task args, got: %v", reqTask.Command)
+		t.Errorf("expected command /bin/bash for detached run with entrypoint, got: %v", reqTask.Command)
 	}
 	if len(reqTask.Args) != 2 || reqTask.Args[0] != "echo" || reqTask.Args[1] != "run-task" {
 		t.Errorf("expected task args [echo run-task], got: %v", reqTask.Args)
 	}
-}
 
-func TestRunRejectsProviderTTLWithoutProvider(t *testing.T) {
-	for _, target := range []string{"shell", "aider", "alpine:latest"} {
-		t.Run(target, func(t *testing.T) {
-			cmd := newRunCmd()
-			cmd.SetArgs([]string{"--provider-ttl", "1h", target})
-			err := cmd.Execute()
-			if err == nil || !strings.Contains(err.Error(), "--provider-ttl is only supported for provider-backed presets") {
-				t.Fatalf("expected provider-ttl rejection for %q, got %v", target, err)
-			}
-		})
+	// Agent run leaves image and container command empty for gateway resolution
+	reqAgent := buildRunConfig("codex-agent", "", nil, false, "", "test-sbx",
+		nil, "", "", 0, false, "", "", "", 0, "", "")
+	if reqAgent.Agent != "codex-agent" || reqAgent.Image != "" || len(reqAgent.Command) != 0 {
+		t.Errorf("expected agent request to defer image/command to gateway, got: %+v", reqAgent)
 	}
 }
 
-func TestRunRejectsModelForUnsupportedPreset(t *testing.T) {
+func TestRunRejectsProviderTTLWithoutAgent(t *testing.T) {
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{"--provider-ttl", "1h", "alpine:latest"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--provider-ttl is only supported with --agent") {
+		t.Fatalf("expected provider-ttl rejection for plain image, got %v", err)
+	}
+}
+
+func TestRunRejectsModelWithoutAgent(t *testing.T) {
 	cmd := newRunCmd()
 	cmd.SetArgs([]string{"--model", "gpt-4o", "alpine:latest"})
 	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "--model is only supported for AI agent presets") {
-		t.Fatalf("expected model rejection for custom image, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--model is only supported with --agent") {
+		t.Fatalf("expected model rejection for plain image, got %v", err)
+	}
+}
+
+func TestRunRejectsAgentAndImageTogether(t *testing.T) {
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{"--agent", "codex-agent", "--image", "alpine:latest"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--agent and --image cannot be used together") {
+		t.Fatalf("expected --agent and --image conflict error, got %v", err)
+	}
+}
+
+func TestRunRequiresAgentOrImage(t *testing.T) {
+	cmd := newRunCmd()
+	cmd.SetArgs([]string{})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "either --agent or an image is required") {
+		t.Fatalf("expected missing target error, got %v", err)
 	}
 }
