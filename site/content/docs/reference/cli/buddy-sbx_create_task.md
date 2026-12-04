@@ -22,21 +22,21 @@ buddy-sbx create task [flags]
 ### Examples
 
 ```
-  # Create a task targeting a workspace with a prompt
-  buddy-sbx create task --workspace repo-auth --prompt "Fix race condition in session manager"
+  # Create a task targeting a workspace with an agent and prompt
+  buddy-sbx create task --workspace repo-auth --agent agent-go --prompt "Fix race condition in session manager"
 
-  # Create a task with an agent profile and retry budget
-  buddy-sbx create task -w repo-auth -p "Fix bug" --profile golang-default --max-attempts 2
+  # Create a task with a retry budget
+  buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" --max-attempts 2
 ```
 
 ### Options
 
 ```
+  -a, --agent string       Agent ID (required)
   -b, --branch string      Target git branch
   -h, --help               help for task
       --max-attempts int   Maximum execution attempts (default 1)
   -n, --namespace string   Kubernetes namespace (defaults to user namespace)
-      --profile string     Agent profile ID
   -p, --prompt string      Task instructions for the agent (required)
   -w, --workspace string   Target workspace name (required)
 ```

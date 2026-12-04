@@ -19,12 +19,16 @@ func newCreateCmd(opts ...*RootOptions) *cobra.Command {
 		Long: `Create provisions new platform resources.
 
 Supported resource types:
+  - agent   (register an autonomous agent configuration)
   - task    (create and dispatch an autonomous agent task)
   - secret  (store a provider credential or Git token)
   - user    (create a platform user with a dedicated namespace)
   - token   (issue a login token for a user)`,
-		Example: `  # Create an autonomous coding task
-  buddy-sbx create task --workspace repo-auth --prompt "Fix race condition in session manager"
+		Example: `  # Create an agent configuration
+  buddy-sbx create agent "Go Reviewer" --harness codex --model gpt-5
+
+  # Create an autonomous coding task
+  buddy-sbx create task --workspace repo-auth --agent agent-go --prompt "Fix race condition in session manager"
 
   # Store an LLM provider credential secret
   buddy-sbx create secret openai
@@ -42,6 +46,7 @@ Supported resource types:
   buddy-sbx create token usr_alice`,
 	}
 
+	cmd.AddCommand(newCreateAgentCmd(opt))
 	cmd.AddCommand(newCreateTaskCmd(opt))
 	cmd.AddCommand(newCreateSecretCmd(opt))
 	cmd.AddCommand(newCreateUserCmd(opt))
@@ -55,7 +60,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	var (
 		flagWorkspace   string
 		flagPrompt      string
-		flagProfile     string
+		flagAgent       string
 		flagBranch      string
 		flagMaxAttempts int
 		flagNamespace   string
@@ -65,15 +70,18 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 		Use:   "task [flags]",
 		Short: "Create and dispatch an autonomous agent task",
 		Long:  `Create task submits an asynchronous agent task targeting a workspace.`,
-		Example: `  # Create a task targeting a workspace with a prompt
-  buddy-sbx create task --workspace repo-auth --prompt "Fix race condition in session manager"
+		Example: `  # Create a task targeting a workspace with an agent and prompt
+  buddy-sbx create task --workspace repo-auth --agent agent-go --prompt "Fix race condition in session manager"
 
-  # Create a task with an agent profile and retry budget
-  buddy-sbx create task -w repo-auth -p "Fix bug" --profile golang-default --max-attempts 2`,
+  # Create a task with a retry budget
+  buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" --max-attempts 2`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(flagWorkspace) == "" {
 				return fmt.Errorf("--workspace is required")
+			}
+			if strings.TrimSpace(flagAgent) == "" {
+				return fmt.Errorf("--agent is required")
 			}
 			if strings.TrimSpace(flagPrompt) == "" {
 				return fmt.Errorf("--prompt is required")
@@ -85,11 +93,9 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			idempKey := uuid.New().String()
 			req := &apiv1.CreateTaskRequest{
 				WorkspaceName: flagWorkspace,
+				AgentID:       flagAgent,
 				Prompt:        flagPrompt,
 				MaxAttempts:   &flagMaxAttempts,
-			}
-			if flagProfile != "" {
-				req.AgentProfileID = &flagProfile
 			}
 			if flagBranch != "" {
 				req.TargetBranch = &flagBranch
@@ -108,11 +114,97 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Target workspace name (required)")
+	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required)")
 	cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Task instructions for the agent (required)")
-	cmd.Flags().StringVar(&flagProfile, "profile", "", "Agent profile ID")
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target git branch")
 	cmd.Flags().IntVar(&flagMaxAttempts, "max-attempts", 1, "Maximum execution attempts")
 	cmd.Flags().StringVarP(&flagNamespace, "namespace", "n", "", "Kubernetes namespace (defaults to user namespace)")
+
+	return cmd
+}
+
+func newCreateAgentCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	var (
+		flagID             string
+		flagDescription    string
+		flagHarness        string
+		flagModel          string
+		flagOwnerKind      string
+		flagOwnerNamespace string
+		flagSystemPrompt   string
+		flagVerifyCmd      string
+		flagMaxSteps       int
+		flagTimeout        int
+		flagVerifyTimeout  int
+	)
+
+	cmd := &cobra.Command{
+		Use:   "agent <name>",
+		Short: "Register a new agent configuration",
+		Long:  `Create agent registers a reusable agent bound to a harness and model.`,
+		Example: `  # Create a user-owned Codex agent
+  buddy-sbx create agent "Go Reviewer" --harness codex --model gpt-5
+
+  # Create a platform-wide agent (admin only)
+  buddy-sbx create agent "Default Claude" --harness claude-code --model claude-sonnet-4-5 --owner-kind platform`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := strings.TrimSpace(args[0])
+			if name == "" {
+				return fmt.Errorf("agent name is required")
+			}
+			if strings.TrimSpace(flagHarness) == "" {
+				return fmt.Errorf("--harness is required")
+			}
+			if strings.TrimSpace(flagModel) == "" {
+				return fmt.Errorf("--model is required")
+			}
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			req := &apiv1.CreateAgentRequest{
+				ID:                  flagID,
+				Name:                name,
+				Description:         flagDescription,
+				HarnessID:           flagHarness,
+				OwnerKind:           flagOwnerKind,
+				OwnerNamespace:      flagOwnerNamespace,
+				ModelName:           flagModel,
+				SystemPrompt:        flagSystemPrompt,
+				VerificationCommand: flagVerifyCmd,
+			}
+			if flagMaxSteps > 0 {
+				req.MaxSteps = &flagMaxSteps
+			}
+			if flagTimeout > 0 {
+				req.TimeoutSeconds = &flagTimeout
+			}
+			if flagVerifyTimeout > 0 {
+				req.VerificationTimeoutSeconds = &flagVerifyTimeout
+			}
+			agent, err := c.CreateAgent(cmd.Context(), req)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created agent %s (Name: %s, Harness: %s, Model: %s)\n",
+				agent.ID, agent.Name, agent.HarnessID, agent.ModelName)
+			return err
+		},
+	}
+
+	cmd.Flags().StringVar(&flagID, "id", "", "Optional explicit agent ID")
+	cmd.Flags().StringVar(&flagDescription, "description", "", "Agent description")
+	cmd.Flags().StringVar(&flagHarness, "harness", "", "Harness ID (required, e.g. codex, claude-code, opencode)")
+	cmd.Flags().StringVar(&flagModel, "model", "", "Model identifier (required)")
+	cmd.Flags().StringVar(&flagOwnerKind, "owner-kind", "", "Owner kind (user, namespace, or platform)")
+	cmd.Flags().StringVar(&flagOwnerNamespace, "owner-namespace", "", "Owner namespace")
+	cmd.Flags().StringVar(&flagSystemPrompt, "system-prompt", "", "System prompt")
+	cmd.Flags().StringVar(&flagVerifyCmd, "verify", "", "Post-execution verification command")
+	cmd.Flags().IntVar(&flagMaxSteps, "max-steps", 0, "Maximum agent steps")
+	cmd.Flags().IntVar(&flagTimeout, "timeout", 0, "Execution timeout in seconds")
+	cmd.Flags().IntVar(&flagVerifyTimeout, "verify-timeout", 0, "Verification timeout in seconds")
 
 	return cmd
 }

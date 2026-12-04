@@ -37,7 +37,7 @@ Supported resource types:
   - users      (aliases: user)
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
-  - profiles   (aliases: profile, agent-profile, agent-profiles)`,
+  - agents     (aliases: agent)`,
 		Example: `  # List all sandboxes
   buddy-sbx get sandboxes
 
@@ -68,8 +68,8 @@ Supported resource types:
   # List executions for a task
   buddy-sbx get executions --task task_01jfa3
 
-  # List agent profiles
-  buddy-sbx get profiles`,
+  # List agents
+  buddy-sbx get agents`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer func() {
@@ -119,11 +119,11 @@ Supported resource types:
 				return runGetTasks(cmd, c, resourceName, flagWorkspace, flagOutput, flagDiff)
 			case resourceExecutions, resourceExecution, resourceExecs:
 				return runGetExecutions(cmd, c, flagTask, resourceName, flagOutput)
-			case resourceProfiles, resourceProfile, resourceAgentProfile, resourceAgentProfiles:
-				return runGetProfiles(cmd, c, resourceName, flagOutput)
+			case resourceAgents, resourceAgent:
+				return runGetAgents(cmd, c, resourceName, flagOutput)
 			default:
 				return fmt.Errorf("unknown resource type %q; "+
-					"choose from: sandboxes (sbx), sessions (sess), secrets, users, tasks, executions, profiles", args[0])
+					"choose from: sandboxes (sbx), sessions (sess), secrets, users, tasks, executions, agents", args[0])
 			}
 		},
 	}
@@ -529,7 +529,7 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
 		isWide := output == outputWide
 		if isWide {
-			_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tPROFILE\tNAMESPACE\tCREATED")
+			_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tAGENT\tNAMESPACE\tCREATED")
 		} else {
 			_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tCREATED")
 		}
@@ -543,12 +543,12 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 		}
 		createdStr := t.CreatedAt.Local().Format("2006-01-02 15:04:05")
 		if isWide {
-			profStr := "-"
-			if t.AgentProfileID != nil && *t.AgentProfileID != "" {
-				profStr = *t.AgentProfileID
+			agentStr := "-"
+			if t.AgentID != nil && *t.AgentID != "" {
+				agentStr = *t.AgentID
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, profStr, t.Namespace, createdStr)
+				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, agentStr, t.Namespace, createdStr)
 		} else {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, createdStr)
@@ -576,7 +576,7 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
 	isWide := output == outputWide
 	if isWide {
-		_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tPROFILE\tNAMESPACE\tCREATED")
+		_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tAGENT\tNAMESPACE\tCREATED")
 	} else {
 		_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tCREATED")
 	}
@@ -591,12 +591,12 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 		}
 		createdStr := t.CreatedAt.Local().Format("2006-01-02 15:04:05")
 		if isWide {
-			profStr := "-"
-			if t.AgentProfileID != nil && *t.AgentProfileID != "" {
-				profStr = *t.AgentProfileID
+			agentStr := "-"
+			if t.AgentID != nil && *t.AgentID != "" {
+				agentStr = *t.AgentID
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, profStr, t.Namespace, createdStr)
+				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, agentStr, t.Namespace, createdStr)
 		} else {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, createdStr)
@@ -701,15 +701,34 @@ func runGetExecutions(cmd *cobra.Command, c *client.Client, taskID, executionID,
 	return w.Flush()
 }
 
-func runGetProfiles(cmd *cobra.Command, c *client.Client, profileID, output string) error {
+func formatAgentRow(w *tabwriter.Writer, a apiv1.AgentResponse, isWide bool) {
+	owner := a.OwnerKind
+	if a.OwnerNamespace != "" {
+		owner = fmt.Sprintf("%s:%s", a.OwnerKind, a.OwnerNamespace)
+	}
+	if isWide {
+		verifyCmd := "-"
+		if a.VerificationCommand != "" {
+			verifyCmd = a.VerificationCommand
+		}
+		timeoutStr := fmt.Sprintf("%ds", a.TimeoutSeconds)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%t\t%d\t%s\t%s\n",
+			a.ID, a.Name, a.HarnessID, a.ModelName, owner, a.Enabled, a.MaxSteps, timeoutStr, verifyCmd)
+	} else {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%t\n",
+			a.ID, a.Name, a.HarnessID, a.ModelName, owner, a.Enabled)
+	}
+}
+
+func runGetAgents(cmd *cobra.Command, c *client.Client, agentID, output string) error {
 	isWide := output == outputWide
-	if profileID != "" {
-		p, err := c.GetAgentProfile(cmd.Context(), profileID)
+	if agentID != "" {
+		a, err := c.GetAgent(cmd.Context(), agentID)
 		if err != nil {
 			return err
 		}
 		if output == outputJSON {
-			data, err := json.MarshalIndent(p, "", "  ")
+			data, err := json.MarshalIndent(a, "", "  ")
 			if err != nil {
 				return err
 			}
@@ -718,61 +737,39 @@ func runGetProfiles(cmd *cobra.Command, c *client.Client, profileID, output stri
 		}
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
 		if isWide {
-			_, _ = fmt.Fprintln(w, "PROFILE ID\tNAME\tHARNESS\tMODEL\tSTEPS\tTIMEOUT\tVERIFY COMMAND")
+			_, _ = fmt.Fprintln(w, "AGENT ID\tNAME\tHARNESS\tMODEL\tOWNER\tENABLED\tSTEPS\tTIMEOUT\tVERIFY COMMAND")
 		} else {
-			_, _ = fmt.Fprintln(w, "PROFILE ID\tNAME\tHARNESS\tMODEL\tVERIFY COMMAND")
+			_, _ = fmt.Fprintln(w, "AGENT ID\tNAME\tHARNESS\tMODEL\tOWNER\tENABLED")
 		}
-		verifyCmd := "-"
-		if p.VerificationCommand != "" {
-			verifyCmd = p.VerificationCommand
-		}
-		if isWide {
-			timeoutStr := fmt.Sprintf("%ds", p.TimeoutSeconds)
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-				p.ID, p.Name, p.HarnessType, p.ModelName, p.MaxSteps, timeoutStr, verifyCmd)
-		} else {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-				p.ID, p.Name, p.HarnessType, p.ModelName, verifyCmd)
-		}
+		formatAgentRow(w, *a, isWide)
 		return w.Flush()
 	}
 
-	resp, err := c.ListAgentProfiles(cmd.Context())
+	resp, err := c.ListAgents(cmd.Context())
 	if err != nil {
 		return err
 	}
-	profiles := resp.Profiles
+	agentList := resp.Agents
 	if output == outputJSON {
-		data, err := json.MarshalIndent(profiles, "", "  ")
+		data, err := json.MarshalIndent(agentList, "", "  ")
 		if err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 		return err
 	}
-	if len(profiles) == 0 {
-		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No agent profiles found.")
+	if len(agentList) == 0 {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No agents found.")
 		return err
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
 	if isWide {
-		_, _ = fmt.Fprintln(w, "PROFILE ID\tNAME\tHARNESS\tMODEL\tSTEPS\tTIMEOUT\tVERIFY COMMAND")
+		_, _ = fmt.Fprintln(w, "AGENT ID\tNAME\tHARNESS\tMODEL\tOWNER\tENABLED\tSTEPS\tTIMEOUT\tVERIFY COMMAND")
 	} else {
-		_, _ = fmt.Fprintln(w, "PROFILE ID\tNAME\tHARNESS\tMODEL\tVERIFY COMMAND")
+		_, _ = fmt.Fprintln(w, "AGENT ID\tNAME\tHARNESS\tMODEL\tOWNER\tENABLED")
 	}
-	for _, p := range profiles {
-		verifyCmd := "-"
-		if p.VerificationCommand != "" {
-			verifyCmd = p.VerificationCommand
-		}
-		if isWide {
-			timeoutStr := fmt.Sprintf("%ds", p.TimeoutSeconds)
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-				p.ID, p.Name, p.HarnessType, p.ModelName, p.MaxSteps, timeoutStr, verifyCmd)
-		} else {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-				p.ID, p.Name, p.HarnessType, p.ModelName, verifyCmd)
-		}
+	for _, a := range agentList {
+		formatAgentRow(w, a, isWide)
 	}
 	return w.Flush()
 }

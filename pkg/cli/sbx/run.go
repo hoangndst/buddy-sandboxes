@@ -363,7 +363,7 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 	var (
 		flagWorkspace   string
 		flagPrompt      string
-		flagProfile     string
+		flagAgent       string
 		flagBranch      string
 		flagMaxAttempts int
 		flagIdempKey    string
@@ -375,13 +375,16 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 		Long: "Task dispatches an autonomous coding task against a workspace, " +
 			"running through the agent harness and verification gates.",
 		Example: `  # Submit a task against a workspace
-  buddy-sbx run task --workspace repo-auth --prompt "Fix race condition in auth.go"
+  buddy-sbx run task --workspace repo-auth --agent agent-go --prompt "Fix race condition in auth.go"
 
-  # Submit a task with a specific agent profile and branch
-  buddy-sbx run task --workspace repo-auth --prompt "Add unit tests" --profile profile-golang --branch fix/auth-tests`,
+  # Submit a task with a specific agent and branch
+  buddy-sbx run task --workspace repo-auth --agent agent-golang --prompt "Add unit tests" --branch fix/auth-tests`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(flagWorkspace) == "" {
 				return fmt.Errorf("--workspace is required")
+			}
+			if strings.TrimSpace(flagAgent) == "" {
+				return fmt.Errorf("--agent is required")
 			}
 			if strings.TrimSpace(flagPrompt) == "" {
 				return fmt.Errorf("--prompt is required")
@@ -396,10 +399,6 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 				flagIdempKey = fmt.Sprintf("idemp_%d", time.Now().UnixNano())
 			}
 
-			var profID *string
-			if flagProfile != "" {
-				profID = &flagProfile
-			}
 			var branch *string
 			if flagBranch != "" {
 				branch = &flagBranch
@@ -411,11 +410,11 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 			}
 
 			req := &apiv1.CreateTaskRequest{
-				WorkspaceName:  flagWorkspace,
-				Prompt:         flagPrompt,
-				AgentProfileID: profID,
-				TargetBranch:   branch,
-				MaxAttempts:    &maxAttempts,
+				WorkspaceName: flagWorkspace,
+				AgentID:       flagAgent,
+				Prompt:        flagPrompt,
+				TargetBranch:  branch,
+				MaxAttempts:   &maxAttempts,
 			}
 
 			task, err := c.CreateTask(cmd.Context(), flagIdempKey, req)
@@ -435,8 +434,8 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace name (required)")
+	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required)")
 	cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Autonomous task prompt/instructions (required)")
-	cmd.Flags().StringVar(&flagProfile, "profile", "", "Agent profile ID")
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target Git branch")
 	cmd.Flags().IntVar(&flagMaxAttempts, "max-attempts", 1, "Maximum retry attempts")
 	cmd.Flags().StringVar(&flagIdempKey, "idempotency-key", "", "Client idempotency key (defaults to generated timestamp)")

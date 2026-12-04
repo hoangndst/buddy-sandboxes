@@ -38,10 +38,13 @@ func TestTasksCLIKubectlCommands(t *testing.T) {
 		CreatedAt:     time.Now().UTC(),
 	}
 
-	mockProfile := apiv1.AgentProfileResponse{
-		ID:                  "prof_01",
+	mockAgent := apiv1.AgentResponse{
+		ID:                  "agent_01",
 		Name:                "Golang Harness",
-		HarnessType:         "codex",
+		HarnessID:           "codex",
+		OwnerKind:           "user",
+		OwnerNamespace:      "default",
+		Enabled:             true,
 		ModelName:           "gpt-4o",
 		VerificationCommand: "go test ./...",
 	}
@@ -75,14 +78,20 @@ func TestTasksCLIKubectlCommands(t *testing.T) {
 		case path == "/api/v1/executions/exec_01/logs" && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("=== Step 1: Running unit tests ===\nPASS\n"))
-		case path == "/api/v1/agent-profiles" && r.Method == http.MethodGet:
+		case path == "/api/v1/agents" && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(apiv1.ListAgentProfilesResponse{
-				Profiles: []apiv1.AgentProfileResponse{mockProfile},
+			_ = json.NewEncoder(w).Encode(apiv1.ListAgentsResponse{
+				Agents: []apiv1.AgentResponse{mockAgent},
 			})
-		case path == "/api/v1/agent-profiles/prof_01" && r.Method == http.MethodGet:
+		case path == "/api/v1/agents" && r.Method == http.MethodPost:
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(mockProfile)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(mockAgent)
+		case path == "/api/v1/agents/agent_01" && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(mockAgent)
+		case path == "/api/v1/agents/agent_01" && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -120,18 +129,39 @@ func TestTasksCLIKubectlCommands(t *testing.T) {
 			wantSubstr: "exec_01",
 		},
 		{
-			name:       "get profiles",
-			args:       []string{"get", "profiles"},
-			wantSubstr: "prof_01",
+			name:       "create agent",
+			args:       []string{"create", "agent", "Golang Harness", "--harness", "codex", "--model", "gpt-4o"},
+			wantSubstr: "Created agent agent_01",
 		},
 		{
-			name:       "run task",
-			args:       []string{"run", "task", "--workspace", "repo-auth", "--prompt", "Fix race condition in auth.go"},
+			name:       "get agents",
+			args:       []string{"get", "agents"},
+			wantSubstr: "agent_01",
+		},
+		{
+			name:       "get agent single",
+			args:       []string{"get", "agent", "agent_01"},
+			wantSubstr: "agent_01",
+		},
+		{
+			name:       "delete agent",
+			args:       []string{"delete", "agent", "agent_01"},
+			wantSubstr: "agent \"agent_01\" deleted",
+		},
+		{
+			name: "run task",
+			args: []string{
+				"run", "task", "--workspace", "repo-auth", "--agent", "agent_01",
+				"--prompt", "Fix race condition in auth.go",
+			},
 			wantSubstr: "Task task_01 submitted",
 		},
 		{
-			name:       "create task",
-			args:       []string{"create", "task", "--workspace", "repo-auth", "--prompt", "Fix bug in auth"},
+			name: "create task",
+			args: []string{
+				"create", "task", "--workspace", "repo-auth", "--agent", "agent_01",
+				"--prompt", "Fix bug in auth",
+			},
 			wantSubstr: "Created task task_01",
 		},
 		{

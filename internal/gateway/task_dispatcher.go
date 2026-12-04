@@ -23,7 +23,7 @@ import (
 )
 
 // TaskRunnerFunc defines a pluggable runner function for task execution (e.g. for testing).
-type TaskRunnerFunc func(ctx context.Context, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error)
+type TaskRunnerFunc func(ctx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error)
 
 // NonRetryableExecutionError indicates an unrecoverable configuration error that prevents
 // task execution and must not be retried.
@@ -376,10 +376,10 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		return
 	}
 
-	var profile *store.AgentProfile
-	if task.AgentProfileID != nil && *task.AgentProfileID != "" {
+	var profile *store.Agent
+	if task.AgentID != nil && *task.AgentID != "" {
 		var profErr error
-		profile, profErr = d.store.GetAgentProfile(execCtx, *task.AgentProfileID)
+		profile, profErr = d.store.GetAgent(execCtx, *task.AgentID)
 		if profErr != nil {
 			exitCode := 1
 			nextExecID := fmt.Sprintf("%s-att%d", exec.TaskID, exec.AttemptNumber+1)
@@ -389,7 +389,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 			_, _ = d.store.CompleteExecution(ctx, exec.ID, store.ExecutionResult{
 				Status:       statusFailed,
 				ExitCode:     &exitCode,
-				ErrorMessage: fmt.Sprintf("fetch agent profile %q: %v", *task.AgentProfileID, profErr),
+				ErrorMessage: fmt.Sprintf("fetch agent %q: %v", *task.AgentID, profErr),
 			}, nextExecID)
 			return
 		}
@@ -458,7 +458,7 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	ctx context.Context,
 	task *store.Task,
 	exec *store.Execution,
-	profile *store.AgentProfile,
+	profile *store.Agent,
 	plan agents.RunPlan,
 	sbx *sandboxesv1alpha1.Sandbox,
 	sbxName string,
@@ -514,7 +514,7 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 	ctx context.Context,
 	task *store.Task,
 	exec *store.Execution,
-	profile *store.AgentProfile,
+	profile *store.Agent,
 	plan agents.RunPlan,
 ) (RunnerInstance, error) {
 	cleanExecID := cleanResourceID(exec.ID)
@@ -629,7 +629,7 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 	}
 }
 
-func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.AgentProfile, plan agents.RunPlan) (RunnerInstance, error) {
+func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, plan agents.RunPlan) (RunnerInstance, error) {
 	if d.client == nil {
 		return nil, fmt.Errorf("kubernetes client not configured")
 	}
@@ -643,7 +643,7 @@ func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, ex
 	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, plan)
 }
 
-func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *store.AgentProfile) (*agents.HarnessSpec, error) {
+func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *store.Agent) (*agents.HarnessSpec, error) {
 	harnessID := agents.CanonicalHarnessID(profile.HarnessType)
 	if profile.HarnessID != nil && strings.TrimSpace(*profile.HarnessID) != "" {
 		harnessID = strings.TrimSpace(*profile.HarnessID)
@@ -713,7 +713,7 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 	}), nil
 }
 
-func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.AgentProfile) (store.ExecutionResult, error) {
+func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
 	if profile == nil {
 		exitCode := 1
 		err := errors.New("agent profile is required for headless task execution")
@@ -749,7 +749,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, &NonRetryableExecutionError{Err: err}
 	}
 
-	agent := agents.AgentFromProfile(profile)
+	agent := agents.AgentFromStore(profile)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1

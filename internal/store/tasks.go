@@ -29,30 +29,11 @@ const (
 	statusCancelled = "cancelled"
 )
 
-type AgentProfile struct {
-	ID                         string    `json:"id"`
-	Name                       string    `json:"name"`
-	Description                string    `json:"description,omitempty"`
-	HarnessType                string    `json:"harnessType"`
-	HarnessID                  *string   `json:"harnessId,omitempty"`
-	OwnerKind                  string    `json:"ownerKind,omitempty"`
-	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
-	Enabled                    bool      `json:"enabled"`
-	ModelName                  string    `json:"modelName"`
-	SystemPrompt               string    `json:"systemPrompt,omitempty"`
-	VerificationCommand        string    `json:"verificationCommand,omitempty"`
-	MaxSteps                   int       `json:"maxSteps"`
-	TimeoutSeconds             int       `json:"timeoutSeconds"`
-	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
-	CreatedAt                  time.Time `json:"createdAt"`
-	UpdatedAt                  time.Time `json:"updatedAt"`
-}
-
 type Task struct {
 	ID                string     `json:"id"`
 	UserID            string     `json:"userId"`
 	Namespace         string     `json:"namespace"`
-	AgentProfileID    *string    `json:"agentProfileId,omitempty"`
+	AgentID           *string    `json:"agentId,omitempty"`
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
@@ -148,153 +129,6 @@ func truncateOutput(s string) string {
 
 const harnessClaudeCode = "claude-code"
 
-func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
-	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
-		return strings.TrimSpace(*harnessID)
-	}
-	switch strings.ToLower(strings.TrimSpace(harnessType)) {
-	case "claude", harnessClaudeCode:
-		return harnessClaudeCode
-	case "custom":
-		return "shell"
-	default:
-		return strings.TrimSpace(harnessType)
-	}
-}
-
-func (p *Postgres) CreateAgentProfile(ctx context.Context, profile *AgentProfile) error {
-	harnessID := canonicalAgentHarnessID(profile.HarnessID, profile.HarnessType)
-	if profile.ID == "" || profile.Name == "" || harnessID == "" || profile.ModelName == "" {
-		return fmt.Errorf("required profile fields missing")
-	}
-	profile.HarnessID = &harnessID
-	if profile.HarnessType == "" {
-		profile.HarnessType = harnessID
-	}
-	ownerKind := strings.TrimSpace(profile.OwnerKind)
-	if ownerKind == "" {
-		ownerKind = "user"
-	}
-	profile.OwnerKind = ownerKind
-	if profile.MaxSteps <= 0 {
-		profile.MaxSteps = 30
-	}
-	if profile.TimeoutSeconds <= 0 {
-		profile.TimeoutSeconds = 3600
-	}
-	if profile.VerificationTimeoutSeconds <= 0 {
-		profile.VerificationTimeoutSeconds = 300
-	}
-
-	query := `
-		INSERT INTO agents (
-			id, name, description, harness_id, owner_kind, owner_namespace,
-			model_name, system_prompt, verification_command, max_steps,
-			timeout_seconds, verification_timeout_seconds, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			name = EXCLUDED.name,
-			description = EXCLUDED.description,
-			harness_id = EXCLUDED.harness_id,
-			owner_kind = EXCLUDED.owner_kind,
-			owner_namespace = EXCLUDED.owner_namespace,
-			model_name = EXCLUDED.model_name,
-			system_prompt = EXCLUDED.system_prompt,
-			verification_command = EXCLUDED.verification_command,
-			max_steps = EXCLUDED.max_steps,
-			timeout_seconds = EXCLUDED.timeout_seconds,
-			verification_timeout_seconds = EXCLUDED.verification_timeout_seconds,
-			updated_at = NOW()
-	`
-	_, err := p.Pool.Exec(ctx, query,
-		profile.ID, profile.Name, profile.Description, harnessID, ownerKind, profile.OwnerNamespace,
-		profile.ModelName, profile.SystemPrompt, profile.VerificationCommand, profile.MaxSteps,
-		profile.TimeoutSeconds, profile.VerificationTimeoutSeconds,
-	)
-	if err != nil {
-		return fmt.Errorf("insert agent profile: %w", err)
-	}
-	return nil
-}
-
-func (p *Postgres) GetAgentProfile(ctx context.Context, id string) (*AgentProfile, error) {
-	query := `
-		SELECT id, name, description, harness_id, owner_kind, owner_namespace, enabled,
-		       model_name, system_prompt, verification_command, max_steps,
-		       timeout_seconds, verification_timeout_seconds, created_at, updated_at
-		FROM agents
-		WHERE id = $1
-	`
-	var prof AgentProfile
-	var harnessID string
-	var desc, sysPrompt, verifyCmd *string
-	err := p.Pool.QueryRow(ctx, query, id).Scan(
-		&prof.ID, &prof.Name, &desc, &harnessID, &prof.OwnerKind, &prof.OwnerNamespace, &prof.Enabled,
-		&prof.ModelName, &sysPrompt, &verifyCmd, &prof.MaxSteps,
-		&prof.TimeoutSeconds, &prof.VerificationTimeoutSeconds, &prof.CreatedAt, &prof.UpdatedAt,
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("get agent profile: %w", err)
-	}
-	prof.HarnessID = &harnessID
-	prof.HarnessType = harnessID
-	if desc != nil {
-		prof.Description = *desc
-	}
-	if sysPrompt != nil {
-		prof.SystemPrompt = *sysPrompt
-	}
-	if verifyCmd != nil {
-		prof.VerificationCommand = *verifyCmd
-	}
-	return &prof, nil
-}
-
-func (p *Postgres) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error) {
-	query := `
-		SELECT id, name, description, harness_id, owner_kind, owner_namespace, enabled,
-		       model_name, system_prompt, verification_command, max_steps,
-		       timeout_seconds, verification_timeout_seconds, created_at, updated_at
-		FROM agents
-		ORDER BY created_at ASC
-	`
-	rows, err := p.Pool.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("list agent profiles: %w", err)
-	}
-	defer rows.Close()
-
-	var profiles []AgentProfile
-	for rows.Next() {
-		var prof AgentProfile
-		var harnessID string
-		var desc, sysPrompt, verifyCmd *string
-		if err := rows.Scan(
-			&prof.ID, &prof.Name, &desc, &harnessID, &prof.OwnerKind, &prof.OwnerNamespace, &prof.Enabled,
-			&prof.ModelName, &sysPrompt, &verifyCmd, &prof.MaxSteps,
-			&prof.TimeoutSeconds, &prof.VerificationTimeoutSeconds, &prof.CreatedAt, &prof.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan agent profile: %w", err)
-		}
-		prof.HarnessID = &harnessID
-		prof.HarnessType = harnessID
-		if desc != nil {
-			prof.Description = *desc
-		}
-		if sysPrompt != nil {
-			prof.SystemPrompt = *sysPrompt
-		}
-		if verifyCmd != nil {
-			prof.VerificationCommand = *verifyCmd
-		}
-		profiles = append(profiles, prof)
-	}
-	return profiles, nil
-}
-
 // CreateTask creates a task and its initial execution attempt atomically.
 // If a task with (user_id, idempotency_key) already exists, it returns the existing task with isNew=false.
 func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionID string) (*Task, bool, error) {
@@ -326,7 +160,7 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 		FROM tasks t
 		WHERE t.user_id = $1 AND t.idempotency_key = $2
 	`, task.UserID, task.IdempotencyKey).Scan(
-		&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentProfileID, &existing.WorkspaceName,
+		&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentID, &existing.WorkspaceName,
 		&existing.Prompt, &existing.TargetBranch, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
 		&existing.CreatedAt, &existing.UpdatedAt, &existing.CompletedAt, &activeExecID,
 	)
@@ -348,7 +182,7 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 		RETURNING created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, insertTaskQuery,
-		task.ID, task.UserID, task.Namespace, task.AgentProfileID, task.WorkspaceName,
+		task.ID, task.UserID, task.Namespace, task.AgentID, task.WorkspaceName,
 		task.Prompt, task.TargetBranch, task.IdempotencyKey, task.Status, task.MaxAttempts,
 	).Scan(&task.CreatedAt, &task.UpdatedAt)
 	if err != nil {
@@ -362,7 +196,7 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 				FROM tasks t
 				WHERE t.user_id = $1 AND t.idempotency_key = $2
 			`, task.UserID, task.IdempotencyKey).Scan(
-				&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentProfileID, &existing.WorkspaceName,
+				&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentID, &existing.WorkspaceName,
 				&existing.Prompt, &existing.TargetBranch, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
 				&existing.CreatedAt, &existing.UpdatedAt, &existing.CompletedAt, &activeExecID,
 			)
@@ -410,7 +244,7 @@ func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 	var t Task
 	var activeExecID *string
 	err := p.Pool.QueryRow(ctx, query, id).Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentProfileID, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
 	)
@@ -453,7 +287,7 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 		var t Task
 		var activeExecID *string
 		if err := rows.Scan(
-			&t.ID, &t.UserID, &t.Namespace, &t.AgentProfileID, &t.WorkspaceName,
+			&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
 			&t.Prompt, &t.TargetBranch, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 			&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
 		); err != nil {

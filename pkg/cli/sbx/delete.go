@@ -29,7 +29,8 @@ Supported resource types:
   - sessions  (aliases: session, sess)
   - secrets   (aliases: secret)
   - tokens    (aliases: token)
-  - tasks     (aliases: task)`,
+  - tasks     (aliases: task)
+  - agents    (aliases: agent)`,
 		Example: `  # Delete a single sandbox
   buddy-sbx delete sandbox my-box
 
@@ -49,7 +50,10 @@ Supported resource types:
   buddy-sbx delete secret openai
 
   # Delete a user token
-  buddy-sbx delete token tok_abc --user usr_alice`,
+  buddy-sbx delete token tok_abc --user usr_alice
+
+  # Delete an agent
+  buddy-sbx delete agent agent-go`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer func() {
@@ -86,9 +90,12 @@ Supported resource types:
 			case resourceTasks, resourceTask:
 				return runDeleteTasks(cmd, c, names)
 
+			case resourceAgents, resourceAgent:
+				return runDeleteAgents(cmd, c, names)
+
 			default:
 				return fmt.Errorf("unknown resource type %q; "+
-					"choose from: sandboxes (sbx), sessions (sess), secrets, tokens, tasks", args[0])
+					"choose from: sandboxes (sbx), sessions (sess), secrets, tokens, tasks, agents", args[0])
 			}
 		},
 	}
@@ -123,6 +130,25 @@ func runDeleteSandboxes(cmd *cobra.Command, c *client.Client, names []string, us
 
 	if hasErrors {
 		return fmt.Errorf("one or more sandbox deletions failed")
+	}
+	return nil
+}
+
+func runDeleteAgents(cmd *cobra.Command, c *client.Client, names []string) error {
+	ctx := cmd.Context()
+	var hasErrors bool
+
+	for _, id := range names {
+		if err := c.DeleteAgent(ctx, id); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error deleting agent %q: %v\n", id, err)
+			hasErrors = true
+		} else {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "agent %q deleted\n", id)
+		}
+	}
+
+	if hasErrors {
+		return fmt.Errorf("one or more agent deletions failed")
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ Supported resource types:
   - secrets   (aliases: secret)
   - tokens    (aliases: token)
   - tasks     (aliases: task)
+  - agents    (aliases: agent)
 
 ```
 buddy-sbx delete <resource> <name...> [flags]
@@ -49,6 +50,9 @@ buddy-sbx delete <resource> <name...> [flags]
 
   # Delete a user token
   buddy-sbx delete token tok_abc --user usr_alice
+
+  # Delete an agent
+  buddy-sbx delete agent agent-go
 ```
 
 ### Options

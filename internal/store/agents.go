@@ -1,0 +1,368 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Agent represents a persisted agent configuration.
+type Agent struct {
+	ID                         string    `json:"id"`
+	Name                       string    `json:"name"`
+	Description                string    `json:"description,omitempty"`
+	HarnessType                string    `json:"harnessType,omitempty"`
+	HarnessID                  *string   `json:"harnessId,omitempty"`
+	OwnerKind                  string    `json:"ownerKind,omitempty"`
+	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
+	Enabled                    bool      `json:"enabled"`
+	ModelName                  string    `json:"modelName"`
+	SystemPrompt               string    `json:"systemPrompt,omitempty"`
+	VerificationCommand        string    `json:"verificationCommand,omitempty"`
+	MaxSteps                   int       `json:"maxSteps"`
+	TimeoutSeconds             int       `json:"timeoutSeconds"`
+	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
+	CreatedAt                  time.Time `json:"createdAt"`
+	UpdatedAt                  time.Time `json:"updatedAt"`
+}
+
+// AgentUpdate describes fields to patch on an existing agent.
+type AgentUpdate struct {
+	Name                       *string
+	Description                *string
+	HarnessID                  *string
+	ModelName                  *string
+	SystemPrompt               *string
+	VerificationCommand        *string
+	MaxSteps                   *int
+	TimeoutSeconds             *int
+	VerificationTimeoutSeconds *int
+	Enabled                    *bool
+}
+
+const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at`
+
+func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
+	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
+		return strings.TrimSpace(*harnessID)
+	}
+	switch strings.ToLower(strings.TrimSpace(harnessType)) {
+	case "claude", harnessClaudeCode:
+		return harnessClaudeCode
+	case "custom":
+		return "shell"
+	default:
+		return strings.TrimSpace(harnessType)
+	}
+}
+
+func scanAgent(row pgx.Row) (*Agent, error) {
+	var agent Agent
+	var harnessID string
+	var desc, sysPrompt, verifyCmd *string
+	err := row.Scan(
+		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &agent.Enabled,
+		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
+		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	agent.HarnessID = &harnessID
+	agent.HarnessType = harnessID
+	if desc != nil {
+		agent.Description = *desc
+	}
+	if sysPrompt != nil {
+		agent.SystemPrompt = *sysPrompt
+	}
+	if verifyCmd != nil {
+		agent.VerificationCommand = *verifyCmd
+	}
+	return &agent, nil
+}
+
+// CreateAgent persists a new agent configuration.
+func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
+	if agent == nil {
+		return fmt.Errorf("%w: agent is required", ErrInvalidInput)
+	}
+	harnessID := canonicalAgentHarnessID(agent.HarnessID, agent.HarnessType)
+	if strings.TrimSpace(agent.ID) == "" || strings.TrimSpace(agent.Name) == "" || harnessID == "" || strings.TrimSpace(agent.ModelName) == "" {
+		return fmt.Errorf("%w: id, name, harnessId, and modelName are required", ErrInvalidInput)
+	}
+	agent.ID = strings.TrimSpace(agent.ID)
+	agent.Name = strings.TrimSpace(agent.Name)
+	agent.ModelName = strings.TrimSpace(agent.ModelName)
+	agent.HarnessID = &harnessID
+	if agent.HarnessType == "" {
+		agent.HarnessType = harnessID
+	}
+	ownerKind := strings.ToLower(strings.TrimSpace(agent.OwnerKind))
+	if ownerKind == "" {
+		ownerKind = "user"
+	}
+	agent.OwnerKind = ownerKind
+	agent.OwnerNamespace = strings.TrimSpace(agent.OwnerNamespace)
+	if agent.MaxSteps <= 0 {
+		agent.MaxSteps = 30
+	}
+	if agent.TimeoutSeconds <= 0 {
+		agent.TimeoutSeconds = 3600
+	}
+	if agent.VerificationTimeoutSeconds <= 0 {
+		agent.VerificationTimeoutSeconds = 300
+	}
+
+	created, err := scanAgent(p.Pool.QueryRow(ctx, `
+		INSERT INTO agents (
+			id, name, description, harness_id, owner_kind, owner_namespace, enabled,
+			model_name, system_prompt, verification_command, max_steps,
+			timeout_seconds, verification_timeout_seconds, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+		RETURNING `+agentSelectCols,
+		agent.ID, agent.Name, agent.Description, harnessID, ownerKind, agent.OwnerNamespace, agent.Enabled,
+		agent.ModelName, agent.SystemPrompt, agent.VerificationCommand, agent.MaxSteps,
+		agent.TimeoutSeconds, agent.VerificationTimeoutSeconds,
+	))
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			if pgErr.Code == "23505" {
+				return fmt.Errorf("%w: agent %q already exists", ErrConflict, agent.ID)
+			}
+			if pgErr.Code == "23503" {
+				return fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, harnessID)
+			}
+		}
+		return fmt.Errorf("insert agent: %w", err)
+	}
+	*agent = *created
+	return nil
+}
+
+// GetAgent retrieves an agent by ID.
+func (p *Postgres) GetAgent(ctx context.Context, id string) (*Agent, error) {
+	agent, err := scanAgent(p.Pool.QueryRow(ctx, `SELECT `+agentSelectCols+` FROM agents WHERE id = $1`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get agent: %w", err)
+	}
+	return agent, nil
+}
+
+// ListAgents returns all agents ordered by creation time.
+func (p *Postgres) ListAgents(ctx context.Context) ([]Agent, error) {
+	rows, err := p.Pool.Query(ctx, `SELECT `+agentSelectCols+` FROM agents ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list agents: %w", err)
+	}
+	defer rows.Close()
+
+	var items []Agent
+	for rows.Next() {
+		agent, err := scanAgent(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan agent: %w", err)
+		}
+		items = append(items, *agent)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agents: %w", err)
+	}
+	return items, nil
+}
+
+type agentPatchValues struct {
+	name          string
+	description   string
+	harnessID     string
+	modelName     string
+	systemPrompt  string
+	verifyCmd     string
+	maxSteps      int
+	timeoutSecs   int
+	verifyTimeout int
+	enabled       bool
+}
+
+func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchValues, error) {
+	out := agentPatchValues{
+		name:          existing.Name,
+		description:   existing.Description,
+		modelName:     existing.ModelName,
+		systemPrompt:  existing.SystemPrompt,
+		verifyCmd:     existing.VerificationCommand,
+		maxSteps:      existing.MaxSteps,
+		timeoutSecs:   existing.TimeoutSeconds,
+		verifyTimeout: existing.VerificationTimeoutSeconds,
+		enabled:       existing.Enabled,
+	}
+	if existing.HarnessID != nil {
+		out.harnessID = *existing.HarnessID
+	}
+
+	if patch.Name != nil {
+		trimmed := strings.TrimSpace(*patch.Name)
+		if trimmed == "" {
+			return agentPatchValues{}, fmt.Errorf("%w: name cannot be empty", ErrInvalidInput)
+		}
+		out.name = trimmed
+	}
+	if patch.Description != nil {
+		out.description = *patch.Description
+	}
+	if patch.HarnessID != nil {
+		trimmed := canonicalAgentHarnessID(patch.HarnessID, "")
+		if trimmed == "" {
+			return agentPatchValues{}, fmt.Errorf("%w: harnessId cannot be empty", ErrInvalidInput)
+		}
+		out.harnessID = trimmed
+	}
+	if patch.ModelName != nil {
+		trimmed := strings.TrimSpace(*patch.ModelName)
+		if trimmed == "" {
+			return agentPatchValues{}, fmt.Errorf("%w: modelName cannot be empty", ErrInvalidInput)
+		}
+		out.modelName = trimmed
+	}
+	if patch.SystemPrompt != nil {
+		out.systemPrompt = *patch.SystemPrompt
+	}
+	if patch.VerificationCommand != nil {
+		out.verifyCmd = *patch.VerificationCommand
+	}
+	if err := applyAgentNumericPatch(&out, patch); err != nil {
+		return agentPatchValues{}, err
+	}
+	if patch.Enabled != nil {
+		out.enabled = *patch.Enabled
+	}
+	return out, nil
+}
+
+func applyAgentNumericPatch(out *agentPatchValues, patch AgentUpdate) error {
+	if patch.MaxSteps != nil {
+		if *patch.MaxSteps <= 0 {
+			return fmt.Errorf("%w: maxSteps must be positive", ErrInvalidInput)
+		}
+		out.maxSteps = *patch.MaxSteps
+	}
+	if patch.TimeoutSeconds != nil {
+		if *patch.TimeoutSeconds <= 0 {
+			return fmt.Errorf("%w: timeoutSeconds must be positive", ErrInvalidInput)
+		}
+		out.timeoutSecs = *patch.TimeoutSeconds
+	}
+	if patch.VerificationTimeoutSeconds != nil {
+		if *patch.VerificationTimeoutSeconds <= 0 {
+			return fmt.Errorf("%w: verificationTimeoutSeconds must be positive", ErrInvalidInput)
+		}
+		out.verifyTimeout = *patch.VerificationTimeoutSeconds
+	}
+	return nil
+}
+
+// UpdateAgent applies a partial update to an existing agent.
+func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate) (*Agent, error) {
+	if patch.Name == nil && patch.Description == nil && patch.HarnessID == nil &&
+		patch.ModelName == nil && patch.SystemPrompt == nil && patch.VerificationCommand == nil &&
+		patch.MaxSteps == nil && patch.TimeoutSeconds == nil && patch.VerificationTimeoutSeconds == nil &&
+		patch.Enabled == nil {
+		return nil, fmt.Errorf("%w: no updatable fields provided", ErrInvalidInput)
+	}
+
+	tx, err := p.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin agent update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	existing, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentSelectCols+` FROM agents WHERE id = $1 FOR UPDATE`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("lock agent: %w", err)
+	}
+
+	vals, err := validateAndApplyAgentPatch(existing, patch)
+	if err != nil {
+		return nil, err
+	}
+
+	updated, err := scanAgent(tx.QueryRow(ctx, `
+		UPDATE agents
+		SET name = $2,
+		    description = $3,
+		    harness_id = $4,
+		    model_name = $5,
+		    system_prompt = $6,
+		    verification_command = $7,
+		    max_steps = $8,
+		    timeout_seconds = $9,
+		    verification_timeout_seconds = $10,
+		    enabled = $11,
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+agentSelectCols,
+		id, vals.name, vals.description, vals.harnessID, vals.modelName, vals.systemPrompt,
+		vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled,
+	))
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, vals.harnessID)
+		}
+		return nil, fmt.Errorf("update agent: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit agent update: %w", err)
+	}
+	return updated, nil
+}
+
+// DeleteAgent soft-disables the agent if historic tasks reference it, or hard-deletes it otherwise.
+func (p *Postgres) DeleteAgent(ctx context.Context, id string) error {
+	tx, err := p.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin agent delete: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var existingID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM agents WHERE id = $1 FOR UPDATE`, id).Scan(&existingID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("lock agent for delete: %w", err)
+	}
+
+	var referenced bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE agent_id = $1)`, id).Scan(&referenced); err != nil {
+		return fmt.Errorf("check agent task references: %w", err)
+	}
+
+	if referenced {
+		if _, err := tx.Exec(ctx, `UPDATE agents SET enabled = false, updated_at = NOW() WHERE id = $1`, id); err != nil {
+			return fmt.Errorf("soft-disable agent: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `DELETE FROM agents WHERE id = $1`, id); err != nil {
+			return fmt.Errorf("hard-delete agent: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit agent delete: %w", err)
+	}
+	return nil
+}

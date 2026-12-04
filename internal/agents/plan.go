@@ -84,15 +84,19 @@ type Agent struct {
 	Env                        map[string]string `json:"env,omitempty"`
 }
 
-// AgentFromProfile converts a store.AgentProfile into an Agent model.
-func AgentFromProfile(p *store.AgentProfile) *Agent {
+// AgentFromStore converts a store.Agent into an Agent model.
+func AgentFromStore(p *store.Agent) *Agent {
 	if p == nil {
 		return nil
+	}
+	harnessType := p.HarnessType
+	if harnessType == "" && p.HarnessID != nil {
+		harnessType = *p.HarnessID
 	}
 	return &Agent{
 		ID:                         p.ID,
 		Name:                       p.Name,
-		HarnessType:                p.HarnessType,
+		HarnessType:                harnessType,
 		Model:                      p.ModelName,
 		SystemPrompt:               p.SystemPrompt,
 		MaxSteps:                   p.MaxSteps,

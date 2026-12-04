@@ -28,9 +28,11 @@ type TaskStore interface {
 	CancelTask(ctx context.Context, id string) error
 	GetExecution(ctx context.Context, id string) (*store.Execution, error)
 	ListExecutionsByTask(ctx context.Context, taskID string) ([]store.Execution, error)
-	CreateAgentProfile(ctx context.Context, profile *store.AgentProfile) error
-	GetAgentProfile(ctx context.Context, id string) (*store.AgentProfile, error)
-	ListAgentProfiles(ctx context.Context) ([]store.AgentProfile, error)
+	CreateAgent(ctx context.Context, agent *store.Agent) error
+	GetAgent(ctx context.Context, id string) (*store.Agent, error)
+	ListAgents(ctx context.Context) ([]store.Agent, error)
+	UpdateAgent(ctx context.Context, id string, patch store.AgentUpdate) (*store.Agent, error)
+	DeleteAgent(ctx context.Context, id string) error
 	ClaimNextExecution(ctx context.Context, workerID string) (*store.Execution, error)
 	UpdateExecutionHeartbeat(ctx context.Context, executionID string) error
 	AppendExecutionLog(ctx context.Context, executionID string, chunk string) error
@@ -112,25 +114,14 @@ func (h *TaskHandlers) ExecutionRouter() chi.Router {
 	return r
 }
 
-// AgentProfileRouter returns a Chi router for /agent-profiles operations.
-func (h *TaskHandlers) AgentProfileRouter() chi.Router {
-	r := chi.NewRouter()
-	r.Post("/", h.CreateAgentProfileHandler)
-	r.Get("/", h.ListAgentProfilesHandler)
-	r.Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
-		h.GetAgentProfileHandler(w, r, chi.URLParam(r, "id"))
-	})
-	return r
-}
-
 func (h *TaskHandlers) initRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Mount("/api/v1/tasks", h.TaskRouter())
 	r.Mount("/api/v1/executions", h.ExecutionRouter())
-	r.Mount("/api/v1/agent-profiles", h.AgentProfileRouter())
+	r.Mount("/api/v1/agents", h.AgentRouter())
 	r.Mount("/tasks", h.TaskRouter())
 	r.Mount("/executions", h.ExecutionRouter())
-	r.Mount("/agent-profiles", h.AgentProfileRouter())
+	r.Mount("/agents", h.AgentRouter())
 	return r
 }
 
@@ -144,6 +135,49 @@ func (h *TaskHandlers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.router = h.initRouter()
 	}
 	h.router.ServeHTTP(w, r)
+}
+
+func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Principal, ns, rawAgentID string) (string, int, string) {
+	trimmedAgentID := strings.TrimSpace(rawAgentID)
+	if trimmedAgentID == "" {
+		return "", http.StatusBadRequest, "agentId is required"
+	}
+	agent, err := h.store.GetAgent(r.Context(), trimmedAgentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", http.StatusBadRequest, fmt.Sprintf("Agent %q not found", trimmedAgentID)
+		}
+		return "", http.StatusInternalServerError, "Internal server error"
+	}
+	if !agents.CanViewAgent(principal, ns, agent) {
+		return "", http.StatusForbidden, fmt.Sprintf("Forbidden: cannot use agent %q", trimmedAgentID)
+	}
+	if !agent.Enabled {
+		return "", http.StatusBadRequest, fmt.Sprintf("Agent %q is disabled", agent.ID)
+	}
+	if h.harnesses != nil {
+		harnessID := agents.CanonicalHarnessID(agent.HarnessType)
+		if agent.HarnessID != nil && strings.TrimSpace(*agent.HarnessID) != "" {
+			harnessID = strings.TrimSpace(*agent.HarnessID)
+		}
+		harness, hErr := h.harnesses.GetHarness(r.Context(), harnessID)
+		if hErr != nil {
+			if errors.Is(hErr, store.ErrNotFound) {
+				return "", http.StatusBadRequest, fmt.Sprintf("Harness %q not found", harnessID)
+			}
+			return "", http.StatusInternalServerError, "Internal server error"
+		}
+		if !harness.Enabled {
+			return "", http.StatusBadRequest, fmt.Sprintf("Harness %q is disabled", harness.ID)
+		}
+		if !harness.Builtin && !h.customHarnesses.Enabled {
+			return "", http.StatusForbidden, "Custom harnesses are disabled"
+		}
+		if len(harness.AllowedNamespaces) > 0 && !slices.Contains(harness.AllowedNamespaces, ns) {
+			return "", http.StatusForbidden, fmt.Sprintf("Harness %q is not allowed in namespace %q", harness.ID, ns)
+		}
+	}
+	return trimmedAgentID, 0, ""
 }
 
 func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request) {
@@ -188,44 +222,10 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		ns = req.Namespace
 	}
 
-	if req.AgentProfileID != nil && strings.TrimSpace(*req.AgentProfileID) != "" {
-		trimmedID := strings.TrimSpace(*req.AgentProfileID)
-		profile, err := h.store.GetAgentProfile(r.Context(), trimmedID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				http.Error(w, fmt.Sprintf("Agent profile %q not found", trimmedID), http.StatusBadRequest)
-				return
-			}
-			http.Error(w, "Internal server error", http.StatusInternalServerError)
-			return
-		}
-		if h.harnesses != nil {
-			harnessID := agents.CanonicalHarnessID(profile.HarnessType)
-			if profile.HarnessID != nil && strings.TrimSpace(*profile.HarnessID) != "" {
-				harnessID = strings.TrimSpace(*profile.HarnessID)
-			}
-			harness, hErr := h.harnesses.GetHarness(r.Context(), harnessID)
-			if hErr != nil {
-				if errors.Is(hErr, store.ErrNotFound) {
-					http.Error(w, fmt.Sprintf("Harness %q not found", harnessID), http.StatusBadRequest)
-					return
-				}
-				http.Error(w, "Internal server error", http.StatusInternalServerError)
-				return
-			}
-			if !harness.Enabled {
-				http.Error(w, fmt.Sprintf("Harness %q is disabled", harness.ID), http.StatusBadRequest)
-				return
-			}
-			if !harness.Builtin && !h.customHarnesses.Enabled {
-				http.Error(w, "Custom harnesses are disabled", http.StatusForbidden)
-				return
-			}
-			if len(harness.AllowedNamespaces) > 0 && !slices.Contains(harness.AllowedNamespaces, ns) {
-				http.Error(w, fmt.Sprintf("Harness %q is not allowed in namespace %q", harness.ID, ns), http.StatusForbidden)
-				return
-			}
-		}
+	trimmedAgentID, status, errMsg := h.validateTaskAgent(r, principal, ns, req.AgentID)
+	if status != 0 {
+		http.Error(w, errMsg, status)
+		return
 	}
 
 	maxAttempts := 1
@@ -240,7 +240,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		ID:             taskID,
 		UserID:         principal.ID,
 		Namespace:      ns,
-		AgentProfileID: req.AgentProfileID,
+		AgentID:        &trimmedAgentID,
 		WorkspaceName:  req.WorkspaceName,
 		Prompt:         req.Prompt,
 		TargetBranch:   req.TargetBranch,
@@ -469,132 +469,12 @@ func (h *TaskHandlers) GetExecutionLogsHandler(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write([]byte(logContent))
 }
 
-func (h *TaskHandlers) CreateAgentProfileHandler(w http.ResponseWriter, r *http.Request) {
-	principal, ok := PrincipalFromContext(r.Context())
-	if !ok || principal.Role != roleAdmin {
-		http.Error(w, "Forbidden: admin role required to manage agent profiles", http.StatusForbidden)
-		return
-	}
-
-	var req apiv1.CreateAgentProfileRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid profile payload: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	if req.ID == "" {
-		req.ID = generateID("profile")
-	}
-	var harnessID *string
-	if req.HarnessID != nil && strings.TrimSpace(*req.HarnessID) != "" {
-		hid := strings.TrimSpace(*req.HarnessID)
-		if h.harnesses != nil {
-			harness, hErr := h.harnesses.GetHarness(r.Context(), hid)
-			if hErr != nil {
-				if errors.Is(hErr, store.ErrNotFound) {
-					http.Error(w, fmt.Sprintf("Harness %q not found", hid), http.StatusBadRequest)
-					return
-				}
-				http.Error(w, "Internal server error", http.StatusInternalServerError)
-				return
-			}
-			if req.HarnessType == "" {
-				if harness.Builtin {
-					req.HarnessType = harness.ID
-				} else {
-					req.HarnessType = agents.HarnessCustom
-				}
-			}
-		} else if req.HarnessType == "" {
-			req.HarnessType = agents.HarnessCustom
-		}
-		harnessID = &hid
-	}
-	if req.Name == "" || req.HarnessType == "" || req.ModelName == "" {
-		http.Error(w, "name, harnessType (or harnessId), and modelName are required", http.StatusBadRequest)
-		return
-	}
-
-	maxSteps := 30
-	if req.MaxSteps != nil && *req.MaxSteps > 0 {
-		maxSteps = *req.MaxSteps
-	}
-	timeout := 3600
-	if req.TimeoutSeconds != nil && *req.TimeoutSeconds > 0 {
-		timeout = *req.TimeoutSeconds
-	}
-	verifyTimeout := 300
-	if req.VerificationTimeoutSeconds != nil && *req.VerificationTimeoutSeconds > 0 {
-		verifyTimeout = *req.VerificationTimeoutSeconds
-	}
-
-	prof := &store.AgentProfile{
-		ID:                         req.ID,
-		Name:                       req.Name,
-		Description:                req.Description,
-		HarnessType:                req.HarnessType,
-		HarnessID:                  harnessID,
-		ModelName:                  req.ModelName,
-		SystemPrompt:               req.SystemPrompt,
-		VerificationCommand:        req.VerificationCommand,
-		MaxSteps:                   maxSteps,
-		TimeoutSeconds:             timeout,
-		VerificationTimeoutSeconds: verifyTimeout,
-	}
-
-	if err := h.store.CreateAgentProfile(r.Context(), prof); err != nil {
-		http.Error(w, fmt.Sprintf("Create profile: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	created, err := h.store.GetAgentProfile(r.Context(), req.ID)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Retrieve profile: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(profileToResponse(created))
-}
-
-func (h *TaskHandlers) GetAgentProfileHandler(w http.ResponseWriter, r *http.Request, id string) {
-	prof, err := h.store.GetAgentProfile(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "Agent profile not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, fmt.Sprintf("Get profile: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(profileToResponse(prof))
-}
-
-func (h *TaskHandlers) ListAgentProfilesHandler(w http.ResponseWriter, r *http.Request) {
-	profiles, err := h.store.ListAgentProfiles(r.Context())
-	if err != nil {
-		http.Error(w, fmt.Sprintf("List profiles: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	items := make([]apiv1.AgentProfileResponse, 0, len(profiles))
-	for _, p := range profiles {
-		items = append(items, profileToResponse(&p))
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(apiv1.ListAgentProfilesResponse{Profiles: items})
-}
-
 func taskToResponse(t *store.Task) apiv1.TaskResponse {
 	return apiv1.TaskResponse{
 		ID:                t.ID,
 		UserID:            t.UserID,
 		Namespace:         t.Namespace,
-		AgentProfileID:    t.AgentProfileID,
+		AgentID:           t.AgentID,
 		WorkspaceName:     t.WorkspaceName,
 		Prompt:            t.Prompt,
 		TargetBranch:      t.TargetBranch,
@@ -630,23 +510,5 @@ func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 		LastHeartbeatAt:    e.LastHeartbeatAt,
 		CompletedAt:        e.CompletedAt,
 		CreatedAt:          e.CreatedAt,
-	}
-}
-
-func profileToResponse(p *store.AgentProfile) apiv1.AgentProfileResponse {
-	return apiv1.AgentProfileResponse{
-		ID:                         p.ID,
-		Name:                       p.Name,
-		Description:                p.Description,
-		HarnessType:                p.HarnessType,
-		HarnessID:                  p.HarnessID,
-		ModelName:                  p.ModelName,
-		SystemPrompt:               p.SystemPrompt,
-		VerificationCommand:        p.VerificationCommand,
-		MaxSteps:                   p.MaxSteps,
-		TimeoutSeconds:             p.TimeoutSeconds,
-		VerificationTimeoutSeconds: p.VerificationTimeoutSeconds,
-		CreatedAt:                  p.CreatedAt,
-		UpdatedAt:                  p.UpdatedAt,
 	}
 }
