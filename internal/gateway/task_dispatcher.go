@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -126,6 +127,7 @@ type HarnessReader interface {
 type TaskDispatcher struct {
 	store               TaskStore
 	harnesses           HarnessReader
+	customHarnesses     CustomHarnessConfig
 	client              client.Client
 	executor            RemoteStreamExecutor
 	workerID            string
@@ -194,6 +196,13 @@ func (d *TaskDispatcher) SetHarnesses(harnesses HarnessReader) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.harnesses = harnesses
+}
+
+// SetCustomHarnesses configures custom harness enforcement and sandbox hardening settings.
+func (d *TaskDispatcher) SetCustomHarnesses(cfg CustomHarnessConfig) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.customHarnesses = cfg
 }
 
 // Start begins the dispatcher worker and sweeper loops.
@@ -530,6 +539,28 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 		},
 	}
 
+	if plan.IsCustomHarness {
+		d.mu.Lock()
+		customCfg := d.customHarnesses
+		d.mu.Unlock()
+		if !customCfg.Enabled || strings.TrimSpace(customCfg.RuntimeClassName) == "" {
+			return nil, &NonRetryableExecutionError{
+				Err: errors.New("custom harness runtime class is not configured"),
+			}
+		}
+		rc := strings.TrimSpace(customCfg.RuntimeClassName)
+		allowInternetWeb := false
+		allowDNS := true
+		sbx.Spec.Command = []string{"/opt/buddy/bin/buddy-runner", "wait"}
+		sbx.Spec.Args = nil
+		sbx.Spec.RuntimeClassName = &rc
+		sbx.Spec.Network = sandboxesv1alpha1.NetworkSpec{
+			AllowInternetWeb: &allowInternetWeb,
+			AllowAPIBroker:   true,
+			AllowDNS:         &allowDNS,
+		}
+	}
+
 	capabilityHash, err := d.configureProviderCredentialsForSandbox(ctx, task, exec, profile, plan, sbx, sbxName)
 	if err != nil {
 		return nil, err
@@ -620,6 +651,7 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 
 	d.mu.Lock()
 	harnesses := d.harnesses
+	customCfg := d.customHarnesses
 	d.mu.Unlock()
 
 	if harnesses == nil {
@@ -644,14 +676,38 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 			Err: fmt.Errorf("harness %q is disabled", h.ID),
 		}
 	}
+	if !h.Builtin {
+		if !customCfg.Enabled {
+			return nil, &NonRetryableExecutionError{
+				Err: fmt.Errorf("custom harness %q cannot run when BUDDY_CUSTOM_HARNESSES is disabled", h.ID),
+			}
+		}
+		if strings.TrimSpace(customCfg.RuntimeClassName) == "" || len(customCfg.RegistryAllowlist) == 0 {
+			return nil, &NonRetryableExecutionError{
+				Err: fmt.Errorf("custom harness %q requires runtime class and registry allowlist configuration", h.ID),
+			}
+		}
+		if err := agents.ValidateCustomImage(h.Image, customCfg.RegistryAllowlist); err != nil {
+			return nil, &NonRetryableExecutionError{
+				Err: fmt.Errorf("custom harness %q image failed validation: %w", h.ID, err),
+			}
+		}
+		if err := agents.ValidateEntrypoint(h.Entrypoint); err != nil {
+			return nil, &NonRetryableExecutionError{
+				Err: fmt.Errorf("custom harness %q entrypoint failed validation: %w", h.ID, err),
+			}
+		}
+	}
 
 	return agents.ResolveHarness(&agents.HarnessSpec{
 		ID:                h.ID,
+		Name:              h.Name,
 		Image:             h.Image,
 		Entrypoint:        h.Entrypoint,
 		Provider:          h.Provider,
 		RequiresWorkspace: h.RequiresWorkspace,
 		ModelAllowlist:    h.ModelAllowlist,
+		AllowedNamespaces: h.AllowedNamespaces,
 		Builtin:           h.Builtin,
 		SpecVersion:       h.SpecVersion,
 	}), nil
@@ -681,6 +737,16 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			ExitCode:     &exitCode,
 			ErrorMessage: err.Error(),
 		}, runErr
+	}
+
+	if harness != nil && len(harness.AllowedNamespaces) > 0 && !slices.Contains(harness.AllowedNamespaces, task.Namespace) {
+		exitCode := 1
+		err := fmt.Errorf("harness %q is not allowed in namespace %q", harness.ID, task.Namespace)
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: err.Error(),
+		}, &NonRetryableExecutionError{Err: err}
 	}
 
 	agent := agents.AgentFromProfile(profile)

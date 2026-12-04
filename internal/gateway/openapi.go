@@ -392,11 +392,13 @@ type DeleteAdminUserSandboxInput struct {
 
 type AdminHarnessItem struct {
 	ID                string    `json:"id" doc:"Harness identifier"`
+	Name              string    `json:"name,omitempty" doc:"Custom harness display name"`
 	Image             string    `json:"image" doc:"Container image reference"`
 	Entrypoint        string    `json:"entrypoint" doc:"Container entrypoint script"`
 	Provider          string    `json:"provider" doc:"Fixed provider service if constrained"`
 	RequiresWorkspace bool      `json:"requiresWorkspace" doc:"Whether a persistent workspace is required"`
 	ModelAllowlist    []string  `json:"modelAllowlist,omitempty" doc:"Optional list of allowed model names"`
+	AllowedNamespaces []string  `json:"allowedNamespaces,omitempty" doc:"Optional list of Kubernetes namespaces allowed to use this harness"`
 	Builtin           bool      `json:"builtin" doc:"Whether this is a built-in platform harness"`
 	SpecVersion       string    `json:"specVersion" doc:"Adapter contract specification version"`
 	Enabled           bool      `json:"enabled" doc:"Whether this harness is enabled for dispatch"`
@@ -423,17 +425,43 @@ type GetAdminHarnessOutput struct {
 type UpdateAdminHarnessInput struct {
 	ID   string `path:"id" doc:"Target harness identifier"`
 	Body struct {
-		Image             *string   `json:"image,omitempty" doc:"Updated container image reference"`
-		Entrypoint        *string   `json:"entrypoint,omitempty" doc:"Updated entrypoint (non-builtin only)"`
-		Provider          *string   `json:"provider,omitempty" doc:"Updated provider (non-builtin only)"`
+		Image             *string   `json:"image,omitempty" doc:"Updated container image reference (built-in only)"`
+		Entrypoint        *string   `json:"entrypoint,omitempty" doc:"Updated entrypoint (immutable)"`
+		Provider          *string   `json:"provider,omitempty" doc:"Updated provider (immutable)"`
 		RequiresWorkspace *bool     `json:"requiresWorkspace,omitempty" doc:"Updated workspace requirement (non-builtin only)"`
 		ModelAllowlist    *[]string `json:"modelAllowlist,omitempty" doc:"Updated model allowlist (non-builtin only)"`
+		AllowedNamespaces *[]string `json:"allowedNamespaces,omitempty" doc:"Updated allowed namespaces (non-builtin only)"`
 		Enabled           *bool     `json:"enabled,omitempty" doc:"Whether the harness is enabled"`
 	}
 }
 
 type UpdateAdminHarnessOutput struct {
 	Body AdminHarnessItem
+}
+
+type CreateAdminHarnessInput struct {
+	Body struct {
+		Name              string   `json:"name" doc:"Custom harness name"`
+		Image             string   `json:"image" doc:"Digest-pinned container image reference"`
+		Entrypoint        string   `json:"entrypoint,omitempty" doc:"Optional container entrypoint script"`
+		Provider          string   `json:"provider,omitempty" doc:"Optional fixed provider service"`
+		RequiresWorkspace *bool    `json:"requiresWorkspace,omitempty" doc:"Whether a persistent workspace is required"`
+		ModelAllowlist    []string `json:"modelAllowlist,omitempty" doc:"Optional list of allowed model names"`
+		AllowedNamespaces []string `json:"allowedNamespaces,omitempty" doc:"Optional list of Kubernetes namespaces allowed to use this harness"`
+		Enabled           *bool    `json:"enabled,omitempty" doc:"Whether the harness is enabled"`
+	}
+}
+
+type CreateAdminHarnessOutput struct {
+	Body AdminHarnessItem
+}
+
+type DeleteAdminHarnessInput struct {
+	ID string `path:"id" doc:"Target harness identifier"`
+}
+
+type DeleteAdminHarnessOutput struct {
+	Status int `status:"204"`
 }
 
 type ListCredentialsInput struct{}
@@ -1043,6 +1071,30 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:          []string{"Admin"},
 	}, func(ctx context.Context, input *UpdateAdminHarnessInput) (*UpdateAdminHarnessOutput, error) {
 		return &UpdateAdminHarnessOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createAdminHarness",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/admin/harnesses",
+		Summary:       "Register custom harness (Admin)",
+		Description:   "Registers a new custom harness when BUDDY_CUSTOM_HARNESSES is enabled.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Admin"},
+	}, func(ctx context.Context, input *CreateAdminHarnessInput) (*CreateAdminHarnessOutput, error) {
+		return &CreateAdminHarnessOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteAdminHarness",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/admin/harnesses/{id}",
+		Summary:       "Delete custom harness (Admin)",
+		Description:   "Deletes a non-builtin harness if not referenced by any agent profile or active execution.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Admin"},
+	}, func(ctx context.Context, input *DeleteAdminHarnessInput) (*DeleteAdminHarnessOutput, error) {
+		return &DeleteAdminHarnessOutput{Status: http.StatusNoContent}, nil
 	})
 
 	huma.Register(api, huma.Operation{

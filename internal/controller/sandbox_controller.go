@@ -349,6 +349,22 @@ func (r *SandboxReconciler) validateAndInitSandbox(ctx context.Context, sandbox 
 		sandbox.Status.StartTime = &now
 		sandbox.Status.Phase = sandboxesv1alpha1.SandboxPhasePending
 	}
+	if len(sandbox.Spec.Command) > 0 && strings.HasPrefix(sandbox.Spec.Command[0], "/opt/buddy/bin/") && r.getToolsInitImage() == "" {
+		now := metav1.Now()
+		sandbox.Status.Phase = sandboxesv1alpha1.SandboxPhaseFailed
+		sandbox.Status.CompletionTime = &now
+		meta.SetStatusCondition(&sandbox.Status.Conditions, metav1.Condition{
+			Type:               sandboxesv1alpha1.ConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "InvalidToolsConfiguration",
+			Message:            "sandbox requires /opt/buddy/bin tools volume but BUDDY_TOOLS_INIT_IMAGE is not configured",
+			LastTransitionTime: now,
+		})
+		if statusErr := r.Status().Update(ctx, sandbox); statusErr != nil {
+			return true, statusErr
+		}
+		return true, nil
+	}
 	_, gitSpec, _ := r.resolveWorkspaceDetails(sandbox)
 	if err := validateGitWorkspace(gitSpec); err != nil {
 		now := metav1.Now()

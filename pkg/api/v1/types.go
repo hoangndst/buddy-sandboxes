@@ -333,6 +333,7 @@ type AgentProfileResponse struct {
 	Name                       string    `json:"name"`
 	Description                string    `json:"description,omitempty"`
 	HarnessType                string    `json:"harnessType"`
+	HarnessID                  *string   `json:"harnessId,omitempty"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`
 	VerificationCommand        string    `json:"verificationCommand,omitempty"`
@@ -345,16 +346,17 @@ type AgentProfileResponse struct {
 
 // CreateAgentProfileRequest defines the payload to register an agent profile.
 type CreateAgentProfileRequest struct {
-	ID                         string `json:"id"`
-	Name                       string `json:"name"`
-	Description                string `json:"description,omitempty"`
-	HarnessType                string `json:"harnessType"`
-	ModelName                  string `json:"modelName"`
-	SystemPrompt               string `json:"systemPrompt,omitempty"`
-	VerificationCommand        string `json:"verificationCommand,omitempty"`
-	MaxSteps                   *int   `json:"maxSteps,omitempty"`
-	TimeoutSeconds             *int   `json:"timeoutSeconds,omitempty"`
-	VerificationTimeoutSeconds *int   `json:"verificationTimeoutSeconds,omitempty"`
+	ID                         string  `json:"id"`
+	Name                       string  `json:"name"`
+	Description                string  `json:"description,omitempty"`
+	HarnessType                string  `json:"harnessType"`
+	HarnessID                  *string `json:"harnessId,omitempty"`
+	ModelName                  string  `json:"modelName"`
+	SystemPrompt               string  `json:"systemPrompt,omitempty"`
+	VerificationCommand        string  `json:"verificationCommand,omitempty"`
+	MaxSteps                   *int    `json:"maxSteps,omitempty"`
+	TimeoutSeconds             *int    `json:"timeoutSeconds,omitempty"`
+	VerificationTimeoutSeconds *int    `json:"verificationTimeoutSeconds,omitempty"`
 }
 
 // ListAgentProfilesResponse represents a list of agent profiles.

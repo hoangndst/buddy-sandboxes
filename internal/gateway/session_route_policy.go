@@ -154,9 +154,9 @@ func sessionAdminHarnessRouteAllowed(method, path string) bool {
 	}
 	switch len(parts) {
 	case 4:
-		return method == http.MethodGet
+		return method == http.MethodGet || method == http.MethodPost
 	case 5:
-		return method == http.MethodGet || method == http.MethodPatch
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
 	default:
 		return false
 	}
