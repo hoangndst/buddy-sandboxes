@@ -180,8 +180,12 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if req.Model != "" && req.Provider != "" && !providerService.SupportsDefaultModel {
-		http.Error(w, "Selected provider does not support model overrides", http.StatusBadRequest)
-		return
+		if interactivePlan == nil {
+			http.Error(w, "Selected provider does not support model overrides", http.StatusBadRequest)
+			return
+		}
+		// Agent models are validated by PlanInteractive and passed via InteractiveCommand.
+		req.Model = ""
 	}
 	if req.CredentialKey != "" && req.Provider == "" {
 		http.Error(w, "credentialKey requires provider", http.StatusBadRequest)
@@ -564,7 +568,7 @@ func (h *Handlers) prepareAgentSandboxRequest(
 		return nil, "", http.StatusBadRequest, err.Error()
 	}
 
-	if err := applyInteractivePlanToRequest(req, agentRecord, plan, h.customHarnesses); err != nil {
+	if err := applyInteractivePlanToRequest(req, plan, h.customHarnesses); err != nil {
 		return nil, "", http.StatusBadRequest, err.Error()
 	}
 	return &plan, agentRecord.ID, 0, ""
@@ -666,7 +670,6 @@ const msgCustomHarnessesDisabled = "Custom harnesses are disabled"
 
 func applyInteractivePlanToRequest(
 	req *apiv1.CreateSandboxRequest,
-	agentRecord *store.Agent,
 	plan agents.InteractivePlan,
 	customCfg CustomHarnessConfig,
 ) error {
@@ -685,9 +688,6 @@ func applyInteractivePlanToRequest(
 			}
 		}
 		req.Network.AllowAPIBroker = true
-	}
-	if strings.TrimSpace(req.Model) == "" && strings.TrimSpace(agentRecord.ModelName) != "" {
-		req.Model = strings.TrimSpace(agentRecord.ModelName)
 	}
 	if len(req.Command) == 0 {
 		req.Command = plan.ContainerCommand

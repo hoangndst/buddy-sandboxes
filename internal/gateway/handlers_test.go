@@ -1830,3 +1830,50 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateSandboxWithAnthropicAgent(t *testing.T) {
+	scheme := setupTestScheme(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	agentStore := newMemTaskStore()
+	harnessStore := newMemHarnessStore()
+
+	claudeHarness := "claude-code"
+	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
+		ID:             "agent-claude-1",
+		Name:           "my-claude",
+		HarnessID:      &claudeHarness,
+		OwnerKind:      agents.OwnerKindUser,
+		OwnerNamespace: "test-tenant",
+		ModelName:      "claude-sonnet-4-5",
+		Enabled:        true,
+	})
+	creds := &namedProviderRecordResolverStub{
+		records: map[string]credentials.Record{
+			"anthropic/": {Key: "ant-secret"},
+		},
+	}
+	caps := &recordingCapabilityLifecycleStub{}
+	handlers := NewHandlers(fakeClient, nil, nil)
+	handlers.SetProviderServices(creds, caps)
+	handlers.SetAgentServices(agentStore, harnessStore, CustomHarnessConfig{})
+
+	ctx := WithPrincipal(WithTenantNamespace(context.Background(), "test-tenant"), identity.Principal{
+		ID:        "user-1",
+		Namespace: "test-tenant",
+		Role:      identity.RoleUser,
+	})
+	body := `{"name":"sbx-claude-1","agent":"agent-claude-1","model":"claude-opus-4-1"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body)).WithContext(ctx)
+	rr := httptest.NewRecorder()
+	handlers.CreateSandboxHandler(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for anthropic claude-code agent, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp apiv1.SandboxResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.InteractiveCommand) != 4 || resp.InteractiveCommand[0] != "claude" || resp.InteractiveCommand[3] != "claude-opus-4-1" {
+		t.Fatalf("unexpected InteractiveCommand: %v", resp.InteractiveCommand)
+	}
+}

@@ -49,12 +49,13 @@ func TestDeleteSandboxAfterSyncIgnoresCanceledTerminalContext(t *testing.T) {
 }
 
 type projectGatewayOptions struct {
-	conflict      bool
-	nameCollision bool
-	deleteFailure bool
-	exitCode      int
-	resultName    string
-	failureStage  string
+	conflict           bool
+	nameCollision      bool
+	deleteFailure      bool
+	exitCode           int
+	resultName         string
+	failureStage       string
+	interactiveCommand []string
 }
 
 type projectGatewayState struct {
@@ -66,6 +67,7 @@ type projectGatewayState struct {
 	command         *apiv1.CreateSandboxRequest
 	execCount       int
 	lastExecTTY     string
+	lastExecCmd     []string
 }
 
 //nolint:gocyclo // This fake gateway coordinates the HTTP and WebSocket lifecycle used by the integration tests.
@@ -116,7 +118,11 @@ func newProjectGateway(
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(apiv1.SandboxResponse{ID: "project-id", Phase: "Pending"})
+			_ = json.NewEncoder(w).Encode(apiv1.SandboxResponse{
+				ID:                 "project-id",
+				Phase:              "Pending",
+				InteractiveCommand: opts.interactiveCommand,
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sandboxes/project-id":
 			phase := "Running"
 			if opts.failureStage == "readiness" {
@@ -158,6 +164,7 @@ func newProjectGateway(
 			}
 			state.execCount++
 			state.lastExecTTY = r.URL.Query().Get("tty")
+			state.lastExecCmd = r.URL.Query()["cmd"]
 			exitCode := opts.exitCode
 			if opts.failureStage == "initialization" {
 				exitCode = 1
@@ -595,5 +602,29 @@ func TestRunProjectWorkflowAgentInitGit(t *testing.T) {
 	}
 	if state.execCount != 2 {
 		t.Fatalf("expected git init + agent exec (2 execs), got %d", state.execCount)
+	}
+}
+
+func TestRunProjectWorkflowAgentPrependsInteractiveCommand(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "source.txt"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, state, closeServer := newProjectGateway(t, project, projectGatewayOptions{
+		interactiveCommand: []string{"claude", "--dangerously-skip-permissions"},
+	})
+	defer closeServer()
+
+	opts := projectWorkflowOptions(project, false)
+	opts.TaskArgs = []string{"fix the tests"}
+	opts.AgentCommand = buildPlainCommand(opts.TaskArgs, "")
+	opts.CreateRequest = &apiv1.CreateSandboxRequest{Agent: "claude-agent"}
+
+	if err := runProjectWorkflow(context.Background(), c, opts); err != nil {
+		t.Fatalf("agent project run with task args failed: %v", err)
+	}
+	want := []string{"claude", "--dangerously-skip-permissions", "fix the tests"}
+	if !reflect.DeepEqual(state.lastExecCmd, want) {
+		t.Fatalf("expected interactive command + task args %v, got %v", want, state.lastExecCmd)
 	}
 }

@@ -243,7 +243,7 @@ func runProjectWorkflow(ctx context.Context, c *client.Client, opts projectRunOp
 	}
 
 	agentCommand := opts.AgentCommand
-	if len(agentCommand) == 0 && len(sandbox.InteractiveCommand) > 0 {
+	if opts.EntryPoint == "" && len(sandbox.InteractiveCommand) > 0 {
 		agentCommand = append([]string(nil), sandbox.InteractiveCommand...)
 		agentCommand = append(agentCommand, opts.TaskArgs...)
 	}
