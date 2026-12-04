@@ -279,6 +279,32 @@ func (m *memTaskStore) AppendExecutionLog(ctx context.Context, executionID strin
 	return nil
 }
 
+func optStringPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func (m *memTaskStore) RecordExecutionSnapshot(ctx context.Context, executionID string, snap store.ExecutionSnapshot) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.executions[executionID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	e.ResolvedAgentID = optStringPtr(snap.AgentID)
+	e.ResolvedHarnessID = optStringPtr(snap.HarnessID)
+	e.ResolvedImage = optStringPtr(snap.Image)
+	e.ResolvedHarnessImage = optStringPtr(snap.Image)
+	e.ResolvedModel = optStringPtr(snap.Model)
+	e.ResolvedCredentialKey = optStringPtr(snap.CredentialKey)
+	e.ResolvedWorkspace = optStringPtr(snap.Workspace)
+	e.ResolvedBaseRef = optStringPtr(snap.BaseRef)
+	return nil
+}
+
 func (m *memTaskStore) BindExecutionRunner(ctx context.Context, executionID string, leaseName, sandboxName string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

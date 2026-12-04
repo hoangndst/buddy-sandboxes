@@ -65,6 +65,8 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 	err := p.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version='007_execution_diff')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='008_harnesses')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='009_named_provider_credentials')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='010_agents_and_tasks')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='011_auth_sessions')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='012_ws_tickets')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='013_harness_allowed_namespaces')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='014_session_sandbox_uid')`).Scan(&applied)

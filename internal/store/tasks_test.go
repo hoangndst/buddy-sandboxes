@@ -595,3 +595,93 @@ func TestAppendExecutionLogConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordExecutionSnapshotPostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	agentID := fmt.Sprintf("agent_snap_%d", time.Now().UnixNano())
+	if err := db.CreateAgentProfile(ctx, &AgentProfile{
+		ID:             agentID,
+		Name:           "Snapshot Agent",
+		HarnessType:    "claude",
+		OwnerKind:      "namespace",
+		OwnerNamespace: "team-alpha",
+		ModelName:      "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatalf("create agent profile: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM agents WHERE id=$1", agentID)
+	})
+
+	gotAgent, err := db.GetAgentProfile(ctx, agentID)
+	if err != nil {
+		t.Fatalf("get agent profile: %v", err)
+	}
+	if gotAgent.HarnessID == nil || *gotAgent.HarnessID != "claude-code" {
+		t.Fatalf("expected canonical harnessId claude-code, got %v", gotAgent.HarnessID)
+	}
+	if gotAgent.OwnerKind != "namespace" || gotAgent.OwnerNamespace != "team-alpha" || !gotAgent.Enabled {
+		t.Fatalf("unexpected agent metadata: ownerKind=%q ownerNamespace=%q enabled=%v", gotAgent.OwnerKind, gotAgent.OwnerNamespace, gotAgent.Enabled)
+	}
+
+	taskID := fmt.Sprintf("task_snap_%d", time.Now().UnixNano())
+	execID := fmt.Sprintf("exec_snap_%d", time.Now().UnixNano())
+	baseRef := "main"
+	_, _, err = db.CreateTask(ctx, &Task{
+		ID:             taskID,
+		UserID:         userID,
+		Namespace:      "team-alpha",
+		AgentProfileID: &agentID,
+		WorkspaceName:  "ws-snap",
+		Prompt:         "snapshot test",
+		TargetBranch:   &baseRef,
+		IdempotencyKey: fmt.Sprintf("idemp_snap_%d", time.Now().UnixNano()),
+	}, execID)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM tasks WHERE id=$1", taskID)
+	})
+
+	snap := ExecutionSnapshot{
+		AgentID:       agentID,
+		HarnessID:     "claude-code",
+		Image:         "buddy-sandboxes-claude-code:local",
+		Model:         "claude-sonnet-4-5",
+		CredentialKey: "team-anthropic",
+		Workspace:     "ws-snap",
+		BaseRef:       "main",
+	}
+	if err := db.RecordExecutionSnapshot(ctx, execID, snap); err != nil {
+		t.Fatalf("record execution snapshot: %v", err)
+	}
+
+	gotExec, err := db.GetExecution(ctx, execID)
+	if err != nil {
+		t.Fatalf("get execution: %v", err)
+	}
+	assertSnapField := func(name string, got *string, want string) {
+		t.Helper()
+		if got == nil || *got != want {
+			t.Fatalf("%s = %v, want %q", name, got, want)
+		}
+	}
+	assertSnapField("ResolvedAgentID", gotExec.ResolvedAgentID, snap.AgentID)
+	assertSnapField("ResolvedHarnessID", gotExec.ResolvedHarnessID, snap.HarnessID)
+	assertSnapField("ResolvedImage", gotExec.ResolvedImage, snap.Image)
+	assertSnapField("ResolvedHarnessImage", gotExec.ResolvedHarnessImage, snap.Image)
+	assertSnapField("ResolvedModel", gotExec.ResolvedModel, snap.Model)
+	assertSnapField("ResolvedCredentialKey", gotExec.ResolvedCredentialKey, snap.CredentialKey)
+	assertSnapField("ResolvedWorkspace", gotExec.ResolvedWorkspace, snap.Workspace)
+	assertSnapField("ResolvedBaseRef", gotExec.ResolvedBaseRef, snap.BaseRef)
+
+	execs, err := db.ListExecutionsByTask(ctx, taskID)
+	if err != nil || len(execs) != 1 {
+		t.Fatalf("list executions: len=%d err=%v", len(execs), err)
+	}
+	assertSnapField("List.ResolvedAgentID", execs[0].ResolvedAgentID, snap.AgentID)
+	assertSnapField("List.ResolvedImage", execs[0].ResolvedImage, snap.Image)
+}

@@ -34,6 +34,7 @@ type TaskStore interface {
 	ClaimNextExecution(ctx context.Context, workerID string) (*store.Execution, error)
 	UpdateExecutionHeartbeat(ctx context.Context, executionID string) error
 	AppendExecutionLog(ctx context.Context, executionID string, chunk string) error
+	RecordExecutionSnapshot(ctx context.Context, executionID string, snap store.ExecutionSnapshot) error
 	BindExecutionRunner(ctx context.Context, executionID string, leaseName, sandboxName string) error
 	TransitionExecutionToVerifying(ctx context.Context, executionID string) error
 	CompleteExecution(ctx context.Context, executionID string, res store.ExecutionResult, nextExecutionID string) (bool, error)
