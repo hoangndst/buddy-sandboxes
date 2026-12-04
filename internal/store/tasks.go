@@ -153,14 +153,15 @@ func (p *Postgres) CreateAgentProfile(ctx context.Context, profile *AgentProfile
 
 	query := `
 		INSERT INTO agent_profiles (
-			id, name, description, harness_type, model_name, system_prompt,
+			id, name, description, harness_type, harness_id, model_name, system_prompt,
 			verification_command, max_steps, timeout_seconds, verification_timeout_seconds,
 			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
 		ON CONFLICT (id) DO UPDATE SET
 			name = EXCLUDED.name,
 			description = EXCLUDED.description,
 			harness_type = EXCLUDED.harness_type,
+			harness_id = EXCLUDED.harness_id,
 			model_name = EXCLUDED.model_name,
 			system_prompt = EXCLUDED.system_prompt,
 			verification_command = EXCLUDED.verification_command,
@@ -170,8 +171,8 @@ func (p *Postgres) CreateAgentProfile(ctx context.Context, profile *AgentProfile
 			updated_at = NOW()
 	`
 	_, err := p.Pool.Exec(ctx, query,
-		profile.ID, profile.Name, profile.Description, profile.HarnessType, profile.ModelName,
-		profile.SystemPrompt, profile.VerificationCommand, profile.MaxSteps,
+		profile.ID, profile.Name, profile.Description, profile.HarnessType, profile.HarnessID,
+		profile.ModelName, profile.SystemPrompt, profile.VerificationCommand, profile.MaxSteps,
 		profile.TimeoutSeconds, profile.VerificationTimeoutSeconds,
 	)
 	if err != nil {
@@ -182,7 +183,7 @@ func (p *Postgres) CreateAgentProfile(ctx context.Context, profile *AgentProfile
 
 func (p *Postgres) GetAgentProfile(ctx context.Context, id string) (*AgentProfile, error) {
 	query := `
-		SELECT id, name, description, harness_type, model_name, system_prompt,
+		SELECT id, name, description, harness_type, harness_id, model_name, system_prompt,
 		       verification_command, max_steps, timeout_seconds, verification_timeout_seconds,
 		       created_at, updated_at
 		FROM agent_profiles
@@ -191,7 +192,7 @@ func (p *Postgres) GetAgentProfile(ctx context.Context, id string) (*AgentProfil
 	var prof AgentProfile
 	var desc, sysPrompt, verifyCmd *string
 	err := p.Pool.QueryRow(ctx, query, id).Scan(
-		&prof.ID, &prof.Name, &desc, &prof.HarnessType, &prof.ModelName, &sysPrompt,
+		&prof.ID, &prof.Name, &desc, &prof.HarnessType, &prof.HarnessID, &prof.ModelName, &sysPrompt,
 		&verifyCmd, &prof.MaxSteps, &prof.TimeoutSeconds, &prof.VerificationTimeoutSeconds,
 		&prof.CreatedAt, &prof.UpdatedAt,
 	)
@@ -215,7 +216,7 @@ func (p *Postgres) GetAgentProfile(ctx context.Context, id string) (*AgentProfil
 
 func (p *Postgres) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error) {
 	query := `
-		SELECT id, name, description, harness_type, model_name, system_prompt,
+		SELECT id, name, description, harness_type, harness_id, model_name, system_prompt,
 		       verification_command, max_steps, timeout_seconds, verification_timeout_seconds,
 		       created_at, updated_at
 		FROM agent_profiles
@@ -232,7 +233,7 @@ func (p *Postgres) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error
 		var prof AgentProfile
 		var desc, sysPrompt, verifyCmd *string
 		if err := rows.Scan(
-			&prof.ID, &prof.Name, &desc, &prof.HarnessType, &prof.ModelName, &sysPrompt,
+			&prof.ID, &prof.Name, &desc, &prof.HarnessType, &prof.HarnessID, &prof.ModelName, &sysPrompt,
 			&verifyCmd, &prof.MaxSteps, &prof.TimeoutSeconds, &prof.VerificationTimeoutSeconds,
 			&prof.CreatedAt, &prof.UpdatedAt,
 		); err != nil {

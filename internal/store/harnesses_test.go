@@ -83,16 +83,25 @@ func TestHarnessMigrationAndStorePostgres(t *testing.T) {
 		t.Fatal("expected audit_events row for update_harness")
 	}
 
-	// Verify relaxed agent_profiles_harness_type_check accepts opencode, hermes, shell.
+	// Verify relaxed agent_profiles_harness_type_check accepts opencode, hermes, shell and persists harness_id.
 	for _, ht := range []string{"opencode", "hermes", "shell"} {
 		profID := fmt.Sprintf("prof-%s-%d", ht, time.Now().UnixNano())
+		hid := ht
 		if err := db.CreateAgentProfile(ctx, &AgentProfile{
 			ID:          profID,
 			Name:        "Test " + ht,
 			HarnessType: ht,
+			HarnessID:   &hid,
 			ModelName:   "gpt-4o",
 		}); err != nil {
 			t.Fatalf("CreateAgentProfile(%s): %v", ht, err)
+		}
+		gotProf, err := db.GetAgentProfile(ctx, profID)
+		if err != nil {
+			t.Fatalf("GetAgentProfile(%s): %v", profID, err)
+		}
+		if gotProf.HarnessID == nil || *gotProf.HarnessID != hid {
+			t.Fatalf("expected HarnessID=%q, got %v", hid, gotProf.HarnessID)
 		}
 		t.Cleanup(func() {
 			_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM agent_profiles WHERE id=$1", profID)
