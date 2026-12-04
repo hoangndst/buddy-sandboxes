@@ -139,3 +139,115 @@ func TestRunCommandSupportsModelFlag(t *testing.T) {
 		t.Fatalf("expected -m shorthand on --model flag, got %q", flag.Shorthand)
 	}
 }
+
+func TestNamedSecretSetGetDeleteFlags(t *testing.T) {
+	const (
+		credListPath   = "/api/v1/credentials"
+		credOpenAIPath = "/api/v1/credentials/openai"
+	)
+	var capturedSetReq apiv1.SetCredentialRequest
+	var capturedDeleteQuery string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == credOpenAIPath:
+			_ = json.NewDecoder(r.Body).Decode(&capturedSetReq)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == credListPath:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []apiv1.CredentialMetadata{
+					{
+						Service:      "openai",
+						Scope:        "user",
+						BaseURL:      "https://api.openai.com/v1",
+						DefaultModel: "gpt-4o",
+						UpdatedAt:    time.Date(2026, 11, 22, 16, 0, 0, 0, time.UTC),
+					},
+					{
+						Service:      "openai",
+						Name:         "xai",
+						Scope:        "user",
+						BaseURL:      "https://api.x.ai/v1",
+						DefaultModel: "grok-3",
+						UpdatedAt:    time.Date(2026, 11, 22, 16, 5, 0, 0, time.UTC),
+					},
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == credOpenAIPath:
+			capturedDeleteQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	prevEndpoint := flagEndpoint
+	prevToken := flagToken
+	flagEndpoint = ts.URL
+	flagToken = "test-user-token"
+	defer func() {
+		flagEndpoint = prevEndpoint
+		flagToken = prevToken
+	}()
+
+	t.Setenv("OPENAI_API_KEY", "xai-key-123")
+
+	setCmd := newCreateSecretCmd()
+	setCmd.SetArgs([]string{
+		"openai",
+		"--name", "xai",
+		"--url", "https://api.x.ai/v1",
+		"--model", "grok-3",
+	})
+	setOut := &bytes.Buffer{}
+	setCmd.SetOut(setOut)
+	setCmd.SetErr(setOut)
+	if err := setCmd.Execute(); err != nil {
+		t.Fatalf("create named secret failed: %v", err)
+	}
+	if capturedSetReq.Name != "xai" {
+		t.Fatalf("capturedSetReq.Name = %q, want xai", capturedSetReq.Name)
+	}
+	if !strings.Contains(setOut.String(), "openai (xai)") {
+		t.Fatalf("unexpected create output: %s", setOut.String())
+	}
+
+	// get secrets by named key and qualified key
+	for _, filter := range []string{"xai", "openai/xai"} {
+		lsCmd := newGetCmd()
+		lsCmd.SetArgs([]string{"secrets", filter})
+		lsOut := &bytes.Buffer{}
+		lsCmd.SetOut(lsOut)
+		lsCmd.SetErr(lsOut)
+		if err := lsCmd.Execute(); err != nil {
+			t.Fatalf("get secrets %s failed: %v", filter, err)
+		}
+		out := lsOut.String()
+		if !strings.Contains(out, "NAME") ||
+			!strings.Contains(out, "xai") ||
+			!strings.Contains(out, "grok-3") {
+			t.Fatalf("get secrets %s output = %s", filter, out)
+		}
+	}
+
+	// delete named secret
+	delCmd := newDeleteCmd()
+	delCmd.SetArgs([]string{"secret", "openai", "--name", "xai"})
+	delOut := &bytes.Buffer{}
+	delCmd.SetOut(delOut)
+	delCmd.SetErr(delOut)
+	if err := delCmd.Execute(); err != nil {
+		t.Fatalf("delete named secret failed: %v", err)
+	}
+	if capturedDeleteQuery != "name=xai" {
+		t.Fatalf("capturedDeleteQuery = %q, want name=xai", capturedDeleteQuery)
+	}
+
+	// --name rejected for github
+	gitCmd := newCreateSecretCmd()
+	gitCmd.SetArgs([]string{"github", "--repo", "https://github.com/org/repo", "--name", "bad"})
+	if err := gitCmd.Execute(); err == nil || !strings.Contains(err.Error(), "--name is not valid") {
+		t.Fatalf("expected --name error for github, got %v", err)
+	}
+}

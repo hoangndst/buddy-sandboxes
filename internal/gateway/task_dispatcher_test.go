@@ -706,11 +706,11 @@ type mockProviderPolicy struct {
 	record    credentials.Record
 }
 
-func (m *mockProviderPolicy) HasForSandbox(ctx context.Context, userID, service, sandbox string) (bool, error) {
+func (m *mockProviderPolicy) HasForSandbox(ctx context.Context, userID, service, sandbox, _ string) (bool, error) {
 	return m.hasResult, nil
 }
 
-func (m *mockProviderPolicy) GetRecordForSandbox(ctx context.Context, userID, service, sandbox string) (credentials.Record, error) {
+func (m *mockProviderPolicy) GetRecordForSandbox(ctx context.Context, userID, service, sandbox, _ string) (credentials.Record, error) {
 	return m.record, nil
 }
 
@@ -724,7 +724,7 @@ type mockCapabilityLifecycle struct {
 
 const mockTokenValue = "mock-token-xyz"
 
-func (m *mockCapabilityLifecycle) IssuePending(ctx context.Context, userID, namespace, sandbox, creationID, service string, expiresAt time.Time, routes []string) (string, []byte, error) {
+func (m *mockCapabilityLifecycle) IssuePending(ctx context.Context, userID, namespace, sandbox, creationID, service, _ string, expiresAt time.Time, routes []string) (string, []byte, error) {
 	m.issuedToken = mockTokenValue
 	m.issuedHash = []byte("hash-xyz")
 	m.issuedExpiresAt = expiresAt

@@ -73,10 +73,14 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	apiKey, ok := providerKeyFromContext(r.Context())
+	cred, ok := providerRecordFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Provider credential is unavailable", http.StatusUnauthorized)
-		return
+		providerKey, keyOK := providerKeyFromContext(r.Context())
+		if !keyOK {
+			http.Error(w, "Provider credential is unavailable", http.StatusUnauthorized)
+			return
+		}
+		cred = credentials.Record{Key: providerKey}
 	}
 	if !p.state.Allows(session.key.namespace, session.key.sandbox, session.key.creationID) {
 		http.Error(w, "Provider service is unavailable", http.StatusServiceUnavailable)
@@ -154,7 +158,11 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	upstream.Header.Set("x-api-key", apiKey)
+	if cred.AuthType == "bearer" {
+		upstream.Header.Set("Authorization", "Bearer "+cred.Key)
+	} else {
+		upstream.Header.Set("x-api-key", cred.Key)
+	}
 	upstream.Header.Set("anthropic-version", "2023-06-01")
 	upstream.Header.Set("Content-Type", "application/json")
 	accept := r.Header.Get("Accept")

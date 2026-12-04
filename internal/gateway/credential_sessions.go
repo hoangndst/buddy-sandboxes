@@ -22,10 +22,11 @@ const (
 )
 
 type credentialSessionKey struct {
-	namespace  string
-	sandbox    string
-	creationID string
-	service    string
+	namespace     string
+	sandbox       string
+	creationID    string
+	service       string
+	credentialKey string
 }
 
 type SandboxUIDAuthorizer interface {
@@ -37,11 +38,11 @@ type brokerCapabilityAuthenticator interface {
 }
 
 type providerCredentialResolver interface {
-	GetForSandbox(context.Context, string, string, string) (string, error)
+	GetForSandbox(context.Context, string, string, string, string) (string, error)
 }
 
 type providerRecordResolver interface {
-	GetRecordForSandbox(context.Context, string, string, string) (credentials.Record, error)
+	GetRecordForSandbox(context.Context, string, string, string, string) (credentials.Record, error)
 }
 
 type tokenWindowEntry struct {
@@ -156,7 +157,7 @@ func (s *CredentialSessionStore) authenticateCapability(
 		var providerRec credentials.Record
 		if rr, ok := providerCredentials.(providerRecordResolver); ok {
 			var err error
-			providerRec, err = rr.GetRecordForSandbox(r.Context(), capability.UserID, capability.Service, capability.SandboxName)
+			providerRec, err = rr.GetRecordForSandbox(r.Context(), capability.UserID, capability.Service, capability.SandboxName, capability.CredentialKey)
 			if err != nil {
 				http.Error(w, "Provider credential is unavailable", http.StatusUnauthorized)
 				return
@@ -164,7 +165,7 @@ func (s *CredentialSessionStore) authenticateCapability(
 			providerKey = providerRec.Key
 		} else {
 			var err error
-			providerKey, err = providerCredentials.GetForSandbox(r.Context(), capability.UserID, capability.Service, capability.SandboxName)
+			providerKey, err = providerCredentials.GetForSandbox(r.Context(), capability.UserID, capability.Service, capability.SandboxName, capability.CredentialKey)
 			if err != nil {
 				http.Error(w, "Provider credential is unavailable", http.StatusUnauthorized)
 				return
@@ -218,7 +219,7 @@ func capabilityToken(r *http.Request) (string, bool) {
 
 func (s *CredentialSessionStore) bindCapability(token string, capability credentials.Capability, limits CredentialSessionLimits) *credentialSession {
 	tokenHash := sha256.Sum256([]byte(token))
-	key := credentialSessionKey{namespace: capability.Namespace, sandbox: capability.SandboxName, creationID: capability.CreationID, service: capability.Service}
+	key := credentialSessionKey{namespace: capability.Namespace, sandbox: capability.SandboxName, creationID: capability.CreationID, service: capability.Service, credentialKey: capability.CredentialKey}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing := s.byToken[tokenHash]; existing != nil {

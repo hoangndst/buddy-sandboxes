@@ -41,6 +41,7 @@ type ProviderBindingParams struct {
 	SandboxName             string
 	CreationID              string
 	Provider                string
+	CredentialKey           string
 	Model                   string
 	MaxDurationSeconds      *int64
 	ProviderTokenTTLSeconds *int64
@@ -75,7 +76,7 @@ func BuildProviderBinding(
 		}
 	}
 
-	exists, err := providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName)
+	exists, err := providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
 	if err != nil {
 		return nil, &ProviderBindingError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -103,7 +104,7 @@ func BuildProviderBinding(
 	if providerService.SupportsDefaultModel {
 		effectiveModel := params.Model
 		if effectiveModel == "" {
-			if rec, err := providerCreds.GetRecordForSandbox(ctx, params.UserID, params.Provider, params.SandboxName); err == nil && rec.DefaultModel != "" {
+			if rec, err := providerCreds.GetRecordForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey); err == nil && rec.DefaultModel != "" {
 				effectiveModel = rec.DefaultModel
 			}
 		}
@@ -122,7 +123,7 @@ func BuildProviderBinding(
 		}
 	}
 
-	token, hash, err := brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, expiresAt, routes)
+	token, hash, err := brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
 	if err != nil {
 		return nil, &ProviderBindingError{
 			StatusCode: http.StatusServiceUnavailable,

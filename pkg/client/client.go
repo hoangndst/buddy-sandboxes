@@ -255,6 +255,7 @@ func (c *Client) WhoAmI(ctx context.Context) (*apiv1.WhoAmIResponse, error) {
 
 // CredentialOptions configures optional custom endpoint, model, and rate limiting settings.
 type CredentialOptions struct {
+	Name              string
 	BaseURL           string
 	DefaultModel      string
 	AuthType          string
@@ -270,6 +271,7 @@ func (c *Client) SetCredential(ctx context.Context, service, sandbox, value stri
 	}
 	payload := apiv1.SetCredentialRequest{Value: value}
 	if len(opts) > 0 {
+		payload.Name = opts[0].Name
 		payload.BaseURL = opts[0].BaseURL
 		payload.DefaultModel = opts[0].DefaultModel
 		payload.AuthType = opts[0].AuthType
@@ -327,13 +329,20 @@ func (c *Client) ListCredentials(ctx context.Context) ([]apiv1.CredentialMetadat
 }
 
 // DeleteCredential removes a user or sandbox scoped provider API key.
-func (c *Client) DeleteCredential(ctx context.Context, service, sandbox string) error {
+func (c *Client) DeleteCredential(ctx context.Context, service, sandbox string, name ...string) error {
 	if err := c.validateCredentialEndpoint(); err != nil {
 		return err
 	}
 	path := c.endpoint + "/api/v1/credentials/" + url.PathEscape(service)
+	query := url.Values{}
 	if sandbox != "" {
-		path += "?sandbox=" + url.QueryEscape(sandbox)
+		query.Set("sandbox", sandbox)
+	}
+	if len(name) > 0 && name[0] != "" {
+		query.Set("name", name[0])
+	}
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, path, nil)
 	if err != nil {

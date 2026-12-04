@@ -113,6 +113,7 @@ type IssuedTokenResponse struct {
 // CredentialMetadata describes a stored provider key without revealing its value.
 type CredentialMetadata struct {
 	Service           string    `json:"service"`
+	Name              string    `json:"name,omitempty"`
 	Scope             string    `json:"scope"`
 	SandboxName       string    `json:"sandboxName,omitempty"`
 	BaseURL           string    `json:"baseUrl,omitempty"`
@@ -132,6 +133,7 @@ type SetGitCredentialRequest struct {
 
 // SetCredentialRequest defines parameters for storing a provider API key.
 type SetCredentialRequest struct {
+	Name              string `json:"name,omitempty"`
 	Value             string `json:"value"`
 	BaseURL           string `json:"baseUrl,omitempty"`
 	DefaultModel      string `json:"defaultModel,omitempty"`

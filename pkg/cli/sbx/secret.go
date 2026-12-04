@@ -15,6 +15,7 @@ import (
 )
 
 type secretSetOptions struct {
+	name          string
 	sandbox       string
 	baseURL       string
 	model         string
@@ -50,6 +51,7 @@ func runSecretSet(cmd *cobra.Command, requestedService string, options *secretSe
 		err = c.SetGitCredential(cmd.Context(), options.repository, options.sandbox, key)
 	} else {
 		credentialOptions := client.CredentialOptions{
+			Name:              options.name,
 			BaseURL:           options.baseURL,
 			DefaultModel:      options.model,
 			AuthType:          options.authType,
@@ -81,6 +83,14 @@ func resolveSecretService(
 	}
 	if !descriptor.RequiresRepository && options.repository != "" {
 		return "", descriptor, fmt.Errorf("--repo is not valid for %s credentials", descriptor.DisplayName)
+	}
+	if options.name != "" {
+		if descriptor.Kind == credentials.ServiceKindGitRepository {
+			return "", descriptor, fmt.Errorf("--name is not valid for %s credentials", descriptor.DisplayName)
+		}
+		if err := credentials.ValidateCredentialName(options.name); err != nil {
+			return "", descriptor, err
+		}
 	}
 	if options.rpm < 0 {
 		return "", descriptor, fmt.Errorf("--rpm cannot be negative")
@@ -163,11 +173,15 @@ func writeSecretSetResult(
 			descriptor.DisplayName, options.repository, options.sandbox)
 		return err
 	}
+	label := service
+	if options.name != "" {
+		label += " (" + options.name + ")"
+	}
 	if options.sandbox == "" {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key for your account.\n", service)
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key for your account.\n", label)
 		return err
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key for sandbox %s.\n", service, options.sandbox)
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key for sandbox %s.\n", label, options.sandbox)
 	return err
 }
 

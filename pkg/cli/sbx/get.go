@@ -337,7 +337,13 @@ func runGetSecrets(cmd *cobra.Command, c *client.Client, name, output string) er
 	if name != "" {
 		var matched []apiv1.CredentialMetadata
 		for _, item := range items {
-			if strings.EqualFold(item.Service, name) {
+			qualified := item.Service
+			if item.Name != "" {
+				qualified += "/" + item.Name
+			}
+			if strings.EqualFold(item.Service, name) ||
+				(item.Name != "" && strings.EqualFold(item.Name, name)) ||
+				strings.EqualFold(qualified, name) {
 				matched = append(matched, item)
 			}
 		}
@@ -358,12 +364,16 @@ func runGetSecrets(cmd *cobra.Command, c *client.Client, name, output string) er
 
 	if output == outputWide {
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-		headers := "SERVICE\tSCOPE\tSANDBOX\tREPOSITORY\tBASE_URL\tMODEL\tRPM\tCONCURRENCY\tTPM\tUPDATED"
+		headers := "SERVICE\tNAME\tSCOPE\tSANDBOX\tREPOSITORY\tBASE_URL\tMODEL\tRPM\tCONCURRENCY\tTPM\tUPDATED"
 		if _, err := fmt.Fprintln(w, headers); err != nil {
 			return err
 		}
 		for _, item := range items {
 			updated := item.UpdatedAt.Local().Format("2006-01-02 15:04:05 MST")
+			credName := item.Name
+			if credName == "" {
+				credName = "-"
+			}
 			bURL := item.BaseURL
 			if bURL == "" {
 				bURL = "-"
@@ -388,8 +398,8 @@ func runGetSecrets(cmd *cobra.Command, c *client.Client, name, output string) er
 			if item.TokensPerMinute > 0 {
 				tpm = strconv.FormatInt(item.TokensPerMinute, 10)
 			}
-			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				item.Service, item.Scope, item.SandboxName, repo, bURL, model, rpm, conc, tpm, updated); err != nil {
+			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				item.Service, credName, item.Scope, item.SandboxName, repo, bURL, model, rpm, conc, tpm, updated); err != nil {
 				return err
 			}
 		}
@@ -397,11 +407,15 @@ func runGetSecrets(cmd *cobra.Command, c *client.Client, name, output string) er
 	}
 
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(w, "SERVICE\tSCOPE\tSANDBOX\tREPOSITORY\tBASE_URL\tMODEL\tUPDATED"); err != nil {
+	if _, err := fmt.Fprintln(w, "SERVICE\tNAME\tSCOPE\tSANDBOX\tREPOSITORY\tBASE_URL\tMODEL\tUPDATED"); err != nil {
 		return err
 	}
 	for _, item := range items {
 		updated := item.UpdatedAt.Local().Format("2006-01-02 15:04:05 MST")
+		credName := item.Name
+		if credName == "" {
+			credName = "-"
+		}
 		bURL := item.BaseURL
 		if bURL == "" {
 			bURL = "-"
@@ -414,8 +428,8 @@ func runGetSecrets(cmd *cobra.Command, c *client.Client, name, output string) er
 		if repo == "" {
 			repo = "-"
 		}
-		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			item.Service, item.Scope, item.SandboxName, repo, bURL, model, updated); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			item.Service, credName, item.Scope, item.SandboxName, repo, bURL, model, updated); err != nil {
 			return err
 		}
 	}

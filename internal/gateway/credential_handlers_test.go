@@ -17,6 +17,7 @@ import (
 type credentialTestKey struct {
 	userID  string
 	service string
+	name    string
 	scope   string
 	sandbox string
 }
@@ -30,8 +31,12 @@ func (s *memoryCredentialStore) List(context.Context, string) ([]credentials.Met
 	return nil, nil
 }
 
-func (s *memoryCredentialStore) Set(_ context.Context, userID, service, scope, sandbox, _ string, _ ...credentials.Options) error {
-	s.values[credentialTestKey{userID: userID, service: service, scope: scope, sandbox: sandbox}] = true
+func (s *memoryCredentialStore) Set(_ context.Context, userID, service, scope, sandbox, _ string, opts ...credentials.Options) error {
+	var name string
+	if len(opts) > 0 {
+		name = opts[0].Name
+	}
+	s.values[credentialTestKey{userID: userID, service: service, name: name, scope: scope, sandbox: sandbox}] = true
 	return nil
 }
 
@@ -39,15 +44,19 @@ func (s *memoryCredentialStore) SetAudited(ctx context.Context, userID, service,
 	return s.Set(ctx, userID, service, scope, sandbox, value, opts...)
 }
 
-func (s *memoryCredentialStore) Delete(_ context.Context, userID, service, scope, sandbox string) error {
-	key := credentialTestKey{userID: userID, service: service, scope: scope, sandbox: sandbox}
+func (s *memoryCredentialStore) Delete(_ context.Context, userID, service, scope, sandbox string, targetKey ...string) error {
+	var name string
+	if len(targetKey) > 0 {
+		name = targetKey[0]
+	}
+	key := credentialTestKey{userID: userID, service: service, name: name, scope: scope, sandbox: sandbox}
 	s.deleted = append(s.deleted, key)
 	delete(s.values, key)
 	return nil
 }
 
-func (s *memoryCredentialStore) DeleteAudited(ctx context.Context, userID, service, scope, sandbox string) error {
-	return s.Delete(ctx, userID, service, scope, sandbox)
+func (s *memoryCredentialStore) DeleteAudited(ctx context.Context, userID, service, scope, sandbox string, targetKey ...string) error {
+	return s.Delete(ctx, userID, service, scope, sandbox, targetKey...)
 }
 
 type credentialAuditStub struct{}
@@ -147,5 +156,33 @@ func TestGitCredentialRejectsDuplicateRepositoryQuery(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest || len(store.set) != 0 {
 		t.Fatalf("duplicate repository parameters were not rejected: status=%d sets=%d", response.Code, len(store.set))
+	}
+}
+
+func TestNamedProviderCredentialPutAndDelete(t *testing.T) {
+	store := &memoryCredentialStore{values: make(map[credentialTestKey]bool)}
+	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}}
+
+	putReq := httptest.NewRequest(http.MethodPut, credentialsPath+"/openai", strings.NewReader(`{"name":"xai","value":"xai-key-1","baseUrl":"https://api.x.ai/v1","defaultModel":"grok-3"}`))
+	putReq = putReq.WithContext(WithPrincipal(putReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	putRes := httptest.NewRecorder()
+	handler.ServeHTTP(putRes, putReq)
+	if putRes.Code != http.StatusNoContent {
+		t.Fatalf("PUT status = %d, want 204", putRes.Code)
+	}
+	namedKey := credentialTestKey{userID: "user-a", service: credentials.ServiceOpenAI, name: "xai", scope: credentials.ScopeUser}
+	if !store.values[namedKey] {
+		t.Fatalf("named credential not stored: %+v", store.values)
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, credentialsPath+"/openai?name=xai", nil)
+	delReq = delReq.WithContext(WithPrincipal(delReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	delRes := httptest.NewRecorder()
+	handler.ServeHTTP(delRes, delReq)
+	if delRes.Code != http.StatusNoContent {
+		t.Fatalf("DELETE status = %d, want 204", delRes.Code)
+	}
+	if store.values[namedKey] || len(store.deleted) != 1 || store.deleted[0] != namedKey {
+		t.Fatalf("named credential not deleted: values=%+v deleted=%+v", store.values, store.deleted)
 	}
 }

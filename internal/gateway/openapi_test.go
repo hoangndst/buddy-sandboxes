@@ -418,7 +418,7 @@ func (memoryProviderCredentialStore) SetAudited(context.Context, string, string,
 	return nil
 }
 
-func (memoryProviderCredentialStore) DeleteAudited(context.Context, string, string, string, string) error {
+func (memoryProviderCredentialStore) DeleteAudited(context.Context, string, string, string, string, ...string) error {
 	return nil
 }
 

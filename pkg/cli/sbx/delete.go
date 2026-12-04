@@ -16,6 +16,7 @@ func newDeleteCmd(opts ...*RootOptions) *cobra.Command {
 		flagSandbox string
 		flagUser    string
 		flagRepo    string
+		flagName    string
 	)
 
 	cmd := &cobra.Command{
@@ -55,6 +56,7 @@ Supported resource types:
 				flagSandbox = ""
 				flagUser = ""
 				flagRepo = ""
+				flagName = ""
 			}()
 
 			resourceType := strings.ToLower(args[0])
@@ -73,7 +75,7 @@ Supported resource types:
 				return runDeleteSessions(cmd, c, names, flagSandbox)
 
 			case resourceSecrets, resourceSecret:
-				return runDeleteSecrets(cmd, c, names, flagSandbox, flagRepo)
+				return runDeleteSecrets(cmd, c, names, flagSandbox, flagRepo, flagName)
 
 			case resourceTokens, resourceToken:
 				if flagUser == "" {
@@ -94,6 +96,7 @@ Supported resource types:
 	cmd.Flags().StringVarP(&flagSandbox, "sandbox", "s", "", "Target sandbox for child resources (sessions, secrets)")
 	cmd.Flags().StringVarP(&flagUser, "user", "u", "", "Target user ID (for token revocation or admin sandbox deletion)")
 	cmd.Flags().StringVar(&flagRepo, "repo", "", "Repository URL for Git credentials")
+	cmd.Flags().StringVar(&flagName, "name", "", "Named credential key (for secrets)")
 
 	return cmd
 }
@@ -159,7 +162,7 @@ func runDeleteSessions(cmd *cobra.Command, c *client.Client, names []string, san
 	return nil
 }
 
-func runDeleteSecrets(cmd *cobra.Command, c *client.Client, names []string, sandbox, repo string) error {
+func runDeleteSecrets(cmd *cobra.Command, c *client.Client, names []string, sandbox, repo, credName string) error {
 	ctx := cmd.Context()
 	var hasErrors bool
 
@@ -184,6 +187,18 @@ func runDeleteSecrets(cmd *cobra.Command, c *client.Client, names []string, sand
 			hasErrors = true
 			continue
 		}
+		if isGitRepository && credName != "" {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: --name is not valid for %s credentials\n", descriptor.DisplayName)
+			hasErrors = true
+			continue
+		}
+		if credName != "" {
+			if err := credentials.ValidateCredentialName(credName); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", err)
+				hasErrors = true
+				continue
+			}
+		}
 		if sandbox != "" && !descriptor.SupportsSandboxScope {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s credentials do not support sandbox scope\n", descriptor.DisplayName)
 			hasErrors = true
@@ -193,7 +208,7 @@ func runDeleteSecrets(cmd *cobra.Command, c *client.Client, names []string, sand
 		if isGitRepository {
 			err = c.DeleteGitCredential(ctx, repo, sandbox)
 		} else {
-			err = c.DeleteCredential(ctx, service, sandbox)
+			err = c.DeleteCredential(ctx, service, sandbox, credName)
 		}
 
 		if err != nil {

@@ -39,13 +39,13 @@ type ServiceDescriptor struct {
 
 // ProviderCredentialPolicy exposes provider credential selection to platform use cases.
 type ProviderCredentialPolicy interface {
-	HasForSandbox(context.Context, string, string, string) (bool, error)
-	GetRecordForSandbox(context.Context, string, string, string) (Record, error)
+	HasForSandbox(context.Context, string, string, string, string) (bool, error)
+	GetRecordForSandbox(context.Context, string, string, string, string) (Record, error)
 }
 
 // ProviderCapabilityLifecycle exposes broker capability transitions to platform use cases.
 type ProviderCapabilityLifecycle interface {
-	IssuePending(context.Context, string, string, string, string, string, time.Time, []string) (string, []byte, error)
+	IssuePending(context.Context, string, string, string, string, string, string, time.Time, []string) (string, []byte, error)
 	Activate(context.Context, []byte, string) error
 	Revoke(context.Context, []byte) error
 	RevokeSandbox(context.Context, string, string, string) error
