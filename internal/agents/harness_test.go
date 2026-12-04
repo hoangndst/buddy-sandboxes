@@ -159,3 +159,28 @@ func TestPlanFlexibleProvidersAndChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanPreservesExplicitHarnessAuthority(t *testing.T) {
+	task := &store.Task{
+		ID:     "task-auth-1",
+		Prompt: "run shell",
+	}
+	agent := &Agent{
+		ID:          "prof-codex",
+		HarnessType: HarnessCodex,
+	}
+	shellSpec, ok := BuiltinHarness(HarnessShell)
+	if !ok {
+		t.Fatal("expected shell builtin")
+	}
+	plan, err := Plan(task, agent, shellSpec)
+	if err != nil {
+		t.Fatalf("Plan failed: %v", err)
+	}
+	if plan.Provider != "" {
+		t.Fatalf("expected empty provider from explicit shell harness, got %q", plan.Provider)
+	}
+	if plan.RequiresWorkspace {
+		t.Fatal("expected RequiresWorkspace=false from explicit shell harness")
+	}
+}

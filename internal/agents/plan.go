@@ -141,12 +141,6 @@ func resolveHarnessSpec(agent *Agent, harness *HarnessSpec) (HarnessSpec, error)
 		if spec.Entrypoint == "" {
 			spec.Entrypoint = DefaultEntrypoint
 		}
-		if spec.Provider == "" && !spec.RequiresWorkspace {
-			if builtin, ok := BuiltinHarness(agent.HarnessType); ok {
-				spec.Provider = builtin.Provider
-				spec.RequiresWorkspace = builtin.RequiresWorkspace
-			}
-		}
 		return spec, nil
 	}
 
