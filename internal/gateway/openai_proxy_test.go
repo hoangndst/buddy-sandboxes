@@ -1579,3 +1579,23 @@ func TestChatTokenParamCacheBoundsAndTTL(t *testing.T) {
 		t.Fatalf("get(m1) after TTL=%v, want unknown", got)
 	}
 }
+
+func TestReadProbeWithIdleTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Normal read below limit returns full body and nil error.
+	data, err := readProbeWithIdleTimeout(strings.NewReader("hello world"), 64, cancel)
+	if err != nil || string(data) != "hello world" {
+		t.Fatalf("data=%q err=%v, want 'hello world', nil", string(data), err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("context canceled unexpectedly: %v", ctx.Err())
+	}
+
+	// Read capped at limit stops at limit without error.
+	data, err = readProbeWithIdleTimeout(strings.NewReader("abcdefghij"), 4, cancel)
+	if err != nil || string(data) != "abcd" {
+		t.Fatalf("capped data=%q err=%v, want 'abcd', nil", string(data), err)
+	}
+}

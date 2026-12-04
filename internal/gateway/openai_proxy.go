@@ -195,23 +195,25 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var probedBody []byte
 	var probeErr error
 	if chatState.eligible && response.StatusCode == http.StatusBadRequest {
-		probedBody, probeErr = io.ReadAll(io.LimitReader(response.Body, maxChatErrorProbeBytes))
-		if targetPref := detectChatTokenParamMismatch(probedBody, chatState.sentParam); targetPref != chatTokenParamUnknown && targetPref != chatState.sentParam {
-			if retryBody, rewritten := rewriteChatTokenParam(body, chatState.sentParam.keyName(), targetPref.keyName()); rewritten {
-				_ = response.Body.Close()
-				p.chatTokenCache.set(targetHost, chatState.model, targetPref)
-				retryReq, reqErr := buildOpenAIUpstreamRequest(ctx, r, upstreamURL, targetHost, proxyToken, cred, accept, retryBody, hasBody)
-				if reqErr != nil {
-					http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
-					return
+		probedBody, probeErr = readProbeWithIdleTimeout(response.Body, maxChatErrorProbeBytes, cancel)
+		if probeErr == nil {
+			if targetPref := detectChatTokenParamMismatch(probedBody, chatState.sentParam); targetPref != chatTokenParamUnknown && targetPref != chatState.sentParam {
+				if retryBody, rewritten := rewriteChatTokenParam(body, chatState.sentParam.keyName(), targetPref.keyName()); rewritten {
+					_ = response.Body.Close()
+					p.chatTokenCache.set(targetHost, chatState.model, targetPref)
+					retryReq, reqErr := buildOpenAIUpstreamRequest(ctx, r, upstreamURL, targetHost, proxyToken, cred, accept, retryBody, hasBody)
+					if reqErr != nil {
+						http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					response, err = p.client.Do(retryReq)
+					if err != nil {
+						http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
+						return
+					}
+					probedBody = nil
+					probeErr = nil
 				}
-				response, err = p.client.Do(retryReq)
-				if err != nil {
-					http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
-					return
-				}
-				probedBody = nil
-				probeErr = nil
 			}
 		}
 	}
@@ -278,6 +280,32 @@ func buildOpenAIUpstreamRequest(
 		}
 	}
 	return upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), egressProxyTokenContextKey{}, proxyToken)), nil
+}
+
+func readProbeWithIdleTimeout(body io.Reader, limit int, cancel context.CancelFunc) ([]byte, error) {
+	idleTimer := time.AfterFunc(time.Minute, cancel)
+	defer idleTimer.Stop()
+
+	probed := make([]byte, 0, min(limit, 4<<10))
+	buf := make([]byte, min(limit, 32<<10))
+	for len(probed) < limit {
+		readSize := len(buf)
+		if remaining := limit - len(probed); readSize > remaining {
+			readSize = remaining
+		}
+		n, err := body.Read(buf[:readSize])
+		if n > 0 {
+			idleTimer.Reset(time.Minute)
+			probed = append(probed, buf[:n]...)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return probed, nil
+			}
+			return probed, err
+		}
+	}
+	return probed, nil
 }
 
 func (p *openAIProxy) streamOpenAIResponse(
