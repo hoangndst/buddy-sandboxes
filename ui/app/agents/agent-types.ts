@@ -1,0 +1,1 @@
+export type Agent = { id: string; name: string; harnessId: string; ownerKind?: string; ownerNamespace?: string; enabled?: boolean; modelName: string; description?: string; maxSteps?: number; timeoutSeconds?: number; systemPrompt?: string; verificationCommand?: string; verificationTimeoutSeconds?: number };

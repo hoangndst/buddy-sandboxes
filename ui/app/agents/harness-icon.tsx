@@ -1,14 +1,7 @@
+"use client";
+
 import Image from "next/image";
 import { Cube } from "@phosphor-icons/react";
-
-export const harnessNames: Record<string, string> = {
-  codex: "Codex",
-  claude: "Claude Code",
-  "claude-code": "Claude Code",
-  opencode: "OpenCode",
-  hermes: "Hermes",
-  shell: "Shell",
-};
 
 const logos: Record<string, string> = {
   codex: "/codex.svg",
