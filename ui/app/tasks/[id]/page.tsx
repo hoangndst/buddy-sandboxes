@@ -5,7 +5,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
-import { TaskBreadcrumb } from "@/app/tasks/task-breadcrumb";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { gatewayGet } from "@/lib/gateway";
@@ -27,8 +28,9 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   if (!task || !executions) redirect("/login");
   if (!task.id) notFound();
   const rows = executions.executions ?? [];
+  const breadcrumb = <Breadcrumb><BreadcrumbList><BreadcrumbItem><BreadcrumbLink render={<Link href="/tasks"/>}>Tasks</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>{task.workspaceName}</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
 
-  return <ConsoleLayout breadcrumb={<TaskBreadcrumb workspaceName={task.workspaceName}/>}><div className="mx-auto w-full max-w-7xl">
+  return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-7xl">
     <header className="mb-6 flex flex-wrap items-start justify-between gap-4 border-b pb-5">
       <div className="min-w-0"><h1 className="break-words text-3xl font-medium tracking-tight">{task.workspaceName}</h1><p className="mt-2 break-all font-mono text-xs text-muted-foreground">{task.id}</p></div>
       <StatusBadge status={task.status}/>
@@ -38,10 +40,10 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       {[["Namespace", task.namespace], ["Agent", task.agentId || "—"], ["Target branch", task.targetBranch || "—"], ["Max attempts", String(task.maxAttempts)], ["Submitted", date(task.createdAt)], ["Updated", date(task.updatedAt)]].map(([label, value]) => <div key={label} className="min-w-0"><dt className="mb-1 text-xs text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
     </dl>
 
-    <section className="mb-10" aria-labelledby="task-prompt-heading">
-      <h2 id="task-prompt-heading" className="mb-4 text-base font-medium">Prompt</h2>
-      <p className="max-w-5xl whitespace-pre-wrap break-words border-l-2 border-primary pl-4 text-sm leading-6">{task.prompt || "No prompt provided."}</p>
-    </section>
+    <Card className="mb-10">
+      <CardHeader><CardTitle>Prompt</CardTitle></CardHeader>
+      <CardContent><p className="max-w-5xl whitespace-pre-wrap break-words text-sm leading-6">{task.prompt || "No prompt provided."}</p></CardContent>
+    </Card>
 
     <section className="min-w-0" aria-labelledby="attempts-heading">
       <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
