@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -16,11 +16,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 const images = {
-  codex: "ghcr.io/hoangndst/buddy-sandboxes-codex:0.171.0",
-  claude: "ghcr.io/hoangndst/buddy-sandboxes-claude-code:2.1.330",
+  codex: "ghcr.io/hoangndst/buddy-sandboxes-codex:0.173.0",
+  claude: "ghcr.io/hoangndst/buddy-sandboxes-claude-code:2.1.335",
+  opencode: "ghcr.io/hoangndst/buddy-sandboxes-opencode:1.19.6",
+  hermes: "ghcr.io/hoangndst/buddy-sandboxes-hermes:0.19.0",
 };
 
 type KeyValue = { key: string; value: string };
+type ProviderCredential = { service: string; name?: string; scope: string; defaultModel?: string };
 type MCPServerInput = {
   name: string;
   image: string;
@@ -59,6 +62,8 @@ export function CreateSandboxForm() {
   const [imageChoice, setImageChoice] = useState("codex");
   const [customImage, setCustomImage] = useState("");
   const [provider, setProvider] = useState("openai");
+  const [providerCredentials, setProviderCredentials] = useState<ProviderCredential[]>([]);
+  const [credentialKey, setCredentialKey] = useState("");
   const [gitUrl, setGitUrl] = useState("");
   const [revision, setRevision] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -85,6 +90,16 @@ export function CreateSandboxForm() {
   const [busy, setBusy] = useState(false);
   const router = useRouter();
   const image = imageChoice === "custom" ? customImage : images[imageChoice as keyof typeof images];
+  const namedCredentials = providerCredentials.filter((item): item is ProviderCredential & { name: string } => item.service === provider && item.scope === "user" && Boolean(item.name));
+
+  useEffect(() => {
+    let current = true;
+    fetch("/api/gateway/credentials", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(`Could not load provider credentials (${response.status})`);
+      return response.json() as Promise<{ items?: ProviderCredential[] }>;
+    }).then((data) => { if (current) setProviderCredentials(data.items ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load provider credentials"); });
+    return () => { current = false; };
+  }, []);
   function updateNetwork(key: keyof typeof network, value: string) {
     setNetwork((current) => ({ ...current, [key]: value === "true" }));
     setNetworkChanged(true);
@@ -125,6 +140,7 @@ export function CreateSandboxForm() {
       const options = {
         ...(creationID.trim() ? { creationID: creationID.trim() } : {}),
         ...(provider.trim() && provider !== "none" ? { provider: provider.trim() } : {}),
+        ...(provider !== "none" && credentialKey ? { credentialKey } : {}),
         ...(model.trim() ? { model: model.trim() } : {}),
         ...(runtimeClassName.trim() ? { runtimeClassName: runtimeClassName.trim() } : {}),
         ...(shareProcessNamespace ? { shareProcessNamespace: shareProcessNamespace === "true" } : {}),
@@ -168,14 +184,17 @@ export function CreateSandboxForm() {
           <FieldSet>
             <FieldLegend>Agent image</FieldLegend>
             <FieldDescription>Choose which command line agent is available in the sandbox.</FieldDescription>
-            <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); if (choice === "codex") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); if (choice === "custom") setProvider("none"); }} orientation="horizontal" variant="outline" spacing={2} className="w-full max-w-2xl">
-              <ToggleGroupItem value="codex" className="h-14 flex-1 justify-start gap-3 px-3"><Image className="dark:invert" src="/codex.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Codex</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
-              <ToggleGroupItem value="claude" className="h-14 flex-1 justify-start gap-3 px-3"><Image src="/claude.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Claude Code</span><span className="text-muted-foreground">Anthropic</span></span></ToggleGroupItem>
-              <ToggleGroupItem value="custom" className="h-14 flex-1 justify-start gap-3 px-3"><Cube data-icon="inline-start" aria-hidden="true"/><span className="flex flex-col items-start"><span>Custom</span><span className="text-muted-foreground">Your image</span></span></ToggleGroupItem>
+            <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); setCredentialKey(""); if (choice === "codex" || choice === "opencode" || choice === "hermes") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); if (choice === "custom") setProvider("none"); }} orientation="horizontal" variant="outline" spacing={2} className="grid w-full max-w-3xl grid-cols-2 gap-2 sm:grid-cols-3">
+              <ToggleGroupItem value="codex" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/codex.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Codex</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
+              <ToggleGroupItem value="claude" className="h-14 justify-start gap-3 px-3"><Image src="/claude.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Claude Code</span><span className="text-muted-foreground">Anthropic</span></span></ToggleGroupItem>
+              <ToggleGroupItem value="opencode" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/opencode.svg" alt="" width={18} height={22} unoptimized/><span className="flex flex-col items-start"><span>OpenCode</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
+              <ToggleGroupItem value="hermes" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/hermes.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Hermes</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
+              <ToggleGroupItem value="custom" className="h-14 justify-start gap-3 px-3"><Cube data-icon="inline-start" aria-hidden="true"/><span className="flex flex-col items-start"><span>Custom</span><span className="text-muted-foreground">Your image</span></span></ToggleGroupItem>
             </ToggleGroup>
-            <FieldDescription>{imageChoice === "codex" ? "Buddy Codex image · 0.171.0" : imageChoice === "claude" ? "Buddy Claude Code image · 2.1.330" : "Provide an image reference from your registry."}</FieldDescription>
+            <FieldDescription>{imageChoice === "codex" ? "Buddy Codex image · 0.173.0" : imageChoice === "claude" ? "Buddy Claude Code image · 2.1.335" : imageChoice === "opencode" ? "Buddy OpenCode image · 1.19.6" : imageChoice === "hermes" ? "Buddy Hermes image · 0.19.0" : "Provide an image reference from your registry."}</FieldDescription>
             {imageChoice === "custom" && <Field><FieldLabel htmlFor="image">Container image reference</FieldLabel><Input id="image" autoComplete="off" required value={customImage} onChange={(event) => setCustomImage(event.target.value)} placeholder="registry.example.com/team/image:tag"/></Field>}
-            <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) setProvider(value); }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Choosing Codex selects OpenAI; Claude Code selects Anthropic; Custom defaults to None.</FieldDescription></Field>
+            <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialKey(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Codex, OpenCode, and Hermes default to OpenAI; Claude Code defaults to Anthropic. Change this for another supported provider. Custom defaults to None.</FieldDescription></Field>
+            {provider !== "none" && <Field><FieldLabel htmlFor="credential-key">Provider credential</FieldLabel><Select value={credentialKey || null} onValueChange={(value) => setCredentialKey(typeof value === "string" ? value : "")}><SelectTrigger id="credential-key" disabled={!namedCredentials.length} className="w-full sm:max-w-sm"><SelectValue placeholder="Use default credential"/></SelectTrigger><SelectContent><SelectGroup>{namedCredentials.map((item) => <SelectItem key={item.name} value={item.name}>{item.name}{item.defaultModel ? ` · ${item.defaultModel}` : ""}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>Select a named account credential, or leave the default to use the legacy provider key. Add keys under Credentials.</FieldDescription></Field>}
           </FieldSet>
 
           <Separator/>

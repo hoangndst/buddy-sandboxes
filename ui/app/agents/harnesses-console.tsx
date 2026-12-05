@@ -1,0 +1,104 @@
+"use client";
+
+import { StatusBadge } from "@/components/status-badge";
+
+import { useState } from "react";
+import { Plus } from "@phosphor-icons/react";
+import { HarnessIcon, harnessNames } from "@/app/agents/harness-icon";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+
+export type Harness = {
+  id: string;
+  name?: string;
+  image: string;
+  entrypoint: string;
+  provider: string;
+  requiresWorkspace: boolean;
+  modelAllowlist?: string[];
+  allowedNamespaces?: string[];
+  builtin: boolean;
+  specVersion: string;
+  enabled: boolean;
+};
+
+function lines(value: string) {
+  return value.split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+export function HarnessesConsole({ harnesses, refresh }: { harnesses: Harness[]; refresh: () => Promise<void> }) {
+  const [editing, setEditing] = useState<Harness | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [image, setImage] = useState("");
+  const [entrypoint, setEntrypoint] = useState("");
+  const [provider, setProvider] = useState("none");
+  const [requiresWorkspace, setRequiresWorkspace] = useState("true");
+  const [enabled, setEnabled] = useState("true");
+  const [modelAllowlist, setModelAllowlist] = useState("");
+  const [allowedNamespaces, setAllowedNamespaces] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Harness | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  function openCreate() {
+    setEditing(null); setName(""); setImage(""); setEntrypoint(""); setProvider("none");
+    setRequiresWorkspace("true"); setEnabled("true"); setModelAllowlist(""); setAllowedNamespaces(""); setError(""); setDialogOpen(true);
+  }
+
+  function openEdit(item: Harness) {
+    setEditing(item); setName(item.name ?? item.id); setImage(item.image); setEntrypoint(item.entrypoint);
+    setProvider(item.provider || "none"); setRequiresWorkspace(String(item.requiresWorkspace)); setEnabled(String(item.enabled));
+    setModelAllowlist(item.modelAllowlist?.join("\n") ?? ""); setAllowedNamespaces(item.allowedNamespaces?.join("\n") ?? ""); setError(""); setDialogOpen(true);
+  }
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError("");
+    const common = { enabled: enabled === "true" };
+    const payload = editing
+      ? editing.builtin
+        ? { image: image.trim(), ...common }
+        : { ...common, requiresWorkspace: requiresWorkspace === "true", modelAllowlist: lines(modelAllowlist), allowedNamespaces: lines(allowedNamespaces) }
+      : { name: name.trim(), image: image.trim(), ...(entrypoint.trim() ? { entrypoint: entrypoint.trim() } : {}), ...(provider !== "none" ? { provider } : {}), requiresWorkspace: requiresWorkspace === "true", modelAllowlist: lines(modelAllowlist), allowedNamespaces: lines(allowedNamespaces), ...common };
+    try {
+      const path = editing ? `/api/gateway/admin/harnesses/${encodeURIComponent(editing.id)}` : "/api/gateway/admin/harnesses";
+      const response = await fetch(path, { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
+      setDialogOpen(false); await refresh();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save harness"); }
+    finally { setBusy(false); }
+  }
+
+  async function remove() {
+    if (!deleteTarget) return;
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/gateway/admin/harnesses/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
+      setDeleteTarget(null); await refresh();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete harness"); }
+    finally { setBusy(false); }
+  }
+
+  return <Card><CardHeader className="flex flex-row items-start justify-between gap-4"><div><CardTitle>Harnesses</CardTitle><CardDescription>Runtime configurations available to agents.</CardDescription></div><Button size="sm" onClick={openCreate}><Plus data-icon="inline-start" aria-hidden="true"/>Add harness</Button></CardHeader><CardContent>{harnesses.length ? <div className="overflow-x-auto"><Table className="min-w-[760px]"><TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Image</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{harnesses.map((item) => <TableRow key={item.id}><TableCell><div className="flex items-center gap-2"><HarnessIcon id={item.id}/><span>{item.name || harnessNames[item.id] || item.id}</span></div><span className="block font-mono text-xs text-muted-foreground">{item.id}{item.builtin ? " · Built in" : ""}</span></TableCell><TableCell className="max-w-80 truncate text-muted-foreground">{item.image}</TableCell><TableCell>{item.provider || "—"}</TableCell><TableCell><StatusBadge status={item.enabled ? "enabled" : "disabled"} label={item.enabled ? "Enabled" : "Disabled"}/></TableCell><TableCell className="text-right"><div className="flex justify-end gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => openEdit(item)}>Edit</Button>{!item.builtin && <AlertDialog open={deleteTarget?.id === item.id} onOpenChange={(open) => setDeleteTarget(open ? item : null)}><AlertDialogTrigger render={<Button size="sm" variant="outline" disabled={busy}/>}>Delete</AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Delete {item.name || item.id}?</AlertDialogTitle><AlertDialogDescription>This harness cannot be deleted while agents or active executions use it.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void remove()}>Delete harness</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div></TableCell></TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No harnesses</EmptyTitle><EmptyDescription>Add a harness before creating agents.</EmptyDescription></EmptyHeader></Empty>}</CardContent>
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{editing ? `Edit ${editing.name || editing.id}` : "Add harness"}</DialogTitle><DialogDescription>{editing?.builtin ? "Built in harnesses allow image and enabled changes." : editing ? "Custom harness image, entrypoint, and provider cannot be changed." : "Register a runtime image for agent execution."}</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={save}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
+      {!editing && <Field><FieldLabel htmlFor="harness-name">Name</FieldLabel><Input id="harness-name" value={name} onChange={(event) => setName(event.target.value)} required/></Field>}
+      {(!editing || editing.builtin) ? <Field><FieldLabel htmlFor="harness-image">Image</FieldLabel><Input id="harness-image" value={image} onChange={(event) => setImage(event.target.value)} placeholder="registry.example.com/agent@sha256:…" required/><FieldDescription>Use a digest-pinned image reference.</FieldDescription></Field> : <Field><FieldLabel>Image</FieldLabel><p className="break-all text-sm text-muted-foreground">{editing.image}</p></Field>}
+      {!editing && <Field><FieldLabel htmlFor="harness-entrypoint">Entrypoint</FieldLabel><Input id="harness-entrypoint" value={entrypoint} onChange={(event) => setEntrypoint(event.target.value)} placeholder="/usr/local/bin/buddy-agent"/></Field>}
+      {!editing && <Field><FieldLabel htmlFor="harness-provider">Provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) setProvider(value); }}><SelectTrigger id="harness-provider" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="none">No fixed provider</SelectItem><SelectItem value="openai">OpenAI compatible</SelectItem><SelectItem value="anthropic">Anthropic compatible</SelectItem></SelectContent></Select></Field>}
+      {!editing?.builtin && <Field><FieldLabel htmlFor="harness-workspace">Requires persistent workspace</FieldLabel><Select value={requiresWorkspace} onValueChange={(value) => { if (value) setRequiresWorkspace(value); }}><SelectTrigger id="harness-workspace" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="true">Yes</SelectItem><SelectItem value="false">No</SelectItem></SelectContent></Select></Field>}
+      {!editing?.builtin && <><Field><FieldLabel htmlFor="harness-models">Allowed models</FieldLabel><Textarea id="harness-models" value={modelAllowlist} onChange={(event) => setModelAllowlist(event.target.value)} rows={3}/><FieldDescription>Leave empty to allow any model.</FieldDescription></Field><Field><FieldLabel htmlFor="harness-namespaces">Allowed namespaces</FieldLabel><Textarea id="harness-namespaces" value={allowedNamespaces} onChange={(event) => setAllowedNamespaces(event.target.value)} rows={3}/><FieldDescription>Leave empty to allow any namespace.</FieldDescription></Field></>}
+      <Field><FieldLabel htmlFor="harness-enabled">Status</FieldLabel><Select value={enabled} onValueChange={(value) => { if (value) setEnabled(value); }}><SelectTrigger id="harness-enabled" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="true">Enabled</SelectItem><SelectItem value="false">Disabled</SelectItem></SelectContent></Select></Field>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : editing ? "Save harness" : "Add harness"}</Button></DialogFooter></form></DialogContent></Dialog>
+    {error && !dialogOpen && <p role="alert" className="px-6 pb-4 text-sm text-destructive">{error}</p>}
+  </Card>;
+}

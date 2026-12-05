@@ -15,7 +15,7 @@ const platformLinks: NavItem[] = [
   { href: "/sandboxes", label: "Sandboxes", icon: Cube },
   { href: "/tasks", label: "Tasks", icon: ListChecks },
   { href: "/credentials", label: "Credentials", icon: Key },
-  { href: "/profiles", label: "Agent profiles", icon: SlidersHorizontal },
+  { href: "/agents", label: "Agents", icon: SlidersHorizontal },
 ];
 
 const adminLinks: NavItem[] = [
