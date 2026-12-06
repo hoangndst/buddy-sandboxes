@@ -93,6 +93,7 @@ type Server struct {
 	taskHandlers        *TaskHandlers
 	harnessHandlers     *HarnessHandlers
 	taskDispatcher      *TaskDispatcher
+	imagePrePuller      *ImagePrePuller
 	dispatcherMu        sync.Mutex
 	dispatcherCancel    context.CancelFunc
 }
@@ -127,6 +128,7 @@ type Config struct {
 	TaskDispatcher      *TaskDispatcher
 	HarnessStore        store.HarnessStore
 	CustomHarnesses     CustomHarnessConfig
+	ImagePrePull        ImagePrePullConfig
 }
 
 // NewServer creates a new Server instance.
@@ -244,6 +246,12 @@ func NewServer(cfg Config) *Server {
 	}
 	if agentReader != nil || harnessReader != nil || cfg.CustomHarnesses.Enabled {
 		s.handlers.SetAgentServices(agentReader, harnessReader, cfg.CustomHarnesses)
+	}
+	if hl, ok := harnessReader.(HarnessLister); ok && cfg.ImagePrePull.Enabled && s.client != nil {
+		s.imagePrePuller = NewImagePrePuller(s.client, hl, cfg.ImagePrePull)
+		if s.harnessHandlers != nil {
+			s.harnessHandlers.SetOnMutate(s.imagePrePuller.Trigger)
+		}
 	}
 
 	r := chi.NewRouter()
@@ -565,16 +573,23 @@ func (s *Server) IsDraining() bool {
 
 // Start initiates listening.
 func (s *Server) Start() error {
-	if s.taskDispatcher != nil {
+	if s.taskDispatcher != nil || s.imagePrePuller != nil {
 		s.dispatcherMu.Lock()
 		ctx, cancel := context.WithCancel(context.Background())
 		s.dispatcherCancel = cancel
 		s.dispatcherMu.Unlock()
-		s.taskDispatcher.Start(ctx)
+		if s.taskDispatcher != nil {
+			s.taskDispatcher.Start(ctx)
+		}
+		if s.imagePrePuller != nil {
+			go s.imagePrePuller.Run(ctx)
+		}
 	}
 	err := s.httpServer.ListenAndServe()
-	if err != nil && err != http.ErrServerClosed && s.taskDispatcher != nil {
-		_ = s.taskDispatcher.Stop(context.Background())
+	if err != nil && err != http.ErrServerClosed && (s.taskDispatcher != nil || s.imagePrePuller != nil) {
+		if s.taskDispatcher != nil {
+			_ = s.taskDispatcher.Stop(context.Background())
+		}
 		s.dispatcherMu.Lock()
 		if s.dispatcherCancel != nil {
 			s.dispatcherCancel()
@@ -601,13 +616,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	if s.taskDispatcher != nil {
 		_ = s.taskDispatcher.Stop(ctx)
-		s.dispatcherMu.Lock()
-		if s.dispatcherCancel != nil {
-			s.dispatcherCancel()
-			s.dispatcherCancel = nil
-		}
-		s.dispatcherMu.Unlock()
 	}
+	s.dispatcherMu.Lock()
+	if s.dispatcherCancel != nil {
+		s.dispatcherCancel()
+		s.dispatcherCancel = nil
+	}
+	s.dispatcherMu.Unlock()
 
 	// Phase 3: Wait for active sessions up to DrainTimeout
 	drainDone := make(chan struct{})

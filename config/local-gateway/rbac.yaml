@@ -37,3 +37,27 @@ subjects:
 - kind: ServiceAccount
   name: buddy-api
   namespace: buddy-sandboxes-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: buddy-api-prepull-daemonset
+  namespace: buddy-sandboxes-system
+rules:
+- apiGroups: ["apps"]
+  resources: ["daemonsets"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: buddy-api-prepull-daemonset
+  namespace: buddy-sandboxes-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: buddy-api-prepull-daemonset
+subjects:
+- kind: ServiceAccount
+  name: buddy-api
+  namespace: buddy-sandboxes-system

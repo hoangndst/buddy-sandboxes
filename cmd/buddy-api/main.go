@@ -254,6 +254,7 @@ func main() {
 		TaskStore:           database,
 		HarnessStore:        database,
 		CustomHarnesses:     gateway.LoadCustomHarnessConfigFromEnv(),
+		ImagePrePull:        gateway.LoadImagePrePullConfigFromEnv(),
 	}
 
 	srv := gateway.NewServer(serverCfg)

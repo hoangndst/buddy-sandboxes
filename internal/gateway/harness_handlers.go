@@ -49,6 +49,7 @@ type HarnessHandlers struct {
 	store         store.HarnessStore
 	custom        CustomHarnessConfig
 	imageResolver agents.ImageDigestResolver
+	onMutate      func()
 }
 
 // NewHarnessHandlers constructs a HarnessHandlers instance.
@@ -67,6 +68,11 @@ func (h *HarnessHandlers) SetCustomConfig(cfg CustomHarnessConfig) {
 // SetImageResolver overrides the registry digest resolver (primarily for tests).
 func (h *HarnessHandlers) SetImageResolver(resolver agents.ImageDigestResolver) {
 	h.imageResolver = resolver
+}
+
+// SetOnMutate registers a callback invoked after a harness is created, updated, or deleted.
+func (h *HarnessHandlers) SetOnMutate(fn func()) {
+	h.onMutate = fn
 }
 
 type createHarnessRequest struct {
@@ -220,6 +226,9 @@ func (h *HarnessHandlers) CreateHarness(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
+	if h.onMutate != nil {
+		h.onMutate()
+	}
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -289,6 +298,9 @@ func (h *HarnessHandlers) UpdateHarness(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
+	if h.onMutate != nil {
+		h.onMutate()
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -306,6 +318,9 @@ func (h *HarnessHandlers) DeleteHarness(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "Unable to delete harness", http.StatusInternalServerError)
 		}
 		return
+	}
+	if h.onMutate != nil {
+		h.onMutate()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
