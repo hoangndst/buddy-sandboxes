@@ -2136,3 +2136,75 @@ func TestDispatcherRejectsTestOracleTampering(t *testing.T) {
 		t.Fatalf("expected TestTamperingDetected result, got %+v", res)
 	}
 }
+
+func TestDispatcherRejectsTestOracleTamperingOnTimeout(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+
+	mockExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, cmd []string, _ bool, _ io.Reader, stdout, _ io.Writer) (int, error) {
+			if len(cmd) >= 2 && cmd[1] == "harness" {
+				return 124, context.DeadlineExceeded
+			}
+			if len(cmd) >= 2 && cmd[1] == "verify-oracle" {
+				_, _ = io.WriteString(stdout, `{"clean":false,"modified":["auth_test.go"]}`)
+				return 86, nil
+			}
+			return 0, nil
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
+	disp := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-oracle-timeout")
+
+	ctx := context.Background()
+	agent := &store.Agent{
+		ID:          "agent-oracle-timeout",
+		Name:        "Oracle Timeout Agent",
+		HarnessType: "shell",
+		Enabled:     true,
+	}
+	memStore.agents[agent.ID] = agent
+
+	task := &store.Task{
+		ID:             "task-oracle-timeout",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		AgentID:        &agent.ID,
+		WorkspaceName:  "ws-persistent",
+		Prompt:         "fix bug",
+		TestOracle:     []string{"*_test.go"},
+		IdempotencyKey: "idem-oracle-timeout",
+		MaxAttempts:    3,
+	}
+	if _, _, err := memStore.CreateTask(ctx, task, "exec-oracle-timeout"); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	go func() {
+		for range 50 {
+			time.Sleep(10 * time.Millisecond)
+			var list sandboxesv1alpha1.SandboxList
+			if err := fakeClient.List(ctx, &list); err == nil && len(list.Items) > 0 {
+				sbx := list.Items[0]
+				sbx.Status.Phase = sandboxesv1alpha1.SandboxPhaseRunning
+				sbx.Status.PodName = sbx.Name + "-pod"
+				_ = fakeClient.Status().Update(ctx, &sbx)
+				return
+			}
+		}
+	}()
+
+	exec, err := memStore.ClaimNextExecution(ctx, "worker-oracle-timeout")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+	res, runErr := disp.executeHarness(ctx, task, exec, agent)
+	var nonRetryable *NonRetryableExecutionError
+	if !errors.As(runErr, &nonRetryable) {
+		t.Fatalf("expected NonRetryableExecutionError on timeout tamper detection, got %v", runErr)
+	}
+	if res.Status != statusTestTamperingDetected || !res.TamperDetected {
+		t.Fatalf("expected TestTamperingDetected result on timeout, got %+v", res)
+	}
+}

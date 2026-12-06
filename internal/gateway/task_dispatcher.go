@@ -881,6 +881,12 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	_ = logWriter.Close()
 	fullLog := logWriter.String()
 
+	if len(task.TestOracle) > 0 {
+		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
+			return tamperRes, tamperErr
+		}
+	}
+
 	if execErr != nil {
 		if errors.Is(execErr, context.DeadlineExceeded) || errors.Is(harnessCtx.Err(), context.DeadlineExceeded) {
 			exitCode = 124
@@ -898,12 +904,6 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			ErrorMessage: fmt.Sprintf("stream exec: %v", execErr),
 			LogBuffer:    fullLog,
 		}, execErr
-	}
-
-	if len(task.TestOracle) > 0 {
-		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
-			return tamperRes, tamperErr
-		}
 	}
 
 	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
@@ -1250,7 +1250,7 @@ func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 	ctx context.Context,
 	namespace, podName, fullLog string,
 ) (store.ExecutionResult, error) {
-	verifyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
 	var out bytes.Buffer
