@@ -685,4 +685,7 @@ func TestPlanWithMemories(t *testing.T) {
 	if spec.MemoryFile != DefaultMemoryFile {
 		t.Fatalf("expected MemoryFile %q, got %q", DefaultMemoryFile, spec.MemoryFile)
 	}
+	if !strings.Contains(string(plan.SystemPromptText), "repo-style") || !strings.Contains(spec.SystemPrompt, "Use table-driven Go tests.") {
+		t.Fatalf("expected memories to be included in SystemPrompt for built-in harnesses, got %q", spec.SystemPrompt)
+	}
 }

@@ -444,13 +444,19 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		taskSpec.ExecutionID = exec.ID
 		taskSpec.Attempt = exec.AttemptNumber
 	}
-	if strings.TrimSpace(agent.SystemPrompt) != "" {
-		taskSpec.SystemPrompt = agent.SystemPrompt
-		taskSpec.SystemPromptFile = DefaultSystemPromptFile
-	}
 	memoryBytes := formatAgentMemoriesMarkdown(agent.Memories)
+	effectiveSystemPrompt := agent.SystemPrompt
 	if len(memoryBytes) > 0 {
 		taskSpec.MemoryFile = DefaultMemoryFile
+		if strings.TrimSpace(effectiveSystemPrompt) != "" {
+			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + string(memoryBytes)
+		} else {
+			effectiveSystemPrompt = string(memoryBytes)
+		}
+	}
+	if strings.TrimSpace(effectiveSystemPrompt) != "" {
+		taskSpec.SystemPrompt = effectiveSystemPrompt
+		taskSpec.SystemPromptFile = DefaultSystemPromptFile
 	}
 
 	taskJSON, err := json.MarshalIndent(taskSpec, "", "  ")
@@ -476,8 +482,8 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		promptBytes = []byte(task.Prompt)
 	}
 	var sysPromptBytes []byte
-	if agent.SystemPrompt != "" {
-		sysPromptBytes = []byte(agent.SystemPrompt)
+	if effectiveSystemPrompt != "" {
+		sysPromptBytes = []byte(effectiveSystemPrompt)
 	}
 
 	return RunPlan{

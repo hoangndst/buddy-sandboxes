@@ -82,19 +82,24 @@ func runAgentRun(args []string) error {
 	defer signal.Stop(sigCh)
 
 	harnessExitCode, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh)
+	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if err != nil {
 		resultSpec := agents.ResultSpec{
-			SpecVersion: agents.SpecVersion,
-			Status:      statusFailed,
-			ExitCode:    harnessExitCode,
+			SpecVersion:      agents.SpecVersion,
+			Status:           statusFailed,
+			ExitCode:         harnessExitCode,
+			Summary:          summary,
+			ProposedMemories: proposedMemories,
 		}
 		writeResultFile(*resultFile, resultSpec)
 		return sessionExitError(harnessExitCode)
 	}
 
 	resultSpec := agents.ResultSpec{
-		SpecVersion: agents.SpecVersion,
-		ExitCode:    harnessExitCode,
+		SpecVersion:      agents.SpecVersion,
+		ExitCode:         harnessExitCode,
+		Summary:          summary,
+		ProposedMemories: proposedMemories,
 	}
 
 	// Supervisor Verification Gate
@@ -119,6 +124,18 @@ func runAgentRun(args []string) error {
 		return sessionExitError(resultSpec.ExitCode)
 	}
 	return nil
+}
+
+func readHarnessResultFields(path string) (string, []agents.ProposedMemory) {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 || len(data) > 1<<20 {
+		return "", nil
+	}
+	var harnessRes agents.ResultSpec
+	if err := json.Unmarshal(data, &harnessRes); err != nil {
+		return "", nil
+	}
+	return harnessRes.Summary, harnessRes.ProposedMemories
 }
 
 func setupAgentRunEnv(taskFile, resultFile string, taskSpec *agents.TaskSpec) {
