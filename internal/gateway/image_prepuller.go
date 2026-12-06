@@ -354,7 +354,8 @@ func resolveEnabledPrePullImages(harnesses []store.Harness) []string {
 	seen := make(map[string]struct{}, len(harnesses))
 	out := make([]string, 0, len(harnesses))
 	for _, h := range harnesses {
-		if !h.Enabled {
+		// Never execute untrusted custom-harness image binaries outside their isolated sandbox RuntimeClass and NetworkPolicy.
+		if !h.Enabled || !h.Builtin {
 			continue
 		}
 		resolved := agents.ResolveHarness(&agents.HarnessSpec{

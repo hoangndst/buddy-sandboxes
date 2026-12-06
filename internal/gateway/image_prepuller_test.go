@@ -27,6 +27,16 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 	if _, err := hs.UpdateHarness(context.Background(), "admin_1", "hermes", store.HarnessUpdate{Enabled: &disabled}); err != nil {
 		t.Fatalf("disable hermes: %v", err)
 	}
+	// Enabled custom harnesses must not be pre-pulled outside isolated sandbox RuntimeClass/NetworkPolicy.
+	if _, err := hs.CreateHarness(context.Background(), "admin_1", store.Harness{
+		ID:      "custom-untrusted",
+		Name:    "custom-untrusted",
+		Image:   "ghcr.io/hoangndst/custom-untrusted@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Builtin: false,
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("create custom harness: %v", err)
+	}
 
 	prepuller := NewImagePrePuller(k8sClient, hs, ImagePrePullConfig{
 		Enabled:    true,

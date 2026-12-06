@@ -61,6 +61,19 @@ spec:
     ports:
     - protocol: TCP
       port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: buddy-agent-prepull-deny-all
+  namespace: buddy-sandboxes-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: image-prepuller
+  policyTypes:
+  - Ingress
+  - Egress
   # Set this CIDR to every Kubernetes API server endpoint for the cluster.
   - to:
     - ipBlock:
