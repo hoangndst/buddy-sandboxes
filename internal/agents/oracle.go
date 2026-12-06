@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -303,7 +304,17 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 	for _, entry := range manifest.Files {
 		expected[entry.Path] = entry
 		isSym, symErr := hasSymlinkComponent(absWork, entry.Path)
-		if symErr != nil && !errors.Is(symErr, os.ErrNotExist) {
+		if symErr != nil {
+			if errors.Is(symErr, os.ErrNotExist) {
+				report.Deleted = append(report.Deleted, entry.Path)
+				report.Clean = false
+				continue
+			}
+			if errors.Is(symErr, syscall.ENOTDIR) {
+				report.Modified = append(report.Modified, entry.Path)
+				report.Clean = false
+				continue
+			}
 			return OracleVerifyReport{}, fmt.Errorf("lstat %q: %w", entry.Path, symErr)
 		}
 		if isSym {
@@ -316,6 +327,11 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 		if lstatErr != nil {
 			if errors.Is(lstatErr, os.ErrNotExist) {
 				report.Deleted = append(report.Deleted, entry.Path)
+				report.Clean = false
+				continue
+			}
+			if errors.Is(lstatErr, syscall.ENOTDIR) {
+				report.Modified = append(report.Modified, entry.Path)
 				report.Clean = false
 				continue
 			}

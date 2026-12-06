@@ -210,3 +210,36 @@ func TestVerifyOracleDetectsExecutableBitChange(t *testing.T) {
 		t.Fatalf("expected executable bit change to be flagged as modified, got %+v", rep)
 	}
 }
+
+func TestVerifyOracleDetectsNonDirectoryAncestor(t *testing.T) {
+	workDir := t.TempDir()
+	pristineDir := t.TempDir()
+
+	testPath := filepath.Join(workDir, "pkg", "auth_test.go")
+	if err := os.MkdirAll(filepath.Dir(testPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(testPath, []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := SnapshotOracle(workDir, pristineDir, []string{"*_test.go"}); err != nil {
+		t.Fatalf("SnapshotOracle: %v", err)
+	}
+
+	pkgPath := filepath.Join(workDir, "pkg")
+	if err := os.RemoveAll(pkgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pkgPath, []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := VerifyOracle(workDir, pristineDir)
+	if err != nil {
+		t.Fatalf("expected VerifyOracle to classify ENOTDIR as tampering rather than error, got err=%v", err)
+	}
+	if rep.Clean || len(rep.Modified) != 1 || rep.Modified[0] != "pkg/auth_test.go" {
+		t.Fatalf("expected pkg/auth_test.go in Modified, got %+v", rep)
+	}
+}
