@@ -37,6 +37,7 @@ type TaskSpec struct {
 	Model            string            `json:"model,omitempty"`
 	Provider         string            `json:"provider,omitempty"`
 	Verify           *VerifySpec       `json:"verify,omitempty"`
+	TestOracle       []string          `json:"test_oracle,omitempty"`
 	Env              map[string]string `json:"env,omitempty"`
 	Context          map[string]string `json:"context,omitempty"`
 }
@@ -439,6 +440,9 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 
 	if task.TargetBranch != nil {
 		taskSpec.TargetBranch = *task.TargetBranch
+	}
+	if len(task.TestOracle) > 0 {
+		taskSpec.TestOracle = append([]string(nil), task.TestOracle...)
 	}
 	if exec != nil {
 		taskSpec.ExecutionID = exec.ID

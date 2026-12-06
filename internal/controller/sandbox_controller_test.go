@@ -3323,5 +3323,49 @@ var _ = Describe("Sandbox Controller", func() {
 			}
 			Expect(foundScratchMount).To(BeTrue())
 		})
+
+		It("should inject test-oracle-init and read-only pristine-tests mount when TestOracle is set", func() {
+			r := &SandboxReconciler{
+				ToolsInitImage: "buddy-sandboxes-controller:local",
+			}
+			sbx := &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "oracle-sbx", Namespace: "default"},
+				Spec: sandboxesv1alpha1.SandboxSpec{
+					Image:      "buddy-sandboxes-codex:local",
+					TestOracle: []string{"*_test.go", "tests/"},
+				},
+			}
+			pod := r.buildSandboxPod(sbx, "oracle-sbx-sandbox")
+
+			var foundPristineVol bool
+			for _, vol := range pod.Spec.Volumes {
+				if vol.Name == "pristine-tests" && vol.EmptyDir != nil {
+					foundPristineVol = true
+					break
+				}
+			}
+			Expect(foundPristineVol).To(BeTrue())
+
+			var foundPristineMount bool
+			for _, m := range pod.Spec.Containers[0].VolumeMounts {
+				if m.Name == "pristine-tests" && m.MountPath == "/workspace/.buddy/pristine-tests" && m.ReadOnly {
+					foundPristineMount = true
+					break
+				}
+			}
+			Expect(foundPristineMount).To(BeTrue())
+
+			var foundOracleInit bool
+			for _, ic := range pod.Spec.InitContainers {
+				if ic.Name == "test-oracle-init" {
+					foundOracleInit = true
+					Expect(ic.SecurityContext).NotTo(BeNil())
+					Expect(*ic.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
+					Expect(*ic.SecurityContext.RunAsNonRoot).To(BeTrue())
+					break
+				}
+			}
+			Expect(foundOracleInit).To(BeTrue())
+		})
 	})
 })

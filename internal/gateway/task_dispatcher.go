@@ -122,6 +122,8 @@ type HarnessReader interface {
 	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
 }
 
+const statusTestTamperingDetected = "TestTamperingDetected"
+
 // AgentMemoryStore persists and retrieves agent-scoped memories within a tenant namespace.
 type AgentMemoryStore interface {
 	ListAgentMemories(ctx context.Context, agentID, namespace, workspaceName string, limit int) ([]store.AgentMemory, error)
@@ -537,8 +539,9 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 			},
 		},
 		Spec: sandboxesv1alpha1.SandboxSpec{
-			Image: image,
-			Args:  []string{"sleep", "infinity"},
+			Image:      image,
+			Args:       []string{"sleep", "infinity"},
+			TestOracle: append([]string(nil), task.TestOracle...),
 		},
 	}
 	if wsName := strings.TrimSpace(task.WorkspaceName); wsName != "" {
@@ -897,6 +900,12 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, execErr
 	}
 
+	if len(task.TestOracle) > 0 {
+		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), task.TestOracle, fullLog); tamperErr != nil {
+			return tamperRes, tamperErr
+		}
+	}
+
 	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
 	if !ok || err != nil {
 		return result, err
@@ -1216,7 +1225,7 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 	hasHEAD := (hCode == 0)
 
 	// Stage intent-to-add
-	addCmd := []string{"git", "-C", "/workspace", "add", "-A", "-N"}
+	addCmd := []string{"git", "-C", "/workspace", "add", "-A", "-N", "--", ".", ":(exclude).buddy"}
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, addCmd, false, nil, nil, nil, nil)
 
 	diffRef := "HEAD"
@@ -1225,14 +1234,87 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 	}
 
 	// Diff stat
-	statCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", "--stat", diffRef}
+	statCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", "--stat", diffRef, "--", ".", ":(exclude).buddy"}
 	statOut := newLimitedBuffer(64 * 1024)
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, statCmd, false, nil, statOut, nil, nil)
 
 	// Diff patch
-	patchCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", diffRef}
+	patchCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", diffRef, "--", ".", ":(exclude).buddy"}
 	patchOut := newLimitedBuffer(64 * 1024)
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, patchCmd, false, nil, patchOut, nil, nil)
 
 	return statOut.String(), patchOut.String()
+}
+
+func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
+	ctx context.Context,
+	namespace, podName string,
+	patterns []string,
+	fullLog string,
+) (store.ExecutionResult, error) {
+	verifyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	var out bytes.Buffer
+	var errBuf bytes.Buffer
+	code, err := d.executor.StreamExec(
+		verifyCtx,
+		namespace,
+		podName,
+		[]string{"/opt/buddy/bin/buddy-runner", "verify-oracle", "--workdir", "/workspace", "--pristine", agents.DefaultPristineTestsMountPath},
+		false,
+		nil,
+		&out,
+		&errBuf,
+		nil,
+	)
+	if err != nil || code != 0 {
+		msg := strings.TrimSpace(out.String())
+		if msg == "" {
+			msg = strings.TrimSpace(errBuf.String())
+		}
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		tamperCode := 86
+		passed := false
+		return store.ExecutionResult{
+			Status:             statusTestTamperingDetected,
+			ExitCode:           &tamperCode,
+			VerificationPassed: &passed,
+			VerificationOutput: msg,
+			TamperDetected:     true,
+			ErrorMessage:       fmt.Sprintf("test oracle tampering detected: %s", msg),
+			LogBuffer:          fullLog,
+		}, &NonRetryableExecutionError{Err: fmt.Errorf("test oracle tampering detected: %s", msg)}
+	}
+
+	// Cross-check git status and diff against testOracle patterns when /workspace is a git repo.
+	var gitCheck bytes.Buffer
+	if gCode, gErr := d.executor.StreamExec(verifyCtx, namespace, podName, []string{"git", "-C", "/workspace", "rev-parse", "--is-inside-work-tree"}, false, nil, &gitCheck, nil, nil); gErr == nil && gCode == 0 {
+		var statusOut bytes.Buffer
+		_, _ = d.executor.StreamExec(verifyCtx, namespace, podName, []string{"git", "-C", "/workspace", "status", "--porcelain=v1", "-z"}, false, nil, &statusOut, nil, nil)
+		for _, entry := range strings.Split(statusOut.String(), "\x00") {
+			if len(entry) < 4 {
+				continue
+			}
+			relPath := entry[3:]
+			if agents.MatchesOraclePattern(relPath, patterns) {
+				tamperCode := 86
+				passed := false
+				msg := fmt.Sprintf("git status detected modification to protected oracle path %q", relPath)
+				return store.ExecutionResult{
+					Status:             statusTestTamperingDetected,
+					ExitCode:           &tamperCode,
+					VerificationPassed: &passed,
+					VerificationOutput: msg,
+					TamperDetected:     true,
+					ErrorMessage:       msg,
+					LogBuffer:          fullLog,
+				}, &NonRetryableExecutionError{Err: errors.New(msg)}
+			}
+		}
+	}
+
+	return store.ExecutionResult{}, nil
 }

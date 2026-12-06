@@ -484,7 +484,7 @@ func (m *memTaskStore) CompleteExecution(ctx context.Context, executionID string
 	if !ok {
 		return false, store.ErrNotFound
 	}
-	if e.Status == testStatusSucceeded || e.Status == testStatusFailed || e.Status == testStatusCancelled {
+	if e.Status == testStatusSucceeded || e.Status == testStatusFailed || e.Status == testStatusCancelled || e.Status == statusTestTamperingDetected {
 		return false, nil
 	}
 	now := time.Now().UTC()
@@ -492,6 +492,7 @@ func (m *memTaskStore) CompleteExecution(ctx context.Context, executionID string
 	e.ExitCode = res.ExitCode
 	e.VerificationPassed = res.VerificationPassed
 	e.VerificationOutput = &res.VerificationOutput
+	e.TamperDetected = res.TamperDetected
 	e.DiffStat = &res.DiffStat
 	e.Diff = &res.Diff
 	e.ErrorMessage = &res.ErrorMessage
@@ -502,6 +503,12 @@ func (m *memTaskStore) CompleteExecution(ctx context.Context, executionID string
 	if res.Status == testStatusSucceeded {
 		if t.Status != testStatusCancelled {
 			t.Status = testStatusSucceeded
+			t.CompletedAt = &now
+		}
+		return false, nil
+	} else if res.Status == statusTestTamperingDetected {
+		if t.Status != testStatusCancelled {
+			t.Status = statusTestTamperingDetected
 			t.CompletedAt = &now
 		}
 		return false, nil
