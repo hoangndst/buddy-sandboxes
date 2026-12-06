@@ -2050,7 +2050,7 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 		t.Fatalf("expected /run/buddy/memory.md to be written (res=%+v, err=%v)", res, runErr)
 	}
 
-	gotMems, err := memStore.ListAgentMemories(ctx, agent.ID, "", 10)
+	gotMems, err := memStore.ListAgentMemories(ctx, agent.ID, "default", "", 10)
 	if err != nil {
 		t.Fatalf("ListAgentMemories: %v", err)
 	}

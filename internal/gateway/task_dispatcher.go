@@ -122,10 +122,10 @@ type HarnessReader interface {
 	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
 }
 
-// AgentMemoryStore persists and retrieves agent-scoped memories.
+// AgentMemoryStore persists and retrieves agent-scoped memories within a tenant namespace.
 type AgentMemoryStore interface {
-	ListAgentMemories(ctx context.Context, agentID, workspaceName string, limit int) ([]store.AgentMemory, error)
-	UpsertAgentMemories(ctx context.Context, agentID, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error
+	ListAgentMemories(ctx context.Context, agentID, namespace, workspaceName string, limit int) ([]store.AgentMemory, error)
+	UpsertAgentMemories(ctx context.Context, agentID, namespace, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error
 }
 
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
@@ -755,7 +755,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	agent := agents.AgentFromStore(profile)
-	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.WorkspaceName)
+	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -1002,13 +1002,13 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 				Content: pm.Content,
 			})
 		}
-		_ = memStore.UpsertAgentMemories(ctx, profile.ID, task.WorkspaceName, task.ID, execID, inputs)
+		_ = memStore.UpsertAgentMemories(ctx, profile.ID, task.Namespace, task.WorkspaceName, task.ID, execID, inputs)
 	}
 
 	return result, true, nil
 }
 
-func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *agents.Agent, agentID, workspaceName string) {
+func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *agents.Agent, agentID, namespace, workspaceName string) {
 	if agent == nil || agentID == "" {
 		return
 	}
@@ -1016,7 +1016,7 @@ func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *ag
 	if !ok {
 		return
 	}
-	memories, err := memStore.ListAgentMemories(ctx, agentID, workspaceName, 50)
+	memories, err := memStore.ListAgentMemories(ctx, agentID, namespace, workspaceName, 50)
 	if err != nil || len(memories) == 0 {
 		return
 	}

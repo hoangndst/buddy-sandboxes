@@ -46,12 +46,19 @@ func newMemTaskStore() *memTaskStore {
 	}
 }
 
-func (m *memTaskStore) ListAgentMemories(_ context.Context, agentID, workspaceName string, limit int) ([]store.AgentMemory, error) {
+func (m *memTaskStore) ListAgentMemories(_ context.Context, agentID, namespace, workspaceName string, limit int) ([]store.AgentMemory, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if namespace == "" {
+		namespace = defaultTenantNamespace
+	}
 	var out []store.AgentMemory
 	for _, mem := range m.memories {
-		if mem.AgentID == agentID && (mem.WorkspaceName == "" || mem.WorkspaceName == workspaceName) {
+		memNS := mem.Namespace
+		if memNS == "" {
+			memNS = defaultTenantNamespace
+		}
+		if mem.AgentID == agentID && memNS == namespace && (mem.WorkspaceName == "" || mem.WorkspaceName == workspaceName) {
 			out = append(out, mem)
 			if limit > 0 && len(out) >= limit {
 				break
@@ -61,13 +68,20 @@ func (m *memTaskStore) ListAgentMemories(_ context.Context, agentID, workspaceNa
 	return out, nil
 }
 
-func (m *memTaskStore) UpsertAgentMemories(_ context.Context, agentID, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error {
+func (m *memTaskStore) UpsertAgentMemories(_ context.Context, agentID, namespace, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if namespace == "" {
+		namespace = defaultTenantNamespace
+	}
 	for _, in := range memories {
 		updated := false
 		for i := range m.memories {
-			if m.memories[i].AgentID == agentID && m.memories[i].WorkspaceName == workspaceName && m.memories[i].Key == in.Key {
+			memNS := m.memories[i].Namespace
+			if memNS == "" {
+				memNS = defaultTenantNamespace
+			}
+			if m.memories[i].AgentID == agentID && memNS == namespace && m.memories[i].WorkspaceName == workspaceName && m.memories[i].Key == in.Key {
 				m.memories[i].Content = in.Content
 				m.memories[i].SourceTaskID = taskID
 				m.memories[i].SourceExecutionID = execID
@@ -79,6 +93,7 @@ func (m *memTaskStore) UpsertAgentMemories(_ context.Context, agentID, workspace
 			m.memories = append(m.memories, store.AgentMemory{
 				ID:                fmt.Sprintf("mem-%d", len(m.memories)+1),
 				AgentID:           agentID,
+				Namespace:         namespace,
 				WorkspaceName:     workspaceName,
 				Key:               in.Key,
 				Content:           in.Content,
@@ -338,13 +353,15 @@ func (m *memTaskStore) ClaimNextExecution(ctx context.Context, workerID string) 
 	})
 
 	for _, e := range candidates {
-		// Check if another execution is active on same workspace
+		// Check if another execution is active on same named workspace (scratch runs are independent).
 		active := false
-		for _, other := range m.executions {
-			if other.ID != e.ID && other.Namespace == e.Namespace && other.WorkspaceName == e.WorkspaceName &&
-				(other.Status == testStatusRunning || other.Status == testStatusVerifying) {
-				active = true
-				break
+		if e.WorkspaceName != "" {
+			for _, other := range m.executions {
+				if other.ID != e.ID && other.Namespace == e.Namespace && other.WorkspaceName == e.WorkspaceName &&
+					(other.Status == testStatusRunning || other.Status == testStatusVerifying) {
+					active = true
+					break
+				}
 			}
 		}
 		if active {

@@ -423,11 +423,14 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 			SELECT e.id
 			FROM executions e
 			WHERE e.status = 'scheduled'
-			  AND NOT EXISTS (
-				  SELECT 1 FROM executions active
-				  WHERE active.namespace = e.namespace
-				    AND active.workspace_name = e.workspace_name
-				    AND active.status IN ('running', 'verifying')
+			  AND (
+				  e.workspace_name = ''
+				  OR NOT EXISTS (
+					  SELECT 1 FROM executions active
+					  WHERE active.namespace = e.namespace
+					    AND active.workspace_name = e.workspace_name
+					    AND active.status IN ('running', 'verifying')
+				  )
 			  )
 			ORDER BY e.created_at ASC
 			FOR UPDATE OF e SKIP LOCKED
