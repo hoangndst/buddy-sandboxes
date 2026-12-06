@@ -1629,6 +1629,9 @@ func buildPodEventDiagnostics(items []corev1.Event, podName string) []apiv1.PodE
 		}
 		var lastSeen *time.Time
 		switch {
+		case ev.Series != nil && !ev.Series.LastObservedTime.IsZero():
+			t := ev.Series.LastObservedTime.Time.UTC()
+			lastSeen = &t
 		case !ev.LastTimestamp.IsZero():
 			t := ev.LastTimestamp.Time.UTC()
 			lastSeen = &t

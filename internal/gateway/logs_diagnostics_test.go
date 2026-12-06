@@ -261,6 +261,19 @@ func TestSandboxDiagnostics(t *testing.T) {
 			LastTimestamp:  ts,
 		})
 	}
+	// Recurring series event whose initial EventTime is old but Series.LastObservedTime is newest.
+	k8sObjs = append(k8sObjs, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "series-ev", Namespace: ns},
+		InvolvedObject: corev1.ObjectReference{Name: sbxName},
+		Type:           "Warning",
+		Reason:         "RecurringSeriesWarning",
+		Message:        "Series keeps firing",
+		EventTime:      metav1.NewMicroTime(baseTime),
+		Series: &corev1.EventSeries{
+			Count:            7,
+			LastObservedTime: metav1.NewMicroTime(baseTime.Add(3 * time.Hour)),
+		},
+	})
 	// Event for another pod that must be filtered out.
 	k8sObjs = append(k8sObjs, &corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Name: "other-pod-ev", Namespace: ns},
@@ -319,11 +332,14 @@ func assertDiagnosticsEvents(t *testing.T, diag apiv1.SandboxDiagnosticsResponse
 	if len(diag.Events) != 25 {
 		t.Fatalf("expected events capped at 25, got %d", len(diag.Events))
 	}
-	if diag.Events[0].Reason != "Reason-29" {
-		t.Fatalf("expected newest event first (Reason-29), got %q", diag.Events[0].Reason)
+	if diag.Events[0].Reason != "RecurringSeriesWarning" || diag.Events[0].Count != 7 {
+		t.Fatalf("expected recurring series event first with count 7, got %+v", diag.Events[0])
 	}
-	if diag.Events[24].Reason != "Reason-05" {
-		t.Fatalf("expected 25th event Reason-05, got %q", diag.Events[24].Reason)
+	if diag.Events[1].Reason != "Reason-29" {
+		t.Fatalf("expected second event Reason-29, got %q", diag.Events[1].Reason)
+	}
+	if diag.Events[24].Reason != "Reason-06" {
+		t.Fatalf("expected 25th event Reason-06, got %q", diag.Events[24].Reason)
 	}
 	for _, ev := range diag.Events {
 		if ev.Reason == "OtherPodReason" {
