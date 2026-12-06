@@ -247,6 +247,9 @@ func executeHarnessSubprocess(
 		}
 		return termCode, fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
+		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
+			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
+		}
 		if harnessErr != nil {
 			var exitErr *exec.ExitError
 			if errors.As(harnessErr, &exitErr) {
