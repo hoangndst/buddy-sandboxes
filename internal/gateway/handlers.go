@@ -623,7 +623,9 @@ func (h *Handlers) resolveHarnessForSandbox(
 		if !ok {
 			return nil, http.StatusBadRequest, fmt.Sprintf("Harness %q not found", harnessID)
 		}
-		return agents.ResolveHarness(builtin), 0, ""
+		spec := agents.ResolveHarness(builtin)
+		spec.RequirePinnedDigests = h.customHarnesses.RequirePinnedDigests
+		return spec, 0, ""
 	}
 
 	rec, err := h.harnesses.GetHarness(ctx, harnessID)
@@ -655,16 +657,17 @@ func (h *Handlers) resolveHarnessForSandbox(
 	}
 
 	return agents.ResolveHarness(&agents.HarnessSpec{
-		ID:                rec.ID,
-		Name:              rec.Name,
-		Image:             rec.Image,
-		Entrypoint:        rec.Entrypoint,
-		Provider:          rec.Provider,
-		RequiresWorkspace: rec.RequiresWorkspace,
-		ModelAllowlist:    rec.ModelAllowlist,
-		AllowedNamespaces: rec.AllowedNamespaces,
-		Builtin:           rec.Builtin,
-		SpecVersion:       rec.SpecVersion,
+		ID:                   rec.ID,
+		Name:                 rec.Name,
+		Image:                rec.Image,
+		Entrypoint:           rec.Entrypoint,
+		Provider:             rec.Provider,
+		RequiresWorkspace:    rec.RequiresWorkspace,
+		ModelAllowlist:       rec.ModelAllowlist,
+		AllowedNamespaces:    rec.AllowedNamespaces,
+		Builtin:              rec.Builtin,
+		SpecVersion:          rec.SpecVersion,
+		RequirePinnedDigests: h.customHarnesses.RequirePinnedDigests,
 	}), 0, ""
 }
 

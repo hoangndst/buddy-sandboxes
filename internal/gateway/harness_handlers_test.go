@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -586,5 +587,73 @@ func TestTaskDispatcherCustomHarnessHardening(t *testing.T) {
 	}
 	if sbx.Spec.Network.AllowDNS == nil || !*sbx.Spec.Network.AllowDNS {
 		t.Fatalf("expected AllowDNS=true, got %v", sbx.Spec.Network.AllowDNS)
+	}
+}
+
+type fakeImageDigestResolver struct {
+	digests map[string]string
+}
+
+func (f fakeImageDigestResolver) ResolveDigest(_ context.Context, imageRef string) (string, error) {
+	if d, ok := f.digests[imageRef]; ok {
+		return d, nil
+	}
+	return "", fmt.Errorf("image %q not found", imageRef)
+}
+
+func TestHarnessHandlersResolveAndPinTagsOnSave(t *testing.T) {
+	const digest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	ms := newMemHarnessStore()
+	h := NewHarnessHandlers(ms)
+	h.SetCustomConfig(CustomHarnessConfig{
+		Enabled:              true,
+		RegistryAllowlist:    []string{"ghcr.io/hoangndst"},
+		RuntimeClassName:     "kata",
+		RequirePinnedDigests: true,
+	})
+	h.SetImageResolver(fakeImageDigestResolver{
+		digests: map[string]string{
+			"ghcr.io/hoangndst/custom-bot:v1.2.3": digest,
+			"ghcr.io/hoangndst/custom-bot:v1.2.4": digest,
+		},
+	})
+
+	createBody := `{"name":"pinned-bot","image":"ghcr.io/hoangndst/custom-bot:v1.2.3"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", strings.NewReader(createBody))
+	rec := httptest.NewRecorder()
+	h.CreateHarness(rec, req, "admin_1")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created store.Harness
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created harness: %v", err)
+	}
+	wantImg := "ghcr.io/hoangndst/custom-bot@" + digest
+	if created.Image != wantImg {
+		t.Fatalf("expected resolved image %q, got %q", wantImg, created.Image)
+	}
+
+	// Patching a harness with :local must fail when RequirePinnedDigests is true.
+	patchLocalReq := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/harnesses/codex", strings.NewReader(`{"image":"buddy-sandboxes-codex:local"}`))
+	patchLocalRec := httptest.NewRecorder()
+	h.UpdateHarness(patchLocalRec, patchLocalReq, "admin_1", "codex")
+	if patchLocalRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for :local when pinning required, got %d: %s", patchLocalRec.Code, patchLocalRec.Body.String())
+	}
+
+	// Patching builtin codex with a tag resolves and pins it to @sha256.
+	patchTagReq := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/harnesses/codex", strings.NewReader(`{"image":"ghcr.io/hoangndst/custom-bot:v1.2.4"}`))
+	patchTagRec := httptest.NewRecorder()
+	h.UpdateHarness(patchTagRec, patchTagReq, "admin_1", "codex")
+	if patchTagRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for tagged image resolution, got %d: %s", patchTagRec.Code, patchTagRec.Body.String())
+	}
+	var updated store.Harness
+	if err := json.NewDecoder(patchTagRec.Body).Decode(&updated); err != nil {
+		t.Fatalf("decode updated harness: %v", err)
+	}
+	if updated.Image != wantImg {
+		t.Fatalf("expected updated image %q, got %q", wantImg, updated.Image)
 	}
 }

@@ -57,6 +57,8 @@ spec:
           value: "10000000"
         - name: BUDDY_WS_ALLOWED_ORIGINS
           value: "http://localhost:3000,http://127.0.0.1:3000,https://buddy-sandboxes-*-hoangndsts-projects.vercel.app,https://bsbx.hoangndst.com"
+        - name: BUDDY_REQUIRE_PINNED_DIGESTS
+          value: "false"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

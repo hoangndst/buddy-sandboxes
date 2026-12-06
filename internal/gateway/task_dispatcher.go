@@ -659,7 +659,9 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 		if !ok {
 			return nil, nil
 		}
-		return agents.ResolveHarness(builtin), nil
+		spec := agents.ResolveHarness(builtin)
+		spec.RequirePinnedDigests = customCfg.RequirePinnedDigests
+		return spec, nil
 	}
 
 	h, err := harnesses.GetHarness(ctx, harnessID)
@@ -700,16 +702,17 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 	}
 
 	return agents.ResolveHarness(&agents.HarnessSpec{
-		ID:                h.ID,
-		Name:              h.Name,
-		Image:             h.Image,
-		Entrypoint:        h.Entrypoint,
-		Provider:          h.Provider,
-		RequiresWorkspace: h.RequiresWorkspace,
-		ModelAllowlist:    h.ModelAllowlist,
-		AllowedNamespaces: h.AllowedNamespaces,
-		Builtin:           h.Builtin,
-		SpecVersion:       h.SpecVersion,
+		ID:                   h.ID,
+		Name:                 h.Name,
+		Image:                h.Image,
+		Entrypoint:           h.Entrypoint,
+		Provider:             h.Provider,
+		RequiresWorkspace:    h.RequiresWorkspace,
+		ModelAllowlist:       h.ModelAllowlist,
+		AllowedNamespaces:    h.AllowedNamespaces,
+		Builtin:              h.Builtin,
+		SpecVersion:          h.SpecVersion,
+		RequirePinnedDigests: customCfg.RequirePinnedDigests,
 	}), nil
 }
 

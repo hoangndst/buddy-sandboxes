@@ -617,3 +617,45 @@ func TestPlanInteractiveValidation(t *testing.T) {
 		t.Fatalf("expected entrypoint override [/bin/zsh], got %v", plan.InteractiveCommand)
 	}
 }
+
+func TestPlanRejectsUnpinnedImagesWhenDigestPinningEnabled(t *testing.T) {
+	const pinned = "ghcr.io/hoangndst/buddy-sandboxes-codex@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	task := &store.Task{ID: "task-pin-1", Prompt: "test"}
+	agent := &Agent{ID: "agent-pin-1", HarnessType: HarnessCodex, Model: "gpt-5"}
+
+	unpinnedHarness := &HarnessSpec{
+		ID:                   HarnessCodex,
+		Image:                "buddy-sandboxes-codex:local",
+		Provider:             "openai",
+		Builtin:              true,
+		RequirePinnedDigests: true,
+	}
+	if _, err := Plan(task, agent, unpinnedHarness); err == nil {
+		t.Fatal("expected Plan to reject unpinned image when RequirePinnedDigests is true")
+	}
+	if _, err := PlanInteractive(agent, unpinnedHarness, InteractiveOptions{}); err == nil {
+		t.Fatal("expected PlanInteractive to reject unpinned image when RequirePinnedDigests is true")
+	}
+
+	pinnedHarness := &HarnessSpec{
+		ID:                   HarnessCodex,
+		Image:                pinned,
+		Provider:             "openai",
+		Builtin:              true,
+		RequirePinnedDigests: true,
+	}
+	plan, err := Plan(task, agent, pinnedHarness)
+	if err != nil {
+		t.Fatalf("expected Plan to accept pinned image, got: %v", err)
+	}
+	if plan.Image != pinned {
+		t.Fatalf("got image %q, want %q", plan.Image, pinned)
+	}
+	iPlan, err := PlanInteractive(agent, pinnedHarness, InteractiveOptions{})
+	if err != nil {
+		t.Fatalf("expected PlanInteractive to accept pinned image, got: %v", err)
+	}
+	if iPlan.Image != pinned {
+		t.Fatalf("got interactive image %q, want %q", iPlan.Image, pinned)
+	}
+}

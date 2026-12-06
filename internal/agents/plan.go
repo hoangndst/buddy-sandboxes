@@ -164,6 +164,9 @@ func PlanInteractive(agent *Agent, harness *HarnessSpec, opts InteractiveOptions
 	if err != nil {
 		return InteractivePlan{}, err
 	}
+	if err := ValidatePinnedImage(spec.Image, spec.RequirePinnedDigests); err != nil {
+		return InteractivePlan{}, err
+	}
 
 	if err := checkModelAllowlist(effectiveAgent.Model, spec.ModelAllowlist); err != nil {
 		return InteractivePlan{}, err
@@ -368,6 +371,9 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 
 	spec, err := resolveHarnessSpec(agent, harness)
 	if err != nil {
+		return RunPlan{}, err
+	}
+	if err := ValidatePinnedImage(spec.Image, spec.RequirePinnedDigests); err != nil {
 		return RunPlan{}, err
 	}
 

@@ -17,9 +17,10 @@ const maxHarnessRequestBytes = 8 << 10
 
 // CustomHarnessConfig controls custom harness registration and hardened execution.
 type CustomHarnessConfig struct {
-	Enabled           bool
-	RegistryAllowlist []string
-	RuntimeClassName  string
+	Enabled              bool
+	RegistryAllowlist    []string
+	RuntimeClassName     string
+	RequirePinnedDigests bool
 }
 
 // LoadCustomHarnessConfigFromEnv reads custom harness feature flags and runtime settings from environment variables.
@@ -36,26 +37,36 @@ func LoadCustomHarnessConfigFromEnv() CustomHarnessConfig {
 	}
 
 	return CustomHarnessConfig{
-		Enabled:           enabled,
-		RegistryAllowlist: allowlist,
-		RuntimeClassName:  strings.TrimSpace(os.Getenv("BUDDY_CUSTOM_HARNESS_RUNTIME_CLASS")),
+		Enabled:              enabled,
+		RegistryAllowlist:    allowlist,
+		RuntimeClassName:     strings.TrimSpace(os.Getenv("BUDDY_CUSTOM_HARNESS_RUNTIME_CLASS")),
+		RequirePinnedDigests: agents.RequirePinnedDigestsEnabled(),
 	}
 }
 
 // HarnessHandlers serves admin harness registry endpoints.
 type HarnessHandlers struct {
-	store  store.HarnessStore
-	custom CustomHarnessConfig
+	store         store.HarnessStore
+	custom        CustomHarnessConfig
+	imageResolver agents.ImageDigestResolver
 }
 
 // NewHarnessHandlers constructs a HarnessHandlers instance.
 func NewHarnessHandlers(harnessStore store.HarnessStore) *HarnessHandlers {
-	return &HarnessHandlers{store: harnessStore}
+	return &HarnessHandlers{
+		store:         harnessStore,
+		imageResolver: agents.NewRegistryDigestResolver(),
+	}
 }
 
 // SetCustomConfig configures custom harness feature flags and allowlists.
 func (h *HarnessHandlers) SetCustomConfig(cfg CustomHarnessConfig) {
 	h.custom = cfg
+}
+
+// SetImageResolver overrides the registry digest resolver (primarily for tests).
+func (h *HarnessHandlers) SetImageResolver(resolver agents.ImageDigestResolver) {
+	h.imageResolver = resolver
 }
 
 type createHarnessRequest struct {
@@ -138,7 +149,16 @@ func (h *HarnessHandlers) CreateHarness(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "Harness name conflicts with a built-in harness", http.StatusBadRequest)
 		return
 	}
-	if err := agents.ValidateCustomImage(req.Image, h.custom.RegistryAllowlist); err != nil {
+	resolvedImage := strings.TrimSpace(req.Image)
+	if resolvedImage != "" && !agents.HasPinnedDigest(resolvedImage) && !agents.IsLocalDevImage(resolvedImage) {
+		pinned, err := agents.ResolveAndPinImage(r.Context(), h.imageResolver, resolvedImage)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		resolvedImage = pinned
+	}
+	if err := agents.ValidateCustomImage(resolvedImage, h.custom.RegistryAllowlist); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -175,7 +195,7 @@ func (h *HarnessHandlers) CreateHarness(w http.ResponseWriter, r *http.Request, 
 	created, err := h.store.CreateHarness(r.Context(), actorID, store.Harness{
 		ID:                generateID("harness"),
 		Name:              req.Name,
-		Image:             req.Image,
+		Image:             resolvedImage,
 		Entrypoint:        entrypoint,
 		Provider:          provider,
 		RequiresWorkspace: requiresWorkspace,
@@ -218,6 +238,22 @@ func (h *HarnessHandlers) UpdateHarness(w http.ResponseWriter, r *http.Request, 
 		if err := agents.ValidateNamespaces(*req.AllowedNamespaces); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+	}
+
+	if req.Image != nil && h.custom.RequirePinnedDigests {
+		trimmed := strings.TrimSpace(*req.Image)
+		if trimmed != "" {
+			resolved, err := agents.ResolveAndPinImage(r.Context(), h.imageResolver, trimmed)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := agents.ValidatePinnedImage(resolved, true); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			req.Image = &resolved
 		}
 	}
 
