@@ -1099,6 +1099,7 @@ func (h *Handlers) GetSandboxDiagnosticsHandler(w http.ResponseWriter, r *http.R
 	}
 
 	if h.kubeClient != nil {
+		var podUID types.UID
 		pod, err := h.kubeClient.CoreV1().Pods(ns).Get(r.Context(), podName, metav1.GetOptions{})
 		if err != nil {
 			if !apierrors.IsNotFound(err) {
@@ -1106,6 +1107,7 @@ func (h *Handlers) GetSandboxDiagnosticsHandler(w http.ResponseWriter, r *http.R
 				return
 			}
 		} else {
+			podUID = pod.UID
 			resp.PodPhase = string(pod.Status.Phase)
 			resp.Containers = buildContainerDiagnostics(pod)
 		}
@@ -1119,7 +1121,7 @@ func (h *Handlers) GetSandboxDiagnosticsHandler(w http.ResponseWriter, r *http.R
 				return
 			}
 		} else {
-			resp.Events = buildPodEventDiagnostics(eventList.Items, podName)
+			resp.Events = buildPodEventDiagnostics(eventList.Items, podName, podUID)
 		}
 	}
 
@@ -1579,8 +1581,12 @@ func buildContainerDiagnostics(pod *corev1.Pod) []apiv1.ContainerDiagnostic {
 
 	out := make([]apiv1.ContainerDiagnostic, 0, len(pod.Spec.InitContainers)+len(pod.Spec.Containers))
 	for _, c := range pod.Spec.InitContainers {
+		kind := containerKindInit
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			kind = containerKindSidecar
+		}
 		st, hasStatus := initStatuses[c.Name]
-		out = append(out, toContainerDiagnostic(c.Name, containerKindInit, st, hasStatus))
+		out = append(out, toContainerDiagnostic(c.Name, kind, st, hasStatus))
 	}
 	for _, c := range pod.Spec.Containers {
 		kind := containerKindSidecar
@@ -1621,10 +1627,10 @@ func toContainerDiagnostic(name, kind string, st corev1.ContainerStatus, hasStat
 	return diag
 }
 
-func buildPodEventDiagnostics(items []corev1.Event, podName string) []apiv1.PodEventDiagnostic {
+func buildPodEventDiagnostics(items []corev1.Event, podName string, podUID types.UID) []apiv1.PodEventDiagnostic {
 	out := make([]apiv1.PodEventDiagnostic, 0, len(items))
 	for _, ev := range items {
-		if ev.InvolvedObject.Name != podName {
+		if ev.InvolvedObject.Name != podName || (podUID != "" && ev.InvolvedObject.UID != podUID) {
 			continue
 		}
 		var lastSeen *time.Time

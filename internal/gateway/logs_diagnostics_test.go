@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -195,10 +196,15 @@ func TestSandboxDiagnostics(t *testing.T) {
 		},
 	}
 
+	currentPodUID := types.UID("pod-uid-current")
+	alwaysRestart := corev1.ContainerRestartPolicyAlways
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: sbxName, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: sbxName, Namespace: ns, UID: currentPodUID},
 		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{{Name: "git-init"}},
+			InitContainers: []corev1.Container{
+				{Name: "git-init"},
+				{Name: "mcp-init-sidecar", RestartPolicy: &alwaysRestart},
+			},
 			Containers: []corev1.Container{
 				{Name: "agent"},
 				{Name: "mcp-db"},
@@ -217,6 +223,14 @@ func TestSandboxDiagnostics(t *testing.T) {
 							ExitCode: 0,
 							Reason:   "Completed",
 						},
+					},
+				},
+				{
+					Name:         "mcp-init-sidecar",
+					Ready:        true,
+					RestartCount: 0,
+					State: corev1.ContainerState{
+						Running: &corev1.ContainerStateRunning{},
 					},
 				},
 			},
@@ -253,7 +267,7 @@ func TestSandboxDiagnostics(t *testing.T) {
 				Name:      fmt.Sprintf("ev-%02d", i),
 				Namespace: ns,
 			},
-			InvolvedObject: corev1.ObjectReference{Name: sbxName},
+			InvolvedObject: corev1.ObjectReference{Name: sbxName, UID: currentPodUID},
 			Type:           "Normal",
 			Reason:         fmt.Sprintf("Reason-%02d", i),
 			Message:        fmt.Sprintf("Message %d", i),
@@ -264,7 +278,7 @@ func TestSandboxDiagnostics(t *testing.T) {
 	// Recurring series event whose initial EventTime is old but Series.LastObservedTime is newest.
 	k8sObjs = append(k8sObjs, &corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Name: "series-ev", Namespace: ns},
-		InvolvedObject: corev1.ObjectReference{Name: sbxName},
+		InvolvedObject: corev1.ObjectReference{Name: sbxName, UID: currentPodUID},
 		Type:           "Warning",
 		Reason:         "RecurringSeriesWarning",
 		Message:        "Series keeps firing",
@@ -273,6 +287,15 @@ func TestSandboxDiagnostics(t *testing.T) {
 			Count:            7,
 			LastObservedTime: metav1.NewMicroTime(baseTime.Add(3 * time.Hour)),
 		},
+	})
+	// Event from a replaced pod with the same name but different UID must be filtered out.
+	k8sObjs = append(k8sObjs, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "stale-uid-ev", Namespace: ns},
+		InvolvedObject: corev1.ObjectReference{Name: sbxName, UID: types.UID("pod-uid-stale")},
+		Type:           "Warning",
+		Reason:         "StalePodUIDReason",
+		Message:        "Should not appear",
+		LastTimestamp:  metav1.NewTime(baseTime.Add(4 * time.Hour)),
 	})
 	// Event for another pod that must be filtered out.
 	k8sObjs = append(k8sObjs, &corev1.Event{
@@ -310,20 +333,23 @@ func assertDiagnosticsContainers(t *testing.T, diag apiv1.SandboxDiagnosticsResp
 	if diag.SandboxName != testDiagBoxName || diag.Namespace != testLogsNamespace || diag.PodName != testDiagBoxName || diag.PodPhase != "Running" {
 		t.Fatalf("unexpected diagnostics header fields: %+v", diag)
 	}
-	if len(diag.Containers) != 4 {
-		t.Fatalf("expected 4 containers, got %d", len(diag.Containers))
+	if len(diag.Containers) != 5 {
+		t.Fatalf("expected 5 containers, got %d", len(diag.Containers))
 	}
 	if diag.Containers[0].Name != "git-init" || diag.Containers[0].Kind != "init" || diag.Containers[0].State != "terminated" || diag.Containers[0].ExitCode == nil || *diag.Containers[0].ExitCode != 0 {
 		t.Fatalf("unexpected init container diagnostic: %+v", diag.Containers[0])
 	}
-	if diag.Containers[1].Name != "agent" || diag.Containers[1].Kind != "main" || diag.Containers[1].State != "running" || !diag.Containers[1].Ready || diag.Containers[1].RestartCount != 1 {
-		t.Fatalf("unexpected main container diagnostic: %+v", diag.Containers[1])
+	if diag.Containers[1].Name != "mcp-init-sidecar" || diag.Containers[1].Kind != containerKindSidecar || diag.Containers[1].State != containerStateRunning || !diag.Containers[1].Ready {
+		t.Fatalf("unexpected native init-sidecar container diagnostic: %+v", diag.Containers[1])
 	}
-	if diag.Containers[2].Name != "mcp-db" || diag.Containers[2].Kind != "sidecar" || diag.Containers[2].State != "waiting" || diag.Containers[2].Reason != "CrashLoopBackOff" {
-		t.Fatalf("unexpected sidecar container diagnostic: %+v", diag.Containers[2])
+	if diag.Containers[2].Name != "agent" || diag.Containers[2].Kind != "main" || diag.Containers[2].State != containerStateRunning || !diag.Containers[2].Ready || diag.Containers[2].RestartCount != 1 {
+		t.Fatalf("unexpected main container diagnostic: %+v", diag.Containers[2])
 	}
-	if diag.Containers[3].Name != "pending-sidecar" || diag.Containers[3].Kind != "sidecar" || diag.Containers[3].State != "unknown" {
-		t.Fatalf("unexpected unknown container diagnostic: %+v", diag.Containers[3])
+	if diag.Containers[3].Name != "mcp-db" || diag.Containers[3].Kind != containerKindSidecar || diag.Containers[3].State != "waiting" || diag.Containers[3].Reason != "CrashLoopBackOff" {
+		t.Fatalf("unexpected sidecar container diagnostic: %+v", diag.Containers[3])
+	}
+	if diag.Containers[4].Name != "pending-sidecar" || diag.Containers[4].Kind != containerKindSidecar || diag.Containers[4].State != "unknown" {
+		t.Fatalf("unexpected unknown container diagnostic: %+v", diag.Containers[4])
 	}
 }
 
@@ -342,8 +368,8 @@ func assertDiagnosticsEvents(t *testing.T, diag apiv1.SandboxDiagnosticsResponse
 		t.Fatalf("expected 25th event Reason-06, got %q", diag.Events[24].Reason)
 	}
 	for _, ev := range diag.Events {
-		if ev.Reason == "OtherPodReason" {
-			t.Fatalf("event from another pod leaked into diagnostics")
+		if ev.Reason == "OtherPodReason" || ev.Reason == "StalePodUIDReason" {
+			t.Fatalf("event from another or stale pod leaked into diagnostics: %q", ev.Reason)
 		}
 	}
 }
