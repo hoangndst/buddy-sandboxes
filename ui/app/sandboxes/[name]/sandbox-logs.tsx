@@ -200,13 +200,25 @@ export function SandboxLogs({
         if (requestIdRef.current !== requestId) return;
 
         if (diagData?.containers?.length) {
-          const hasTarget = diagData.containers.some((c) => c.name === targetContainer);
-          if (!hasTarget) {
-            const fallback =
-              diagData.containers.find((c) => c.kind === "main")?.name ??
-              diagData.containers[0].name;
-            setSelectedContainer(fallback);
-            await fetchLogsOnly(fallback, usePrevious, requestId);
+          const targetDiag = diagData.containers.find((c) => c.name === targetContainer);
+          const effectiveContainer =
+            targetDiag?.name ??
+            diagData.containers.find((c) => c.kind === "main")?.name ??
+            diagData.containers[0].name;
+          const effectiveDiag =
+            targetDiag ??
+            diagData.containers.find((c) => c.name === effectiveContainer);
+          const effectivePrevious =
+            effectiveDiag && effectiveDiag.restartCount > 0 ? usePrevious : false;
+
+          if (effectiveContainer !== targetContainer) {
+            setSelectedContainer(effectiveContainer);
+          }
+          if (effectivePrevious !== usePrevious) {
+            setPrevious(effectivePrevious);
+          }
+          if (effectiveContainer !== targetContainer || effectivePrevious !== usePrevious) {
+            await fetchLogsOnly(effectiveContainer, effectivePrevious, requestId);
           }
         }
       } finally {
@@ -221,10 +233,10 @@ export function SandboxLogs({
 
   useEffect(() => {
     if (!active || initialLoadedRef.current) return;
-    initialLoadedRef.current = true;
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (!cancelled) {
+        initialLoadedRef.current = true;
         void loadAll();
       }
     });
