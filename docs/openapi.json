@@ -431,7 +431,6 @@
           }
         },
         "required": [
-          "workspaceName",
           "agentId",
           "prompt"
         ],

@@ -77,9 +77,6 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
   buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" --max-attempts 2`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(flagWorkspace) == "" {
-				return fmt.Errorf("--workspace is required")
-			}
 			if strings.TrimSpace(flagAgent) == "" {
 				return fmt.Errorf("--agent is required")
 			}
@@ -92,7 +89,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			}
 			idempKey := uuid.New().String()
 			req := &apiv1.CreateTaskRequest{
-				WorkspaceName: flagWorkspace,
+				WorkspaceName: strings.TrimSpace(flagWorkspace),
 				AgentID:       flagAgent,
 				Prompt:        flagPrompt,
 				MaxAttempts:   &flagMaxAttempts,
@@ -107,13 +104,18 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			wsDisplay := task.WorkspaceName
+			if wsDisplay == "" {
+				wsDisplay = "scratch"
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created task %s (Status: %s, Workspace: %s)\n",
-				task.ID, task.Status, task.WorkspaceName)
+				task.ID, task.Status, wsDisplay)
 			return err
 		},
 	}
 
-	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Target workspace name (required)")
+	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "",
+		"Target workspace name (optional; uses ephemeral scratch workspace if omitted)")
 	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required)")
 	cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Task instructions for the agent (required)")
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target git branch")

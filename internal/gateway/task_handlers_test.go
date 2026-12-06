@@ -35,6 +35,7 @@ type memTaskStore struct {
 	tasks      map[string]*store.Task
 	executions map[string]*store.Execution
 	agents     map[string]*store.Agent
+	memories   []store.AgentMemory
 }
 
 func newMemTaskStore() *memTaskStore {
@@ -43,6 +44,50 @@ func newMemTaskStore() *memTaskStore {
 		executions: make(map[string]*store.Execution),
 		agents:     make(map[string]*store.Agent),
 	}
+}
+
+func (m *memTaskStore) ListAgentMemories(_ context.Context, agentID, workspaceName string, limit int) ([]store.AgentMemory, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []store.AgentMemory
+	for _, mem := range m.memories {
+		if mem.AgentID == agentID && (mem.WorkspaceName == "" || mem.WorkspaceName == workspaceName) {
+			out = append(out, mem)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memTaskStore) UpsertAgentMemories(_ context.Context, agentID, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, in := range memories {
+		updated := false
+		for i := range m.memories {
+			if m.memories[i].AgentID == agentID && m.memories[i].WorkspaceName == workspaceName && m.memories[i].Key == in.Key {
+				m.memories[i].Content = in.Content
+				m.memories[i].SourceTaskID = taskID
+				m.memories[i].SourceExecutionID = execID
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			m.memories = append(m.memories, store.AgentMemory{
+				ID:                fmt.Sprintf("mem-%d", len(m.memories)+1),
+				AgentID:           agentID,
+				WorkspaceName:     workspaceName,
+				Key:               in.Key,
+				Content:           in.Content,
+				SourceTaskID:      taskID,
+				SourceExecutionID: execID,
+			})
+		}
+	}
+	return nil
 }
 
 func (m *memTaskStore) CreateTask(ctx context.Context, task *store.Task, initialExecutionID string) (*store.Task, bool, error) {
@@ -828,5 +873,42 @@ func TestAgentHandlers(t *testing.T) {
 	_ = json.NewDecoder(w.Body).Decode(&disabledResp)
 	if disabledResp.Enabled {
 		t.Fatalf("expected agent to be disabled after delete while referenced by task")
+	}
+}
+
+func TestCreateTaskWithoutWorkspaceName(t *testing.T) {
+	memStore := newMemTaskStore()
+	memStore.agents["agent-scratch"] = &store.Agent{
+		ID:             "agent-scratch",
+		Name:           "Scratch Reviewer",
+		HarnessType:    "codex",
+		ModelName:      "gpt-5",
+		OwnerKind:      "platform",
+		OwnerNamespace: "",
+		Enabled:        true,
+	}
+
+	h := NewTaskHandlers(nil, memStore, nil)
+
+	ctx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID:        "usr-1",
+		Namespace: "default",
+		Role:      identity.RoleUser,
+	}), "default")
+	body := `{"agentId":"agent-scratch","prompt":"review PR #123"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idem-scratch-1")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created without workspaceName, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp apiv1.TaskResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.WorkspaceName != "" {
+		t.Fatalf("expected empty workspaceName for scratch task, got %q", resp.WorkspaceName)
 	}
 }

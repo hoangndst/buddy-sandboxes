@@ -206,10 +206,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, fmt.Sprintf("Invalid request payload: %v", err), http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(req.WorkspaceName) == "" {
-		http.Error(w, "workspaceName is required", http.StatusBadRequest)
-		return
-	}
+	req.WorkspaceName = strings.TrimSpace(req.WorkspaceName)
 	if strings.TrimSpace(req.Prompt) == "" {
 		http.Error(w, "prompt is required", http.StatusBadRequest)
 		return

@@ -769,7 +769,7 @@ func TestAcquireRunnerDedicatedWorkspaceProviderCredentials(t *testing.T) {
 	mockCreds := &mockProviderPolicy{hasResult: true}
 	mockCaps := &mockCapabilityLifecycle{}
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, nil, "worker-cred")
 	dispatcher.SetCredentials(mockCreds, mockCaps)
 
@@ -1191,7 +1191,7 @@ func TestDedicatedRunnerResourceSanitizationAndBinding(t *testing.T) {
 
 	memStore := newMemTaskStore()
 	mockExec := &mockRemoteExecutor{}
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
 
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-clean")
 	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, &mockCapabilityLifecycle{})
@@ -1252,41 +1252,75 @@ func TestDedicatedRunnerResourceSanitizationAndBinding(t *testing.T) {
 	}
 }
 
-func TestAcquireRunnerRejectsNoWorkspaceForCodexAndClaude(t *testing.T) {
+func TestAcquireRunnerAllowsScratchWithoutWorkspaceForCodexAndClaude(t *testing.T) {
 	scheme := setupTestScheme(t)
 
 	memStore := newMemTaskStore()
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, nil, "worker-noworkspace")
+	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, &mockCapabilityLifecycle{})
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		for ctx.Err() == nil {
+			var list sandboxesv1alpha1.SandboxList
+			if err := fakeClient.List(ctx, &list); err == nil {
+				for i := range list.Items {
+					sbx := list.Items[i]
+					if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {
+						sbx.Status.Phase = sandboxesv1alpha1.SandboxPhaseRunning
+						sbx.Status.PodName = sbx.Name + "-pod"
+						_ = fakeClient.Status().Update(ctx, &sbx)
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
 	task := &store.Task{
-		ID:            "task-noworkspace",
-		Namespace:     "default",
-		WorkspaceName: "", // empty workspace
-		Prompt:        "Fix it",
+		ID:             "task-noworkspace",
+		UserID:         "user-noworkspace",
+		Namespace:      "default",
+		WorkspaceName:  "", // empty workspace -> ephemeral scratch
+		Prompt:         "Fix it",
+		IdempotencyKey: "idem-noworkspace",
 	}
-	exec := &store.Execution{
-		ID:     "exec-noworkspace-1",
+	if _, _, err := memStore.CreateTask(ctx, task, "exec-noworkspace-1"); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	exec, _ := memStore.GetExecution(ctx, "exec-noworkspace-1")
+	execClaude := &store.Execution{
+		ID:     "exec-noworkspace-2",
 		TaskID: task.ID,
 	}
+	memStore.mu.Lock()
+	memStore.executions[execClaude.ID] = execClaude
+	memStore.mu.Unlock()
 
 	codexProf := &store.Agent{
 		HarnessType: "codex",
 	}
 	planCodex, _ := agents.Plan(task, agents.AgentFromStore(codexProf), nil)
-	_, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, planCodex)
-	if errCodex == nil || !strings.Contains(errCodex.Error(), "requires an explicit workspace") {
-		t.Fatalf("expected codex to fail with workspace required error, got %v", errCodex)
+	runnerCodex, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, planCodex)
+	if errCodex != nil {
+		t.Fatalf("expected codex scratch task without workspace to acquire sandbox, got %v", errCodex)
+	}
+	var sbx sandboxesv1alpha1.Sandbox
+	if err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: runnerCodex.PodName()}, &sbx); err == nil {
+		if sbx.Spec.WorkspaceRef != nil {
+			t.Fatalf("expected scratch sandbox to have nil WorkspaceRef, got %+v", sbx.Spec.WorkspaceRef)
+		}
 	}
 
 	claudeProf := &store.Agent{
 		HarnessType: "claude-code",
 	}
 	planClaude, _ := agents.Plan(task, agents.AgentFromStore(claudeProf), nil)
-	_, errClaude := dispatcher.acquireRunner(ctx, task, exec, claudeProf, planClaude)
-	if errClaude == nil || !strings.Contains(errClaude.Error(), "requires an explicit workspace") {
-		t.Fatalf("expected claude to fail with workspace required error, got %v", errClaude)
+	if _, errClaude := dispatcher.acquireRunner(ctx, task, execClaude, claudeProf, planClaude); errClaude != nil {
+		t.Fatalf("expected claude scratch task without workspace to acquire sandbox, got %v", errClaude)
 	}
 }
 
@@ -1294,7 +1328,7 @@ func TestDispatcherMissingCredentialsFailsImmediatelyWithoutRetry(t *testing.T) 
 	scheme := setupTestScheme(t)
 
 	memStore := newMemTaskStore()
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
 	mockExec := &mockRemoteExecutor{}
 	// Note: No credentials set on dispatcher
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-nocreds")
@@ -1685,7 +1719,7 @@ func TestTaskDispatcherExecutionDeadlineAndImageOverrides(t *testing.T) {
 	}
 	_, _, _ = memStore.CreateTask(ctx, task, exec.ID)
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, nil, "worker-override")
 	mockCaps := &mockCapabilityLifecycle{}
 	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, mockCaps)
@@ -1921,4 +1955,112 @@ func TestTaskDispatcherRecordsExecutionSnapshot(t *testing.T) {
 	assertPtr("ResolvedModel", got.ResolvedModel, "gpt-5")
 	assertPtr("ResolvedWorkspace", got.ResolvedWorkspace, "ws-snap-disp")
 	assertPtr("ResolvedBaseRef", got.ResolvedBaseRef, "main")
+}
+
+type memoryMockExecutor struct {
+	execFn func(ctx context.Context, namespace, podName string, cmd []string, tty bool, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+}
+
+func (m *memoryMockExecutor) StreamExec(
+	ctx context.Context,
+	namespace, podName string,
+	cmd []string,
+	tty bool,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	_ <-chan apiv1.ResizeMessage,
+) (int, error) {
+	return m.execFn(ctx, namespace, podName, cmd, tty, stdin, stdout, stderr)
+}
+
+func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+	memStore.memories = append(memStore.memories, store.AgentMemory{
+		ID:            "mem-seed",
+		AgentID:       "agent-mem",
+		WorkspaceName: "",
+		Key:           "conventions",
+		Content:       "Always run go test before finishing.",
+	})
+
+	var wroteMemoryMD bool
+	mockExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, cmd []string, _ bool, stdin io.Reader, stdout, _ io.Writer) (int, error) {
+			if len(cmd) >= 3 && cmd[1] == "write-file" && cmd[2] == agents.DefaultMemoryFile {
+				raw, _ := io.ReadAll(stdin)
+				if strings.Contains(string(raw), "Always run go test before finishing.") {
+					wroteMemoryMD = true
+				}
+			}
+			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"proposed_memories":[{"key":"build-cmd","content":"Use make fmt vet"}]}`)
+			}
+			return 0, nil
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
+	disp := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-mem")
+
+	ctx := context.Background()
+	agent := &store.Agent{
+		ID:          "agent-mem",
+		Name:        "Mem Agent",
+		HarnessType: "shell",
+		Enabled:     true,
+	}
+	memStore.agents[agent.ID] = agent
+
+	task := &store.Task{
+		ID:             "task-mem-disp",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		AgentID:        &agent.ID,
+		WorkspaceName:  "",
+		Prompt:         "check repo",
+		IdempotencyKey: "idem-mem-disp",
+		MaxAttempts:    1,
+	}
+	if _, _, err := memStore.CreateTask(ctx, task, "exec-mem-disp"); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	go func() {
+		for range 50 {
+			time.Sleep(10 * time.Millisecond)
+			var list sandboxesv1alpha1.SandboxList
+			if err := fakeClient.List(ctx, &list); err == nil && len(list.Items) > 0 {
+				sbx := list.Items[0]
+				sbx.Status.Phase = sandboxesv1alpha1.SandboxPhaseRunning
+				sbx.Status.PodName = sbx.Name + "-pod"
+				_ = fakeClient.Status().Update(ctx, &sbx)
+				return
+			}
+		}
+	}()
+
+	exec, err := memStore.ClaimNextExecution(ctx, "worker-mem")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+	res, runErr := disp.executeHarness(ctx, task, exec, agent)
+
+	if !wroteMemoryMD {
+		t.Fatalf("expected /run/buddy/memory.md to be written (res=%+v, err=%v)", res, runErr)
+	}
+
+	gotMems, err := memStore.ListAgentMemories(ctx, agent.ID, "", 10)
+	if err != nil {
+		t.Fatalf("ListAgentMemories: %v", err)
+	}
+	foundProposed := false
+	for _, m := range gotMems {
+		if m.Key == "build-cmd" && m.Content == "Use make fmt vet" {
+			foundProposed = true
+		}
+	}
+	if !foundProposed {
+		t.Fatalf("expected proposed memory build-cmd to be persisted, got %+v", gotMems)
+	}
 }

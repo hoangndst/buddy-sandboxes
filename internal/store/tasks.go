@@ -132,7 +132,7 @@ const harnessClaudeCode = "claude-code"
 // CreateTask creates a task and its initial execution attempt atomically.
 // If a task with (user_id, idempotency_key) already exists, it returns the existing task with isNew=false.
 func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionID string) (*Task, bool, error) {
-	if task.ID == "" || task.UserID == "" || task.WorkspaceName == "" || task.Prompt == "" || task.IdempotencyKey == "" {
+	if task.ID == "" || task.UserID == "" || task.Prompt == "" || task.IdempotencyKey == "" {
 		return nil, false, fmt.Errorf("required task fields missing")
 	}
 	if task.Namespace == "" {
