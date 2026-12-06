@@ -273,7 +273,7 @@ const (
 // CreateTaskRequest defines the payload to submit an autonomous task.
 type CreateTaskRequest struct {
 	Namespace     string  `json:"namespace,omitempty"`
-	WorkspaceName string  `json:"workspaceName"`
+	WorkspaceName string  `json:"workspaceName,omitempty"`
 	AgentID       string  `json:"agentId"`
 	Prompt        string  `json:"prompt"`
 	TargetBranch  *string `json:"targetBranch,omitempty"`

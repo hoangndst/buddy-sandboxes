@@ -122,6 +122,12 @@ type HarnessReader interface {
 	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
 }
 
+// AgentMemoryStore persists and retrieves agent-scoped memories within a tenant namespace.
+type AgentMemoryStore interface {
+	ListAgentMemories(ctx context.Context, agentID, namespace, workspaceName string, limit int) ([]store.AgentMemory, error)
+	UpsertAgentMemories(ctx context.Context, agentID, namespace, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error
+}
+
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
 // and orphan sweeping.
 type TaskDispatcher struct {
@@ -533,10 +539,12 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 		Spec: sandboxesv1alpha1.SandboxSpec{
 			Image: image,
 			Args:  []string{"sleep", "infinity"},
-			WorkspaceRef: &corev1.LocalObjectReference{
-				Name: task.WorkspaceName,
-			},
 		},
+	}
+	if wsName := strings.TrimSpace(task.WorkspaceName); wsName != "" {
+		sbx.Spec.WorkspaceRef = &corev1.LocalObjectReference{
+			Name: wsName,
+		}
 	}
 
 	if plan.IsCustomHarness {
@@ -632,12 +640,6 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, plan agents.RunPlan) (RunnerInstance, error) {
 	if d.client == nil {
 		return nil, fmt.Errorf("kubernetes client not configured")
-	}
-
-	if task.WorkspaceName == "" && plan.RequiresWorkspace {
-		return nil, &NonRetryableExecutionError{
-			Err: fmt.Errorf("agent harness %q requires an explicit workspace", profile.HarnessType),
-		}
 	}
 
 	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, plan)
@@ -753,6 +755,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	agent := agents.AgentFromStore(profile)
+	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -833,74 +836,9 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	cleanExecID := cleanResourceID(exec.ID)
 
-	// 1. Deliver task specification via buddy-runner write-file /run/buddy/task.json
-	writeTaskCmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", agents.DefaultTaskFile}
-	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer writeCancel()
-	_, writeErr := d.executor.StreamExec(
-		writeCtx,
-		runner.Namespace(),
-		runner.PodName(),
-		writeTaskCmd,
-		false,
-		bytes.NewReader(plan.TaskJSON),
-		nil,
-		nil,
-		nil,
-	)
-	if writeErr != nil {
-		exitCode := 1
-		return store.ExecutionResult{
-			Status:       statusFailed,
-			ExitCode:     &exitCode,
-			ErrorMessage: fmt.Sprintf("write task specification: %v", writeErr),
-		}, writeErr
-	}
-
-	// 2. Deliver prompt file via buddy-runner write-file /run/buddy/prompt.txt
-	writePromptCmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", agents.DefaultPromptFile}
-	_, writePromptErr := d.executor.StreamExec(
-		writeCtx,
-		runner.Namespace(),
-		runner.PodName(),
-		writePromptCmd,
-		false,
-		bytes.NewReader(plan.PromptText),
-		nil,
-		nil,
-		nil,
-	)
-	if writePromptErr != nil {
-		exitCode := 1
-		return store.ExecutionResult{
-			Status:       statusFailed,
-			ExitCode:     &exitCode,
-			ErrorMessage: fmt.Sprintf("write prompt file: %v", writePromptErr),
-		}, writePromptErr
-	}
-
-	// 3. Deliver system-prompt file if configured
-	if len(plan.SystemPromptText) > 0 {
-		writeSysPromptCmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", agents.DefaultSystemPromptFile}
-		_, writeSysErr := d.executor.StreamExec(
-			writeCtx,
-			runner.Namespace(),
-			runner.PodName(),
-			writeSysPromptCmd,
-			false,
-			bytes.NewReader(plan.SystemPromptText),
-			nil,
-			nil,
-			nil,
-		)
-		if writeSysErr != nil {
-			exitCode := 1
-			return store.ExecutionResult{
-				Status:       statusFailed,
-				ExitCode:     &exitCode,
-				ErrorMessage: fmt.Sprintf("write system prompt file: %v", writeSysErr),
-			}, writeSysErr
-		}
+	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md)
+	if res, err := d.deliverTaskInputs(ctx, runner, plan); err != nil {
+		return res, err
 	}
 
 	// 4. Launch supervised agent run under PTY session
@@ -959,15 +897,17 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, execErr
 	}
 
-	result, ok, err := d.evaluateInGuestResult(ctx, exec.ID, runner, exitCode, fullLog)
+	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
 	if !ok || err != nil {
 		return result, err
 	}
 
-	// 6. Extract Git Diff
-	diffStat, diffPatch := d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
-	result.DiffStat = diffStat
-	result.Diff = diffPatch
+	// 6. Extract Git Diff when running against a workspace (skip for scratch runs without a git repo)
+	if strings.TrimSpace(task.WorkspaceName) != "" {
+		diffStat, diffPatch := d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
+		result.DiffStat = diffStat
+		result.Diff = diffPatch
+	}
 
 	result.Status = statusSucceeded
 	finalSuccess = true
@@ -976,7 +916,9 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 func (d *TaskDispatcher) evaluateInGuestResult(
 	ctx context.Context,
+	task *store.Task,
 	execID string,
+	profile *store.Agent,
 	runner RunnerInstance,
 	exitCode int,
 	fullLog string,
@@ -1052,7 +994,83 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 		return result, false, nil
 	}
 
+	if memStore, ok := d.store.(AgentMemoryStore); ok && profile != nil && profile.ID != "" && len(resSpec.ProposedMemories) > 0 {
+		inputs := make([]store.AgentMemoryInput, 0, len(resSpec.ProposedMemories))
+		for _, pm := range resSpec.ProposedMemories {
+			inputs = append(inputs, store.AgentMemoryInput{
+				Key:     pm.Key,
+				Content: pm.Content,
+			})
+		}
+		_ = memStore.UpsertAgentMemories(ctx, profile.ID, task.Namespace, task.WorkspaceName, task.ID, execID, inputs)
+	}
+
 	return result, true, nil
+}
+
+func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *agents.Agent, agentID, namespace, workspaceName string) {
+	if agent == nil || agentID == "" {
+		return
+	}
+	memStore, ok := d.store.(AgentMemoryStore)
+	if !ok {
+		return
+	}
+	memories, err := memStore.ListAgentMemories(ctx, agentID, namespace, workspaceName, 50)
+	if err != nil || len(memories) == 0 {
+		return
+	}
+	agent.Memories = make([]agents.ProposedMemory, 0, len(memories))
+	for _, m := range memories {
+		agent.Memories = append(agent.Memories, agents.ProposedMemory{
+			Key:     m.Key,
+			Content: m.Content,
+		})
+	}
+}
+
+func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerInstance, plan agents.RunPlan) (store.ExecutionResult, error) {
+	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer writeCancel()
+
+	inputs := []struct {
+		path    string
+		data    []byte
+		label   string
+		require bool
+	}{
+		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
+		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
+		{path: agents.DefaultSystemPromptFile, data: plan.SystemPromptText, label: "system prompt file"},
+		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
+	}
+
+	for _, in := range inputs {
+		if !in.require && len(in.data) == 0 {
+			continue
+		}
+		cmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", in.path}
+		_, err := d.executor.StreamExec(
+			writeCtx,
+			runner.Namespace(),
+			runner.PodName(),
+			cmd,
+			false,
+			bytes.NewReader(in.data),
+			nil,
+			nil,
+			nil,
+		)
+		if err != nil {
+			exitCode := 1
+			return store.ExecutionResult{
+				Status:       statusFailed,
+				ExitCode:     &exitCode,
+				ErrorMessage: fmt.Sprintf("write %s: %v", in.label, err),
+			}, err
+		}
+	}
+	return store.ExecutionResult{}, nil
 }
 
 type liveLogWriter struct {

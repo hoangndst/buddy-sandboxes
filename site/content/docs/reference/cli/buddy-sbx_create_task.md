@@ -38,7 +38,7 @@ buddy-sbx create task [flags]
       --max-attempts int   Maximum execution attempts (default 1)
   -n, --namespace string   Kubernetes namespace (defaults to user namespace)
   -p, --prompt string      Task instructions for the agent (required)
-  -w, --workspace string   Target workspace name (required)
+  -w, --workspace string   Target workspace name (optional; uses ephemeral scratch workspace if omitted)
 ```
 
 ### Options inherited from parent commands

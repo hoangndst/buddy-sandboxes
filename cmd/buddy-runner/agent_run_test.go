@@ -328,3 +328,59 @@ func TestAgentRunExit78OnUnsupportedSpecVersion(t *testing.T) {
 		t.Fatalf("expected exit code 78 for unsupported spec version, got %d", res.ExitCode)
 	}
 }
+
+func TestAgentRunPreservesHarnessProposedMemories(t *testing.T) {
+	tmpDir := t.TempDir()
+	taskFile := filepath.Join(tmpDir, "task.json")
+	resultFile := filepath.Join(tmpDir, "result.json")
+	harnessScript := filepath.Join(tmpDir, "run.sh")
+
+	taskSpec := agents.TaskSpec{
+		SpecVersion: agents.SpecVersion,
+		TaskID:      "task-mem-preserve",
+		Prompt:      "check repo",
+	}
+	taskBytes, err := json.Marshal(taskSpec)
+	if err != nil {
+		t.Fatalf("marshal task spec: %v", err)
+	}
+	if err := os.WriteFile(taskFile, taskBytes, 0600); err != nil {
+		t.Fatalf("write task file: %v", err)
+	}
+
+	script := `#!/bin/sh
+cat <<'EOF' > "$BUDDY_RESULT_FILE"
+{"summary":"checked repo","proposed_memories":[{"key":"style","content":"Run gofmt"}]}
+EOF
+exit 0
+`
+	if err := os.WriteFile(harnessScript, []byte(script), 0700); err != nil {
+		t.Fatalf("write harness script: %v", err)
+	}
+
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harnessScript,
+		"--workdir", tmpDir,
+	}); err != nil {
+		t.Fatalf("runAgentRun failed: %v", err)
+	}
+
+	resData, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("read result file: %v", err)
+	}
+	var res agents.ResultSpec
+	if err := json.Unmarshal(resData, &res); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if res.Status != "succeeded" || res.Summary != "checked repo" {
+		t.Fatalf("unexpected result status/summary: %+v", res)
+	}
+	if len(res.ProposedMemories) != 1 ||
+		res.ProposedMemories[0].Key != "style" ||
+		res.ProposedMemories[0].Content != "Run gofmt" {
+		t.Fatalf("expected proposed_memories to be preserved, got %+v", res.ProposedMemories)
+	}
+}

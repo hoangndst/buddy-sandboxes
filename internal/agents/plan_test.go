@@ -659,3 +659,33 @@ func TestPlanRejectsUnpinnedImagesWhenDigestPinningEnabled(t *testing.T) {
 		t.Fatalf("got interactive image %q, want %q", iPlan.Image, pinned)
 	}
 }
+
+func TestPlanWithMemories(t *testing.T) {
+	task := &store.Task{ID: "task-mem-1", Prompt: "review PR"}
+	agent := &Agent{
+		ID:          "agent-mem-1",
+		HarnessType: HarnessCodex,
+		Model:       "gpt-5",
+		Memories: []ProposedMemory{
+			{Key: "repo-style", Content: "Use table-driven Go tests."},
+		},
+	}
+
+	plan, err := Plan(task, agent, nil)
+	if err != nil {
+		t.Fatalf("Plan failed: %v", err)
+	}
+	if !strings.Contains(string(plan.MemoryText), "repo-style") || !strings.Contains(string(plan.MemoryText), "Use table-driven Go tests.") {
+		t.Fatalf("expected MemoryText to contain formatted memory, got %q", string(plan.MemoryText))
+	}
+	var spec TaskSpec
+	if err := json.Unmarshal(plan.TaskJSON, &spec); err != nil {
+		t.Fatalf("unmarshal TaskJSON: %v", err)
+	}
+	if spec.MemoryFile != DefaultMemoryFile {
+		t.Fatalf("expected MemoryFile %q, got %q", DefaultMemoryFile, spec.MemoryFile)
+	}
+	if !strings.Contains(string(plan.SystemPromptText), "repo-style") || !strings.Contains(spec.SystemPrompt, "Use table-driven Go tests.") {
+		t.Fatalf("expected memories to be included in SystemPrompt for built-in harnesses, got %q", spec.SystemPrompt)
+	}
+}

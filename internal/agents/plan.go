@@ -17,6 +17,7 @@ const (
 	DefaultResultFile       = "/run/buddy/result.json"
 	DefaultPromptFile       = "/run/buddy/prompt.txt"
 	DefaultSystemPromptFile = "/run/buddy/system-prompt.txt"
+	DefaultMemoryFile       = "/run/buddy/memory.md"
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
 )
 
@@ -31,6 +32,7 @@ type TaskSpec struct {
 	SystemPrompt     string            `json:"system_prompt,omitempty"`
 	PromptFile       string            `json:"prompt_file,omitempty"`
 	SystemPromptFile string            `json:"system_prompt_file,omitempty"`
+	MemoryFile       string            `json:"memory_file,omitempty"`
 	MaxSteps         int               `json:"max_steps,omitempty"`
 	Model            string            `json:"model,omitempty"`
 	Provider         string            `json:"provider,omitempty"`
@@ -82,6 +84,7 @@ type Agent struct {
 	VerificationTimeoutSeconds int               `json:"verificationTimeoutSeconds,omitempty"`
 	TimeoutSeconds             int               `json:"timeoutSeconds,omitempty"`
 	Env                        map[string]string `json:"env,omitempty"`
+	Memories                   []ProposedMemory  `json:"memories,omitempty"`
 }
 
 // AgentFromStore converts a store.Agent into an Agent model.
@@ -114,6 +117,7 @@ type RunPlan struct {
 	TaskJSON                   []byte
 	PromptText                 []byte
 	SystemPromptText           []byte
+	MemoryText                 []byte
 	RequiresWorkspace          bool
 	IsCustomHarness            bool
 	TimeoutSeconds             int
@@ -440,8 +444,18 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		taskSpec.ExecutionID = exec.ID
 		taskSpec.Attempt = exec.AttemptNumber
 	}
-	if strings.TrimSpace(agent.SystemPrompt) != "" {
-		taskSpec.SystemPrompt = agent.SystemPrompt
+	memoryBytes := formatAgentMemoriesMarkdown(agent.Memories)
+	effectiveSystemPrompt := agent.SystemPrompt
+	if len(memoryBytes) > 0 {
+		taskSpec.MemoryFile = DefaultMemoryFile
+		if strings.TrimSpace(effectiveSystemPrompt) != "" {
+			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + string(memoryBytes)
+		} else {
+			effectiveSystemPrompt = string(memoryBytes)
+		}
+	}
+	if strings.TrimSpace(effectiveSystemPrompt) != "" {
+		taskSpec.SystemPrompt = effectiveSystemPrompt
 		taskSpec.SystemPromptFile = DefaultSystemPromptFile
 	}
 
@@ -468,8 +482,8 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		promptBytes = []byte(task.Prompt)
 	}
 	var sysPromptBytes []byte
-	if agent.SystemPrompt != "" {
-		sysPromptBytes = []byte(agent.SystemPrompt)
+	if effectiveSystemPrompt != "" {
+		sysPromptBytes = []byte(effectiveSystemPrompt)
 	}
 
 	return RunPlan{
@@ -479,6 +493,7 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		TaskJSON:                   taskJSON,
 		PromptText:                 promptBytes,
 		SystemPromptText:           sysPromptBytes,
+		MemoryText:                 memoryBytes,
 		RequiresWorkspace:          requiresWorkspace,
 		IsCustomHarness:            !spec.Builtin,
 		TimeoutSeconds:             timeoutSeconds,
@@ -521,4 +536,23 @@ func sanitizeAgentEnv(env map[string]string) map[string]string {
 		out[trimmedKey] = v
 	}
 	return out
+}
+
+func formatAgentMemoriesMarkdown(memories []ProposedMemory) []byte {
+	var b strings.Builder
+	for _, m := range memories {
+		key := strings.TrimSpace(m.Key)
+		content := strings.TrimSpace(m.Content)
+		if key == "" || content == "" {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("# Agent Memories\n\n")
+		}
+		fmt.Fprintf(&b, "- **%s**: %s\n", key, content)
+	}
+	if b.Len() == 0 {
+		return nil
+	}
+	return []byte(b.String())
 }

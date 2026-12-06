@@ -132,7 +132,7 @@ const harnessClaudeCode = "claude-code"
 // CreateTask creates a task and its initial execution attempt atomically.
 // If a task with (user_id, idempotency_key) already exists, it returns the existing task with isNew=false.
 func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionID string) (*Task, bool, error) {
-	if task.ID == "" || task.UserID == "" || task.WorkspaceName == "" || task.Prompt == "" || task.IdempotencyKey == "" {
+	if task.ID == "" || task.UserID == "" || task.Prompt == "" || task.IdempotencyKey == "" {
 		return nil, false, fmt.Errorf("required task fields missing")
 	}
 	if task.Namespace == "" {
@@ -423,11 +423,14 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 			SELECT e.id
 			FROM executions e
 			WHERE e.status = 'scheduled'
-			  AND NOT EXISTS (
-				  SELECT 1 FROM executions active
-				  WHERE active.namespace = e.namespace
-				    AND active.workspace_name = e.workspace_name
-				    AND active.status IN ('running', 'verifying')
+			  AND (
+				  e.workspace_name = ''
+				  OR NOT EXISTS (
+					  SELECT 1 FROM executions active
+					  WHERE active.namespace = e.namespace
+					    AND active.workspace_name = e.workspace_name
+					    AND active.status IN ('running', 'verifying')
+				  )
 			  )
 			ORDER BY e.created_at ASC
 			FOR UPDATE OF e SKIP LOCKED
