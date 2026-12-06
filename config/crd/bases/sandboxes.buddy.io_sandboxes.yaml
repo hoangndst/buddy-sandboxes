@@ -623,6 +623,14 @@ spec:
                 description: Suspend requests cold suspension of a writable PVC-backed
                   workspace.
                 type: boolean
+              testOracle:
+                description: |-
+                  TestOracle lists workspace-relative file paths, directories, or glob patterns
+                  snapshotted read-only into /workspace/.buddy/pristine-tests before agent startup.
+                items:
+                  type: string
+                maxItems: 64
+                type: array
               workingDir:
                 default: /workspace
                 description: WorkingDir is the container working directory. Defaults

@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -41,6 +42,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -1878,6 +1881,18 @@ func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.
 		})
 	}
 
+	if len(sandbox.Spec.TestOracle) > 0 {
+		pristineLimit := resource.MustParse("256Mi")
+		volumes = append(volumes, corev1.Volume{
+			Name: "pristine-tests",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					SizeLimit: &pristineLimit,
+				},
+			},
+		})
+	}
+
 	if len(sandbox.Spec.MCPServers) > 0 {
 		for _, server := range sandbox.Spec.MCPServers {
 			volumes = append(volumes, corev1.Volume{
@@ -1925,6 +1940,13 @@ func (r *SandboxReconciler) buildSandboxPod(sandbox *sandboxesv1alpha1.Sandbox, 
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
 			Name:      "buddy-tools",
 			MountPath: "/opt/buddy/bin",
+			ReadOnly:  true,
+		})
+	}
+	if len(sandbox.Spec.TestOracle) > 0 {
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      "pristine-tests",
+			MountPath: agents.DefaultPristineTestsMountPath,
 			ReadOnly:  true,
 		})
 	}
@@ -2000,6 +2022,9 @@ func (r *SandboxReconciler) buildSandboxPod(sandbox *sandboxesv1alpha1.Sandbox, 
 	}
 	if gitSpec != nil && gitSpec.URL != "" {
 		initContainers = append(initContainers, r.buildGitInitContainer(sandbox, mountPath, gitSpec))
+	}
+	if len(sandbox.Spec.TestOracle) > 0 {
+		initContainers = append(initContainers, r.buildTestOracleInitContainer(sandbox, toolsImage, mountPath))
 	}
 	if len(sandbox.Spec.MCPServers) > 0 {
 		for _, server := range sandbox.Spec.MCPServers {
@@ -2370,6 +2395,46 @@ func (r *SandboxReconciler) buildToolsInitContainer(image string) corev1.Contain
 				Name:      "buddy-tools",
 				MountPath: "/opt/buddy/bin",
 			},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: &boolFalse,
+			ReadOnlyRootFilesystem:   &boolTrue,
+			RunAsNonRoot:             &boolTrue,
+			RunAsUser:                &uid,
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		},
+	}
+}
+
+func (r *SandboxReconciler) buildTestOracleInitContainer(sandbox *sandboxesv1alpha1.Sandbox, toolsImage, mountPath string) corev1.Container {
+	boolFalse := false
+	boolTrue := true
+	uid := nonRootUID
+
+	img := toolsImage
+	cmd := []string{"/buddy-runner", "snapshot-oracle", "--workdir", mountPath, "--out", "/pristine-tests"}
+	if img == "" {
+		img = sandbox.Spec.Image
+		cmd = []string{"/opt/buddy/bin/buddy-runner", "snapshot-oracle", "--workdir", mountPath, "--out", "/pristine-tests"}
+	}
+	rawPatterns, _ := json.Marshal(sandbox.Spec.TestOracle)
+
+	return corev1.Container{
+		Name:            "test-oracle-init",
+		Image:           img,
+		Command:         cmd,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Env: []corev1.EnvVar{
+			{Name: "BUDDY_TEST_ORACLE_JSON", Value: string(rawPatterns)},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "workspace-volume", MountPath: mountPath, ReadOnly: true},
+			{Name: "pristine-tests", MountPath: "/pristine-tests", ReadOnly: false},
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: &boolFalse,

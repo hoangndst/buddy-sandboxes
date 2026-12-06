@@ -387,6 +387,7 @@ _Appears in:_
 | `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envfromsource-v1-core) array_ | EnvFrom is the list of sources to populate environment variables in the container. |  |  |
 | `workspace` _[WorkspaceSpec](#workspacespec)_ | Workspace configures storage for the sandbox working tree. |  |  |
 | `workspaceRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core)_ | WorkspaceRef references an independent Workspace custom resource.<br />If set, takes precedence over inline Workspace. |  |  |
+| `testOracle` _string array_ | TestOracle lists workspace-relative file paths, directories, or glob patterns<br />snapshotted read-only into /workspace/.buddy/pristine-tests before agent startup. |  | MaxItems: 64<br /> |
 | `suspend` _boolean_ | Suspend requests cold suspension of a writable PVC-backed workspace. | false |  |
 | `network` _[NetworkSpec](#networkspec)_ | Network configures egress filtering rules for the sandbox. | \{ allowDNS:true allowInternetWeb:true blockClusterInternal:true blockMetadataService:true \} |  |
 | `networkProfileRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core)_ | NetworkProfileRef references an independent NetworkProfile custom resource.<br />If set, takes precedence over inline Network. |  |  |

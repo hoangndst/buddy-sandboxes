@@ -465,6 +465,15 @@
           "targetBranch": {
             "type": "string"
           },
+          "testOracle": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "workspaceName": {
             "type": "string"
           }
@@ -631,6 +640,9 @@
           },
           "status": {
             "type": "string"
+          },
+          "tamperDetected": {
+            "type": "boolean"
           },
           "taskId": {
             "type": "string"
@@ -1376,6 +1388,15 @@
           },
           "targetBranch": {
             "type": "string"
+          },
+          "testOracle": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "updatedAt": {
             "format": "date-time",

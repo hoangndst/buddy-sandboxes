@@ -251,33 +251,36 @@ type ListSessionsResponse struct {
 type TaskState string
 
 const (
-	TaskStatePending   TaskState = "pending"
-	TaskStateRunning   TaskState = "running"
-	TaskStateSucceeded TaskState = "succeeded"
-	TaskStateFailed    TaskState = "failed"
-	TaskStateCancelled TaskState = "cancelled"
+	TaskStatePending               TaskState = "pending"
+	TaskStateRunning               TaskState = "running"
+	TaskStateSucceeded             TaskState = "succeeded"
+	TaskStateFailed                TaskState = "failed"
+	TaskStateCancelled             TaskState = "cancelled"
+	TaskStateTestTamperingDetected TaskState = "TestTamperingDetected"
 )
 
 // ExecutionState represents the lifecycle phase of an individual task execution attempt.
 type ExecutionState string
 
 const (
-	ExecutionStateScheduled ExecutionState = "scheduled"
-	ExecutionStateRunning   ExecutionState = "running"
-	ExecutionStateVerifying ExecutionState = "verifying"
-	ExecutionStateSucceeded ExecutionState = "succeeded"
-	ExecutionStateFailed    ExecutionState = "failed"
-	ExecutionStateCancelled ExecutionState = "cancelled"
+	ExecutionStateScheduled             ExecutionState = "scheduled"
+	ExecutionStateRunning               ExecutionState = "running"
+	ExecutionStateVerifying             ExecutionState = "verifying"
+	ExecutionStateSucceeded             ExecutionState = "succeeded"
+	ExecutionStateFailed                ExecutionState = "failed"
+	ExecutionStateCancelled             ExecutionState = "cancelled"
+	ExecutionStateTestTamperingDetected ExecutionState = "TestTamperingDetected"
 )
 
 // CreateTaskRequest defines the payload to submit an autonomous task.
 type CreateTaskRequest struct {
-	Namespace     string  `json:"namespace,omitempty"`
-	WorkspaceName string  `json:"workspaceName,omitempty"`
-	AgentID       string  `json:"agentId"`
-	Prompt        string  `json:"prompt"`
-	TargetBranch  *string `json:"targetBranch,omitempty"`
-	MaxAttempts   *int    `json:"maxAttempts,omitempty"`
+	Namespace     string   `json:"namespace,omitempty"`
+	WorkspaceName string   `json:"workspaceName,omitempty"`
+	AgentID       string   `json:"agentId"`
+	Prompt        string   `json:"prompt"`
+	TargetBranch  *string  `json:"targetBranch,omitempty"`
+	MaxAttempts   *int     `json:"maxAttempts,omitempty"`
+	TestOracle    []string `json:"testOracle,omitempty"`
 }
 
 // TaskResponse represents the API response for a task.
@@ -289,6 +292,7 @@ type TaskResponse struct {
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
+	TestOracle        []string   `json:"testOracle,omitempty"`
 	IdempotencyKey    string     `json:"idempotencyKey"`
 	Status            TaskState  `json:"status"`
 	MaxAttempts       int        `json:"maxAttempts"`
@@ -317,6 +321,7 @@ type ExecutionResponse struct {
 	ExitCode           *int           `json:"exitCode,omitempty"`
 	VerificationPassed *bool          `json:"verificationPassed,omitempty"`
 	VerificationOutput *string        `json:"verificationOutput,omitempty"`
+	TamperDetected     bool           `json:"tamperDetected,omitempty"`
 	DiffStat           *string        `json:"diffStat,omitempty"`
 	Diff               *string        `json:"diff,omitempty"`
 	ErrorMessage       *string        `json:"errorMessage,omitempty"`

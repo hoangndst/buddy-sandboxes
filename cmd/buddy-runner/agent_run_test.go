@@ -384,3 +384,71 @@ exit 0
 		t.Fatalf("expected proposed_memories to be preserved, got %+v", res.ProposedMemories)
 	}
 }
+
+func TestAgentRunDetectsTestOracleTampering(t *testing.T) {
+	tmpDir := t.TempDir()
+	workDir := filepath.Join(tmpDir, "workspace")
+	pristineDir := filepath.Join(tmpDir, "pristine")
+	taskFile := filepath.Join(tmpDir, "task.json")
+	resultFile := filepath.Join(tmpDir, "result.json")
+	harnessScript := filepath.Join(tmpDir, "tamper.sh")
+
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testFile := filepath.Join(workDir, "auth_test.go")
+	if err := os.WriteFile(testFile, []byte("package auth\n// original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runSnapshotOracle([]string{
+		"--workdir", workDir,
+		"--out", pristineDir,
+		"--patterns-json", `["*_test.go"]`,
+	}); err != nil {
+		t.Fatalf("runSnapshotOracle: %v", err)
+	}
+
+	taskSpec := agents.TaskSpec{
+		SpecVersion: agents.SpecVersion,
+		TaskID:      "task-tamper-1",
+		Prompt:      "fix",
+		TestOracle:  []string{"*_test.go"},
+	}
+	taskBytes, _ := json.Marshal(taskSpec)
+	if err := os.WriteFile(taskFile, taskBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Harness modifies protected test file.
+	script := "#!/bin/sh\necho '// weakened' > auth_test.go\nexit 0\n"
+	if err := os.WriteFile(harnessScript, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harnessScript,
+		"--workdir", workDir,
+		"--pristine-dir", pristineDir,
+	})
+	if err == nil {
+		t.Fatal("expected tamper error from runAgentRun")
+	}
+
+	resData, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("read result file: %v", err)
+	}
+	var res agents.ResultSpec
+	if err := json.Unmarshal(resData, &res); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if res.ExitCode != exitTamperDetected || res.Status != statusFailed {
+		t.Fatalf("expected failed exit code %d, got %+v", exitTamperDetected, res)
+	}
+	if res.Verification == nil || !strings.Contains(res.Verification.Output, "auth_test.go") {
+		t.Fatalf("expected verification output to mention auth_test.go, got %+v", res.Verification)
+	}
+}

@@ -98,6 +98,7 @@ func IsReservedAgentEnvName(name string) bool {
 	case AgentEnvSandboxName, AgentEnvPodName, AgentEnvPodNamespace, AgentEnvPodUID,
 		AgentEnvCPURequestMillicores, AgentEnvCPULimitMillicores,
 		AgentEnvMemoryRequestBytes, AgentEnvMemoryLimitBytes, AgentEnvInitialMaxDurationSeconds,
+		"BUDDY_PRISTINE_TESTS_DIR", "BUDDY_TEST_ORACLE_JSON",
 		"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy":
 		return true
 	default:
@@ -338,6 +339,12 @@ type SandboxSpec struct {
 	// If set, takes precedence over inline Workspace.
 	// +optional
 	WorkspaceRef *corev1.LocalObjectReference `json:"workspaceRef,omitempty"`
+
+	// TestOracle lists workspace-relative file paths, directories, or glob patterns
+	// snapshotted read-only into /workspace/.buddy/pristine-tests before agent startup.
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	TestOracle []string `json:"testOracle,omitempty"`
 
 	// Suspend requests cold suspension of a writable PVC-backed workspace.
 	// +kubebuilder:default=false

@@ -31,6 +31,7 @@ func runAgentRun(args []string) error {
 	resultFile := fs.String("result-file", agents.DefaultResultFile, "Path to write result JSON")
 	entrypoint := fs.String("entrypoint", agents.DefaultEntrypoint, "Path to agent harness entrypoint script")
 	workDir := fs.String("workdir", "/workspace", "Working directory for agent and verification")
+	pristineDir := fs.String("pristine-dir", agents.DefaultPristineTestsMountPath, "Pristine tests mount directory")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -75,7 +76,7 @@ func runAgentRun(args []string) error {
 	}
 
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
-	setupAgentRunEnv(*taskFile, *resultFile, &taskSpec)
+	setupAgentRunEnv(*taskFile, *resultFile, *pristineDir, &taskSpec)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
@@ -102,7 +103,21 @@ func runAgentRun(args []string) error {
 		ProposedMemories: proposedMemories,
 	}
 
-	// Supervisor Verification Gate
+	// Supervisor Verification Gate & Oracle Integrity Checks
+	if len(taskSpec.TestOracle) > 0 {
+		if tamperMsg, tampered := checkOracleTampering(*workDir, *pristineDir); tampered {
+			resultSpec.Status = statusFailed
+			resultSpec.ExitCode = exitTamperDetected
+			resultSpec.Verification = &agents.VerificationData{
+				Passed:   false,
+				ExitCode: exitTamperDetected,
+				Output:   tamperMsg,
+			}
+			writeResultFile(*resultFile, resultSpec)
+			return sessionExitError(exitTamperDetected)
+		}
+	}
+
 	if harnessExitCode == 0 && taskSpec.Verify != nil && strings.TrimSpace(taskSpec.Verify.Command) != "" {
 		vData := runVerificationGate(taskSpec.Verify, *workDir, sigCh)
 		resultSpec.Verification = vData
@@ -116,6 +131,18 @@ func runAgentRun(args []string) error {
 		resultSpec.Status = statusSucceeded
 	} else {
 		resultSpec.Status = statusFailed
+	}
+
+	if len(taskSpec.TestOracle) > 0 {
+		if tamperMsg, tampered := checkOracleTampering(*workDir, *pristineDir); tampered {
+			resultSpec.Status = statusFailed
+			resultSpec.ExitCode = exitTamperDetected
+			resultSpec.Verification = &agents.VerificationData{
+				Passed:   false,
+				ExitCode: exitTamperDetected,
+				Output:   tamperMsg,
+			}
+		}
 	}
 
 	writeResultFile(*resultFile, resultSpec)
@@ -138,7 +165,7 @@ func readHarnessResultFields(path string) (string, []agents.ProposedMemory) {
 	return harnessRes.Summary, harnessRes.ProposedMemories
 }
 
-func setupAgentRunEnv(taskFile, resultFile string, taskSpec *agents.TaskSpec) {
+func setupAgentRunEnv(taskFile, resultFile, pristineDir string, taskSpec *agents.TaskSpec) {
 	for k, v := range taskSpec.Env {
 		kTrim := strings.TrimSpace(k)
 		if kTrim == "" || strings.Contains(kTrim, "=") {
@@ -158,6 +185,11 @@ func setupAgentRunEnv(taskFile, resultFile string, taskSpec *agents.TaskSpec) {
 
 	_ = os.Setenv("BUDDY_TASK_FILE", taskFile)
 	_ = os.Setenv("BUDDY_RESULT_FILE", resultFile)
+	if len(taskSpec.TestOracle) > 0 {
+		_ = os.Setenv(agents.AgentEnvPristineTestsDir, filepath.Join(pristineDir, "files"))
+		_ = os.Setenv("PYTHONDONTWRITEBYTECODE", "1")
+		_ = os.Setenv("PYTHONPYCACHEPREFIX", "/tmp/buddy-pycache")
+	}
 	promptPath := filepath.Join(filepath.Dir(taskFile), "prompt.txt")
 	if _, err := os.Stat(promptPath); err == nil {
 		_ = os.Setenv("BUDDY_PROMPT_FILE", promptPath)
@@ -215,6 +247,9 @@ func executeHarnessSubprocess(
 		}
 		return termCode, fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
+		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
+			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
+		}
 		if harnessErr != nil {
 			var exitErr *exec.ExitError
 			if errors.As(harnessErr, &exitErr) {

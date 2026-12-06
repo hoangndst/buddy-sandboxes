@@ -225,6 +225,11 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if err := agents.ValidateTestOraclePatterns(req.TestOracle); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	maxAttempts := 1
 	if req.MaxAttempts != nil && *req.MaxAttempts > 0 {
 		maxAttempts = *req.MaxAttempts
@@ -241,6 +246,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		WorkspaceName:  req.WorkspaceName,
 		Prompt:         req.Prompt,
 		TargetBranch:   req.TargetBranch,
+		TestOracle:     req.TestOracle,
 		IdempotencyKey: idempotencyKey,
 		MaxAttempts:    maxAttempts,
 	}
@@ -475,6 +481,7 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		WorkspaceName:     t.WorkspaceName,
 		Prompt:            t.Prompt,
 		TargetBranch:      t.TargetBranch,
+		TestOracle:        t.TestOracle,
 		IdempotencyKey:    t.IdempotencyKey,
 		Status:            apiv1.TaskState(t.Status),
 		MaxAttempts:       t.MaxAttempts,
@@ -499,6 +506,7 @@ func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 		ExitCode:           e.ExitCode,
 		VerificationPassed: e.VerificationPassed,
 		VerificationOutput: e.VerificationOutput,
+		TamperDetected:     e.TamperDetected,
 		DiffStat:           e.DiffStat,
 		Diff:               e.Diff,
 		ErrorMessage:       e.ErrorMessage,

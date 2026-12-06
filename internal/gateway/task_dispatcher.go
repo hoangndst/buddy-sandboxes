@@ -122,6 +122,8 @@ type HarnessReader interface {
 	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
 }
 
+const statusTestTamperingDetected = "TestTamperingDetected"
+
 // AgentMemoryStore persists and retrieves agent-scoped memories within a tenant namespace.
 type AgentMemoryStore interface {
 	ListAgentMemories(ctx context.Context, agentID, namespace, workspaceName string, limit int) ([]store.AgentMemory, error)
@@ -421,7 +423,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		return
 	}
 	if ctx.Err() != nil {
-		if result.Status == statusSucceeded {
+		if result.Status == statusSucceeded || result.Status == statusTestTamperingDetected {
 			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer saveCancel()
 			_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
@@ -445,7 +447,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 
 	nextExecID := fmt.Sprintf("%s-att%d", exec.TaskID, exec.AttemptNumber+1)
 	var nonRetryable *NonRetryableExecutionError
-	if result.Status == statusFailed && errors.As(runErr, &nonRetryable) {
+	if (result.Status == statusFailed || result.Status == statusTestTamperingDetected) && errors.As(runErr, &nonRetryable) {
 		nextExecID = ""
 	}
 	_, _ = d.store.CompleteExecution(ctx, exec.ID, result, nextExecID)
@@ -537,8 +539,9 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 			},
 		},
 		Spec: sandboxesv1alpha1.SandboxSpec{
-			Image: image,
-			Args:  []string{"sleep", "infinity"},
+			Image:      image,
+			Args:       []string{"sleep", "infinity"},
+			TestOracle: append([]string(nil), task.TestOracle...),
 		},
 	}
 	if wsName := strings.TrimSpace(task.WorkspaceName); wsName != "" {
@@ -878,6 +881,12 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	_ = logWriter.Close()
 	fullLog := logWriter.String()
 
+	if len(task.TestOracle) > 0 {
+		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
+			return tamperRes, tamperErr
+		}
+	}
+
 	if execErr != nil {
 		if errors.Is(execErr, context.DeadlineExceeded) || errors.Is(harnessCtx.Err(), context.DeadlineExceeded) {
 			exitCode = 124
@@ -1216,7 +1225,7 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 	hasHEAD := (hCode == 0)
 
 	// Stage intent-to-add
-	addCmd := []string{"git", "-C", "/workspace", "add", "-A", "-N"}
+	addCmd := []string{"git", "-C", "/workspace", "add", "-A", "-N", "--", ".", ":(exclude).buddy"}
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, addCmd, false, nil, nil, nil, nil)
 
 	diffRef := "HEAD"
@@ -1225,14 +1234,74 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 	}
 
 	// Diff stat
-	statCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", "--stat", diffRef}
+	statCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", "--stat", diffRef, "--", ".", ":(exclude).buddy"}
 	statOut := newLimitedBuffer(64 * 1024)
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, statCmd, false, nil, statOut, nil, nil)
 
 	// Diff patch
-	patchCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", diffRef}
+	patchCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", diffRef, "--", ".", ":(exclude).buddy"}
 	patchOut := newLimitedBuffer(64 * 1024)
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, patchCmd, false, nil, patchOut, nil, nil)
 
 	return statOut.String(), patchOut.String()
+}
+
+func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
+	ctx context.Context,
+	namespace, podName, fullLog string,
+) (store.ExecutionResult, error) {
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	var out bytes.Buffer
+	var errBuf bytes.Buffer
+	code, err := d.executor.StreamExec(
+		verifyCtx,
+		namespace,
+		podName,
+		[]string{"/opt/buddy/bin/buddy-runner", "verify-oracle", "--workdir", "/workspace", "--pristine", agents.DefaultPristineTestsMountPath},
+		false,
+		nil,
+		&out,
+		&errBuf,
+		nil,
+	)
+	if code == 86 {
+		msg := strings.TrimSpace(out.String())
+		if msg == "" {
+			msg = strings.TrimSpace(errBuf.String())
+		}
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		tamperCode := 86
+		passed := false
+		return store.ExecutionResult{
+			Status:             statusTestTamperingDetected,
+			ExitCode:           &tamperCode,
+			VerificationPassed: &passed,
+			VerificationOutput: msg,
+			TamperDetected:     true,
+			ErrorMessage:       fmt.Sprintf("test oracle tampering detected: %s", msg),
+			LogBuffer:          fullLog,
+		}, &NonRetryableExecutionError{Err: fmt.Errorf("test oracle tampering detected: %s", msg)}
+	}
+	if err != nil || code != 0 {
+		failCode := code
+		if failCode == 0 {
+			failCode = 1
+		}
+		errMsg := fmt.Sprintf("test oracle verification failed: %v", err)
+		if err == nil {
+			errMsg = fmt.Sprintf("test oracle verification exited with code %d", code)
+		}
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &failCode,
+			ErrorMessage: errMsg,
+			LogBuffer:    fullLog,
+		}, fmt.Errorf("%s", errMsg)
+	}
+
+	return store.ExecutionResult{}, nil
 }

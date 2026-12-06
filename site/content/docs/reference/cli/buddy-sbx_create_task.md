@@ -32,13 +32,14 @@ buddy-sbx create task [flags]
 ### Options
 
 ```
-  -a, --agent string       Agent ID (required)
-  -b, --branch string      Target git branch
-  -h, --help               help for task
-      --max-attempts int   Maximum execution attempts (default 1)
-  -n, --namespace string   Kubernetes namespace (defaults to user namespace)
-  -p, --prompt string      Task instructions for the agent (required)
-  -w, --workspace string   Target workspace name (optional; uses ephemeral scratch workspace if omitted)
+  -a, --agent string              Agent ID (required)
+  -b, --branch string             Target git branch
+  -h, --help                      help for task
+      --max-attempts int          Maximum execution attempts (default 1)
+  -n, --namespace string          Kubernetes namespace (defaults to user namespace)
+  -p, --prompt string             Task instructions for the agent (required)
+      --test-oracle stringArray   Protected test paths or globs (repeatable)
+  -w, --workspace string          Target workspace name (optional; uses ephemeral scratch workspace if omitted)
 ```
 
 ### Options inherited from parent commands

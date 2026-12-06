@@ -114,7 +114,7 @@ func newLogsCmd(opts ...*RootOptions) *cobra.Command {
 							printedLen = len(logText)
 						}
 						exec, err := c.GetExecution(cmd.Context(), execID)
-						if err == nil && (exec.Status == "succeeded" || exec.Status == "failed" || exec.Status == "cancelled") {
+						if err == nil && isTerminalExecutionStatus(string(exec.Status)) {
 							// Final drain
 							finalLog, _ := c.GetExecutionLogs(cmd.Context(), execID)
 							if len(finalLog) > printedLen {
@@ -168,4 +168,13 @@ func newLogsCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().StringVarP(&flagSession, "session", "s", "", "Read logs from a specific supervisor session")
 
 	return cmd
+}
+
+func isTerminalExecutionStatus(status string) bool {
+	switch status {
+	case "succeeded", "failed", "cancelled", "TestTamperingDetected":
+		return true
+	default:
+		return false
+	}
 }
