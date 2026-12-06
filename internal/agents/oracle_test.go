@@ -182,3 +182,31 @@ func TestSnapshotPreservesExecBitsAndIgnoresPycache(t *testing.T) {
 		t.Fatalf("expected __pycache__ to be ignored by VerifyOracle, got rep=%+v err=%v", rep, err)
 	}
 }
+
+func TestVerifyOracleDetectsExecutableBitChange(t *testing.T) {
+	workDir := t.TempDir()
+	pristineDir := t.TempDir()
+
+	scriptPath := filepath.Join(workDir, "tests", "check.sh")
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := SnapshotOracle(workDir, pristineDir, []string{"tests/"}); err != nil {
+		t.Fatalf("SnapshotOracle: %v", err)
+	}
+
+	if err := os.Chmod(scriptPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := VerifyOracle(workDir, pristineDir)
+	if err != nil {
+		t.Fatalf("VerifyOracle: %v", err)
+	}
+	if rep.Clean || len(rep.Modified) != 1 || rep.Modified[0] != "tests/check.sh" {
+		t.Fatalf("expected executable bit change to be flagged as modified, got %+v", rep)
+	}
+}

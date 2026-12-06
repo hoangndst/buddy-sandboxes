@@ -330,7 +330,7 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 		}
 		return fmt.Errorf("get task status: %w", err)
 	}
-	if currentStatus == statusSucceeded || currentStatus == statusFailed || currentStatus == statusCancelled {
+	if currentStatus == statusSucceeded || currentStatus == statusFailed || currentStatus == statusCancelled || currentStatus == statusTestTamperingDetected {
 		_ = tx.Commit(ctx)
 		return nil
 	}

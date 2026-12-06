@@ -39,9 +39,10 @@ const (
 
 // OracleFileEntry records metadata and digest for a single snapshotted oracle file.
 type OracleFileEntry struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
+	Path       string `json:"path"`
+	SHA256     string `json:"sha256"`
+	Size       int64  `json:"size"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 // OracleManifest is written by snapshot-oracle into the read-only pristine-tests volume.
@@ -251,9 +252,10 @@ func SnapshotOracle(workDir, outDir string, patterns []string) (*OracleManifest,
 			return fmt.Errorf("snapshot %q: %w", slashRel, err)
 		}
 		entries = append(entries, OracleFileEntry{
-			Path:   slashRel,
-			SHA256: digest,
-			Size:   size,
+			Path:       slashRel,
+			SHA256:     digest,
+			Size:       size,
+			Executable: info.Mode()&0o111 != 0,
 		})
 		return nil
 	})
@@ -319,7 +321,7 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 			}
 			return OracleVerifyReport{}, fmt.Errorf("lstat %q: %w", entry.Path, lstatErr)
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() || (info.Mode()&0o111 != 0) != entry.Executable {
 			report.Modified = append(report.Modified, entry.Path)
 			report.Clean = false
 			continue
