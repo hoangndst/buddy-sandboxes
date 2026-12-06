@@ -2064,3 +2064,75 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 		t.Fatalf("expected proposed memory build-cmd to be persisted, got %+v", gotMems)
 	}
 }
+
+func TestDispatcherRejectsTestOracleTampering(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+
+	mockExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, cmd []string, _ bool, _ io.Reader, stdout, _ io.Writer) (int, error) {
+			if len(cmd) >= 2 && cmd[1] == "verify-oracle" {
+				_, _ = io.WriteString(stdout, `{"clean":false,"modified":["auth_test.go"]}`)
+				return 86, nil
+			}
+			// Even if forged result.json claims succeeded, dispatcher must reject with TestTamperingDetected.
+			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"verification":{"passed":true,"exit_code":0}}`)
+			}
+			return 0, nil
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
+	disp := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-oracle")
+
+	ctx := context.Background()
+	agent := &store.Agent{
+		ID:          "agent-oracle",
+		Name:        "Oracle Agent",
+		HarnessType: "shell",
+		Enabled:     true,
+	}
+	memStore.agents[agent.ID] = agent
+
+	task := &store.Task{
+		ID:             "task-oracle-tamper",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		AgentID:        &agent.ID,
+		WorkspaceName:  "",
+		Prompt:         "fix bug",
+		TestOracle:     []string{"*_test.go"},
+		IdempotencyKey: "idem-oracle-tamper",
+		MaxAttempts:    2,
+	}
+	if _, _, err := memStore.CreateTask(ctx, task, "exec-oracle-tamper"); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	go func() {
+		for range 50 {
+			time.Sleep(10 * time.Millisecond)
+			var list sandboxesv1alpha1.SandboxList
+			if err := fakeClient.List(ctx, &list); err == nil && len(list.Items) > 0 {
+				sbx := list.Items[0]
+				sbx.Status.Phase = sandboxesv1alpha1.SandboxPhaseRunning
+				sbx.Status.PodName = sbx.Name + "-pod"
+				_ = fakeClient.Status().Update(ctx, &sbx)
+				return
+			}
+		}
+	}()
+
+	exec, err := memStore.ClaimNextExecution(ctx, "worker-oracle")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+	res, runErr := disp.executeHarness(ctx, task, exec, agent)
+	if runErr == nil {
+		t.Fatal("expected NonRetryableExecutionError on tamper detection")
+	}
+	if res.Status != statusTestTamperingDetected || !res.TamperDetected {
+		t.Fatalf("expected TestTamperingDetected result, got %+v", res)
+	}
+}

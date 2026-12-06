@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,13 +21,14 @@ var (
 )
 
 const (
-	statusPending   = "pending"
-	statusScheduled = "scheduled"
-	statusRunning   = "running"
-	statusVerifying = "verifying"
-	statusSucceeded = "succeeded"
-	statusFailed    = "failed"
-	statusCancelled = "cancelled"
+	statusPending               = "pending"
+	statusScheduled             = "scheduled"
+	statusRunning               = "running"
+	statusVerifying             = "verifying"
+	statusSucceeded             = "succeeded"
+	statusFailed                = "failed"
+	statusCancelled             = "cancelled"
+	statusTestTamperingDetected = "TestTamperingDetected"
 )
 
 type Task struct {
@@ -37,6 +39,7 @@ type Task struct {
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
+	TestOracle        []string   `json:"testOracle,omitempty"`
 	IdempotencyKey    string     `json:"idempotencyKey"`
 	Status            string     `json:"status"` // pending, running, succeeded, failed, cancelled
 	MaxAttempts       int        `json:"maxAttempts"`
@@ -76,6 +79,7 @@ type Execution struct {
 	ExitCode              *int       `json:"exitCode,omitempty"`
 	VerificationPassed    *bool      `json:"verificationPassed,omitempty"`
 	VerificationOutput    *string    `json:"verificationOutput,omitempty"`
+	TamperDetected        bool       `json:"tamperDetected,omitempty"`
 	DiffStat              *string    `json:"diffStat,omitempty"`
 	Diff                  *string    `json:"diff,omitempty"`
 	ErrorMessage          *string    `json:"errorMessage,omitempty"`
@@ -152,19 +156,21 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	// Check if already exists for this idempotency key
 	var existing Task
 	var activeExecID *string
+	var existingOracleJSON []byte
 	err = tx.QueryRow(ctx, `
 		SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-		       t.prompt, t.target_branch, t.idempotency_key, t.status, t.max_attempts,
+		       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 		       t.created_at, t.updated_at, t.completed_at,
 		       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
 		FROM tasks t
 		WHERE t.user_id = $1 AND t.idempotency_key = $2
 	`, task.UserID, task.IdempotencyKey).Scan(
 		&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentID, &existing.WorkspaceName,
-		&existing.Prompt, &existing.TargetBranch, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
+		&existing.Prompt, &existing.TargetBranch, &existingOracleJSON, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
 		&existing.CreatedAt, &existing.UpdatedAt, &existing.CompletedAt, &activeExecID,
 	)
 	if err == nil {
+		existing.TestOracle = decodeTestOracleJSON(existingOracleJSON)
 		existing.ActiveExecutionID = activeExecID
 		_ = tx.Commit(ctx)
 		return &existing, false, nil
@@ -172,37 +178,43 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 		return nil, false, fmt.Errorf("query existing task: %w", err)
 	}
 
+	oracleJSON, err := encodeTestOracleJSON(task.TestOracle)
+	if err != nil {
+		return nil, false, err
+	}
+
 	// Insert task with ON CONFLICT to protect against concurrent key insertion race
 	insertTaskQuery := `
 		INSERT INTO tasks (
 			id, user_id, namespace, agent_id, workspace_name, prompt,
-			target_branch, idempotency_key, status, max_attempts, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+			target_branch, test_oracle, idempotency_key, status, max_attempts, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
 		ON CONFLICT (user_id, idempotency_key) DO NOTHING
 		RETURNING created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, insertTaskQuery,
 		task.ID, task.UserID, task.Namespace, task.AgentID, task.WorkspaceName,
-		task.Prompt, task.TargetBranch, task.IdempotencyKey, task.Status, task.MaxAttempts,
+		task.Prompt, task.TargetBranch, oracleJSON, task.IdempotencyKey, task.Status, task.MaxAttempts,
 	).Scan(&task.CreatedAt, &task.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Row was inserted concurrently by another request with the same idempotency key
 			err = tx.QueryRow(ctx, `
 				SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-				       t.prompt, t.target_branch, t.idempotency_key, t.status, t.max_attempts,
+				       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 				       t.created_at, t.updated_at, t.completed_at,
 				       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
 				FROM tasks t
 				WHERE t.user_id = $1 AND t.idempotency_key = $2
 			`, task.UserID, task.IdempotencyKey).Scan(
 				&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentID, &existing.WorkspaceName,
-				&existing.Prompt, &existing.TargetBranch, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
+				&existing.Prompt, &existing.TargetBranch, &existingOracleJSON, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
 				&existing.CreatedAt, &existing.UpdatedAt, &existing.CompletedAt, &activeExecID,
 			)
 			if err != nil {
 				return nil, false, fmt.Errorf("query concurrent task: %w", err)
 			}
+			existing.TestOracle = decodeTestOracleJSON(existingOracleJSON)
 			existing.ActiveExecutionID = activeExecID
 			_ = tx.Commit(ctx)
 			return &existing, false, nil
@@ -235,7 +247,7 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 	query := `
 		SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-		       t.prompt, t.target_branch, t.idempotency_key, t.status, t.max_attempts,
+		       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 		       t.created_at, t.updated_at, t.completed_at,
 		       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
 		FROM tasks t
@@ -243,9 +255,10 @@ func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 	`
 	var t Task
 	var activeExecID *string
+	var oracleJSON []byte
 	err := p.Pool.QueryRow(ctx, query, id).Scan(
 		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
-		&t.Prompt, &t.TargetBranch, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
+		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
 	)
 	if err != nil {
@@ -254,6 +267,7 @@ func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 		}
 		return nil, fmt.Errorf("get task: %w", err)
 	}
+	t.TestOracle = decodeTestOracleJSON(oracleJSON)
 	t.ActiveExecutionID = activeExecID
 	return &t, nil
 }
@@ -261,7 +275,7 @@ func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
 	query := `
 		SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-		       t.prompt, t.target_branch, t.idempotency_key, t.status, t.max_attempts,
+		       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 		       t.created_at, t.updated_at, t.completed_at,
 		       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
 		FROM tasks t
@@ -286,13 +300,15 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 	for rows.Next() {
 		var t Task
 		var activeExecID *string
+		var oracleJSON []byte
 		if err := rows.Scan(
 			&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
-			&t.Prompt, &t.TargetBranch, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
+			&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 			&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
 		); err != nil {
 			return nil, fmt.Errorf("scan task: %w", err)
 		}
+		t.TestOracle = decodeTestOracleJSON(oracleJSON)
 		t.ActiveExecutionID = activeExecID
 		tasks = append(tasks, t)
 	}
@@ -347,7 +363,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		       resolved_harness_image, resolved_image, resolved_model,
 		       resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
-		       verification_output, diff_stat, diff, error_message, log_buffer,
+		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
 		WHERE id = $1
@@ -359,7 +375,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
 		&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 		&e.Status, &e.ExitCode, &e.VerificationPassed,
-		&e.VerificationOutput, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
+		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 	)
 	if err != nil {
@@ -378,7 +394,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 		       resolved_harness_image, resolved_image, resolved_model,
 		       resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
-		       verification_output, diff_stat, diff, error_message, log_buffer,
+		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
 		WHERE task_id = $1
@@ -399,7 +415,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 			&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
 			&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 			&e.Status, &e.ExitCode, &e.VerificationPassed,
-			&e.VerificationOutput, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
+			&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
 			&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan execution: %w", err)
@@ -592,10 +608,11 @@ func (p *Postgres) TransitionExecutionToVerifying(ctx context.Context, execution
 }
 
 type ExecutionResult struct {
-	Status             string // succeeded, failed, cancelled
+	Status             string // succeeded, failed, cancelled, TestTamperingDetected
 	ExitCode           *int
 	VerificationPassed *bool
 	VerificationOutput string
+	TamperDetected     bool
 	DiffStat           string
 	Diff               string
 	ErrorMessage       string
@@ -634,7 +651,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		return false, fmt.Errorf("fetch execution for completion: %w", err)
 	}
 
-	if execStatus == statusSucceeded || execStatus == statusFailed || execStatus == statusCancelled {
+	if execStatus == statusSucceeded || execStatus == statusFailed || execStatus == statusCancelled || execStatus == statusTestTamperingDetected {
 		return false, nil
 	}
 
@@ -649,16 +666,17 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		    exit_code = $3,
 		    verification_passed = $4,
 		    verification_output = $5,
-		    diff_stat = $6,
-		    diff = $7,
-		    error_message = $8,
-		    log_buffer = $9,
+		    tamper_detected = $6,
+		    diff_stat = $7,
+		    diff = $8,
+		    error_message = $9,
+		    log_buffer = $10,
 		    completed_at = NOW()
 		WHERE id = $1
 	`
 	_, err = tx.Exec(ctx, updateExecQuery,
 		executionID, res.Status, res.ExitCode, res.VerificationPassed,
-		verificationOutput, diffStat, diff, res.ErrorMessage, logBuffer,
+		verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer,
 	)
 	if err != nil {
 		return false, fmt.Errorf("update execution terminal state: %w", err)
@@ -697,6 +715,17 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 				if err != nil {
 					return false, fmt.Errorf("update task failed: %w", err)
 				}
+			}
+		}
+	} else if res.Status == statusTestTamperingDetected {
+		if taskStatus != statusCancelled {
+			_, err = tx.Exec(ctx, `
+				UPDATE tasks
+				SET status = 'TestTamperingDetected', completed_at = NOW(), updated_at = NOW()
+				WHERE id = $1 AND status != 'cancelled'
+			`, taskID)
+			if err != nil {
+				return false, fmt.Errorf("update task tamper detected: %w", err)
 			}
 		}
 	} else if res.Status == statusCancelled {
@@ -792,4 +821,26 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 		return nil, fmt.Errorf("commit orphan reap: %w", err)
 	}
 	return orphans, nil
+}
+
+func encodeTestOracleJSON(patterns []string) ([]byte, error) {
+	if len(patterns) == 0 {
+		return []byte("[]"), nil
+	}
+	raw, err := json.Marshal(patterns)
+	if err != nil {
+		return nil, fmt.Errorf("marshal test_oracle: %w", err)
+	}
+	return raw, nil
+}
+
+func decodeTestOracleJSON(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil || len(out) == 0 {
+		return nil
+	}
+	return out
 }

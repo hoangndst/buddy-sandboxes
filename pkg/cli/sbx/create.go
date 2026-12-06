@@ -64,6 +64,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 		flagBranch      string
 		flagMaxAttempts int
 		flagNamespace   string
+		flagTestOracle  []string
 	)
 
 	cmd := &cobra.Command{
@@ -100,6 +101,9 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			if flagNamespace != "" {
 				req.Namespace = flagNamespace
 			}
+			if len(flagTestOracle) > 0 {
+				req.TestOracle = flagTestOracle
+			}
 			task, err := c.CreateTask(cmd.Context(), idempKey, req)
 			if err != nil {
 				return err
@@ -121,6 +125,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target git branch")
 	cmd.Flags().IntVar(&flagMaxAttempts, "max-attempts", 1, "Maximum execution attempts")
 	cmd.Flags().StringVarP(&flagNamespace, "namespace", "n", "", "Kubernetes namespace (defaults to user namespace)")
+	cmd.Flags().StringArrayVar(&flagTestOracle, "test-oracle", nil, "Protected test paths or globs (repeatable)")
 
 	return cmd
 }

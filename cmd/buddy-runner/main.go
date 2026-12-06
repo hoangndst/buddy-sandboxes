@@ -108,6 +108,20 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Agent run error: %v\n", err)
 			os.Exit(1)
 		}
+	case "snapshot-oracle":
+		if err := runSnapshotOracle(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Snapshot oracle error: %v\n", err)
+			os.Exit(1)
+		}
+	case "verify-oracle":
+		if err := runVerifyOracle(os.Args[2:]); err != nil {
+			var exit sessionExitError
+			if errors.As(err, &exit) {
+				os.Exit(int(exit))
+			}
+			fmt.Fprintf(os.Stderr, "Verify oracle error: %v\n", err)
+			os.Exit(1)
+		}
 	case "write-file":
 		if err := runWriteFile(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Write file error: %v\n", err)

@@ -560,6 +560,11 @@ func (in *SandboxSpec) DeepCopyInto(out *SandboxSpec) {
 		*out = new(corev1.LocalObjectReference)
 		**out = **in
 	}
+	if in.TestOracle != nil {
+		in, out := &in.TestOracle, &out.TestOracle
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Network.DeepCopyInto(&out.Network)
 	if in.NetworkProfileRef != nil {
 		in, out := &in.NetworkProfileRef, &out.NetworkProfileRef
