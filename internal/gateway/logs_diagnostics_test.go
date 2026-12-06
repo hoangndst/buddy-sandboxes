@@ -60,8 +60,9 @@ func TestSandboxLogsContainerValidationAndWaiting(t *testing.T) {
 			},
 			ContainerStatuses: []corev1.ContainerStatus{
 				{
-					Name:  "agent",
-					Ready: false,
+					Name:         "agent",
+					Ready:        false,
+					RestartCount: 1,
 					State: corev1.ContainerState{
 						Waiting: &corev1.ContainerStateWaiting{
 							Reason:  "ImagePullBackOff",
@@ -138,12 +139,28 @@ func TestSandboxLogsContainerValidationAndWaiting(t *testing.T) {
 		}
 	})
 
-	t.Run("waiting container with previous=true proceeds", func(t *testing.T) {
+	t.Run("waiting container with previous=true proceeds when restarted", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/"+sbxName+"/logs?previous=true", nil).WithContext(ctx)
 		rr := httptest.NewRecorder()
 		handlers.LogsHandler(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected 200 with previous=true, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("previous=true with zero restarts returns 404 JSON error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/"+sbxName+"/logs?container=mcp-fs&previous=true", nil).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handlers.LogsHandler(rr, req)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 with previous=true and restartCount=0, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var errBody map[string]string
+		if err := json.Unmarshal(rr.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("expected JSON error body, got %q: %v", rr.Body.String(), err)
+		}
+		if !strings.Contains(errBody["error"], "restartCount is 0") {
+			t.Fatalf("unexpected error message: %q", errBody["error"])
 		}
 	})
 

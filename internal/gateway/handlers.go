@@ -1001,6 +1001,9 @@ func (h *Handlers) LogsHandler(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusConflict, waitingMsg)
 				return
 			}
+		} else if containerRestartCount(pod, containerName) == 0 {
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("No previous terminated logs for container %q (restartCount is 0)", containerName))
+			return
 		}
 
 		logOpts := &corev1.PodLogOptions{
@@ -1014,10 +1017,10 @@ func (h *Handlers) LogsHandler(w http.ResponseWriter, r *http.Request) {
 		stream, err := h.kubeClient.CoreV1().Pods(ns).GetLogs(podName, logOpts).Stream(r.Context())
 		if err != nil {
 			status := http.StatusBadGateway
-			if apierrors.IsBadRequest(err) {
-				status = http.StatusBadRequest
-			} else if apierrors.IsNotFound(err) {
+			if apierrors.IsNotFound(err) || strings.Contains(err.Error(), "previous terminated container") {
 				status = http.StatusNotFound
+			} else if apierrors.IsBadRequest(err) {
+				status = http.StatusBadRequest
 			}
 			writeJSONError(w, status, fmt.Sprintf("Failed to get logs for pod %s: %v", podName, err))
 			return
@@ -1529,6 +1532,14 @@ func findContainerStatus(pod *corev1.Pod, name string) (corev1.ContainerStatus, 
 		}
 	}
 	return corev1.ContainerStatus{}, false
+}
+
+func containerRestartCount(pod *corev1.Pod, name string) int32 {
+	st, ok := findContainerStatus(pod, name)
+	if !ok {
+		return 0
+	}
+	return st.RestartCount
 }
 
 func waitingContainerMessage(pod *corev1.Pod, name string) string {
