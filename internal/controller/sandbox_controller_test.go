@@ -3348,7 +3348,7 @@ var _ = Describe("Sandbox Controller", func() {
 
 			var foundPristineMount bool
 			for _, m := range pod.Spec.Containers[0].VolumeMounts {
-				if m.Name == "pristine-tests" && m.MountPath == "/workspace/.buddy/pristine-tests" && m.ReadOnly {
+				if m.Name == "pristine-tests" && m.MountPath == "/etc/buddy/pristine-tests" && m.ReadOnly {
 					foundPristineMount = true
 					break
 				}

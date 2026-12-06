@@ -1266,7 +1266,7 @@ func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 		&errBuf,
 		nil,
 	)
-	if err != nil || code != 0 {
+	if code == 86 {
 		msg := strings.TrimSpace(out.String())
 		if msg == "" {
 			msg = strings.TrimSpace(errBuf.String())
@@ -1285,6 +1285,22 @@ func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 			ErrorMessage:       fmt.Sprintf("test oracle tampering detected: %s", msg),
 			LogBuffer:          fullLog,
 		}, &NonRetryableExecutionError{Err: fmt.Errorf("test oracle tampering detected: %s", msg)}
+	}
+	if err != nil || code != 0 {
+		failCode := code
+		if failCode == 0 {
+			failCode = 1
+		}
+		errMsg := fmt.Sprintf("test oracle verification failed: %v", err)
+		if err == nil {
+			errMsg = fmt.Sprintf("test oracle verification exited with code %d", code)
+		}
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &failCode,
+			ErrorMessage: errMsg,
+			LogBuffer:    fullLog,
+		}, fmt.Errorf("%s", errMsg)
 	}
 
 	return store.ExecutionResult{}, nil

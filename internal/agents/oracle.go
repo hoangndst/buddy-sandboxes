@@ -17,10 +17,10 @@ import (
 
 const (
 	// DefaultPristineTestsMountPath is the read-only mount path inside the sandbox agent container.
-	DefaultPristineTestsMountPath = "/workspace/.buddy/pristine-tests"
+	DefaultPristineTestsMountPath = "/etc/buddy/pristine-tests"
 
 	// DefaultPristineTestsFilesDir is the directory containing snapshotted pristine test files.
-	DefaultPristineTestsFilesDir = "/workspace/.buddy/pristine-tests/files"
+	DefaultPristineTestsFilesDir = "/etc/buddy/pristine-tests/files"
 
 	// AgentEnvPristineTestsDir exposes the read-only pristine tests directory to verification commands.
 	AgentEnvPristineTestsDir = "BUDDY_PRISTINE_TESTS_DIR"

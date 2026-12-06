@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +42,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -1945,7 +1946,7 @@ func (r *SandboxReconciler) buildSandboxPod(sandbox *sandboxesv1alpha1.Sandbox, 
 	if len(sandbox.Spec.TestOracle) > 0 {
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
 			Name:      "pristine-tests",
-			MountPath: path.Join(mountPath, ".buddy", "pristine-tests"),
+			MountPath: agents.DefaultPristineTestsMountPath,
 			ReadOnly:  true,
 		})
 	}
