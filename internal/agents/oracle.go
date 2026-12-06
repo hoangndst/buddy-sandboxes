@@ -228,6 +228,11 @@ func SnapshotOracle(workDir, outDir string, patterns []string) (*OracleManifest,
 		if !MatchesOraclePattern(slashRel, patterns) {
 			return nil
 		}
+		if isSym, symErr := hasSymlinkComponent(absWork, slashRel); symErr != nil {
+			return symErr
+		} else if isSym {
+			return fmt.Errorf("symlink ancestor not permitted in testOracle path %q", slashRel)
+		}
 
 		info, err := d.Info()
 		if err != nil {
@@ -295,6 +300,15 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 	expected := make(map[string]OracleFileEntry, len(manifest.Files))
 	for _, entry := range manifest.Files {
 		expected[entry.Path] = entry
+		isSym, symErr := hasSymlinkComponent(absWork, entry.Path)
+		if symErr != nil && !errors.Is(symErr, os.ErrNotExist) {
+			return OracleVerifyReport{}, fmt.Errorf("lstat %q: %w", entry.Path, symErr)
+		}
+		if isSym {
+			report.SymlinkEscapes = append(report.SymlinkEscapes, entry.Path)
+			report.Clean = false
+			continue
+		}
 		target := filepath.Join(absWork, filepath.FromSlash(entry.Path))
 		info, lstatErr := os.Lstat(target)
 		if lstatErr != nil {
@@ -304,11 +318,6 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 				continue
 			}
 			return OracleVerifyReport{}, fmt.Errorf("lstat %q: %w", entry.Path, lstatErr)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			report.SymlinkEscapes = append(report.SymlinkEscapes, entry.Path)
-			report.Clean = false
-			continue
 		}
 		if !info.Mode().IsRegular() {
 			report.Modified = append(report.Modified, entry.Path)
@@ -345,7 +354,7 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			if MatchesOraclePattern(slashRel, manifest.Patterns) {
+			if MatchesOraclePattern(slashRel, manifest.Patterns) || symlinkDirContainsOracleMatch(curr, slashRel, manifest.Patterns) {
 				if _, alreadyReported := expected[slashRel]; !alreadyReported {
 					report.SymlinkEscapes = append(report.SymlinkEscapes, slashRel)
 					report.Clean = false
@@ -408,4 +417,50 @@ func hashFileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hasSymlinkComponent(absRoot, relSlash string) (bool, error) {
+	curr := absRoot
+	for _, seg := range strings.Split(relSlash, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		curr = filepath.Join(curr, seg)
+		info, err := os.Lstat(curr)
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func symlinkDirContainsOracleMatch(symlinkPath, slashRel string, patterns []string) bool {
+	resolved, err := filepath.EvalSymlinks(symlinkPath)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(resolved, func(curr string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || curr == resolved || d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(resolved, curr)
+		if relErr != nil {
+			return nil
+		}
+		candidate := path.Join(slashRel, filepath.ToSlash(rel))
+		if MatchesOraclePattern(candidate, patterns) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }

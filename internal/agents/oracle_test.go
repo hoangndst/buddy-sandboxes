@@ -101,3 +101,42 @@ func TestSnapshotAndVerifyOracleTamperDetection(t *testing.T) {
 		t.Fatalf("expected deleted violation, got rep=%+v err=%v", rep, err)
 	}
 }
+
+func TestVerifyOracleRejectsAncestorDirectorySymlinks(t *testing.T) {
+	workDir := t.TempDir()
+	pristineDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	pkgDir := filepath.Join(workDir, "pkg")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origContent := []byte("package pkg\n// v1\n")
+	if err := os.WriteFile(filepath.Join(pkgDir, "auth_test.go"), origContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := SnapshotOracle(workDir, pristineDir, []string{"*_test.go"}); err != nil {
+		t.Fatalf("SnapshotOracle: %v", err)
+	}
+
+	// Move pkg outside workspace and replace pkg with a symlink preserving auth_test.go + adding cheat_test.go.
+	movedPkg := filepath.Join(outsideDir, "pkg")
+	if err := os.Rename(pkgDir, movedPkg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(movedPkg, "cheat_test.go"), []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(movedPkg, pkgDir); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := VerifyOracle(workDir, pristineDir)
+	if err != nil {
+		t.Fatalf("VerifyOracle: %v", err)
+	}
+	if rep.Clean || len(rep.SymlinkEscapes) == 0 {
+		t.Fatalf("expected symlink escape violation for ancestor dir symlink, got %+v", rep)
+	}
+}

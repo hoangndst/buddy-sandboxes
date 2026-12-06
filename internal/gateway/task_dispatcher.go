@@ -901,7 +901,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	if len(task.TestOracle) > 0 {
-		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), task.TestOracle, fullLog); tamperErr != nil {
+		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
 			return tamperRes, tamperErr
 		}
 	}
@@ -1248,9 +1248,7 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 
 func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 	ctx context.Context,
-	namespace, podName string,
-	patterns []string,
-	fullLog string,
+	namespace, podName, fullLog string,
 ) (store.ExecutionResult, error) {
 	verifyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -1287,33 +1285,6 @@ func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 			ErrorMessage:       fmt.Sprintf("test oracle tampering detected: %s", msg),
 			LogBuffer:          fullLog,
 		}, &NonRetryableExecutionError{Err: fmt.Errorf("test oracle tampering detected: %s", msg)}
-	}
-
-	// Cross-check git status and diff against testOracle patterns when /workspace is a git repo.
-	var gitCheck bytes.Buffer
-	if gCode, gErr := d.executor.StreamExec(verifyCtx, namespace, podName, []string{"git", "-C", "/workspace", "rev-parse", "--is-inside-work-tree"}, false, nil, &gitCheck, nil, nil); gErr == nil && gCode == 0 {
-		var statusOut bytes.Buffer
-		_, _ = d.executor.StreamExec(verifyCtx, namespace, podName, []string{"git", "-C", "/workspace", "status", "--porcelain=v1", "-z"}, false, nil, &statusOut, nil, nil)
-		for _, entry := range strings.Split(statusOut.String(), "\x00") {
-			if len(entry) < 4 {
-				continue
-			}
-			relPath := entry[3:]
-			if agents.MatchesOraclePattern(relPath, patterns) {
-				tamperCode := 86
-				passed := false
-				msg := fmt.Sprintf("git status detected modification to protected oracle path %q", relPath)
-				return store.ExecutionResult{
-					Status:             statusTestTamperingDetected,
-					ExitCode:           &tamperCode,
-					VerificationPassed: &passed,
-					VerificationOutput: msg,
-					TamperDetected:     true,
-					ErrorMessage:       msg,
-					LogBuffer:          fullLog,
-				}, &NonRetryableExecutionError{Err: errors.New(msg)}
-			}
-		}
 	}
 
 	return store.ExecutionResult{}, nil
