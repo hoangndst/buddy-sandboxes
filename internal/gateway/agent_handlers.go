@@ -59,6 +59,16 @@ func (h *TaskHandlers) validateHarnessForAgent(r *http.Request, harnessID, owner
 	if len(harness.AllowedNamespaces) > 0 && ownerKind != agents.OwnerKindPlatform && !slices.Contains(harness.AllowedNamespaces, ownerNamespace) {
 		return "", http.StatusForbidden, fmt.Sprintf("Harness %q is not allowed in namespace %q", harness.ID, ownerNamespace)
 	}
+	if h.customHarnesses.RequirePinnedDigests {
+		resolved := agents.ResolveHarness(&agents.HarnessSpec{
+			ID:      harness.ID,
+			Image:   harness.Image,
+			Builtin: harness.Builtin,
+		})
+		if err := agents.ValidatePinnedImage(resolved.Image, true); err != nil {
+			return "", http.StatusBadRequest, fmt.Sprintf("Harness %q image failed digest pinning check: %v", harness.ID, err)
+		}
+	}
 	return harness.ID, 0, ""
 }
 

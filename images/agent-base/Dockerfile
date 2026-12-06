@@ -1,7 +1,7 @@
-FROM docker.io/node:22-bookworm-slim AS node-source
-FROM ghcr.io/astral-sh/uv:latest AS uv-source
+FROM docker.io/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-source
+FROM ghcr.io/astral-sh/uv:0.6.10@sha256:57da96c4557243fc0a732817854084e81af9393f64dc7d172f39c16465b5e2ba AS uv-source
 
-FROM docker.io/debian:bookworm-slim
+FROM docker.io/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # Install system utilities, diagnostics, and Python runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \

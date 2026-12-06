@@ -26,16 +26,17 @@ const (
 
 // HarnessSpec describes harness image and execution metadata.
 type HarnessSpec struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name,omitempty"`
-	Image             string   `json:"image"`
-	Entrypoint        string   `json:"entrypoint,omitempty"`
-	Provider          string   `json:"provider,omitempty"`
-	RequiresWorkspace bool     `json:"requires_workspace,omitempty"`
-	ModelAllowlist    []string `json:"model_allowlist,omitempty"`
-	AllowedNamespaces []string `json:"allowed_namespaces,omitempty"`
-	Builtin           bool     `json:"builtin,omitempty"`
-	SpecVersion       string   `json:"spec_version"`
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name,omitempty"`
+	Image                string   `json:"image"`
+	Entrypoint           string   `json:"entrypoint,omitempty"`
+	Provider             string   `json:"provider,omitempty"`
+	RequiresWorkspace    bool     `json:"requires_workspace,omitempty"`
+	ModelAllowlist       []string `json:"model_allowlist,omitempty"`
+	AllowedNamespaces    []string `json:"allowed_namespaces,omitempty"`
+	Builtin              bool     `json:"builtin,omitempty"`
+	SpecVersion          string   `json:"spec_version"`
+	RequirePinnedDigests bool     `json:"-"`
 }
 
 type builtinHarnessEntry struct {
