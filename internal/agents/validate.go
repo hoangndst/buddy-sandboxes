@@ -21,6 +21,15 @@ const forbiddenEntrypointChars = ";&|$`()<>\\'\"*?[]{}~!"
 
 // ValidateCustomImage validates a digest-pinned custom harness image against a strict registry allowlist.
 func ValidateCustomImage(image string, allowlist []string) error {
+	return validateCustomImageRef(image, allowlist, true)
+}
+
+// ValidateCustomImageAllowlist validates image syntax and registry allowlist before digest resolution.
+func ValidateCustomImageAllowlist(image string, allowlist []string) error {
+	return validateCustomImageRef(image, allowlist, false)
+}
+
+func validateCustomImageRef(image string, allowlist []string, requireDigest bool) error {
 	if len(allowlist) == 0 {
 		return errors.New("custom harness registry allowlist is required")
 	}
@@ -31,13 +40,19 @@ func ValidateCustomImage(image string, allowlist []string) error {
 		return errors.New("image must contain only printable ASCII characters without whitespace")
 	}
 
-	parts := strings.Split(image, "@")
-	if len(parts) != 2 {
+	namePart := image
+	if strings.ContainsRune(image, '@') {
+		parts := strings.Split(image, "@")
+		if len(parts) != 2 {
+			return errors.New("image must include a single @sha256 digest")
+		}
+		namePart = parts[0]
+		digestPart := parts[1]
+		if !strings.HasPrefix(digestPart, "sha256:") || !sha256HexPattern.MatchString(strings.TrimPrefix(digestPart, "sha256:")) {
+			return errors.New("image digest must be a lowercase sha256:<64-hex> digest")
+		}
+	} else if requireDigest {
 		return errors.New("image must include a single @sha256 digest")
-	}
-	namePart, digestPart := parts[0], parts[1]
-	if !strings.HasPrefix(digestPart, "sha256:") || !sha256HexPattern.MatchString(strings.TrimPrefix(digestPart, "sha256:")) {
-		return errors.New("image digest must be a lowercase sha256:<64-hex> digest")
 	}
 
 	slashIdx := strings.IndexByte(namePart, '/')
@@ -125,19 +140,31 @@ func validateRepoPath(repo string) error {
 	return nil
 }
 
+func normalizeRegistryHost(host string) string {
+	if host == "index.docker.io" {
+		return "docker.io"
+	}
+	return host
+}
+
 func matchesRegistryAllowlist(host, fullRepo string, allowlist []string) bool {
+	normHost := normalizeRegistryHost(host)
+	normRepo := normHost + strings.TrimPrefix(fullRepo, host)
 	for _, raw := range allowlist {
 		entry := strings.ToLower(strings.TrimSpace(raw))
 		if entry == "" {
 			continue
 		}
+		if strings.HasPrefix(entry, "index.docker.io/") || entry == "index.docker.io" {
+			entry = "docker.io" + strings.TrimPrefix(entry, "index.docker.io")
+		}
 		if strings.ContainsRune(entry, '/') {
-			if fullRepo == entry || strings.HasPrefix(fullRepo, entry+"/") {
+			if normRepo == entry || strings.HasPrefix(normRepo, entry+"/") {
 				return true
 			}
 			continue
 		}
-		if host == entry {
+		if normHost == entry {
 			return true
 		}
 	}

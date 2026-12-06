@@ -111,4 +111,25 @@ func TestResolveAndPinImage(t *testing.T) {
 	if _, err := ResolveAndPinImage(context.Background(), badResolver, "ghcr.io/hoangndst/buddy-sandboxes-codex:0.173.0"); err == nil || !strings.Contains(err.Error(), "sha256") {
 		t.Fatalf("expected invalid digest error, got: %v", err)
 	}
+
+	// Docker Hub references normalize index.docker.io back to docker.io and match docker.io allowlist entries.
+	dockerHubResolver := stubDigestResolver{
+		digests: map[string]string{
+			"index.docker.io/my-org/agent:v1": digest,
+		},
+	}
+	dockerHubPinned, err := ResolveAndPinImage(context.Background(), dockerHubResolver, "docker.io/my-org/agent:v1")
+	if err != nil {
+		t.Fatalf("ResolveAndPinImage docker.io failed: %v", err)
+	}
+	wantDockerHub := "docker.io/my-org/agent@" + digest
+	if dockerHubPinned != wantDockerHub {
+		t.Fatalf("got %q, want %q", dockerHubPinned, wantDockerHub)
+	}
+	if err := ValidateCustomImage(dockerHubPinned, []string{"docker.io/my-org"}); err != nil {
+		t.Fatalf("expected docker.io allowlist to accept %q: %v", dockerHubPinned, err)
+	}
+	if err := ValidateCustomImage(dockerHubPinned, []string{"index.docker.io/my-org"}); err != nil {
+		t.Fatalf("expected index.docker.io allowlist to accept %q: %v", dockerHubPinned, err)
+	}
 }

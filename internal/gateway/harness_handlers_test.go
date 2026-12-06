@@ -592,9 +592,13 @@ func TestTaskDispatcherCustomHarnessHardening(t *testing.T) {
 
 type fakeImageDigestResolver struct {
 	digests map[string]string
+	onCall  func(string)
 }
 
 func (f fakeImageDigestResolver) ResolveDigest(_ context.Context, imageRef string) (string, error) {
+	if f.onCall != nil {
+		f.onCall(imageRef)
+	}
 	if d, ok := f.digests[imageRef]; ok {
 		return d, nil
 	}
@@ -655,5 +659,22 @@ func TestHarnessHandlersResolveAndPinTagsOnSave(t *testing.T) {
 	}
 	if updated.Image != wantImg {
 		t.Fatalf("expected updated image %q, got %q", wantImg, updated.Image)
+	}
+
+	// Disallowed registry must be rejected before any outbound digest lookup occurs.
+	lookupCalled := false
+	h.SetImageResolver(fakeImageDigestResolver{
+		onCall: func(string) {
+			lookupCalled = true
+		},
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/harnesses", strings.NewReader(`{"name":"ssrf-bot","image":"evil.internal/agent:v1"}`))
+	badRec := httptest.NewRecorder()
+	h.CreateHarness(badRec, badReq, "admin_1")
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for disallowed registry, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+	if lookupCalled {
+		t.Fatal("expected registry allowlist check to reject before calling image digest resolver")
 	}
 }

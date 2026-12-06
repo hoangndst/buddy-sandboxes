@@ -127,5 +127,9 @@ func ResolveAndPinImage(ctx context.Context, resolver ImageDigestResolver, image
 		return "", fmt.Errorf("resolved digest %q for %q is not a valid sha256 digest", digest, trimmed)
 	}
 
-	return fmt.Sprintf("%s@%s", ref.Context().Name(), digest), nil
+	repoName := ref.Context().Name()
+	if strings.HasPrefix(repoName, "index.docker.io/") {
+		repoName = "docker.io/" + strings.TrimPrefix(repoName, "index.docker.io/")
+	}
+	return fmt.Sprintf("%s@%s", repoName, digest), nil
 }

@@ -150,7 +150,11 @@ func (h *HarnessHandlers) CreateHarness(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	resolvedImage := strings.TrimSpace(req.Image)
-	if resolvedImage != "" && !agents.HasPinnedDigest(resolvedImage) && !agents.IsLocalDevImage(resolvedImage) {
+	if err := agents.ValidateCustomImageAllowlist(resolvedImage, h.custom.RegistryAllowlist); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !agents.HasPinnedDigest(resolvedImage) && !agents.IsLocalDevImage(resolvedImage) {
 		pinned, err := agents.ResolveAndPinImage(r.Context(), h.imageResolver, resolvedImage)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
