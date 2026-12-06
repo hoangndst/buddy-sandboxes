@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -19,12 +20,18 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
-	// PrePullDaemonSetName is the DaemonSet name used to pre-pull enabled harness images onto cluster nodes.
-	PrePullDaemonSetName = "buddy-agent-prepull"
+	// PrePullDaemonSetPrefix is the name prefix for per-image pre-pull DaemonSets.
+	PrePullDaemonSetPrefix = "buddy-agent-prepull"
+
+	prePullComponentLabel = "image-prepuller"
+	prePullManagedByLabel = "buddy-api"
+	prePullSpecHashAnn    = "buddy.io/prepull-spec-hash"
+	prePullImageAnn       = "buddy.io/prepull-image"
 
 	defaultPrePullNamespace  = "buddy-sandboxes-system"
 	defaultPrePullPauseImage = "registry.k8s.io/pause:3.10"
@@ -70,7 +77,7 @@ type HarnessLister interface {
 	ListHarnesses(ctx context.Context) ([]store.Harness, error)
 }
 
-// ImagePrePuller reconciles the buddy-agent-prepull DaemonSet with all enabled harness images.
+// ImagePrePuller reconciles per-image pre-pull DaemonSets for all enabled harness images.
 type ImagePrePuller struct {
 	client    client.Client
 	harnesses HarnessLister
@@ -137,7 +144,7 @@ func (p *ImagePrePuller) Run(ctx context.Context) {
 	}
 }
 
-// Reconcile ensures the buddy-agent-prepull DaemonSet matches all enabled harness images.
+// Reconcile ensures one isolated DaemonSet exists per unique enabled harness image and prunes stale ones.
 func (p *ImagePrePuller) Reconcile(ctx context.Context) error {
 	if p == nil || p.client == nil || p.harnesses == nil {
 		return nil
@@ -151,46 +158,90 @@ func (p *ImagePrePuller) Reconcile(ctx context.Context) error {
 		return fmt.Errorf("list harnesses: %w", err)
 	}
 
-	initContainers := buildPrePullInitContainers(items)
-	key := client.ObjectKey{Namespace: p.cfg.Namespace, Name: PrePullDaemonSetName}
+	desiredImages := resolveEnabledPrePullImages(items)
+	desiredByName := make(map[string]string, len(desiredImages))
+	for _, img := range desiredImages {
+		desiredByName[prePullDaemonSetName(img)] = img
+	}
 
-	var existing appsv1.DaemonSet
-	getErr := p.client.Get(ctx, key, &existing)
-	if len(initContainers) == 0 {
-		if getErr == nil {
-			if err := p.client.Delete(ctx, &existing); err != nil && !k8serrors.IsNotFound(err) {
-				return fmt.Errorf("delete empty prepull daemonset: %w", err)
+	var existingList appsv1.DaemonSetList
+	if err := p.client.List(ctx, &existingList,
+		client.InNamespace(p.cfg.Namespace),
+		client.MatchingLabels(map[string]string{
+			"app.kubernetes.io/component":  prePullComponentLabel,
+			"app.kubernetes.io/managed-by": prePullManagedByLabel,
+		}),
+	); err != nil {
+		return fmt.Errorf("list prepull daemonsets: %w", err)
+	}
+
+	for i := range existingList.Items {
+		ds := &existingList.Items[i]
+		if _, keep := desiredByName[ds.Name]; !keep {
+			if err := p.client.Delete(ctx, ds); err != nil && !k8serrors.IsNotFound(err) {
+				return fmt.Errorf("delete stale prepull daemonset %q: %w", ds.Name, err)
 			}
-		} else if !k8serrors.IsNotFound(getErr) {
-			return fmt.Errorf("get prepull daemonset: %w", getErr)
 		}
-		return nil
 	}
 
-	desired := p.desiredDaemonSet(initContainers)
-	if k8serrors.IsNotFound(getErr) {
-		if err := p.client.Create(ctx, desired); err != nil {
-			return fmt.Errorf("create prepull daemonset: %w", err)
+	for _, img := range desiredImages {
+		if err := p.reconcileImageDaemonSet(ctx, img); err != nil {
+			return err
 		}
-		return nil
-	}
-	if getErr != nil {
-		return fmt.Errorf("get prepull daemonset: %w", getErr)
-	}
-
-	existing.Labels = desired.Labels
-	existing.Spec = desired.Spec
-	if err := p.client.Update(ctx, &existing); err != nil {
-		return fmt.Errorf("update prepull daemonset: %w", err)
 	}
 	return nil
 }
 
-func (p *ImagePrePuller) desiredDaemonSet(initContainers []corev1.Container) *appsv1.DaemonSet {
+func (p *ImagePrePuller) reconcileImageDaemonSet(ctx context.Context, image string) error {
+	desired := p.desiredImageDaemonSet(image)
+	desiredHash := desired.Annotations[prePullSpecHashAnn]
+	key := client.ObjectKey{Namespace: p.cfg.Namespace, Name: desired.Name}
+
+	var existing appsv1.DaemonSet
+	err := p.client.Get(ctx, key, &existing)
+	if k8serrors.IsNotFound(err) {
+		createErr := p.client.Create(ctx, desired)
+		if createErr == nil {
+			return nil
+		}
+		if !k8serrors.IsAlreadyExists(createErr) {
+			return fmt.Errorf("create prepull daemonset %q: %w", desired.Name, createErr)
+		}
+	} else if err != nil {
+		return fmt.Errorf("get prepull daemonset %q: %w", desired.Name, err)
+	} else if existing.Annotations[prePullSpecHashAnn] == desiredHash {
+		return nil
+	}
+
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var current appsv1.DaemonSet
+		if err := p.client.Get(ctx, key, &current); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return p.client.Create(ctx, desired)
+			}
+			return err
+		}
+		if current.Annotations[prePullSpecHashAnn] == desiredHash {
+			return nil
+		}
+		current.Labels = desired.Labels
+		if current.Annotations == nil {
+			current.Annotations = make(map[string]string, len(desired.Annotations))
+		}
+		for k, v := range desired.Annotations {
+			current.Annotations[k] = v
+		}
+		current.Spec.Template = desired.Spec.Template
+		return p.client.Update(ctx, &current)
+	})
+}
+
+func (p *ImagePrePuller) desiredImageDaemonSet(image string) *appsv1.DaemonSet {
+	dsName := prePullDaemonSetName(image)
 	labels := map[string]string{
-		"app.kubernetes.io/name":       PrePullDaemonSetName,
-		"app.kubernetes.io/component":  "image-prepuller",
-		"app.kubernetes.io/managed-by": "buddy-api",
+		"app.kubernetes.io/name":       dsName,
+		"app.kubernetes.io/component":  prePullComponentLabel,
+		"app.kubernetes.io/managed-by": prePullManagedByLabel,
 	}
 
 	automount := false
@@ -199,76 +250,6 @@ func (p *ImagePrePuller) desiredDaemonSet(initContainers []corev1.Container) *ap
 	allowPrivEsc := false
 	readOnlyRoot := true
 
-	pauseSecurity := &corev1.SecurityContext{
-		AllowPrivilegeEscalation: &allowPrivEsc,
-		ReadOnlyRootFilesystem:   &readOnlyRoot,
-		RunAsNonRoot:             &runAsNonRoot,
-		RunAsUser:                &runAsUser,
-		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-	}
-
-	return &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      PrePullDaemonSetName,
-			Namespace: p.cfg.Namespace,
-			Labels:    labels,
-		},
-		Spec: appsv1.DaemonSetSpec{
-			Selector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{
-					"app.kubernetes.io/name": PrePullDaemonSetName,
-				},
-			},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: labels,
-				},
-				Spec: corev1.PodSpec{
-					AutomountServiceAccountToken: &automount,
-					Tolerations: []corev1.Toleration{
-						{Operator: corev1.TolerationOpExists},
-					},
-					InitContainers: initContainers,
-					Containers: []corev1.Container{
-						{
-							Name:            "pause",
-							Image:           p.cfg.PauseImage,
-							ImagePullPolicy: corev1.PullIfNotPresent,
-							SecurityContext: pauseSecurity,
-							Resources: corev1.ResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("5m"),
-									corev1.ResourceMemory: resource.MustParse("8Mi"),
-								},
-								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("20m"),
-									corev1.ResourceMemory: resource.MustParse("16Mi"),
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-}
-
-func buildPrePullInitContainers(harnesses []store.Harness) []corev1.Container {
-	sorted := make([]store.Harness, 0, len(harnesses))
-	for _, h := range harnesses {
-		if h.Enabled {
-			sorted = append(sorted, h)
-		}
-	}
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].ID < sorted[j].ID
-	})
-
-	allowPrivEsc := false
-	readOnlyRoot := true
-	runAsNonRoot := true
-	runAsUser := int64(65532)
 	secCtx := &corev1.SecurityContext{
 		AllowPrivilegeEscalation: &allowPrivEsc,
 		ReadOnlyRootFilesystem:   &readOnlyRoot,
@@ -277,21 +258,105 @@ func buildPrePullInitContainers(harnesses []store.Harness) []corev1.Container {
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
-	reqs := corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("10m"),
-			corev1.ResourceMemory: resource.MustParse("16Mi"),
+
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: labels,
 		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("100m"),
-			corev1.ResourceMemory: resource.MustParse("64Mi"),
+		Spec: corev1.PodSpec{
+			AutomountServiceAccountToken: &automount,
+			Tolerations: []corev1.Toleration{
+				{Operator: corev1.TolerationOpExists},
+			},
+			InitContainers: []corev1.Container{
+				{
+					Name:            "prepull",
+					Image:           image,
+					ImagePullPolicy: corev1.PullIfNotPresent,
+					Command:         []string{"/bin/true"},
+					SecurityContext: secCtx,
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("10m"),
+							corev1.ResourceMemory: resource.MustParse("16Mi"),
+						},
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("100m"),
+							corev1.ResourceMemory: resource.MustParse("64Mi"),
+						},
+					},
+				},
+			},
+			Containers: []corev1.Container{
+				{
+					Name:            "pause",
+					Image:           p.cfg.PauseImage,
+					ImagePullPolicy: corev1.PullIfNotPresent,
+					SecurityContext: secCtx,
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("5m"),
+							corev1.ResourceMemory: resource.MustParse("8Mi"),
+						},
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("20m"),
+							corev1.ResourceMemory: resource.MustParse("16Mi"),
+						},
+					},
+				},
+			},
 		},
 	}
 
-	seenImages := make(map[string]struct{}, len(sorted))
-	seenNames := make(map[string]struct{}, len(sorted))
-	out := make([]corev1.Container, 0, len(sorted))
-	for _, h := range sorted {
+	specHash := computePrePullSpecHash(image, p.cfg.PauseImage, template)
+
+	return &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      dsName,
+			Namespace: p.cfg.Namespace,
+			Labels:    labels,
+			Annotations: map[string]string{
+				prePullImageAnn:    image,
+				prePullSpecHashAnn: specHash,
+			},
+		},
+		Spec: appsv1.DaemonSetSpec{
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{
+					"app.kubernetes.io/name": dsName,
+				},
+			},
+			Template: template,
+		},
+	}
+}
+
+func computePrePullSpecHash(image, pauseImage string, template corev1.PodTemplateSpec) string {
+	raw, _ := json.Marshal(struct {
+		Image      string                 `json:"image"`
+		PauseImage string                 `json:"pauseImage"`
+		Template   corev1.PodTemplateSpec `json:"template"`
+	}{
+		Image:      image,
+		PauseImage: pauseImage,
+		Template:   template,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func prePullDaemonSetName(image string) string {
+	sum := sha256.Sum256([]byte(image))
+	return fmt.Sprintf("%s-%s", PrePullDaemonSetPrefix, hex.EncodeToString(sum[:6]))
+}
+
+func resolveEnabledPrePullImages(harnesses []store.Harness) []string {
+	seen := make(map[string]struct{}, len(harnesses))
+	out := make([]string, 0, len(harnesses))
+	for _, h := range harnesses {
+		if !h.Enabled {
+			continue
+		}
 		resolved := agents.ResolveHarness(&agents.HarnessSpec{
 			ID:      h.ID,
 			Image:   h.Image,
@@ -301,45 +366,12 @@ func buildPrePullInitContainers(harnesses []store.Harness) []corev1.Container {
 		if img == "" {
 			continue
 		}
-		if _, dup := seenImages[img]; dup {
+		if _, dup := seen[img]; dup {
 			continue
 		}
-		seenImages[img] = struct{}{}
-
-		name := sanitizePrePullContainerName(h.ID, seenNames)
-		out = append(out, corev1.Container{
-			Name:            name,
-			Image:           img,
-			ImagePullPolicy: corev1.PullIfNotPresent,
-			Command:         []string{"/bin/true"},
-			SecurityContext: secCtx,
-			Resources:       reqs,
-		})
+		seen[img] = struct{}{}
+		out = append(out, img)
 	}
+	sort.Strings(out)
 	return out
-}
-
-func sanitizePrePullContainerName(id string, seen map[string]struct{}) string {
-	var b strings.Builder
-	b.WriteString("prepull-")
-	for _, r := range strings.ToLower(strings.TrimSpace(id)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	candidate := strings.Trim(b.String(), "-")
-	if len(candidate) > 55 {
-		candidate = strings.TrimRight(candidate[:55], "-")
-	}
-	if candidate == "" || candidate == "prepull" {
-		candidate = "prepull-harness"
-	}
-	if _, exists := seen[candidate]; exists {
-		sum := sha256.Sum256([]byte(id))
-		candidate = fmt.Sprintf("%s-%s", candidate, hex.EncodeToString(sum[:3]))
-	}
-	seen[candidate] = struct{}{}
-	return candidate
 }
