@@ -14,6 +14,9 @@ export function isHtmlResponse(response: Response, bodyText?: string): boolean {
   if (contentType.includes("text/html")) {
     return true;
   }
+  if (response.ok && contentType.includes("text/plain")) {
+    return false;
+  }
   return bodyText !== undefined && isHtmlText(bodyText);
 }
 
