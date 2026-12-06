@@ -14,6 +14,7 @@ func newLogsCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
 		flagFollow     bool
+		flagPrevious   bool
 		flagTail       int
 		flagTimestamps bool
 		flagContainer  string
@@ -146,6 +147,7 @@ func newLogsCmd(opts ...*RootOptions) *cobra.Command {
 
 			opts := client.LogOptions{
 				Follow:     flagFollow,
+				Previous:   flagPrevious,
 				TailLines:  flagTail,
 				Timestamps: flagTimestamps,
 				Container:  flagContainer,
@@ -156,9 +158,13 @@ func newLogsCmd(opts ...*RootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVarP(&flagFollow, "follow", "f", false, "Stream live log updates")
+	cmd.Flags().BoolVarP(
+		&flagPrevious, "previous", "p", false,
+		"Return logs from the previous terminated container instance",
+	)
 	cmd.Flags().IntVar(&flagTail, "tail", 100, "Number of lines to show from the end of the logs")
 	cmd.Flags().BoolVarP(&flagTimestamps, "timestamps", "t", false, "Show timestamps")
-	cmd.Flags().StringVar(&flagContainer, "container", "", "Container to read logs from (agent or git-init)")
+	cmd.Flags().StringVarP(&flagContainer, "container", "c", "", "Container to read logs from (defaults to agent)")
 	cmd.Flags().StringVarP(&flagSession, "session", "s", "", "Read logs from a specific supervisor session")
 
 	return cmd

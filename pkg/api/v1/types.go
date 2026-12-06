@@ -386,3 +386,34 @@ type UpdateAgentRequest struct {
 type ListAgentsResponse struct {
 	Agents []AgentResponse `json:"agents"`
 }
+
+// ContainerDiagnostic describes the runtime state of a single pod container.
+type ContainerDiagnostic struct {
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	State        string `json:"state"`
+	Ready        bool   `json:"ready"`
+	RestartCount int32  `json:"restartCount"`
+	Reason       string `json:"reason,omitempty"`
+	Message      string `json:"message,omitempty"`
+	ExitCode     *int32 `json:"exitCode,omitempty"`
+}
+
+// PodEventDiagnostic describes a Kubernetes event associated with the sandbox pod.
+type PodEventDiagnostic struct {
+	Type     string     `json:"type"`
+	Reason   string     `json:"reason"`
+	Message  string     `json:"message"`
+	Count    int32      `json:"count"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
+}
+
+// SandboxDiagnosticsResponse represents pod container statuses and recent events for a sandbox.
+type SandboxDiagnosticsResponse struct {
+	SandboxName string                `json:"sandboxName"`
+	Namespace   string                `json:"namespace"`
+	PodName     string                `json:"podName"`
+	PodPhase    string                `json:"podPhase"`
+	Containers  []ContainerDiagnostic `json:"containers"`
+	Events      []PodEventDiagnostic  `json:"events"`
+}

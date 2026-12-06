@@ -46,7 +46,7 @@ const (
 	queryTrue                         = "true"
 	queryFalse                        = "false"
 	agentLogContainer                 = "agent"
-	gitInitLogContainer               = "git-init"
+	maxDiagnosticEvents               = 25
 )
 
 func validateSandboxName(name string) error {
@@ -925,35 +925,40 @@ func rejectSuspendedPodAccess(w http.ResponseWriter, sbx *sandboxesv1alpha1.Sand
 	return true
 }
 
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
 // LogsHandler handles GET /api/v1/sandboxes/{id}/logs.
 func (h *Handlers) LogsHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	ns, ok := TenantNamespaceFromContext(r.Context())
 	if !ok || ns == "" {
-		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
+		writeJSONError(w, http.StatusUnauthorized, "Tenant namespace not resolved")
 		return
 	}
 
 	id := extractIDFromRequest(r)
 	if id == "" {
-		http.Error(w, "Missing sandbox ID", http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "Missing sandbox ID")
 		return
 	}
 
 	var sbx sandboxesv1alpha1.Sandbox
 	if err := h.client.Get(r.Context(), types.NamespacedName{Namespace: ns, Name: id}, &sbx); err != nil {
 		if apierrors.IsNotFound(err) {
-			http.Error(w, fmt.Sprintf("Sandbox %s not found", id), http.StatusNotFound)
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("Sandbox %s not found", id))
 			return
 		}
-		http.Error(w, fmt.Sprintf("Failed to get sandbox: %v", err), http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get sandbox: %v", err))
 		return
 	}
-	if rejectSuspendedPodAccess(w, &sbx) {
+	if sandboxSuspensionBlocksPodAccess(&sbx) {
+		writeJSONError(w, http.StatusConflict, "Sandbox is suspended or transitioning; resume it before accessing the Pod")
 		return
 	}
 
@@ -963,6 +968,7 @@ func (h *Handlers) LogsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	follow := r.URL.Query().Get("follow") == queryTrue
+	previous := r.URL.Query().Get("previous") == queryTrue
 	tailStr := r.URL.Query().Get("tailLines")
 	var tailLines *int64
 	if tailStr != "" {
@@ -972,32 +978,51 @@ func (h *Handlers) LogsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	timestamps := r.URL.Query().Get("timestamps") == queryTrue
 	containerName := r.URL.Query().Get("container")
-	if containerName != "" && containerName != agentLogContainer && containerName != gitInitLogContainer {
-		http.Error(w, "Unsupported log container", http.StatusBadRequest)
-		return
+	if containerName == "" {
+		containerName = agentLogContainer
 	}
 
 	if h.kubeClient != nil {
-		if containerName == "" {
-			containerName = agentLogContainer
-		}
-		if pod, err := h.kubeClient.CoreV1().Pods(ns).Get(r.Context(), podName, metav1.GetOptions{}); err == nil {
-			if containerName == gitInitLogContainer && !hasInitContainer(pod, containerName) {
-				http.Error(w, "Sandbox has no git-init container", http.StatusNotFound)
+		pod, err := h.kubeClient.CoreV1().Pods(ns).Get(r.Context(), podName, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				writeJSONError(w, http.StatusNotFound, fmt.Sprintf("Pod %s not found", podName))
 				return
 			}
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to get pod %s: %v", podName, err))
+			return
+		}
+		if !podHasContainer(pod, containerName) {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Container %q not found in pod %s", containerName, podName))
+			return
+		}
+		if !previous {
+			if waitingMsg := waitingContainerMessage(pod, containerName); waitingMsg != "" {
+				writeJSONError(w, http.StatusConflict, waitingMsg)
+				return
+			}
+		} else if containerRestartCount(pod, containerName) == 0 {
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("No previous terminated logs for container %q (restartCount is 0)", containerName))
+			return
 		}
 
 		logOpts := &corev1.PodLogOptions{
 			Container:  containerName,
 			Follow:     follow,
+			Previous:   previous,
 			TailLines:  tailLines,
 			Timestamps: timestamps,
 		}
 
 		stream, err := h.kubeClient.CoreV1().Pods(ns).GetLogs(podName, logOpts).Stream(r.Context())
 		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to get logs for pod %s: %v", podName, err), http.StatusBadGateway)
+			status := http.StatusBadGateway
+			if apierrors.IsNotFound(err) || strings.Contains(err.Error(), "previous terminated container") {
+				status = http.StatusNotFound
+			} else if apierrors.IsBadRequest(err) {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, status, fmt.Sprintf("Failed to get logs for pod %s: %v", podName, err))
 			return
 		}
 		defer func() { _ = stream.Close() }()
@@ -1029,6 +1054,78 @@ func (h *Handlers) LogsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, "[sandbox %s] status: %s\n", id, sbx.Status.Phase)
+}
+
+// GetSandboxDiagnosticsHandler handles GET /api/v1/sandboxes/{name}/diagnostics.
+func (h *Handlers) GetSandboxDiagnosticsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	ns, ok := TenantNamespaceFromContext(r.Context())
+	if !ok || ns == "" {
+		writeJSONError(w, http.StatusUnauthorized, "Tenant namespace not resolved")
+		return
+	}
+
+	id := extractIDFromRequest(r)
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "Missing sandbox ID")
+		return
+	}
+
+	var sbx sandboxesv1alpha1.Sandbox
+	if err := h.client.Get(r.Context(), types.NamespacedName{Namespace: ns, Name: id}, &sbx); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("Sandbox %s not found", id))
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get sandbox: %v", err))
+		return
+	}
+
+	podName := sbx.Status.PodName
+	if podName == "" {
+		podName = sbx.Name
+	}
+
+	resp := apiv1.SandboxDiagnosticsResponse{
+		SandboxName: sbx.Name,
+		Namespace:   ns,
+		PodName:     podName,
+		Containers:  []apiv1.ContainerDiagnostic{},
+		Events:      []apiv1.PodEventDiagnostic{},
+	}
+
+	if h.kubeClient != nil {
+		var podUID types.UID
+		pod, err := h.kubeClient.CoreV1().Pods(ns).Get(r.Context(), podName, metav1.GetOptions{})
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to get pod %s: %v", podName, err))
+				return
+			}
+		} else {
+			podUID = pod.UID
+			resp.PodPhase = string(pod.Status.Phase)
+			resp.Containers = buildContainerDiagnostics(pod)
+		}
+
+		eventList, err := h.kubeClient.CoreV1().Events(ns).List(r.Context(), metav1.ListOptions{
+			FieldSelector: "involvedObject.name=" + podName,
+		})
+		if err != nil {
+			if !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) {
+				writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to list events for pod %s: %v", podName, err))
+				return
+			}
+		} else {
+			resp.Events = buildPodEventDiagnostics(eventList.Items, podName, podUID)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // WhoAmIHandler handles GET /api/v1/auth/whoami.
@@ -1411,13 +1508,181 @@ func derefBoolOrTrue(v *bool) bool {
 	return *v
 }
 
-func hasInitContainer(pod *corev1.Pod, name string) bool {
+func podHasContainer(pod *corev1.Pod, name string) bool {
 	for _, container := range pod.Spec.InitContainers {
 		if container.Name == name {
 			return true
 		}
 	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == name {
+			return true
+		}
+	}
 	return false
+}
+
+func findContainerStatus(pod *corev1.Pod, name string) (corev1.ContainerStatus, bool) {
+	for _, st := range pod.Status.InitContainerStatuses {
+		if st.Name == name {
+			return st, true
+		}
+	}
+	for _, st := range pod.Status.ContainerStatuses {
+		if st.Name == name {
+			return st, true
+		}
+	}
+	return corev1.ContainerStatus{}, false
+}
+
+func containerRestartCount(pod *corev1.Pod, name string) int32 {
+	st, ok := findContainerStatus(pod, name)
+	if !ok {
+		return 0
+	}
+	return st.RestartCount
+}
+
+func waitingContainerMessage(pod *corev1.Pod, name string) string {
+	st, ok := findContainerStatus(pod, name)
+	if !ok || st.State.Waiting == nil {
+		return ""
+	}
+	reason := st.State.Waiting.Reason
+	if reason == "" {
+		reason = "Waiting"
+	}
+	if st.State.Waiting.Message != "" {
+		return fmt.Sprintf("Container %s is waiting: %s (%s)", name, reason, st.State.Waiting.Message)
+	}
+	return fmt.Sprintf("Container %s is waiting: %s", name, reason)
+}
+
+const (
+	containerKindInit        = "init"
+	containerKindSidecar     = "sidecar"
+	containerKindMain        = "main"
+	containerStateRunning    = "running"
+	containerStateWaiting    = "waiting"
+	containerStateTerminated = "terminated"
+	containerStateUnknown    = "unknown"
+)
+
+func buildContainerDiagnostics(pod *corev1.Pod) []apiv1.ContainerDiagnostic {
+	initStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
+	for _, st := range pod.Status.InitContainerStatuses {
+		initStatuses[st.Name] = st
+	}
+	mainStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses))
+	for _, st := range pod.Status.ContainerStatuses {
+		mainStatuses[st.Name] = st
+	}
+
+	out := make([]apiv1.ContainerDiagnostic, 0, len(pod.Spec.InitContainers)+len(pod.Spec.Containers))
+	for _, c := range pod.Spec.InitContainers {
+		kind := containerKindInit
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			kind = containerKindSidecar
+		}
+		st, hasStatus := initStatuses[c.Name]
+		out = append(out, toContainerDiagnostic(c.Name, kind, st, hasStatus))
+	}
+	for _, c := range pod.Spec.Containers {
+		kind := containerKindSidecar
+		if c.Name == agentLogContainer {
+			kind = containerKindMain
+		}
+		st, hasStatus := mainStatuses[c.Name]
+		out = append(out, toContainerDiagnostic(c.Name, kind, st, hasStatus))
+	}
+	return out
+}
+
+func toContainerDiagnostic(name, kind string, st corev1.ContainerStatus, hasStatus bool) apiv1.ContainerDiagnostic {
+	diag := apiv1.ContainerDiagnostic{
+		Name:  name,
+		Kind:  kind,
+		State: containerStateUnknown,
+	}
+	if !hasStatus {
+		return diag
+	}
+	diag.Ready = st.Ready
+	diag.RestartCount = st.RestartCount
+	switch {
+	case st.State.Running != nil:
+		diag.State = containerStateRunning
+	case st.State.Waiting != nil:
+		diag.State = containerStateWaiting
+		diag.Reason = st.State.Waiting.Reason
+		diag.Message = st.State.Waiting.Message
+	case st.State.Terminated != nil:
+		diag.State = containerStateTerminated
+		diag.Reason = st.State.Terminated.Reason
+		diag.Message = st.State.Terminated.Message
+		exitCode := st.State.Terminated.ExitCode
+		diag.ExitCode = &exitCode
+	}
+	return diag
+}
+
+func buildPodEventDiagnostics(items []corev1.Event, podName string, podUID types.UID) []apiv1.PodEventDiagnostic {
+	out := make([]apiv1.PodEventDiagnostic, 0, len(items))
+	for _, ev := range items {
+		if ev.InvolvedObject.Name != podName || (podUID != "" && ev.InvolvedObject.UID != podUID) {
+			continue
+		}
+		var lastSeen *time.Time
+		switch {
+		case ev.Series != nil && !ev.Series.LastObservedTime.IsZero():
+			t := ev.Series.LastObservedTime.Time.UTC()
+			lastSeen = &t
+		case !ev.LastTimestamp.IsZero():
+			t := ev.LastTimestamp.Time.UTC()
+			lastSeen = &t
+		case !ev.EventTime.IsZero():
+			t := ev.EventTime.Time.UTC()
+			lastSeen = &t
+		case !ev.CreationTimestamp.IsZero():
+			t := ev.CreationTimestamp.Time.UTC()
+			lastSeen = &t
+		}
+		count := ev.Count
+		if count == 0 && ev.Series != nil {
+			count = ev.Series.Count
+		}
+		if count == 0 {
+			count = 1
+		}
+		out = append(out, apiv1.PodEventDiagnostic{
+			Type:     ev.Type,
+			Reason:   ev.Reason,
+			Message:  ev.Message,
+			Count:    count,
+			LastSeen: lastSeen,
+		})
+	}
+	slices.SortStableFunc(out, func(a, b apiv1.PodEventDiagnostic) int {
+		switch {
+		case a.LastSeen == nil && b.LastSeen == nil:
+			return 0
+		case a.LastSeen == nil:
+			return 1
+		case b.LastSeen == nil:
+			return -1
+		case a.LastSeen.After(*b.LastSeen):
+			return -1
+		case b.LastSeen.After(*a.LastSeen):
+			return 1
+		default:
+			return 0
+		}
+	})
+	if len(out) > maxDiagnosticEvents {
+		out = out[:maxDiagnosticEvents]
+	}
+	return out
 }
 
 const sandboxPathPrefix = "/api/v1/sandboxes/"
