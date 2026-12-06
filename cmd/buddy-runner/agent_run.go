@@ -187,6 +187,8 @@ func setupAgentRunEnv(taskFile, resultFile, pristineDir string, taskSpec *agents
 	_ = os.Setenv("BUDDY_RESULT_FILE", resultFile)
 	if len(taskSpec.TestOracle) > 0 {
 		_ = os.Setenv(agents.AgentEnvPristineTestsDir, filepath.Join(pristineDir, "files"))
+		_ = os.Setenv("PYTHONDONTWRITEBYTECODE", "1")
+		_ = os.Setenv("PYTHONPYCACHEPREFIX", "/tmp/buddy-pycache")
 	}
 	promptPath := filepath.Join(filepath.Dir(taskFile), "prompt.txt")
 	if _, err := os.Stat(promptPath); err == nil {

@@ -140,3 +140,45 @@ func TestVerifyOracleRejectsAncestorDirectorySymlinks(t *testing.T) {
 		t.Fatalf("expected symlink escape violation for ancestor dir symlink, got %+v", rep)
 	}
 }
+
+func TestSnapshotPreservesExecBitsAndIgnoresPycache(t *testing.T) {
+	workDir := t.TempDir()
+	pristineDir := t.TempDir()
+
+	testsDir := filepath.Join(workDir, "tests")
+	if err := os.MkdirAll(testsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(testsDir, "check.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := SnapshotOracle(workDir, pristineDir, []string{"tests/"}); err != nil {
+		t.Fatalf("SnapshotOracle: %v", err)
+	}
+
+	pristineInfo, err := os.Stat(filepath.Join(pristineDir, "files", "tests", "check.sh"))
+	if err != nil {
+		t.Fatalf("stat pristine script: %v", err)
+	}
+	if pristineInfo.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable bit preserved on pristine script, got mode %o", pristineInfo.Mode().Perm())
+	}
+	if pristineInfo.Mode().Perm()&0o222 != 0 {
+		t.Fatalf("expected write bits stripped on pristine script, got mode %o", pristineInfo.Mode().Perm())
+	}
+
+	// Verification-generated __pycache__ under tests/ must not trigger tampering.
+	pycacheDir := filepath.Join(testsDir, "__pycache__")
+	if err := os.MkdirAll(pycacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pycacheDir, "test_ok.pyc"), []byte("pyc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := VerifyOracle(workDir, pristineDir)
+	if err != nil || !rep.Clean {
+		t.Fatalf("expected __pycache__ to be ignored by VerifyOracle, got rep=%+v err=%v", rep, err)
+	}
+}

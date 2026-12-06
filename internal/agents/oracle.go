@@ -210,7 +210,7 @@ func SnapshotOracle(workDir, outDir string, patterns []string) (*OracleManifest,
 			return err
 		}
 		slashRel := filepath.ToSlash(rel)
-		if slashRel == reservedGitDir || slashRel == reservedBuddyDir {
+		if isIgnoredOracleDir(slashRel, d) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -246,7 +246,7 @@ func SnapshotOracle(workDir, outDir string, patterns []string) (*OracleManifest,
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			return err
 		}
-		digest, size, err := copyFileAndHash(curr, dstPath)
+		digest, size, err := copyFileAndHash(curr, dstPath, info.Mode())
 		if err != nil {
 			return fmt.Errorf("snapshot %q: %w", slashRel, err)
 		}
@@ -347,7 +347,7 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 			return err
 		}
 		slashRel := filepath.ToSlash(rel)
-		if slashRel == reservedGitDir || slashRel == reservedBuddyDir {
+		if isIgnoredOracleDir(slashRel, d) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -384,14 +384,26 @@ func VerifyOracle(workDir, pristineDir string) (OracleVerifyReport, error) {
 	return report, nil
 }
 
-func copyFileAndHash(src, dst string) (string, int64, error) {
+func isIgnoredOracleDir(slashRel string, d fs.DirEntry) bool {
+	if slashRel == reservedGitDir || slashRel == reservedBuddyDir {
+		return true
+	}
+	if !d.IsDir() {
+		return false
+	}
+	base := path.Base(slashRel)
+	return base == "__pycache__" || base == ".pytest_cache"
+}
+
+func copyFileAndHash(src, dst string, srcMode fs.FileMode) (string, int64, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return "", 0, err
 	}
 	defer func() { _ = in.Close() }()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o444)
+	dstMode := fs.FileMode(0o444) | (srcMode & 0o111)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, dstMode)
 	if err != nil {
 		return "", 0, err
 	}
