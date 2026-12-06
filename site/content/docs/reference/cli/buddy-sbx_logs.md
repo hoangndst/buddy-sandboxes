@@ -38,9 +38,10 @@ buddy-sbx logs <sandbox-id> [flags]
 ### Options
 
 ```
-      --container string   Container to read logs from (agent or git-init)
+  -c, --container string   Container to read logs from (defaults to agent)
   -f, --follow             Stream live log updates
   -h, --help               help for logs
+  -p, --previous           Return logs from the previous terminated container instance
   -s, --session string     Read logs from a specific supervisor session
       --tail int           Number of lines to show from the end of the logs (default 100)
   -t, --timestamps         Show timestamps

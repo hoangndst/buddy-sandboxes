@@ -301,6 +301,7 @@ func NewServer(cfg Config) *Server {
 			s.handlers.SetSandboxSuspensionHandler(w, req, false)
 		})
 		sbx.Get("/logs", s.handlers.LogsHandler)
+		sbx.Get("/diagnostics", s.handlers.GetSandboxDiagnosticsHandler)
 		sbx.Post("/upload", s.handlers.UploadHandler)
 		sbx.Get("/download", s.handlers.DownloadHandler)
 		sbx.Get("/exec", s.wsHandler.ExecHandler)

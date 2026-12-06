@@ -175,6 +175,45 @@
         ],
         "type": "object"
       },
+      "ContainerDiagnostic": {
+        "additionalProperties": false,
+        "properties": {
+          "exitCode": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "restartCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "state",
+          "ready",
+          "restartCount"
+        ],
+        "type": "object"
+      },
       "CreateAdminHarnessInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -962,6 +1001,35 @@
         ],
         "type": "object"
       },
+      "PodEventDiagnostic": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "lastSeen": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "reason",
+          "message",
+          "count"
+        ],
+        "type": "object"
+      },
       "ResourceRequirements": {
         "additionalProperties": false,
         "properties": {
@@ -978,6 +1046,50 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "SandboxDiagnosticsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "containers": {
+            "items": {
+              "$ref": "#/components/schemas/ContainerDiagnostic"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/PodEventDiagnostic"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "podName": {
+            "type": "string"
+          },
+          "podPhase": {
+            "type": "string"
+          },
+          "sandboxName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sandboxName",
+          "namespace",
+          "podName",
+          "podPhase",
+          "containers",
+          "events"
+        ],
         "type": "object"
       },
       "SandboxResponse": {
@@ -3036,6 +3148,53 @@
         ]
       }
     },
+    "/api/v1/sandboxes/{name}/diagnostics": {
+      "get": {
+        "description": "Returns container runtime states and recent Kubernetes pod events for the sandbox.",
+        "operationId": "getSandboxDiagnostics",
+        "parameters": [
+          {
+            "description": "Unique sandbox identifier",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Unique sandbox identifier",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxDiagnosticsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Retrieve sandbox diagnostics",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
     "/api/v1/sandboxes/{name}/download": {
       "get": {
         "description": "Streams a tar archive of the sandbox workspace directory.",
@@ -3183,7 +3342,7 @@
     },
     "/api/v1/sandboxes/{name}/logs": {
       "get": {
-        "description": "Fetches standard output and standard error logs from the sandbox agent container.",
+        "description": "Fetches standard output and standard error logs from a sandbox pod container.",
         "operationId": "getSandboxLogs",
         "parameters": [
           {
@@ -3209,6 +3368,16 @@
             }
           },
           {
+            "description": "Return logs for the previous terminated container instance",
+            "explode": false,
+            "in": "query",
+            "name": "previous",
+            "schema": {
+              "description": "Return logs for the previous terminated container instance",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "Number of lines to read from the end of the logs",
             "explode": false,
             "in": "query",
@@ -3230,12 +3399,12 @@
             }
           },
           {
-            "description": "Target container to stream logs from (e.g. agent, git-init)",
+            "description": "Target container to stream logs from (defaults to agent)",
             "explode": false,
             "in": "query",
             "name": "container",
             "schema": {
-              "description": "Target container to stream logs from (e.g. agent, git-init)",
+              "description": "Target container to stream logs from (defaults to agent)",
               "type": "string"
             }
           }

@@ -91,14 +91,23 @@ type DeleteSandboxOutput struct {
 type GetSandboxLogsInput struct {
 	Name       string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
 	Follow     bool   `query:"follow" doc:"Stream logs continuously"`
+	Previous   bool   `query:"previous" doc:"Return logs for the previous terminated container instance"`
 	TailLines  int64  `query:"tailLines" doc:"Number of lines to read from the end of the logs"`
 	Timestamps bool   `query:"timestamps" doc:"Include RFC3339 timestamps in log output"`
-	Container  string `query:"container" doc:"Target container to stream logs from (e.g. agent, git-init)"`
+	Container  string `query:"container" doc:"Target container to stream logs from (defaults to agent)"`
 }
 
 type GetSandboxLogsOutput struct {
 	ContentType string `header:"Content-Type" example:"text/plain; charset=utf-8"`
 	Body        []byte
+}
+
+type GetSandboxDiagnosticsInput struct {
+	Name string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
+}
+
+type GetSandboxDiagnosticsOutput struct {
+	Body apiv1.SandboxDiagnosticsResponse
 }
 
 type SuspendSandboxInput struct {
@@ -582,7 +591,7 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Method:        http.MethodGet,
 		Path:          "/api/v1/sandboxes/{name}/logs",
 		Summary:       "Retrieve sandbox logs",
-		Description:   "Fetches standard output and standard error logs from the sandbox agent container.",
+		Description:   "Fetches standard output and standard error logs from a sandbox pod container.",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Sandboxes"},
 		Responses: map[string]*huma.Response{
@@ -597,6 +606,18 @@ func RegisterOpenAPIOperations(api huma.API) {
 		},
 	}, func(ctx context.Context, input *GetSandboxLogsInput) (*GetSandboxLogsOutput, error) {
 		return &GetSandboxLogsOutput{ContentType: "text/plain; charset=utf-8"}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getSandboxDiagnostics",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/sandboxes/{name}/diagnostics",
+		Summary:       "Retrieve sandbox diagnostics",
+		Description:   "Returns container runtime states and recent Kubernetes pod events for the sandbox.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+	}, func(ctx context.Context, input *GetSandboxDiagnosticsInput) (*GetSandboxDiagnosticsOutput, error) {
+		return &GetSandboxDiagnosticsOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{
