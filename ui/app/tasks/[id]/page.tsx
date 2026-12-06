@@ -15,7 +15,7 @@ type Task = { id: string; workspaceName: string; prompt: string; status: string;
 type Execution = { id: string; attemptNumber: number; status: string; sandboxName?: string; createdAt: string; startedAt?: string; completedAt?: string };
 
 function date(value?: string) {
-  return value ? new Date(value).toLocaleString() : "—";
+  return value ? new Date(value).toLocaleString() : "-";
 }
 
 export default async function TaskDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -36,18 +36,27 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       <StatusBadge status={task.status}/>
     </header>
 
-    <dl className="mb-8 grid grid-cols-2 gap-x-6 gap-y-4 border-b pb-6 text-sm sm:grid-cols-3 lg:grid-cols-6">
-      {[["Namespace", task.namespace], ["Agent", task.agentId || "—"], ["Target branch", task.targetBranch || "—"], ["Max attempts", String(task.maxAttempts)], ["Submitted", date(task.createdAt)], ["Updated", date(task.updatedAt)]].map(([label, value]) => <div key={label} className="min-w-0"><dt className="mb-1 text-xs text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
-    </dl>
+    <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_16rem]">
+      <aside className="order-2 min-w-0 lg:sticky lg:top-6" aria-label="Task information">
+        <Card>
+          <CardHeader><CardTitle>Task information</CardTitle></CardHeader>
+          <CardContent><dl className="grid gap-4 text-sm">
+            {[ ["Namespace", task.namespace], ["Agent", task.agentId || "-"], ["Target branch", task.targetBranch || "-"], ["Max attempts", String(task.maxAttempts)], ["Submitted", date(task.createdAt)], ["Updated", date(task.updatedAt)] ].map(([label, value]) => <div key={label} className="min-w-0"><dt className="mb-1 text-xs text-muted-foreground">{label}</dt><dd className="break-words">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</dd></div>)}
+          </dl></CardContent>
+        </Card>
+      </aside>
 
-    <Card className="mb-10">
-      <CardHeader><CardTitle>Prompt</CardTitle></CardHeader>
-      <CardContent><p className="max-w-5xl whitespace-pre-wrap break-words text-sm leading-6">{task.prompt || "No prompt provided."}</p></CardContent>
-    </Card>
+      <div className="order-1 grid min-w-0 gap-8">
+        <Card>
+          <CardHeader><CardTitle>Prompt</CardTitle></CardHeader>
+          <CardContent><p className="whitespace-pre-wrap break-words text-sm leading-6">{task.prompt || "No prompt provided."}</p></CardContent>
+        </Card>
 
-    <section className="min-w-0" aria-labelledby="attempts-heading">
-      <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
-      {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "—"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="text-muted-foreground">{date(execution.startedAt)}</TableCell></TableRow>)}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
-    </section>
+        <section className="min-w-0" aria-labelledby="attempts-heading">
+          <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
+          {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[760px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>)}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
+        </section>
+      </div>
+    </div>
   </div></ConsoleLayout>;
 }
