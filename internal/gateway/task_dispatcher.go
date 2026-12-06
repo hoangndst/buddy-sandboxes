@@ -423,7 +423,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		return
 	}
 	if ctx.Err() != nil {
-		if result.Status == statusSucceeded {
+		if result.Status == statusSucceeded || result.Status == statusTestTamperingDetected {
 			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer saveCancel()
 			_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
@@ -447,7 +447,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 
 	nextExecID := fmt.Sprintf("%s-att%d", exec.TaskID, exec.AttemptNumber+1)
 	var nonRetryable *NonRetryableExecutionError
-	if result.Status == statusFailed && errors.As(runErr, &nonRetryable) {
+	if (result.Status == statusFailed || result.Status == statusTestTamperingDetected) && errors.As(runErr, &nonRetryable) {
 		nextExecID = ""
 	}
 	_, _ = d.store.CompleteExecution(ctx, exec.ID, result, nextExecID)
