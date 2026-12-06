@@ -1,3 +1,4 @@
+import { StatusBadge } from "@/components/status-badge";
 export const instant = false;
 
 import { notFound, redirect } from "next/navigation";
@@ -7,7 +8,6 @@ import { SandboxDetail } from "@/app/sandboxes/[name]/sandbox-detail";
 import { SandboxSessions } from "@/app/sandboxes/[name]/sandbox-sessions";
 import { SandboxActions } from "@/app/sandboxes/[name]/sandbox-actions";
 import { gatewayGet } from "@/lib/gateway";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
@@ -32,7 +32,7 @@ export default async function SandboxPage({ params }: PageProps<"/sandboxes/[nam
     <Card><CardHeader><CardTitle>Labels</CardTitle><CardDescription>Labels attached to the sandbox resource.</CardDescription></CardHeader><CardContent>{Object.entries(sandbox.labels ?? {}).length ? <Table><TableBody>{Object.entries(sandbox.labels ?? {}).map(([key, value]) => <TableRow key={key}><TableCell className="w-48 text-muted-foreground">{key}</TableCell><TableCell className="break-all">{value}</TableCell></TableRow>)}</TableBody></Table> : <Empty><EmptyHeader><EmptyTitle>No labels</EmptyTitle><EmptyDescription>This sandbox has no reported labels.</EmptyDescription></EmptyHeader></Empty>}</CardContent></Card>
   </div>;
   return <ConsoleLayout breadcrumb={<SandboxBreadcrumb name={sandbox.name}/>}><div className="mx-auto w-full max-w-7xl">
-    <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-3xl font-medium tracking-tight">{sandbox.name}</h1><p className="mt-2 text-sm text-muted-foreground">Sandbox environment</p></div><Badge variant={running ? "secondary" : "outline"}>{sandbox.phase || "Unknown"}</Badge></header>
+    <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-3xl font-medium tracking-tight">{sandbox.name}</h1><p className="mt-2 text-sm text-muted-foreground">Sandbox environment</p></div><StatusBadge status={sandbox.phase}/></header>
     <SandboxDetail name={name} phase={sandbox.phase} suspend={sandbox.suspend} suspensionPhase={sandbox.suspensionPhase} canSuspend={canSuspend} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxActions name={name}/>} sessions={<SandboxSessions name={name} enabled={running}/>} configuration={configuration}/>
   </div></ConsoleLayout>;
 }

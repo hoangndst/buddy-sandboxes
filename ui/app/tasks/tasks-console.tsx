@@ -1,21 +1,25 @@
 "use client";
 
+import { StatusBadge } from "@/components/status-badge";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 
 type Task = { id: string; workspaceName: string; prompt: string; status: string; createdAt: string; agentId?: string };
+type Agent = { id: string; name: string; enabled?: boolean };
+const activeStatuses = new Set(["pending", "running", "queued"]);
 
 export function TasksConsole() {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
   const [workspaceName, setWorkspaceName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [agentId, setAgentId] = useState("");
@@ -41,6 +45,14 @@ export function TasksConsole() {
       if (!response.ok) throw new Error(`Could not load tasks (${response.status})`);
       return response.json() as Promise<{ tasks?: Task[] }>;
     }).then((data) => { if (current) setTasks(data.tasks ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load tasks"); });
+    return () => { current = false; };
+  }, []);
+  useEffect(() => {
+    let current = true;
+    fetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(`Could not load agents (${response.status})`);
+      return response.json() as Promise<{ agents?: Agent[]; items?: Agent[] }>;
+    }).then((data) => { if (current) { const items = data.agents ?? data.items ?? []; setAgents(items); setAgentId((id) => id || items.find((agent) => agent.enabled !== false)?.id || ""); } }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load agents"); });
     return () => { current = false; };
   }, []);
 
@@ -69,16 +81,31 @@ export function TasksConsole() {
     finally { setBusy(false); }
   }
 
+  const activeTasks = tasks.filter((task) => activeStatuses.has(task.status.toLowerCase()));
+  const finishedTasks = tasks.filter((task) => !activeStatuses.has(task.status.toLowerCase()));
+  function taskTable(rows: Task[], allowCancel: boolean, emptyTitle: string, emptyDescription: string) {
+    if (!rows.length) return <Empty className="border-y"><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle><EmptyDescription>{emptyDescription}</EmptyDescription></EmptyHeader></Empty>;
+    return <div className="overflow-x-auto border-y"><Table className="min-w-[700px]"><TableHeader><TableRow><TableHead>Task</TableHead><TableHead>Agent</TableHead><TableHead>Status</TableHead><TableHead>Submitted</TableHead>{allowCancel && <TableHead className="text-right">Action</TableHead>}</TableRow></TableHeader><TableBody>{rows.map((task) => <TableRow key={task.id}><TableCell className="max-w-[32rem]"><Link className="font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`}>{task.workspaceName}</Link><span className="block truncate font-mono text-xs text-muted-foreground">{task.id}</span><span className="mt-1 block line-clamp-2 whitespace-normal text-xs text-muted-foreground">{task.prompt}</span></TableCell><TableCell className="font-mono text-xs">{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentId}</Link> : "-"}</TableCell><TableCell><StatusBadge status={task.status}/></TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{new Date(task.createdAt).toLocaleString()}</TableCell>{allowCancel && <TableCell className="text-right">{activeStatuses.has(task.status.toLowerCase()) && <Button variant="outline" size="sm" disabled={busy} onClick={() => void cancel(task.id, "DELETE")}>Cancel</Button>}</TableCell>}</TableRow>)}</TableBody></Table></div>;
+  }
+
   return <div className="grid gap-6">
-    <div className="flex justify-end"><Button onClick={() => setCreateOpen(true)}>Submit task</Button></div>
     <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Submit a task</DialogTitle><DialogDescription>Send a prompt to the task runner for the named workspace.</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={create}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="task-workspace">Workspace name</FieldLabel><Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} required/></Field>
       <Field><FieldLabel htmlFor="task-prompt">Prompt</FieldLabel><Textarea id="task-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} required/></Field>
-      <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent ID</FieldLabel><Input id="task-agent" value={agentId} onChange={(event) => setAgentId(event.target.value)} placeholder="e.g. agent-codex" required/><FieldDescription>Choose an agent ID from Agents.</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
+      <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent</FieldLabel><Select value={agentId} onValueChange={(value) => { if (value) setAgentId(value); }}><SelectTrigger id="task-agent" className="w-full"><SelectValue placeholder="Choose an agent"/></SelectTrigger><SelectContent><SelectGroup>{agents.filter((agent) => agent.enabled !== false).map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name} ({agent.id})</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{agents.length ? "Select the agent for this task." : "Create an agent before submitting a task."}</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
       <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
-    <Card><CardHeader><CardTitle>Tasks</CardTitle><CardDescription>Inspect task metadata and execution attempts.</CardDescription></CardHeader><CardContent>{tasks.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Workspace</TableHead><TableHead>Status</TableHead><TableHead>Prompt</TableHead><TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{tasks.map((task) => <TableRow key={task.id}><TableCell><Link className="font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`}>{task.workspaceName}</Link><span className="block font-mono text-xs text-muted-foreground">{task.id}</span></TableCell><TableCell><Badge variant={task.status === "running" ? "secondary" : "outline"}>{task.status}</Badge></TableCell><TableCell className="max-w-96 truncate">{task.prompt}</TableCell><TableCell className="text-muted-foreground">{new Date(task.createdAt).toLocaleString()}</TableCell><TableCell className="text-right">{["pending", "running", "queued"].includes(task.status.toLowerCase()) && <Button variant="outline" size="sm" disabled={busy} onClick={() => void cancel(task.id, "DELETE")}>Cancel</Button>}</TableCell></TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No tasks yet</EmptyTitle><EmptyDescription>Submit a task to start an agent run.</EmptyDescription></EmptyHeader></Empty>}</CardContent></Card>
+      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents.some((agent) => agent.enabled !== false)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
+    <section aria-labelledby="task-activity-heading" className="min-w-0">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div><h2 id="task-activity-heading" className="text-base font-medium">Task activity</h2><p className="mt-1 text-sm text-muted-foreground">Active runs appear first. Finished runs stay available in history.</p></div>
+        <Button onClick={() => setCreateOpen(true)}>Submit task</Button>
+      </div>
+      {tasks.length ? <div className="grid gap-8">
+        <section aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="active-tasks-heading" className="text-sm font-medium">Active runs</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(activeTasks, true, "No active runs", "Submitted tasks will appear here until they finish.")}</section>
+        <section aria-labelledby="task-history-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="task-history-heading" className="text-sm font-medium">History</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{finishedTasks.length}</span></div>{taskTable(finishedTasks, false, "No finished runs", "Completed, failed, or cancelled runs will appear here.")}</section>
+      </div> : <Empty className="border-y"><EmptyHeader><EmptyTitle>No tasks yet</EmptyTitle><EmptyDescription>Submit a task to start an agent run.</EmptyDescription></EmptyHeader></Empty>}
+    </section>
     {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;
 }

@@ -38,6 +38,9 @@ skills/
 .env.*
 .env*.local
 
+# Keep local agent guidance out of Git.
+ui/.agents/
+
 # Hugo site output
 /site/public/
 /site/resources/

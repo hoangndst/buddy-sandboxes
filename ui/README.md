@@ -8,7 +8,7 @@ It can:
 - Inspect sandbox configuration, runtime details, files, processes, and sessions.
 - Open an interactive terminal in a sandbox.
 - Submit tasks and inspect their executions.
-- Manage provider and Git credentials, agent profiles, API tokens, and users with the required permissions.
+- Manage provider and Git credentials, agents, API tokens, and users with the required permissions.
 - Send Buddy API requests through server-side handlers and keep the browser session in an HTTP-only cookie.
 
 ## Requirements

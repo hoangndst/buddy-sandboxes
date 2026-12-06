@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { CaretUpDown, Cube, Desktop, House, Key, ListChecks, Moon, SignOut, SlidersHorizontal, Sun, UsersThree } from "@phosphor-icons/react";
+import { CaretUpDown, Cube, Desktop, House, Key, ListChecks, Moon, Robot, SignOut, Sun, UsersThree } from "@phosphor-icons/react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useTheme } from "@teispace/next-themes";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -15,7 +15,7 @@ const platformLinks: NavItem[] = [
   { href: "/sandboxes", label: "Sandboxes", icon: Cube },
   { href: "/tasks", label: "Tasks", icon: ListChecks },
   { href: "/credentials", label: "Credentials", icon: Key },
-  { href: "/profiles", label: "Agent profiles", icon: SlidersHorizontal },
+  { href: "/agents", label: "Agents", icon: Robot },
 ];
 
 const adminLinks: NavItem[] = [
