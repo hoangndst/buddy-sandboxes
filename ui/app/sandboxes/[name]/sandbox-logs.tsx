@@ -236,10 +236,15 @@ export function SandboxLogs({
   async function handleContainerChange(nextContainer: string | null) {
     if (!nextContainer || nextContainer === selectedContainer) return;
     setSelectedContainer(nextContainer);
+    const nextDiag = containers.find((container) => container.name === nextContainer);
+    const nextPrevious = nextDiag && nextDiag.restartCount > 0 ? previous : false;
+    if (nextPrevious !== previous) {
+      setPrevious(nextPrevious);
+    }
     const requestId = ++requestIdRef.current;
     setLoading(true);
     try {
-      await fetchLogsOnly(nextContainer, previous, requestId);
+      await fetchLogsOnly(nextContainer, nextPrevious, requestId);
     } finally {
       if (requestIdRef.current === requestId) {
         setLoading(false);
@@ -336,17 +341,27 @@ export function SandboxLogs({
               <div className="flex items-center gap-2">
                 <Switch
                   id="sandbox-log-previous"
-                  checked={previous}
+                  checked={previous && (selectedDiag?.restartCount ?? 0) > 0}
+                  disabled={!selectedDiag || selectedDiag.restartCount === 0}
                   onCheckedChange={handlePreviousChange}
                 />
-                <Label htmlFor="sandbox-log-previous" className="text-xs">
+                <Label
+                  htmlFor="sandbox-log-previous"
+                  className={
+                    !selectedDiag || selectedDiag.restartCount === 0
+                      ? "text-xs text-muted-foreground"
+                      : "text-xs"
+                  }
+                >
                   Previous
                 </Label>
-                {selectedDiag && selectedDiag.restartCount > 0 && (
+                {selectedDiag && selectedDiag.restartCount > 0 ? (
                   <Badge variant="outline">
                     {selectedDiag.restartCount}{" "}
                     {selectedDiag.restartCount === 1 ? "restart" : "restarts"}
                   </Badge>
+                ) : (
+                  <span className="text-xs text-muted-foreground">(0 restarts)</span>
                 )}
               </div>
             </div>
