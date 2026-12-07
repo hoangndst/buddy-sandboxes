@@ -40,12 +40,12 @@ export function ExecutionLogs({ id }: { id: string }) {
   }, [id]);
 
   return (
-    <Card>
+    <Card className="min-w-0">
       <CardHeader>
         <CardTitle>Execution logs</CardTitle>
         <CardDescription>Output captured by the execution worker.</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="min-w-0">
         {error ? (
           <Alert variant="destructive">
             <WarningCircle aria-hidden="true" />
@@ -53,7 +53,7 @@ export function ExecutionLogs({ id }: { id: string }) {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : (
-          <pre className="max-h-[36rem] overflow-auto bg-muted p-4 font-mono text-xs leading-5">
+          <pre className="max-h-[36rem] w-full overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
             {logs || "No logs returned."}
           </pre>
         )}
