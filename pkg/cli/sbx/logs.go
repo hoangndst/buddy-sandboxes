@@ -172,7 +172,7 @@ func newLogsCmd(opts ...*RootOptions) *cobra.Command {
 
 func isTerminalExecutionStatus(status string) bool {
 	switch status {
-	case "succeeded", "failed", "cancelled", "TestTamperingDetected":
+	case "succeeded", "failed", "cancelled", "TestTamperingDetected", "BudgetExceeded":
 		return true
 	default:
 		return false
