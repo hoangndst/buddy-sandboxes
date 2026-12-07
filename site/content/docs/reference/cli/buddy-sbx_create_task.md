@@ -25,8 +25,9 @@ buddy-sbx create task [flags]
   # Create a task targeting a workspace with an agent and prompt
   buddy-sbx create task --workspace repo-auth --agent agent-go --prompt "Fix race condition in session manager"
 
-  # Create a task with a retry budget
-  buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" --max-attempts 2
+  # Create a task with a retry and resource budget
+  buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" \
+    --max-attempts 2 --max-tokens 100000 --max-cost 500 --max-turns 20
 ```
 
 ### Options
@@ -36,6 +37,9 @@ buddy-sbx create task [flags]
   -b, --branch string             Target git branch
   -h, --help                      help for task
       --max-attempts int          Maximum execution attempts (default 1)
+      --max-cost int              Maximum cost budget in cents
+      --max-tokens int            Maximum total tokens budget (input + output)
+      --max-turns int             Maximum agent turns budget
   -n, --namespace string          Kubernetes namespace (defaults to user namespace)
   -p, --prompt string             Task instructions for the agent (required)
       --test-oracle stringArray   Protected test paths or globs (repeatable)
