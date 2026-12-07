@@ -314,7 +314,7 @@ func runDescribeTask(cmd *cobra.Command, c *client.Client, taskID, output string
 
 	_, _ = fmt.Fprintln(out, "Usage:")
 	_, _ = fmt.Fprintf(out, "  Tokens:         %d total (%d input, %d output, %d cached)\n",
-		t.UsedInputTokens+t.UsedOutputTokens, t.UsedInputTokens, t.UsedOutputTokens, t.UsedCachedTokens)
+		t.UsedInputTokens+t.UsedOutputTokens+t.UsedCachedTokens, t.UsedInputTokens, t.UsedOutputTokens, t.UsedCachedTokens)
 	_, _ = fmt.Fprintf(out, "  Cost:           $%.4f (%.2f cents)\n", t.UsedCostCents/100.0, t.UsedCostCents)
 	_, _ = fmt.Fprintf(out, "  Turns:          %d\n", t.UsedTurns)
 

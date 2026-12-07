@@ -587,7 +587,7 @@ func printTasksTable(out io.Writer, tasks []apiv1.TaskResponse, isWide bool) err
 			if t.AgentID != nil && *t.AgentID != "" {
 				agentStr = *t.AgentID
 			}
-			totalTokens := t.UsedInputTokens + t.UsedOutputTokens
+			totalTokens := t.UsedInputTokens + t.UsedOutputTokens + t.UsedCachedTokens
 			tokensStr := formatTaskBudgetMetric(totalTokens, t.MaxTotalTokens)
 			costStr := formatTaskCost(t.UsedCostCents, t.MaxCostCents)
 			turnsStr := formatTaskBudgetMetric(t.UsedTurns, t.MaxTurns)

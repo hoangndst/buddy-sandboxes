@@ -378,9 +378,12 @@ func (p *openAIProxy) streamOpenAIResponse(
 		scanner.Feed(probedBody)
 		if _, writeErr := w.Write(probedBody); writeErr != nil {
 			usage := scanner.Finish()
-			if response.StatusCode < http.StatusBadRequest && usage.Known {
-				p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
-				return usage, 1
+			if response.StatusCode < http.StatusBadRequest {
+				if usage.Known {
+					p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+					return usage, 1
+				}
+				p.store.reconcileReservation(session, reservationID, reserve, reserve)
 			}
 			return TokenUsage{}, 0
 		}
@@ -419,20 +422,23 @@ func (p *openAIProxy) streamOpenAIResponse(
 		}
 		if readErr != nil {
 			usage := scanner.Finish()
-			if response.StatusCode < http.StatusBadRequest && usage.Known {
-				p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
-				return usage, 1
-			}
-			if !errors.Is(readErr, io.EOF) && response.StatusCode < http.StatusBadRequest {
-				p.store.reconcileReservation(session, reservationID, reserve, 0)
+			if response.StatusCode < http.StatusBadRequest {
+				if usage.Known {
+					p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+					return usage, 1
+				}
+				p.store.reconcileReservation(session, reservationID, reserve, reserve)
 			}
 			return TokenUsage{}, 0
 		}
 	}
 	usage := scanner.Finish()
-	if response.StatusCode < http.StatusBadRequest && usage.Known {
-		p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
-		return usage, 1
+	if response.StatusCode < http.StatusBadRequest {
+		if usage.Known {
+			p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+			return usage, 1
+		}
+		p.store.reconcileReservation(session, reservationID, reserve, reserve)
 	}
 	return TokenUsage{}, 0
 }

@@ -264,7 +264,7 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !eof {
-			p.store.reconcileReservation(session, reservationID, reserved, 0)
+			p.store.reconcileReservation(session, reservationID, reserved, reserved)
 		}
 	}
 	for remaining > 0 {

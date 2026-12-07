@@ -381,7 +381,7 @@ func TestTaskBudgetExceededGetAndDescribe(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		out := buf.String()
-		for _, want := range []string{"BudgetExceeded", "52000/50000", "$2.60/$2.50", "10/10"} {
+		for _, want := range []string{"BudgetExceeded", "57000/50000", "$2.60/$2.50", "10/10"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("expected output to contain %q, got:\n%s", want, out)
 			}
@@ -403,7 +403,7 @@ func TestTaskBudgetExceededGetAndDescribe(t *testing.T) {
 			"Max Tokens:     50000",
 			"Max Cost:       $2.50 (250 cents)",
 			"Max Turns:      10",
-			"52000 total (40000 input, 12000 output, 5000 cached)",
+			"57000 total (40000 input, 12000 output, 5000 cached)",
 			"$2.6050 (260.50 cents)",
 			"Turns:          10",
 		} {
