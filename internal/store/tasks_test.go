@@ -703,6 +703,7 @@ func TestTaskBudgetMigrationAndValidation(t *testing.T) {
 		"used_turns",
 		"used_cost_microcents",
 		"reserved_tokens",
+		"reserved_turns",
 		"reserved_cost_microcents",
 		"task_id",
 		"execution_id",
@@ -714,10 +715,10 @@ func TestTaskBudgetMigrationAndValidation(t *testing.T) {
 	}
 
 	var db Postgres
-	if _, err := db.ReserveTaskBudget(t.Context(), "task_1", -1, 0); err == nil {
+	if _, err := db.ReserveTaskBudget(t.Context(), "task_1", -1, 0, true); err == nil {
 		t.Fatal("expected error for negative reserveTokens")
 	}
-	if _, err := db.ReserveTaskBudget(t.Context(), "task_1", 0, -5); err == nil {
+	if _, err := db.ReserveTaskBudget(t.Context(), "task_1", 0, -5, true); err == nil {
 		t.Fatal("expected error for negative reserveCostMicrocents")
 	}
 	if _, err := db.ReconcileTaskBudget(t.Context(), "task_1", TaskBudgetReconciliation{InputTokens: -1}); err == nil {
@@ -783,17 +784,22 @@ func verifyBudgetReserveAndReconcile(t *testing.T, db *Postgres, taskID string) 
 		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
 	}
 
-	// Reserve within budget
-	resTask, err := db.ReserveTaskBudget(ctx, taskID, 400, 10000)
+	// Unknown model price fails closed with ErrUnknownModelPrice when max_cost_microcents is set
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 100, 0, false); !errors.Is(err, ErrUnknownModelPrice) {
+		t.Fatalf("expected ErrUnknownModelPrice, got %v", err)
+	}
+
+	// Reserve within budget (consumes 1 reserved turn)
+	resTask, err := db.ReserveTaskBudget(ctx, taskID, 400, 10000, true)
 	if err != nil {
 		t.Fatalf("ReserveTaskBudget: %v", err)
 	}
-	if resTask.ReservedTokens != 400 || resTask.ReservedCostMicrocents != 10000 {
-		t.Fatalf("unexpected reservation: tokens=%d cost=%d", resTask.ReservedTokens, resTask.ReservedCostMicrocents)
+	if resTask.ReservedTokens != 400 || resTask.ReservedTurns != 1 || resTask.ReservedCostMicrocents != 10000 {
+		t.Fatalf("unexpected reservation: tokens=%d turns=%d cost=%d", resTask.ReservedTokens, resTask.ReservedTurns, resTask.ReservedCostMicrocents)
 	}
 
 	// Exceeding token limit fails atomically with ErrBudgetExceeded
-	if _, err := db.ReserveTaskBudget(ctx, taskID, 700, 1000); !errors.Is(err, ErrBudgetExceeded) {
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 700, 1000, true); !errors.Is(err, ErrBudgetExceeded) {
 		t.Fatalf("expected ErrBudgetExceeded, got %v", err)
 	}
 
@@ -806,6 +812,7 @@ func verifyBudgetReserveAndReconcile(t *testing.T, db *Postgres, taskID string) 
 		Turns:                  1,
 		CostMicrocents:         8000,
 		ReleasedTokens:         400,
+		ReleasedTurns:          1,
 		ReleasedCostMicrocents: 10000,
 	})
 	if err != nil {
@@ -822,14 +829,23 @@ func verifyBudgetReserveAndReconcile(t *testing.T, db *Postgres, taskID string) 
 		t.Fatalf("unexpected execution usage counters: %+v", gotExec)
 	}
 
-	// Turn 2 consumes remaining turn budget
+	// Concurrent turn 2 reservation consumes remaining turn budget (usedTurns=1 + reservedTurns=1 == maxTurns=2)
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100, true); err != nil {
+		t.Fatalf("ReserveTaskBudget turn 2: %v", err)
+	}
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100, true); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded while turn 2 reserved, got %v", err)
+	}
 	if _, err := db.ReconcileTaskBudget(ctx, taskID, TaskBudgetReconciliation{
-		ExecutionID: exec.ID,
-		Turns:       1,
+		ExecutionID:            exec.ID,
+		Turns:                  1,
+		ReleasedTokens:         10,
+		ReleasedTurns:          1,
+		ReleasedCostMicrocents: 100,
 	}); err != nil {
 		t.Fatalf("ReconcileTaskBudget turn 2: %v", err)
 	}
-	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100); !errors.Is(err, ErrBudgetExceeded) {
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100, true); !errors.Is(err, ErrBudgetExceeded) {
 		t.Fatalf("expected ErrBudgetExceeded after max_turns reached, got %v", err)
 	}
 
@@ -840,7 +856,7 @@ func assertReconciledTaskCounters(t *testing.T, recTask *Task) {
 	t.Helper()
 	if recTask.UsedInputTokens != 200 || recTask.UsedOutputTokens != 100 || recTask.UsedCachedTokens != 50 ||
 		recTask.UsedTurns != 1 || recTask.UsedCostMicrocents != 8000 ||
-		recTask.ReservedTokens != 0 || recTask.ReservedCostMicrocents != 0 {
+		recTask.ReservedTokens != 0 || recTask.ReservedTurns != 0 || recTask.ReservedCostMicrocents != 0 {
 		t.Fatalf("unexpected reconciled task counters: %+v", recTask)
 	}
 }

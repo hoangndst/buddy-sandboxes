@@ -14,11 +14,12 @@ import (
 )
 
 var (
-	ErrNotFound       = errors.New("resource not found")
-	ErrConflict       = errors.New("resource conflict")
-	ErrInvalidStatus  = errors.New("invalid status transition")
-	ErrWorkspaceBusy  = errors.New("workspace is currently executing another task")
-	ErrBudgetExceeded = errors.New("task budget exceeded")
+	ErrNotFound          = errors.New("resource not found")
+	ErrConflict          = errors.New("resource conflict")
+	ErrInvalidStatus     = errors.New("invalid status transition")
+	ErrWorkspaceBusy     = errors.New("workspace is currently executing another task")
+	ErrBudgetExceeded    = errors.New("task budget exceeded")
+	ErrUnknownModelPrice = errors.New("model has no configured price for cost-budgeted task")
 )
 
 const (
@@ -54,6 +55,7 @@ type Task struct {
 	UsedTurns              int        `json:"usedTurns"`
 	UsedCostMicrocents     int64      `json:"usedCostMicrocents"`
 	ReservedTokens         int64      `json:"reservedTokens"`
+	ReservedTurns          int        `json:"reservedTurns"`
 	ReservedCostMicrocents int64      `json:"reservedCostMicrocents"`
 	ActiveExecutionID      *string    `json:"activeExecutionId,omitempty"`
 	CreatedAt              time.Time  `json:"createdAt"`
@@ -155,7 +157,7 @@ const taskSelectColumns = `
 	t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 	t.max_total_tokens, t.max_cost_microcents, t.max_turns,
 	t.used_input_tokens, t.used_output_tokens, t.used_cached_tokens, t.used_turns,
-	t.used_cost_microcents, t.reserved_tokens, t.reserved_cost_microcents,
+	t.used_cost_microcents, t.reserved_tokens, t.reserved_turns, t.reserved_cost_microcents,
 	t.created_at, t.updated_at, t.completed_at,
 	(SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
 `
@@ -169,7 +171,7 @@ func scanTask(row pgx.Row) (Task, error) {
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
-		&t.UsedCostMicrocents, &t.ReservedTokens, &t.ReservedCostMicrocents,
+		&t.UsedCostMicrocents, &t.ReservedTokens, &t.ReservedTurns, &t.ReservedCostMicrocents,
 		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
 	)
 	if err != nil {
@@ -665,6 +667,14 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	}
 
 	if isTerminalExecutionStatus(execStatus) {
+		if execStatus == statusBudgetExceeded {
+			if err := updateBudgetExceededExecutionDiagnostics(ctx, tx, executionID, res); err != nil {
+				return false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return false, fmt.Errorf("commit complete execution: %w", err)
+			}
+		}
 		return false, nil
 	}
 
@@ -707,6 +717,31 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		return false, fmt.Errorf("commit complete execution: %w", err)
 	}
 	return retried, nil
+}
+
+func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, executionID string, res ExecutionResult) error {
+	verificationOutput := truncateTail(res.VerificationOutput)
+	diffStat := truncateHead(res.DiffStat)
+	diff := truncateHead(res.Diff)
+	logBuffer := truncateTail(res.LogBuffer)
+
+	_, err := tx.Exec(ctx, `
+		UPDATE executions
+		SET exit_code = COALESCE($2, exit_code),
+		    verification_passed = COALESCE($3, verification_passed),
+		    verification_output = CASE WHEN $4 <> '' THEN $4 ELSE verification_output END,
+		    tamper_detected = tamper_detected OR $5,
+		    diff_stat = CASE WHEN $6 <> '' THEN $6 ELSE diff_stat END,
+		    diff = CASE WHEN $7 <> '' THEN $7 ELSE diff END,
+		    error_message = CASE WHEN COALESCE(error_message, '') <> '' THEN error_message ELSE $8 END,
+		    log_buffer = CASE WHEN $9 <> '' THEN $9 ELSE log_buffer END,
+		    completed_at = COALESCE(completed_at, NOW())
+		WHERE id = $1
+	`, executionID, res.ExitCode, res.VerificationPassed, verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer)
+	if err != nil {
+		return fmt.Errorf("update budget-exceeded execution diagnostics: %w", err)
+	}
+	return nil
 }
 
 func isTerminalExecutionStatus(status string) bool {
@@ -854,12 +889,14 @@ type TaskBudgetReconciliation struct {
 	Turns                  int
 	CostMicrocents         int64
 	ReleasedTokens         int64
+	ReleasedTurns          int
 	ReleasedCostMicrocents int64
 }
 
-// ReserveTaskBudget atomically reserves estimated tokens and cost for an active task.
+// ReserveTaskBudget atomically reserves estimated tokens, cost, and 1 turn for an active task.
+// Returns ErrUnknownModelPrice if max_cost_microcents is configured and priceKnown is false.
 // Returns ErrBudgetExceeded if the task is already BudgetExceeded or if any configured limit would be exceeded.
-func (p *Postgres) ReserveTaskBudget(ctx context.Context, taskID string, reserveTokens, reserveCostMicrocents int64) (*Task, error) {
+func (p *Postgres) ReserveTaskBudget(ctx context.Context, taskID string, reserveTokens, reserveCostMicrocents int64, priceKnown bool) (*Task, error) {
 	if reserveTokens < 0 || reserveCostMicrocents < 0 {
 		return nil, fmt.Errorf("budget reservation must be non-negative")
 	}
@@ -867,14 +904,15 @@ func (p *Postgres) ReserveTaskBudget(ctx context.Context, taskID string, reserve
 		UPDATE tasks t
 		SET reserved_tokens = t.reserved_tokens + $2,
 		    reserved_cost_microcents = t.reserved_cost_microcents + $3,
+		    reserved_turns = t.reserved_turns + 1,
 		    updated_at = NOW()
 		WHERE t.id = $1
 		  AND t.status IN ('pending', 'running')
 		  AND (t.max_total_tokens IS NULL OR t.used_input_tokens + t.used_output_tokens + t.used_cached_tokens + t.reserved_tokens + $2 <= t.max_total_tokens)
-		  AND (t.max_cost_microcents IS NULL OR t.used_cost_microcents + t.reserved_cost_microcents + $3 <= t.max_cost_microcents)
-		  AND (t.max_turns IS NULL OR t.used_turns < t.max_turns)
+		  AND (t.max_cost_microcents IS NULL OR ($4 AND t.used_cost_microcents + t.reserved_cost_microcents + $3 <= t.max_cost_microcents))
+		  AND (t.max_turns IS NULL OR t.used_turns + t.reserved_turns + 1 <= t.max_turns)
 		RETURNING ` + taskSelectColumns
-	t, err := scanTask(p.Pool.QueryRow(ctx, query, taskID, reserveTokens, reserveCostMicrocents))
+	t, err := scanTask(p.Pool.QueryRow(ctx, query, taskID, reserveTokens, reserveCostMicrocents, priceKnown))
 	if err == nil {
 		return &t, nil
 	}
@@ -883,24 +921,31 @@ func (p *Postgres) ReserveTaskBudget(ctx context.Context, taskID string, reserve
 	}
 
 	var status string
-	err = p.Pool.QueryRow(ctx, "SELECT status FROM tasks WHERE id = $1", taskID).Scan(&status)
+	var maxCostMicrocents *int64
+	err = p.Pool.QueryRow(ctx, "SELECT status, max_cost_microcents FROM tasks WHERE id = $1", taskID).Scan(&status, &maxCostMicrocents)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("check task status for budget reservation: %w", err)
 	}
-	if status == statusBudgetExceeded || status == statusPending || status == statusRunning {
+	if status != statusBudgetExceeded && status != statusPending && status != statusRunning {
+		return nil, ErrInvalidStatus
+	}
+	if status == statusBudgetExceeded {
 		return nil, ErrBudgetExceeded
 	}
-	return nil, ErrInvalidStatus
+	if !priceKnown && maxCostMicrocents != nil {
+		return nil, ErrUnknownModelPrice
+	}
+	return nil, ErrBudgetExceeded
 }
 
 // ReconcileTaskBudget atomically records actual token/turn/cost usage and releases reserved amounts.
 // If rec.ExecutionID is non-empty, the corresponding execution usage counters are also incremented.
 func (p *Postgres) ReconcileTaskBudget(ctx context.Context, taskID string, rec TaskBudgetReconciliation) (*Task, error) {
 	if rec.InputTokens < 0 || rec.OutputTokens < 0 || rec.CachedTokens < 0 || rec.Turns < 0 ||
-		rec.CostMicrocents < 0 || rec.ReleasedTokens < 0 || rec.ReleasedCostMicrocents < 0 {
+		rec.CostMicrocents < 0 || rec.ReleasedTokens < 0 || rec.ReleasedTurns < 0 || rec.ReleasedCostMicrocents < 0 {
 		return nil, fmt.Errorf("budget reconciliation values must be non-negative")
 	}
 
@@ -918,14 +963,15 @@ func (p *Postgres) ReconcileTaskBudget(ctx context.Context, taskID string, rec T
 		    used_turns = t.used_turns + $5,
 		    used_cost_microcents = t.used_cost_microcents + $6,
 		    reserved_tokens = GREATEST(0, t.reserved_tokens - $7),
-		    reserved_cost_microcents = GREATEST(0, t.reserved_cost_microcents - $8),
+		    reserved_turns = GREATEST(0, t.reserved_turns - $8),
+		    reserved_cost_microcents = GREATEST(0, t.reserved_cost_microcents - $9),
 		    updated_at = NOW()
 		WHERE t.id = $1
 		RETURNING ` + taskSelectColumns
 	t, err := scanTask(tx.QueryRow(ctx, query,
 		taskID,
 		rec.InputTokens, rec.OutputTokens, rec.CachedTokens, rec.Turns, rec.CostMicrocents,
-		rec.ReleasedTokens, rec.ReleasedCostMicrocents,
+		rec.ReleasedTokens, rec.ReleasedTurns, rec.ReleasedCostMicrocents,
 	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -8,6 +8,7 @@ ALTER TABLE tasks
     ADD COLUMN IF NOT EXISTS used_turns integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS used_cost_microcents bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS reserved_tokens bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS reserved_turns integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS reserved_cost_microcents bigint NOT NULL DEFAULT 0;
 
 ALTER TABLE executions

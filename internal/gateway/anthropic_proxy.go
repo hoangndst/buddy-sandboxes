@@ -185,11 +185,12 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		finalUsage TokenUsage
-		finalTurns int
+		finalUsage         TokenUsage
+		finalTurns         int
+		upstreamStatusCode int
 	)
 	defer func() {
-		budgetRes.Reconcile(finalUsage, finalTurns)
+		budgetRes.Reconcile(finalUsage, finalTurns, upstreamStatusCode)
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
 	defer cancel()
@@ -228,6 +229,7 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider request failed", http.StatusBadGateway)
 		return
 	}
+	upstreamStatusCode = response.StatusCode
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		p.store.reconcileReservation(session, reservationID, reserved, 0)

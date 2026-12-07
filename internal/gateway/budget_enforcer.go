@@ -25,7 +25,7 @@ const (
 
 // TaskBudgetStore defines the atomic persistence operations required for task budget enforcement.
 type TaskBudgetStore interface {
-	ReserveTaskBudget(ctx context.Context, taskID string, reserveTokens, reserveCostMicrocents int64) (*store.Task, error)
+	ReserveTaskBudget(ctx context.Context, taskID string, reserveTokens, reserveCostMicrocents int64, priceKnown bool) (*store.Task, error)
 	ReconcileTaskBudget(ctx context.Context, taskID string, rec store.TaskBudgetReconciliation) (*store.Task, error)
 	MarkTaskBudgetExceeded(ctx context.Context, taskID, reason string) (*store.Task, error)
 }
@@ -102,14 +102,18 @@ func (e *BudgetEnforcer) Reserve(
 	reserveTokens := addTokenEstimate(inEst, outEst)
 
 	var reserveCostMicrocents int64
-	if price, ok := LookupModelPrice(model); ok {
+	price, priceKnown := LookupModelPrice(model)
+	if priceKnown {
 		reserveCostMicrocents = CalculateCostMicrocents(price, inEst, outEst, 0, 0)
 	}
 
-	if _, err := e.store.ReserveTaskBudget(ctx, taskID, reserveTokens, reserveCostMicrocents); err != nil {
+	if _, err := e.store.ReserveTaskBudget(ctx, taskID, reserveTokens, reserveCostMicrocents, priceKnown); err != nil {
 		if errors.Is(err, store.ErrBudgetExceeded) {
 			e.markExceeded(ctx, taskID, execID, "task budget exceeded before request")
 			return nil, http.StatusTooManyRequests, "Task budget exceeded"
+		}
+		if errors.Is(err, store.ErrUnknownModelPrice) {
+			return nil, http.StatusBadRequest, fmt.Sprintf("Model %q has no configured price for cost-budgeted task", model)
 		}
 		slog.Error("failed to reserve task budget; failing closed", "task_id", taskID, "execution_id", execID, "error", err)
 		return nil, http.StatusServiceUnavailable, "Task budget service unavailable"
@@ -127,8 +131,10 @@ func (e *BudgetEnforcer) Reserve(
 }
 
 // Reconcile releases the reserved budget and records actual usage and cost.
+// When an upstream 2xx response completes or aborts without reported usage, it charges the
+// conservative reserved estimate rather than zeroing out a potentially billable call.
 // It is safe to call multiple times (e.g. from defer); only the first call executes.
-func (r *budgetReservation) Reconcile(usage TokenUsage, turns int) {
+func (r *budgetReservation) Reconcile(usage TokenUsage, turns, upstreamStatusCode int) {
 	if r == nil || r.reconciled {
 		return
 	}
@@ -159,6 +165,20 @@ func (r *budgetReservation) Reconcile(usage TokenUsage, turns int) {
 		}
 	}
 
+	billable := upstreamStatusCode >= http.StatusOK && upstreamStatusCode < http.StatusMultipleChoices
+	if billable && (!usage.Known || turns == 0) {
+		if turns == 0 {
+			turns = 1
+		}
+		if !usage.Known {
+			inTokens = r.reservedTokens
+			outTokens = 0
+			cacheRead = 0
+			cacheCreate = 0
+			actualCost = r.reservedCostMicrocents
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), budgetReconcileTimeout)
 	defer cancel()
 
@@ -170,6 +190,7 @@ func (r *budgetReservation) Reconcile(usage TokenUsage, turns int) {
 		Turns:                  turns,
 		CostMicrocents:         actualCost,
 		ReleasedTokens:         r.reservedTokens,
+		ReleasedTurns:          1,
 		ReleasedCostMicrocents: r.reservedCostMicrocents,
 	})
 	if err != nil {

@@ -42,7 +42,7 @@ type mockBudgetStore struct {
 	}
 }
 
-func (m *mockBudgetStore) ReserveTaskBudget(_ context.Context, taskID string, reserveTokens, reserveCostMicrocents int64) (*store.Task, error) {
+func (m *mockBudgetStore) ReserveTaskBudget(_ context.Context, taskID string, reserveTokens, reserveCostMicrocents int64, _ bool) (*store.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reserves = append(m.reserves, struct {
@@ -559,8 +559,8 @@ func TestBudgetEnforcerAlwaysReconcilesOn400AbortedAndOvershoot(t *testing.T) {
 	if budgetStore.reconciles[0].rec.Turns != 0 || budgetStore.reconciles[0].rec.ReleasedTokens == 0 {
 		t.Fatalf("expected 400 to release reservation with 0 turns: %+v", budgetStore.reconciles[0].rec)
 	}
-	if budgetStore.reconciles[1].rec.ReleasedTokens == 0 {
-		t.Fatalf("expected aborted stream to release reservation: %+v", budgetStore.reconciles[1].rec)
+	if budgetStore.reconciles[1].rec.Turns != 1 || budgetStore.reconciles[1].rec.ReleasedTokens == 0 {
+		t.Fatalf("expected aborted 2xx stream to charge 1 turn and release reservation: %+v", budgetStore.reconciles[1].rec)
 	}
 	if exceededCount != 1 || len(budgetStore.marks) != 1 {
 		t.Fatalf("expected post-stream overshoot to trigger mark & callback once, got exceededCount=%d marks=%d", exceededCount, len(budgetStore.marks))
@@ -612,5 +612,36 @@ func TestProviderBindingThreadsTaskAndExecutionID(t *testing.T) {
 	}
 	if string(hash) != "hash-task" || caps.gotTaskID != "task-42" || caps.gotExecID != "exec-42" {
 		t.Fatalf("unexpected task binding: hash=%q task=%q exec=%q", string(hash), caps.gotTaskID, caps.gotExecID)
+	}
+}
+
+func TestBudgetEnforcerUnknownPriceFailsClosed(t *testing.T) {
+	budgetStore := &mockBudgetStore{reserveErr: store.ErrUnknownModelPrice}
+	enforcer := NewBudgetEnforcer(BudgetEnforcerConfig{Store: budgetStore})
+
+	res, status, msg := enforcer.Reserve(context.Background(), "task-cost", "exec-1", "openai", "gpt-unpriced-custom", 100, 50)
+	if res != nil || status != http.StatusBadRequest || !strings.Contains(msg, "gpt-unpriced-custom") {
+		t.Fatalf("expected 400 fail-closed for unknown model price, got res=%v status=%d msg=%q", res, status, msg)
+	}
+}
+
+func TestBudgetEnforcerChargesReserveOn2xxMissingUsage(t *testing.T) {
+	budgetStore := &mockBudgetStore{}
+	enforcer := NewBudgetEnforcer(BudgetEnforcerConfig{Store: budgetStore})
+
+	res, status, _ := enforcer.Reserve(context.Background(), "task-2xx", "exec-2", "openai", "gpt-4o", 500, 100)
+	if res == nil || status != 0 {
+		t.Fatalf("expected reservation to succeed, got status=%d", status)
+	}
+	res.Reconcile(TokenUsage{Known: false}, 0, http.StatusOK)
+
+	budgetStore.mu.Lock()
+	defer budgetStore.mu.Unlock()
+	if len(budgetStore.reconciles) != 1 {
+		t.Fatalf("expected 1 reconcile, got %d", len(budgetStore.reconciles))
+	}
+	rec := budgetStore.reconciles[0].rec
+	if rec.Turns != 1 || rec.InputTokens != 600 || rec.CostMicrocents <= 0 || rec.ReleasedTurns != 1 {
+		t.Fatalf("expected conservative charge on 200 without usage, got %+v", rec)
 	}
 }

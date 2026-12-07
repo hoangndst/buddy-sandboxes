@@ -191,11 +191,12 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		finalUsage TokenUsage
-		finalTurns int
+		finalUsage         TokenUsage
+		finalTurns         int
+		upstreamStatusCode int
 	)
 	defer func() {
-		budgetRes.Reconcile(finalUsage, finalTurns)
+		budgetRes.Reconcile(finalUsage, finalTurns, upstreamStatusCode)
 	}()
 
 	upstreamURL, targetHost, err := buildOpenAIUpstreamURL(cred.BaseURL, r.URL.Query(), relPath)
@@ -231,6 +232,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
 		return
 	}
+	upstreamStatusCode = response.StatusCode
 	var probedBody []byte
 	var probeErr error
 	if chatState.eligible && response.StatusCode == http.StatusBadRequest {
@@ -247,9 +249,11 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 					response, err = p.client.Do(retryReq)
 					if err != nil {
+						upstreamStatusCode = 0
 						http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
 						return
 					}
+					upstreamStatusCode = response.StatusCode
 					probedBody = nil
 					probeErr = nil
 				}
