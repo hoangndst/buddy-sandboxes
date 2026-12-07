@@ -178,9 +178,16 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.store.finishRequest(session)
 
-	budgetRes, budgetStatus, budgetErrMsg := p.budgetEnforcer().Reserve(
-		r.Context(), session.taskID, session.executionID, "openai", reqInfo.model, reqInfo.inputReserve, reqInfo.outputReserve,
+	var (
+		budgetRes    *budgetReservation
+		budgetStatus int
+		budgetErrMsg string
 	)
+	if r.Method == http.MethodPost {
+		budgetRes, budgetStatus, budgetErrMsg = p.budgetEnforcer().Reserve(
+			r.Context(), session.taskID, session.executionID, "openai", reqInfo.model, reqInfo.inputReserve, reqInfo.outputReserve,
+		)
+	}
 	if budgetStatus != 0 {
 		p.store.reconcileReservation(session, reservationID, reserve, 0)
 		if budgetStatus == http.StatusTooManyRequests {

@@ -487,7 +487,7 @@ func TestBudgetEnforcerAlwaysReconcilesOn400AbortedAndOvershoot(t *testing.T) {
 	}
 	sessStore.byKey[session.key] = session
 
-	maxTokens := int64(50)
+	maxTokens := int64(200)
 	budgetStore := &mockBudgetStore{
 		task: &store.Task{ID: "task-reconcile", Status: "running", MaxTotalTokens: &maxTokens},
 	}
@@ -523,7 +523,7 @@ func TestBudgetEnforcerAlwaysReconcilesOn400AbortedAndOvershoot(t *testing.T) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":40,"output_tokens":30}}`)),
+					Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":120,"output_tokens":100}}`)),
 				}, nil
 			}
 		}),
@@ -559,8 +559,10 @@ func TestBudgetEnforcerAlwaysReconcilesOn400AbortedAndOvershoot(t *testing.T) {
 	if budgetStore.reconciles[0].rec.Turns != 0 || budgetStore.reconciles[0].rec.ReleasedTokens == 0 {
 		t.Fatalf("expected 400 to release reservation with 0 turns: %+v", budgetStore.reconciles[0].rec)
 	}
-	if budgetStore.reconciles[1].rec.Turns != 1 || budgetStore.reconciles[1].rec.ReleasedTokens == 0 {
-		t.Fatalf("expected aborted 2xx stream to charge 1 turn and release reservation: %+v", budgetStore.reconciles[1].rec)
+	if budgetStore.reconciles[1].rec.Turns != 1 || budgetStore.reconciles[1].rec.ReleasedTokens == 0 ||
+		budgetStore.reconciles[1].rec.InputTokens != budgetStore.reconciles[1].rec.ReleasedTokens ||
+		budgetStore.reconciles[1].rec.CostMicrocents <= 0 {
+		t.Fatalf("expected aborted 2xx stream to charge conservative reserve and 1 turn: %+v", budgetStore.reconciles[1].rec)
 	}
 	if exceededCount != 1 || len(budgetStore.marks) != 1 {
 		t.Fatalf("expected post-stream overshoot to trigger mark & callback once, got exceededCount=%d marks=%d", exceededCount, len(budgetStore.marks))
@@ -643,5 +645,54 @@ func TestBudgetEnforcerChargesReserveOn2xxMissingUsage(t *testing.T) {
 	rec := budgetStore.reconciles[0].rec
 	if rec.Turns != 1 || rec.InputTokens != 600 || rec.CostMicrocents <= 0 || rec.ReleasedTurns != 1 {
 		t.Fatalf("expected conservative charge on 200 without usage, got %+v", rec)
+	}
+}
+
+func TestBudgetEnforcerSkipsNonInferenceOpenAIMethods(t *testing.T) {
+	budgetStore := &mockBudgetStore{reserveErr: store.ErrUnknownModelPrice}
+	enforcer := NewBudgetEnforcer(BudgetEnforcerConfig{Store: budgetStore})
+
+	sessStore := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:         credentialSessionKey{namespace: "tenant-a", sandbox: "work", creationID: encodedToken(2)},
+		expiresAt:   time.Now().Add(time.Hour),
+		taskID:      "task-meta",
+		executionID: "exec-meta",
+	}
+	sessStore.byKey[session.key] = session
+
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:     []byte("0123456789abcdef0123456789abcdef"),
+		Store:          sessStore,
+		SandboxState:   staticSandboxAuthorizer{allowed: true},
+		BudgetEnforcer: enforcer,
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, providerOpenAIBasePrefix + "models"},
+		{http.MethodDelete, providerOpenAIBasePrefix + "responses/resp_123"},
+	} {
+		req := withTestProviderContext(httptest.NewRequest(tc.method, tc.path, nil), session, "sk-test")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s expected 200 without budget admission, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if len(budgetStore.reserves) != 0 || len(budgetStore.reconciles) != 0 {
+		t.Fatalf("expected zero budget reserve/reconcile calls for non-inference methods, got reserves=%d reconciles=%d", len(budgetStore.reserves), len(budgetStore.reconciles))
 	}
 }

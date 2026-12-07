@@ -266,9 +266,6 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !eof {
 			p.store.reconcileReservation(session, reservationID, reserved, 0)
 		}
-		if usage.Known {
-			finalUsage = usage
-		}
 	}
 	for remaining > 0 {
 		size := int64(len(buf))
