@@ -14,10 +14,12 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("resource not found")
-	ErrConflict      = errors.New("resource conflict")
-	ErrInvalidStatus = errors.New("invalid status transition")
-	ErrWorkspaceBusy = errors.New("workspace is currently executing another task")
+	ErrNotFound          = errors.New("resource not found")
+	ErrConflict          = errors.New("resource conflict")
+	ErrInvalidStatus     = errors.New("invalid status transition")
+	ErrWorkspaceBusy     = errors.New("workspace is currently executing another task")
+	ErrBudgetExceeded    = errors.New("task budget exceeded")
+	ErrUnknownModelPrice = errors.New("model has no configured price for cost-budgeted task")
 )
 
 const (
@@ -29,24 +31,36 @@ const (
 	statusFailed                = "failed"
 	statusCancelled             = "cancelled"
 	statusTestTamperingDetected = "TestTamperingDetected"
+	statusBudgetExceeded        = "BudgetExceeded"
 )
 
 type Task struct {
-	ID                string     `json:"id"`
-	UserID            string     `json:"userId"`
-	Namespace         string     `json:"namespace"`
-	AgentID           *string    `json:"agentId,omitempty"`
-	WorkspaceName     string     `json:"workspaceName"`
-	Prompt            string     `json:"prompt"`
-	TargetBranch      *string    `json:"targetBranch,omitempty"`
-	TestOracle        []string   `json:"testOracle,omitempty"`
-	IdempotencyKey    string     `json:"idempotencyKey"`
-	Status            string     `json:"status"` // pending, running, succeeded, failed, cancelled
-	MaxAttempts       int        `json:"maxAttempts"`
-	ActiveExecutionID *string    `json:"activeExecutionId,omitempty"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	UpdatedAt         time.Time  `json:"updatedAt"`
-	CompletedAt       *time.Time `json:"completedAt,omitempty"`
+	ID                     string     `json:"id"`
+	UserID                 string     `json:"userId"`
+	Namespace              string     `json:"namespace"`
+	AgentID                *string    `json:"agentId,omitempty"`
+	WorkspaceName          string     `json:"workspaceName"`
+	Prompt                 string     `json:"prompt"`
+	TargetBranch           *string    `json:"targetBranch,omitempty"`
+	TestOracle             []string   `json:"testOracle,omitempty"`
+	IdempotencyKey         string     `json:"idempotencyKey"`
+	Status                 string     `json:"status"` // pending, running, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded
+	MaxAttempts            int        `json:"maxAttempts"`
+	MaxTotalTokens         *int64     `json:"maxTotalTokens,omitempty"`
+	MaxCostMicrocents      *int64     `json:"maxCostMicrocents,omitempty"`
+	MaxTurns               *int       `json:"maxTurns,omitempty"`
+	UsedInputTokens        int64      `json:"usedInputTokens"`
+	UsedOutputTokens       int64      `json:"usedOutputTokens"`
+	UsedCachedTokens       int64      `json:"usedCachedTokens"`
+	UsedTurns              int        `json:"usedTurns"`
+	UsedCostMicrocents     int64      `json:"usedCostMicrocents"`
+	ReservedTokens         int64      `json:"reservedTokens"`
+	ReservedTurns          int        `json:"reservedTurns"`
+	ReservedCostMicrocents int64      `json:"reservedCostMicrocents"`
+	ActiveExecutionID      *string    `json:"activeExecutionId,omitempty"`
+	CreatedAt              time.Time  `json:"createdAt"`
+	UpdatedAt              time.Time  `json:"updatedAt"`
+	CompletedAt            *time.Time `json:"completedAt,omitempty"`
 }
 
 type TaskFilter struct {
@@ -75,7 +89,7 @@ type Execution struct {
 	ResolvedCredentialKey *string    `json:"resolvedCredentialKey,omitempty"`
 	ResolvedWorkspace     *string    `json:"resolvedWorkspace,omitempty"`
 	ResolvedBaseRef       *string    `json:"resolvedBaseRef,omitempty"`
-	Status                string     `json:"status"` // scheduled, running, verifying, succeeded, failed, cancelled
+	Status                string     `json:"status"` // scheduled, running, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded
 	ExitCode              *int       `json:"exitCode,omitempty"`
 	VerificationPassed    *bool      `json:"verificationPassed,omitempty"`
 	VerificationOutput    *string    `json:"verificationOutput,omitempty"`
@@ -84,6 +98,11 @@ type Execution struct {
 	Diff                  *string    `json:"diff,omitempty"`
 	ErrorMessage          *string    `json:"errorMessage,omitempty"`
 	LogBuffer             *string    `json:"logBuffer,omitempty"`
+	UsedInputTokens       int64      `json:"usedInputTokens"`
+	UsedOutputTokens      int64      `json:"usedOutputTokens"`
+	UsedCachedTokens      int64      `json:"usedCachedTokens"`
+	UsedTurns             int        `json:"usedTurns"`
+	UsedCostMicrocents    int64      `json:"usedCostMicrocents"`
 	StartedAt             *time.Time `json:"startedAt,omitempty"`
 	LastHeartbeatAt       *time.Time `json:"lastHeartbeatAt,omitempty"`
 	CompletedAt           *time.Time `json:"completedAt,omitempty"`
@@ -133,6 +152,36 @@ func truncateOutput(s string) string {
 
 const harnessClaudeCode = "claude-code"
 
+const taskSelectColumns = `
+	t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
+	t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
+	t.max_total_tokens, t.max_cost_microcents, t.max_turns,
+	t.used_input_tokens, t.used_output_tokens, t.used_cached_tokens, t.used_turns,
+	t.used_cost_microcents, t.reserved_tokens, t.reserved_turns, t.reserved_cost_microcents,
+	t.created_at, t.updated_at, t.completed_at,
+	(SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
+`
+
+func scanTask(row pgx.Row) (Task, error) {
+	var t Task
+	var activeExecID *string
+	var oracleJSON []byte
+	err := row.Scan(
+		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
+		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
+		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
+		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
+		&t.UsedCostMicrocents, &t.ReservedTokens, &t.ReservedTurns, &t.ReservedCostMicrocents,
+		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
+	)
+	if err != nil {
+		return Task{}, err
+	}
+	t.TestOracle = decodeTestOracleJSON(oracleJSON)
+	t.ActiveExecutionID = activeExecID
+	return t, nil
+}
+
 // CreateTask creates a task and its initial execution attempt atomically.
 // If a task with (user_id, idempotency_key) already exists, it returns the existing task with isNew=false.
 func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionID string) (*Task, bool, error) {
@@ -154,24 +203,12 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Check if already exists for this idempotency key
-	var existing Task
-	var activeExecID *string
-	var existingOracleJSON []byte
-	err = tx.QueryRow(ctx, `
-		SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-		       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
-		       t.created_at, t.updated_at, t.completed_at,
-		       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
+	existing, err := scanTask(tx.QueryRow(ctx, `
+		SELECT `+taskSelectColumns+`
 		FROM tasks t
 		WHERE t.user_id = $1 AND t.idempotency_key = $2
-	`, task.UserID, task.IdempotencyKey).Scan(
-		&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentID, &existing.WorkspaceName,
-		&existing.Prompt, &existing.TargetBranch, &existingOracleJSON, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
-		&existing.CreatedAt, &existing.UpdatedAt, &existing.CompletedAt, &activeExecID,
-	)
+	`, task.UserID, task.IdempotencyKey))
 	if err == nil {
-		existing.TestOracle = decodeTestOracleJSON(existingOracleJSON)
-		existing.ActiveExecutionID = activeExecID
 		_ = tx.Commit(ctx)
 		return &existing, false, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -187,35 +224,28 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	insertTaskQuery := `
 		INSERT INTO tasks (
 			id, user_id, namespace, agent_id, workspace_name, prompt,
-			target_branch, test_oracle, idempotency_key, status, max_attempts, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())
+			target_branch, test_oracle, idempotency_key, status, max_attempts,
+			max_total_tokens, max_cost_microcents, max_turns, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
 		ON CONFLICT (user_id, idempotency_key) DO NOTHING
 		RETURNING created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, insertTaskQuery,
 		task.ID, task.UserID, task.Namespace, task.AgentID, task.WorkspaceName,
 		task.Prompt, task.TargetBranch, oracleJSON, task.IdempotencyKey, task.Status, task.MaxAttempts,
+		task.MaxTotalTokens, task.MaxCostMicrocents, task.MaxTurns,
 	).Scan(&task.CreatedAt, &task.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Row was inserted concurrently by another request with the same idempotency key
-			err = tx.QueryRow(ctx, `
-				SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-				       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
-				       t.created_at, t.updated_at, t.completed_at,
-				       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
+			existing, err = scanTask(tx.QueryRow(ctx, `
+				SELECT `+taskSelectColumns+`
 				FROM tasks t
 				WHERE t.user_id = $1 AND t.idempotency_key = $2
-			`, task.UserID, task.IdempotencyKey).Scan(
-				&existing.ID, &existing.UserID, &existing.Namespace, &existing.AgentID, &existing.WorkspaceName,
-				&existing.Prompt, &existing.TargetBranch, &existingOracleJSON, &existing.IdempotencyKey, &existing.Status, &existing.MaxAttempts,
-				&existing.CreatedAt, &existing.UpdatedAt, &existing.CompletedAt, &activeExecID,
-			)
+			`, task.UserID, task.IdempotencyKey))
 			if err != nil {
 				return nil, false, fmt.Errorf("query concurrent task: %w", err)
 			}
-			existing.TestOracle = decodeTestOracleJSON(existingOracleJSON)
-			existing.ActiveExecutionID = activeExecID
 			_ = tx.Commit(ctx)
 			return &existing, false, nil
 		}
@@ -246,38 +276,23 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 
 func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 	query := `
-		SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-		       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
-		       t.created_at, t.updated_at, t.completed_at,
-		       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
+		SELECT ` + taskSelectColumns + `
 		FROM tasks t
 		WHERE t.id = $1
 	`
-	var t Task
-	var activeExecID *string
-	var oracleJSON []byte
-	err := p.Pool.QueryRow(ctx, query, id).Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
-		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
-		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
-	)
+	t, err := scanTask(p.Pool.QueryRow(ctx, query, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("get task: %w", err)
 	}
-	t.TestOracle = decodeTestOracleJSON(oracleJSON)
-	t.ActiveExecutionID = activeExecID
 	return &t, nil
 }
 
 func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
 	query := `
-		SELECT t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
-		       t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
-		       t.created_at, t.updated_at, t.completed_at,
-		       (SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
+		SELECT ` + taskSelectColumns + `
 		FROM tasks t
 		WHERE ($1 = '' OR t.user_id = $1)
 		  AND ($2 = '' OR t.namespace = $2)
@@ -298,18 +313,10 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 
 	var tasks []Task
 	for rows.Next() {
-		var t Task
-		var activeExecID *string
-		var oracleJSON []byte
-		if err := rows.Scan(
-			&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
-			&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
-			&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
-		); err != nil {
+		t, err := scanTask(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan task: %w", err)
 		}
-		t.TestOracle = decodeTestOracleJSON(oracleJSON)
-		t.ActiveExecutionID = activeExecID
 		tasks = append(tasks, t)
 	}
 	return tasks, nil
@@ -330,7 +337,7 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 		}
 		return fmt.Errorf("get task status: %w", err)
 	}
-	if currentStatus == statusSucceeded || currentStatus == statusFailed || currentStatus == statusCancelled || currentStatus == statusTestTamperingDetected {
+	if currentStatus == statusSucceeded || currentStatus == statusFailed || currentStatus == statusCancelled || currentStatus == statusTestTamperingDetected || currentStatus == statusBudgetExceeded {
 		_ = tx.Commit(ctx)
 		return nil
 	}
@@ -364,6 +371,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		       resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
 		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer,
+		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
 		WHERE id = $1
@@ -376,6 +384,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 		&e.Status, &e.ExitCode, &e.VerificationPassed,
 		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
+		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 	)
 	if err != nil {
@@ -395,6 +404,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 		       resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
 		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer,
+		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
 		WHERE task_id = $1
@@ -416,6 +426,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 			&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 			&e.Status, &e.ExitCode, &e.VerificationPassed,
 			&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
+			&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
 			&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan execution: %w", err)
@@ -461,12 +472,16 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 		WHERE executions.id = eligible_execution.id
 		RETURNING executions.id, executions.task_id, executions.namespace, executions.workspace_name,
 		          executions.attempt_number, executions.worker_id, executions.status,
+		          executions.used_input_tokens, executions.used_output_tokens, executions.used_cached_tokens,
+		          executions.used_turns, executions.used_cost_microcents,
 		          executions.started_at, executions.last_heartbeat_at, executions.created_at
 	`
 	var e Execution
 	err = tx.QueryRow(ctx, query, workerID).Scan(
 		&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName,
 		&e.AttemptNumber, &e.WorkerID, &e.Status,
+		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens,
+		&e.UsedTurns, &e.UsedCostMicrocents,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CreatedAt,
 	)
 	if err != nil {
@@ -651,7 +666,15 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		return false, fmt.Errorf("fetch execution for completion: %w", err)
 	}
 
-	if execStatus == statusSucceeded || execStatus == statusFailed || execStatus == statusCancelled || execStatus == statusTestTamperingDetected {
+	if isTerminalExecutionStatus(execStatus) {
+		if execStatus == statusBudgetExceeded {
+			if err := updateBudgetExceededExecutionDiagnostics(ctx, tx, executionID, res); err != nil {
+				return false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return false, fmt.Errorf("commit complete execution: %w", err)
+			}
+		}
 		return false, nil
 	}
 
@@ -662,7 +685,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 
 	updateExecQuery := `
 		UPDATE executions
-		SET status = CASE WHEN status = 'cancelled' THEN status ELSE $2 END,
+		SET status = CASE WHEN status IN ('cancelled', 'BudgetExceeded') THEN status ELSE $2 END,
 		    exit_code = $3,
 		    verification_passed = $4,
 		    verification_output = $5,
@@ -682,67 +705,101 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		return false, fmt.Errorf("update execution terminal state: %w", err)
 	}
 
-	retried := false
-	if res.Status == statusSucceeded && taskStatus != statusCancelled {
-		_, err = tx.Exec(ctx, `
-			UPDATE tasks
-			SET status = 'succeeded', completed_at = NOW(), updated_at = NOW()
-			WHERE id = $1 AND status != 'cancelled'
-		`, taskID)
-		if err != nil {
-			return false, fmt.Errorf("update task succeeded: %w", err)
-		}
-	} else if res.Status == statusFailed {
-		if taskStatus != statusCancelled {
-			if attemptNumber < maxAttempts && nextExecutionID != "" {
-				// Trigger retry attempt
-				insertRetry := `
-					INSERT INTO executions (
-						id, task_id, namespace, workspace_name, attempt_number, status, created_at
-					) VALUES ($1, $2, $3, $4, $5, 'scheduled', NOW())
-				`
-				_, err = tx.Exec(ctx, insertRetry, nextExecutionID, taskID, namespace, workspaceName, attemptNumber+1)
-				if err != nil {
-					return false, fmt.Errorf("insert retry execution: %w", err)
-				}
-				retried = true
-			} else {
-				_, err = tx.Exec(ctx, `
-					UPDATE tasks
-					SET status = 'failed', completed_at = NOW(), updated_at = NOW()
-					WHERE id = $1 AND status != 'cancelled'
-				`, taskID)
-				if err != nil {
-					return false, fmt.Errorf("update task failed: %w", err)
-				}
-			}
-		}
-	} else if res.Status == statusTestTamperingDetected {
-		if taskStatus != statusCancelled {
-			_, err = tx.Exec(ctx, `
-				UPDATE tasks
-				SET status = 'TestTamperingDetected', completed_at = NOW(), updated_at = NOW()
-				WHERE id = $1 AND status != 'cancelled'
-			`, taskID)
-			if err != nil {
-				return false, fmt.Errorf("update task tamper detected: %w", err)
-			}
-		}
-	} else if res.Status == statusCancelled {
-		_, err = tx.Exec(ctx, `
-			UPDATE tasks
-			SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
-			WHERE id = $1
-		`, taskID)
-		if err != nil {
-			return false, fmt.Errorf("update task cancelled: %w", err)
-		}
+	retried, err := applyExecutionOutcome(
+		ctx, tx, taskID, namespace, workspaceName, taskStatus,
+		attemptNumber, maxAttempts, res.Status, nextExecutionID,
+	)
+	if err != nil {
+		return false, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit complete execution: %w", err)
 	}
 	return retried, nil
+}
+
+func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, executionID string, res ExecutionResult) error {
+	verificationOutput := truncateTail(res.VerificationOutput)
+	diffStat := truncateHead(res.DiffStat)
+	diff := truncateHead(res.Diff)
+	logBuffer := truncateTail(res.LogBuffer)
+
+	_, err := tx.Exec(ctx, `
+		UPDATE executions
+		SET exit_code = COALESCE($2, exit_code),
+		    verification_passed = COALESCE($3, verification_passed),
+		    verification_output = CASE WHEN $4 <> '' THEN $4 ELSE verification_output END,
+		    tamper_detected = tamper_detected OR $5,
+		    diff_stat = CASE WHEN $6 <> '' THEN $6 ELSE diff_stat END,
+		    diff = CASE WHEN $7 <> '' THEN $7 ELSE diff END,
+		    error_message = CASE WHEN COALESCE(error_message, '') <> '' THEN error_message ELSE $8 END,
+		    log_buffer = CASE WHEN $9 <> '' THEN $9 ELSE log_buffer END,
+		    completed_at = COALESCE(completed_at, NOW())
+		WHERE id = $1
+	`, executionID, res.ExitCode, res.VerificationPassed, verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer)
+	if err != nil {
+		return fmt.Errorf("update budget-exceeded execution diagnostics: %w", err)
+	}
+	return nil
+}
+
+func isTerminalExecutionStatus(status string) bool {
+	switch status {
+	case statusSucceeded, statusFailed, statusCancelled, statusTestTamperingDetected, statusBudgetExceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+func applyExecutionOutcome(
+	ctx context.Context,
+	tx pgx.Tx,
+	taskID, namespace, workspaceName, taskStatus string,
+	attemptNumber, maxAttempts int,
+	resStatus, nextExecutionID string,
+) (bool, error) {
+	if resStatus == statusCancelled {
+		_, err := tx.Exec(ctx, `
+			UPDATE tasks
+			SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
+			WHERE id = $1 AND status != 'BudgetExceeded'
+		`, taskID)
+		if err != nil {
+			return false, fmt.Errorf("update task cancelled: %w", err)
+		}
+		return false, nil
+	}
+
+	if taskStatus == statusCancelled || taskStatus == statusBudgetExceeded {
+		return false, nil
+	}
+
+	if resStatus == statusFailed && attemptNumber < maxAttempts && nextExecutionID != "" {
+		insertRetry := `
+			INSERT INTO executions (
+				id, task_id, namespace, workspace_name, attempt_number, status, created_at
+			) VALUES ($1, $2, $3, $4, $5, 'scheduled', NOW())
+		`
+		if _, err := tx.Exec(ctx, insertRetry, nextExecutionID, taskID, namespace, workspaceName, attemptNumber+1); err != nil {
+			return false, fmt.Errorf("insert retry execution: %w", err)
+		}
+		return true, nil
+	}
+
+	switch resStatus {
+	case statusSucceeded, statusFailed, statusTestTamperingDetected, statusBudgetExceeded:
+		_, err := tx.Exec(ctx, `
+			UPDATE tasks
+			SET status = $2, completed_at = NOW(), updated_at = NOW()
+			WHERE id = $1 AND status NOT IN ('cancelled', 'BudgetExceeded')
+		`, taskID, resStatus)
+		if err != nil {
+			return false, fmt.Errorf("update task %s: %w", resStatus, err)
+		}
+	}
+	return false, nil
 }
 
 // ReapOrphanExecutions identifies executions with stale heartbeats, marks them failed,
@@ -796,23 +853,23 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 
 		_, _ = tx.Exec(ctx, `
 			UPDATE executions
-			SET status = CASE WHEN status = 'cancelled' THEN status ELSE 'failed' END,
+			SET status = CASE WHEN status IN ('cancelled', 'BudgetExceeded') THEN status ELSE 'failed' END,
 			    error_message = $2,
 			    completed_at = NOW()
 			WHERE id = $1
 		`, orphan.ID, res.ErrorMessage)
 
-		if orphan.AttemptNumber < maxAttempts && taskStatus != statusCancelled {
+		if orphan.AttemptNumber < maxAttempts && taskStatus != statusCancelled && taskStatus != statusBudgetExceeded {
 			_, _ = tx.Exec(ctx, `
 				INSERT INTO executions (
 					id, task_id, namespace, workspace_name, attempt_number, status, created_at
 				) VALUES ($1, $2, $3, $4, $5, 'scheduled', NOW())
 			`, nextExecID, orphan.TaskID, orphan.Namespace, orphan.WorkspaceName, orphan.AttemptNumber+1)
-		} else if taskStatus != statusCancelled {
+		} else if taskStatus != statusCancelled && taskStatus != statusBudgetExceeded {
 			_, _ = tx.Exec(ctx, `
 				UPDATE tasks
 				SET status = 'failed', completed_at = NOW(), updated_at = NOW()
-				WHERE id = $1 AND status != 'cancelled'
+				WHERE id = $1 AND status NOT IN ('cancelled', 'BudgetExceeded')
 			`, orphan.TaskID)
 		}
 	}
@@ -821,6 +878,174 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 		return nil, fmt.Errorf("commit orphan reap: %w", err)
 	}
 	return orphans, nil
+}
+
+// TaskBudgetReconciliation captures actual usage and released reservations for a single completed LLM call.
+type TaskBudgetReconciliation struct {
+	ExecutionID            string
+	InputTokens            int64
+	OutputTokens           int64
+	CachedTokens           int64
+	Turns                  int
+	CostMicrocents         int64
+	ReleasedTokens         int64
+	ReleasedTurns          int
+	ReleasedCostMicrocents int64
+}
+
+// ReserveTaskBudget atomically reserves estimated tokens, cost, and 1 turn for an active task.
+// Returns ErrUnknownModelPrice if max_cost_microcents is configured and priceKnown is false.
+// Returns ErrBudgetExceeded if the task is already BudgetExceeded or if any configured limit would be exceeded.
+func (p *Postgres) ReserveTaskBudget(ctx context.Context, taskID string, reserveTokens, reserveCostMicrocents int64, priceKnown bool) (*Task, error) {
+	if reserveTokens < 0 || reserveCostMicrocents < 0 {
+		return nil, fmt.Errorf("budget reservation must be non-negative")
+	}
+	query := `
+		UPDATE tasks t
+		SET reserved_tokens = t.reserved_tokens + $2,
+		    reserved_cost_microcents = t.reserved_cost_microcents + $3,
+		    reserved_turns = t.reserved_turns + 1,
+		    updated_at = NOW()
+		WHERE t.id = $1
+		  AND t.status IN ('pending', 'running')
+		  AND (t.max_total_tokens IS NULL OR t.used_input_tokens + t.used_output_tokens + t.used_cached_tokens + t.reserved_tokens + $2 <= t.max_total_tokens)
+		  AND (t.max_cost_microcents IS NULL OR ($4 AND t.used_cost_microcents + t.reserved_cost_microcents + $3 <= t.max_cost_microcents))
+		  AND (t.max_turns IS NULL OR t.used_turns + t.reserved_turns + 1 <= t.max_turns)
+		RETURNING ` + taskSelectColumns
+	t, err := scanTask(p.Pool.QueryRow(ctx, query, taskID, reserveTokens, reserveCostMicrocents, priceKnown))
+	if err == nil {
+		return &t, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("reserve task budget: %w", err)
+	}
+
+	var status string
+	var maxCostMicrocents *int64
+	err = p.Pool.QueryRow(ctx, "SELECT status, max_cost_microcents FROM tasks WHERE id = $1", taskID).Scan(&status, &maxCostMicrocents)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("check task status for budget reservation: %w", err)
+	}
+	if status != statusBudgetExceeded && status != statusPending && status != statusRunning {
+		return nil, ErrInvalidStatus
+	}
+	if status == statusBudgetExceeded {
+		return nil, ErrBudgetExceeded
+	}
+	if !priceKnown && maxCostMicrocents != nil {
+		return nil, ErrUnknownModelPrice
+	}
+	return nil, ErrBudgetExceeded
+}
+
+// ReconcileTaskBudget atomically records actual token/turn/cost usage and releases reserved amounts.
+// If rec.ExecutionID is non-empty, the corresponding execution usage counters are also incremented.
+func (p *Postgres) ReconcileTaskBudget(ctx context.Context, taskID string, rec TaskBudgetReconciliation) (*Task, error) {
+	if rec.InputTokens < 0 || rec.OutputTokens < 0 || rec.CachedTokens < 0 || rec.Turns < 0 ||
+		rec.CostMicrocents < 0 || rec.ReleasedTokens < 0 || rec.ReleasedTurns < 0 || rec.ReleasedCostMicrocents < 0 {
+		return nil, fmt.Errorf("budget reconciliation values must be non-negative")
+	}
+
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	query := `
+		UPDATE tasks t
+		SET used_input_tokens = t.used_input_tokens + $2,
+		    used_output_tokens = t.used_output_tokens + $3,
+		    used_cached_tokens = t.used_cached_tokens + $4,
+		    used_turns = t.used_turns + $5,
+		    used_cost_microcents = t.used_cost_microcents + $6,
+		    reserved_tokens = GREATEST(0, t.reserved_tokens - $7),
+		    reserved_turns = GREATEST(0, t.reserved_turns - $8),
+		    reserved_cost_microcents = GREATEST(0, t.reserved_cost_microcents - $9),
+		    updated_at = NOW()
+		WHERE t.id = $1
+		RETURNING ` + taskSelectColumns
+	t, err := scanTask(tx.QueryRow(ctx, query,
+		taskID,
+		rec.InputTokens, rec.OutputTokens, rec.CachedTokens, rec.Turns, rec.CostMicrocents,
+		rec.ReleasedTokens, rec.ReleasedTurns, rec.ReleasedCostMicrocents,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("reconcile task budget: %w", err)
+	}
+
+	if rec.ExecutionID != "" {
+		_, err = tx.Exec(ctx, `
+			UPDATE executions
+			SET used_input_tokens = used_input_tokens + $2,
+			    used_output_tokens = used_output_tokens + $3,
+			    used_cached_tokens = used_cached_tokens + $4,
+			    used_turns = used_turns + $5,
+			    used_cost_microcents = used_cost_microcents + $6
+			WHERE id = $1 AND task_id = $7
+		`, rec.ExecutionID, rec.InputTokens, rec.OutputTokens, rec.CachedTokens, rec.Turns, rec.CostMicrocents, taskID)
+		if err != nil {
+			return nil, fmt.Errorf("reconcile execution budget: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit budget reconciliation: %w", err)
+	}
+	return &t, nil
+}
+
+// MarkTaskBudgetExceeded atomically transitions an active task and its active executions to BudgetExceeded.
+// If the task is already in a terminal state, that terminal state is preserved.
+func (p *Postgres) MarkTaskBudgetExceeded(ctx context.Context, taskID, reason string) (*Task, error) {
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	query := `
+		UPDATE tasks t
+		SET status = 'BudgetExceeded',
+		    completed_at = COALESCE(t.completed_at, NOW()),
+		    updated_at = NOW()
+		WHERE t.id = $1
+		  AND t.status IN ('pending', 'running')
+		RETURNING ` + taskSelectColumns
+	t, err := scanTask(tx.QueryRow(ctx, query, taskID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			_ = tx.Rollback(ctx)
+			existing, getErr := p.GetTask(ctx, taskID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			return existing, nil
+		}
+		return nil, fmt.Errorf("mark task budget exceeded: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE executions
+		SET status = 'BudgetExceeded',
+		    error_message = COALESCE(NULLIF($2, ''), error_message, 'task budget exceeded'),
+		    completed_at = COALESCE(completed_at, NOW())
+		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying')
+	`, taskID, reason)
+	if err != nil {
+		return nil, fmt.Errorf("mark executions budget exceeded: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit mark task budget exceeded: %w", err)
+	}
+	return &t, nil
 }
 
 func encodeTestOracleJSON(patterns []string) ([]byte, error) {

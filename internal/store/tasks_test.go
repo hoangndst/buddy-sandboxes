@@ -686,3 +686,213 @@ func TestRecordExecutionSnapshotPostgres(t *testing.T) {
 	assertSnapField("List.ResolvedAgentID", execs[0].ResolvedAgentID, snap.AgentID)
 	assertSnapField("List.ResolvedImage", execs[0].ResolvedImage, snap.Image)
 }
+
+func TestTaskBudgetMigrationAndValidation(t *testing.T) {
+	raw, err := migrationFiles.ReadFile("migrations/019_task_budgets.sql")
+	if err != nil {
+		t.Fatalf("read 019_task_budgets.sql: %v", err)
+	}
+	sqlText := string(raw)
+	for _, want := range []string{
+		"max_total_tokens",
+		"max_cost_microcents",
+		"max_turns",
+		"used_input_tokens",
+		"used_output_tokens",
+		"used_cached_tokens",
+		"used_turns",
+		"used_cost_microcents",
+		"reserved_tokens",
+		"reserved_turns",
+		"reserved_cost_microcents",
+		"task_id",
+		"execution_id",
+		"BudgetExceeded",
+	} {
+		if !strings.Contains(sqlText, want) {
+			t.Fatalf("019_task_budgets.sql missing %q", want)
+		}
+	}
+
+	var db Postgres
+	if _, err := db.ReserveTaskBudget(t.Context(), "task_1", -1, 0, true); err == nil {
+		t.Fatal("expected error for negative reserveTokens")
+	}
+	if _, err := db.ReserveTaskBudget(t.Context(), "task_1", 0, -5, true); err == nil {
+		t.Fatal("expected error for negative reserveCostMicrocents")
+	}
+	if _, err := db.ReconcileTaskBudget(t.Context(), "task_1", TaskBudgetReconciliation{InputTokens: -1}); err == nil {
+		t.Fatal("expected error for negative InputTokens")
+	}
+}
+
+func TestPostgresTaskBudgetLifecycle(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	taskID, _ := createBudgetedTestTask(t, db, userID, 1000, 50000, 2)
+	claimedExecID := verifyBudgetReserveAndReconcile(t, db, taskID)
+	verifyBudgetExceededCircuitBreaker(t, db, taskID, claimedExecID)
+}
+
+func createBudgetedTestTask(t *testing.T, db *Postgres, userID string, maxTokens, maxCost int64, maxTurns int) (string, string) {
+	t.Helper()
+	ctx := t.Context()
+
+	taskID := fmt.Sprintf("task_budget_%d", time.Now().UnixNano())
+	execID := fmt.Sprintf("exec_budget_%d", time.Now().UnixNano())
+
+	created, isNew, err := db.CreateTask(ctx, &Task{
+		ID:                taskID,
+		UserID:            userID,
+		Namespace:         "default",
+		WorkspaceName:     fmt.Sprintf("ws_budget_%d", time.Now().UnixNano()),
+		Prompt:            "budgeted task",
+		IdempotencyKey:    fmt.Sprintf("key_budget_%d", time.Now().UnixNano()),
+		MaxAttempts:       2,
+		MaxTotalTokens:    &maxTokens,
+		MaxCostMicrocents: &maxCost,
+		MaxTurns:          &maxTurns,
+	}, execID)
+	if err != nil || !isNew {
+		t.Fatalf("CreateTask: isNew=%v err=%v", isNew, err)
+	}
+	if created.MaxTotalTokens == nil || *created.MaxTotalTokens != maxTokens {
+		t.Fatalf("MaxTotalTokens = %v, want %d", created.MaxTotalTokens, maxTokens)
+	}
+
+	got, err := db.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if got.MaxCostMicrocents == nil || *got.MaxCostMicrocents != maxCost || got.MaxTurns == nil || *got.MaxTurns != maxTurns {
+		t.Fatalf("unexpected budget limits on GetTask: %+v", got)
+	}
+
+	listed, err := db.ListTasks(ctx, TaskFilter{UserID: userID, Limit: 10})
+	if err != nil || len(listed) == 0 {
+		t.Fatalf("ListTasks: len=%d err=%v", len(listed), err)
+	}
+
+	return taskID, execID
+}
+
+func verifyBudgetReserveAndReconcile(t *testing.T, db *Postgres, taskID string) string {
+	t.Helper()
+	ctx := t.Context()
+
+	exec, err := db.ClaimNextExecution(ctx, "worker-budget")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	// Unknown model price fails closed with ErrUnknownModelPrice when max_cost_microcents is set
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 100, 0, false); !errors.Is(err, ErrUnknownModelPrice) {
+		t.Fatalf("expected ErrUnknownModelPrice, got %v", err)
+	}
+
+	// Reserve within budget (consumes 1 reserved turn)
+	resTask, err := db.ReserveTaskBudget(ctx, taskID, 400, 10000, true)
+	if err != nil {
+		t.Fatalf("ReserveTaskBudget: %v", err)
+	}
+	if resTask.ReservedTokens != 400 || resTask.ReservedTurns != 1 || resTask.ReservedCostMicrocents != 10000 {
+		t.Fatalf("unexpected reservation: tokens=%d turns=%d cost=%d", resTask.ReservedTokens, resTask.ReservedTurns, resTask.ReservedCostMicrocents)
+	}
+
+	// Exceeding token limit fails atomically with ErrBudgetExceeded
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 700, 1000, true); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded, got %v", err)
+	}
+
+	// Reconcile turn 1
+	recTask, err := db.ReconcileTaskBudget(ctx, taskID, TaskBudgetReconciliation{
+		ExecutionID:            exec.ID,
+		InputTokens:            200,
+		OutputTokens:           100,
+		CachedTokens:           50,
+		Turns:                  1,
+		CostMicrocents:         8000,
+		ReleasedTokens:         400,
+		ReleasedTurns:          1,
+		ReleasedCostMicrocents: 10000,
+	})
+	if err != nil {
+		t.Fatalf("ReconcileTaskBudget: %v", err)
+	}
+	assertReconciledTaskCounters(t, recTask)
+
+	gotExec, err := db.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("GetExecution: %v", err)
+	}
+	if gotExec.UsedInputTokens != 200 || gotExec.UsedOutputTokens != 100 || gotExec.UsedCachedTokens != 50 ||
+		gotExec.UsedTurns != 1 || gotExec.UsedCostMicrocents != 8000 {
+		t.Fatalf("unexpected execution usage counters: %+v", gotExec)
+	}
+
+	// Concurrent turn 2 reservation consumes remaining turn budget (usedTurns=1 + reservedTurns=1 == maxTurns=2)
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100, true); err != nil {
+		t.Fatalf("ReserveTaskBudget turn 2: %v", err)
+	}
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100, true); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded while turn 2 reserved, got %v", err)
+	}
+	if _, err := db.ReconcileTaskBudget(ctx, taskID, TaskBudgetReconciliation{
+		ExecutionID:            exec.ID,
+		Turns:                  1,
+		ReleasedTokens:         10,
+		ReleasedTurns:          1,
+		ReleasedCostMicrocents: 100,
+	}); err != nil {
+		t.Fatalf("ReconcileTaskBudget turn 2: %v", err)
+	}
+	if _, err := db.ReserveTaskBudget(ctx, taskID, 10, 100, true); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded after max_turns reached, got %v", err)
+	}
+
+	return exec.ID
+}
+
+func assertReconciledTaskCounters(t *testing.T, recTask *Task) {
+	t.Helper()
+	if recTask.UsedInputTokens != 200 || recTask.UsedOutputTokens != 100 || recTask.UsedCachedTokens != 50 ||
+		recTask.UsedTurns != 1 || recTask.UsedCostMicrocents != 8000 ||
+		recTask.ReservedTokens != 0 || recTask.ReservedTurns != 0 || recTask.ReservedCostMicrocents != 0 {
+		t.Fatalf("unexpected reconciled task counters: %+v", recTask)
+	}
+}
+
+func verifyBudgetExceededCircuitBreaker(t *testing.T, db *Postgres, taskID, execID string) {
+	t.Helper()
+	ctx := t.Context()
+
+	exceededTask, err := db.MarkTaskBudgetExceeded(ctx, taskID, "max turns exceeded")
+	if err != nil {
+		t.Fatalf("MarkTaskBudgetExceeded: %v", err)
+	}
+	if exceededTask.Status != statusBudgetExceeded {
+		t.Fatalf("Status = %q, want %q", exceededTask.Status, statusBudgetExceeded)
+	}
+
+	// CancelTask and CompleteExecution must not overwrite BudgetExceeded
+	if err := db.CancelTask(ctx, taskID); err != nil {
+		t.Fatalf("CancelTask on BudgetExceeded: %v", err)
+	}
+	retried, err := db.CompleteExecution(ctx, execID, ExecutionResult{Status: statusSucceeded}, "")
+	if err != nil || retried {
+		t.Fatalf("CompleteExecution on BudgetExceeded: retried=%v err=%v", retried, err)
+	}
+	finalTask, err := db.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetTask final: %v", err)
+	}
+	if finalTask.Status != statusBudgetExceeded {
+		t.Fatalf("final task status = %q, want %q", finalTask.Status, statusBudgetExceeded)
+	}
+	finalExec, err := db.GetExecution(ctx, execID)
+	if err != nil {
+		t.Fatalf("GetExecution final: %v", err)
+	}
+	if finalExec.Status != statusBudgetExceeded {
+		t.Fatalf("final exec status = %q, want %q", finalExec.Status, statusBudgetExceeded)
+	}
+}

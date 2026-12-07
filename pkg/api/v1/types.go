@@ -257,6 +257,7 @@ const (
 	TaskStateFailed                TaskState = "failed"
 	TaskStateCancelled             TaskState = "cancelled"
 	TaskStateTestTamperingDetected TaskState = "TestTamperingDetected"
+	TaskStateBudgetExceeded        TaskState = "BudgetExceeded"
 )
 
 // ExecutionState represents the lifecycle phase of an individual task execution attempt.
@@ -270,17 +271,21 @@ const (
 	ExecutionStateFailed                ExecutionState = "failed"
 	ExecutionStateCancelled             ExecutionState = "cancelled"
 	ExecutionStateTestTamperingDetected ExecutionState = "TestTamperingDetected"
+	ExecutionStateBudgetExceeded        ExecutionState = "BudgetExceeded"
 )
 
 // CreateTaskRequest defines the payload to submit an autonomous task.
 type CreateTaskRequest struct {
-	Namespace     string   `json:"namespace,omitempty"`
-	WorkspaceName string   `json:"workspaceName,omitempty"`
-	AgentID       string   `json:"agentId"`
-	Prompt        string   `json:"prompt"`
-	TargetBranch  *string  `json:"targetBranch,omitempty"`
-	MaxAttempts   *int     `json:"maxAttempts,omitempty"`
-	TestOracle    []string `json:"testOracle,omitempty"`
+	Namespace      string   `json:"namespace,omitempty"`
+	WorkspaceName  string   `json:"workspaceName,omitempty"`
+	AgentID        string   `json:"agentId"`
+	Prompt         string   `json:"prompt"`
+	TargetBranch   *string  `json:"targetBranch,omitempty"`
+	MaxAttempts    *int     `json:"maxAttempts,omitempty"`
+	MaxTotalTokens *int64   `json:"maxTotalTokens,omitempty"`
+	MaxCostCents   *int64   `json:"maxCostCents,omitempty"`
+	MaxTurns       *int     `json:"maxTurns,omitempty"`
+	TestOracle     []string `json:"testOracle,omitempty"`
 }
 
 // TaskResponse represents the API response for a task.
@@ -296,6 +301,14 @@ type TaskResponse struct {
 	IdempotencyKey    string     `json:"idempotencyKey"`
 	Status            TaskState  `json:"status"`
 	MaxAttempts       int        `json:"maxAttempts"`
+	MaxTotalTokens    *int64     `json:"maxTotalTokens,omitempty"`
+	MaxCostCents      *int64     `json:"maxCostCents,omitempty"`
+	MaxTurns          *int       `json:"maxTurns,omitempty"`
+	UsedInputTokens   int64      `json:"usedInputTokens"`
+	UsedOutputTokens  int64      `json:"usedOutputTokens"`
+	UsedCachedTokens  int64      `json:"usedCachedTokens"`
+	UsedTurns         int        `json:"usedTurns"`
+	UsedCostCents     float64    `json:"usedCostCents"`
 	ActiveExecutionID *string    `json:"activeExecutionId,omitempty"`
 	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
@@ -326,6 +339,11 @@ type ExecutionResponse struct {
 	Diff               *string        `json:"diff,omitempty"`
 	ErrorMessage       *string        `json:"errorMessage,omitempty"`
 	LogBuffer          *string        `json:"logBuffer,omitempty"`
+	UsedInputTokens    int64          `json:"usedInputTokens"`
+	UsedOutputTokens   int64          `json:"usedOutputTokens"`
+	UsedCachedTokens   int64          `json:"usedCachedTokens"`
+	UsedTurns          int            `json:"usedTurns"`
+	UsedCostCents      float64        `json:"usedCostCents"`
 	StartedAt          *time.Time     `json:"startedAt,omitempty"`
 	LastHeartbeatAt    *time.Time     `json:"lastHeartbeatAt,omitempty"`
 	CompletedAt        *time.Time     `json:"completedAt,omitempty"`

@@ -187,6 +187,9 @@ func (m *memTaskStore) CancelTask(ctx context.Context, id string) error {
 	if !ok {
 		return store.ErrNotFound
 	}
+	if t.Status == statusBudgetExceeded || t.Status == testStatusSucceeded || t.Status == testStatusFailed || t.Status == testStatusCancelled || t.Status == statusTestTamperingDetected {
+		return nil
+	}
 	t.Status = testStatusCancelled
 	now := time.Now().UTC()
 	t.CompletedAt = &now
@@ -484,7 +487,7 @@ func (m *memTaskStore) CompleteExecution(ctx context.Context, executionID string
 	if !ok {
 		return false, store.ErrNotFound
 	}
-	if e.Status == testStatusSucceeded || e.Status == testStatusFailed || e.Status == testStatusCancelled || e.Status == statusTestTamperingDetected {
+	if e.Status == testStatusSucceeded || e.Status == testStatusFailed || e.Status == testStatusCancelled || e.Status == statusTestTamperingDetected || e.Status == statusBudgetExceeded {
 		return false, nil
 	}
 	now := time.Now().UTC()
@@ -532,9 +535,17 @@ func (m *memTaskStore) CompleteExecution(ctx context.Context, executionID string
 			t.CompletedAt = &now
 		}
 		return false, nil
+	} else if res.Status == statusBudgetExceeded {
+		if t.Status != testStatusCancelled && t.Status != statusBudgetExceeded {
+			t.Status = statusBudgetExceeded
+			t.CompletedAt = &now
+		}
+		return false, nil
 	} else if res.Status == testStatusCancelled {
-		t.Status = testStatusCancelled
-		t.CompletedAt = &now
+		if t.Status != statusBudgetExceeded {
+			t.Status = testStatusCancelled
+			t.CompletedAt = &now
+		}
 	}
 	return false, nil
 }
@@ -934,5 +945,118 @@ func TestCreateTaskWithoutWorkspaceName(t *testing.T) {
 	}
 	if resp.WorkspaceName != "" {
 		t.Fatalf("expected empty workspaceName for scratch task, got %q", resp.WorkspaceName)
+	}
+}
+
+func TestTaskBudgetValidationAndResponses(t *testing.T) {
+	memStore := newMemTaskStore()
+	memStore.agents["agent-budget"] = &store.Agent{
+		ID:          "agent-budget",
+		Name:        "Budget Agent",
+		HarnessType: "codex",
+		ModelName:   "gpt-5",
+		OwnerKind:   "platform",
+		Enabled:     true,
+	}
+
+	h := NewTaskHandlers(nil, memStore, nil)
+	ctx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID:        "usr-1",
+		Namespace: "default",
+		Role:      identity.RoleUser,
+	}), "default")
+
+	invalidCases := []struct {
+		name string
+		body string
+	}{
+		{name: "zero maxTotalTokens", body: `{"agentId":"agent-budget","prompt":"hi","maxTotalTokens":0}`},
+		{name: "negative maxTotalTokens", body: `{"agentId":"agent-budget","prompt":"hi","maxTotalTokens":-5}`},
+		{name: "zero maxCostCents", body: `{"agentId":"agent-budget","prompt":"hi","maxCostCents":0}`},
+		{name: "negative maxCostCents", body: `{"agentId":"agent-budget","prompt":"hi","maxCostCents":-1}`},
+		{name: "zero maxTurns", body: `{"agentId":"agent-budget","prompt":"hi","maxTurns":0}`},
+		{name: "negative maxTurns", body: `{"agentId":"agent-budget","prompt":"hi","maxTurns":-2}`},
+	}
+
+	for i, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(tc.body)).WithContext(ctx)
+			req.Header.Set("Idempotency-Key", fmt.Sprintf("idem-budget-invalid-%d", i))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 Bad Request, got %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+
+	validBody := `{"agentId":"agent-budget","prompt":"run within budget","maxTotalTokens":50000,"maxCostCents":250,"maxTurns":12}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(validBody)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idem-budget-valid")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var created apiv1.TaskResponse
+	if err := json.NewDecoder(w.Body).Decode(&created); err != nil {
+		t.Fatalf("decode task response: %v", err)
+	}
+	if created.MaxTotalTokens == nil || *created.MaxTotalTokens != 50000 {
+		t.Fatalf("expected MaxTotalTokens=50000, got %v", created.MaxTotalTokens)
+	}
+	if created.MaxCostCents == nil || *created.MaxCostCents != 250 {
+		t.Fatalf("expected MaxCostCents=250, got %v", created.MaxCostCents)
+	}
+	if created.MaxTurns == nil || *created.MaxTurns != 12 {
+		t.Fatalf("expected MaxTurns=12, got %v", created.MaxTurns)
+	}
+
+	// Verify persisted microcents on store.Task and usage conversion in GetTask + GetExecution
+	storedTask := memStore.tasks[created.ID]
+	if storedTask.MaxCostMicrocents == nil || *storedTask.MaxCostMicrocents != 250*MicrocentsPerCent {
+		t.Fatalf("expected stored MaxCostMicrocents=%d, got %v", 250*MicrocentsPerCent, storedTask.MaxCostMicrocents)
+	}
+	storedTask.UsedInputTokens = 1200
+	storedTask.UsedOutputTokens = 300
+	storedTask.UsedCachedTokens = 400
+	storedTask.UsedTurns = 3
+	storedTask.UsedCostMicrocents = 15000 // 1.5 cents
+
+	execID := *created.ActiveExecutionID
+	storedExec := memStore.executions[execID]
+	storedExec.UsedInputTokens = 1200
+	storedExec.UsedOutputTokens = 300
+	storedExec.UsedCachedTokens = 400
+	storedExec.UsedTurns = 3
+	storedExec.UsedCostMicrocents = 15000
+
+	getTaskReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+created.ID, nil).WithContext(ctx)
+	getTaskW := httptest.NewRecorder()
+	h.ServeHTTP(getTaskW, getTaskReq)
+	if getTaskW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on GetTask, got %d", getTaskW.Code)
+	}
+	var gotTask apiv1.TaskResponse
+	if err := json.NewDecoder(getTaskW.Body).Decode(&gotTask); err != nil {
+		t.Fatalf("decode GetTask: %v", err)
+	}
+	if gotTask.UsedInputTokens != 1200 || gotTask.UsedOutputTokens != 300 || gotTask.UsedCachedTokens != 400 || gotTask.UsedTurns != 3 || gotTask.UsedCostCents != 1.5 {
+		t.Fatalf("unexpected task usage fields: %+v", gotTask)
+	}
+
+	getExecReq := httptest.NewRequest(http.MethodGet, "/api/v1/executions/"+execID, nil).WithContext(ctx)
+	getExecW := httptest.NewRecorder()
+	h.ServeHTTP(getExecW, getExecReq)
+	if getExecW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on GetExecution, got %d", getExecW.Code)
+	}
+	var gotExec apiv1.ExecutionResponse
+	if err := json.NewDecoder(getExecW.Body).Decode(&gotExec); err != nil {
+		t.Fatalf("decode GetExecution: %v", err)
+	}
+	if gotExec.UsedInputTokens != 1200 || gotExec.UsedOutputTokens != 300 || gotExec.UsedCachedTokens != 400 || gotExec.UsedTurns != 3 || gotExec.UsedCostCents != 1.5 {
+		t.Fatalf("unexpected execution usage fields: %+v", gotExec)
 	}
 }

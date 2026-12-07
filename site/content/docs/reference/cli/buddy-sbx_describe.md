@@ -18,6 +18,7 @@ Describe displays detailed metadata, configuration, and runtime status of a reso
 Supported resource types:
   - sandboxes (aliases: sandbox, sbx)
   - sessions  (aliases: session, sess)
+  - tasks     (alias: task)
   - users     (aliases: user)
 
 ```
@@ -38,6 +39,9 @@ buddy-sbx describe <resource> <name> [flags]
 
   # Describe a session in path format
   buddy-sbx describe sess my-box/sess-9b9ad3488cc2
+
+  # Describe a task
+  buddy-sbx describe task task_01jfa3
 
   # Describe a user account
   buddy-sbx describe user usr_alice

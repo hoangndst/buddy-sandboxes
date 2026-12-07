@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -235,20 +236,45 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		maxAttempts = *req.MaxAttempts
 	}
 
+	if req.MaxTotalTokens != nil && *req.MaxTotalTokens <= 0 {
+		http.Error(w, "maxTotalTokens must be greater than 0", http.StatusBadRequest)
+		return
+	}
+	var maxCostMicrocents *int64
+	if req.MaxCostCents != nil {
+		if *req.MaxCostCents <= 0 {
+			http.Error(w, "maxCostCents must be greater than 0", http.StatusBadRequest)
+			return
+		}
+		if *req.MaxCostCents > math.MaxInt64/MicrocentsPerCent {
+			http.Error(w, "maxCostCents exceeds maximum supported value", http.StatusBadRequest)
+			return
+		}
+		v := *req.MaxCostCents * MicrocentsPerCent
+		maxCostMicrocents = &v
+	}
+	if req.MaxTurns != nil && *req.MaxTurns <= 0 {
+		http.Error(w, "maxTurns must be greater than 0", http.StatusBadRequest)
+		return
+	}
+
 	taskID := generateID("task")
 	execID := generateID("exec")
 
 	task := &store.Task{
-		ID:             taskID,
-		UserID:         principal.ID,
-		Namespace:      ns,
-		AgentID:        &trimmedAgentID,
-		WorkspaceName:  req.WorkspaceName,
-		Prompt:         req.Prompt,
-		TargetBranch:   req.TargetBranch,
-		TestOracle:     req.TestOracle,
-		IdempotencyKey: idempotencyKey,
-		MaxAttempts:    maxAttempts,
+		ID:                taskID,
+		UserID:            principal.ID,
+		Namespace:         ns,
+		AgentID:           &trimmedAgentID,
+		WorkspaceName:     req.WorkspaceName,
+		Prompt:            req.Prompt,
+		TargetBranch:      req.TargetBranch,
+		TestOracle:        req.TestOracle,
+		IdempotencyKey:    idempotencyKey,
+		MaxAttempts:       maxAttempts,
+		MaxTotalTokens:    req.MaxTotalTokens,
+		MaxCostMicrocents: maxCostMicrocents,
+		MaxTurns:          req.MaxTurns,
 	}
 
 	created, isNew, err := h.store.CreateTask(r.Context(), task, execID)
@@ -473,6 +499,11 @@ func (h *TaskHandlers) GetExecutionLogsHandler(w http.ResponseWriter, r *http.Re
 }
 
 func taskToResponse(t *store.Task) apiv1.TaskResponse {
+	var maxCostCents *int64
+	if t.MaxCostMicrocents != nil {
+		v := *t.MaxCostMicrocents / MicrocentsPerCent
+		maxCostCents = &v
+	}
 	return apiv1.TaskResponse{
 		ID:                t.ID,
 		UserID:            t.UserID,
@@ -485,6 +516,14 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		IdempotencyKey:    t.IdempotencyKey,
 		Status:            apiv1.TaskState(t.Status),
 		MaxAttempts:       t.MaxAttempts,
+		MaxTotalTokens:    t.MaxTotalTokens,
+		MaxCostCents:      maxCostCents,
+		MaxTurns:          t.MaxTurns,
+		UsedInputTokens:   t.UsedInputTokens,
+		UsedOutputTokens:  t.UsedOutputTokens,
+		UsedCachedTokens:  t.UsedCachedTokens,
+		UsedTurns:         t.UsedTurns,
+		UsedCostCents:     float64(t.UsedCostMicrocents) / float64(MicrocentsPerCent),
 		ActiveExecutionID: t.ActiveExecutionID,
 		CreatedAt:         t.CreatedAt,
 		UpdatedAt:         t.UpdatedAt,
@@ -511,6 +550,11 @@ func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 		Diff:               e.Diff,
 		ErrorMessage:       e.ErrorMessage,
 		LogBuffer:          e.LogBuffer,
+		UsedInputTokens:    e.UsedInputTokens,
+		UsedOutputTokens:   e.UsedOutputTokens,
+		UsedCachedTokens:   e.UsedCachedTokens,
+		UsedTurns:          e.UsedTurns,
+		UsedCostCents:      float64(e.UsedCostMicrocents) / float64(MicrocentsPerCent),
 		StartedAt:          e.StartedAt,
 		LastHeartbeatAt:    e.LastHeartbeatAt,
 		CompletedAt:        e.CompletedAt,

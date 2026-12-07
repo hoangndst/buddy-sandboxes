@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
@@ -21,20 +22,24 @@ import (
 
 const anthropicRequestLimit = 32 << 20
 const providerEventStream = "text/event-stream"
+const providerSSEDone = "[DONE]"
 
 type AnthropicProxyConfig struct {
-	HMACSecret   []byte
-	ProxyAddr    string
-	Store        *CredentialSessionStore
-	SandboxState SandboxAuthorizer
-	Transport    http.RoundTripper
+	HMACSecret     []byte
+	ProxyAddr      string
+	Store          *CredentialSessionStore
+	SandboxState   SandboxAuthorizer
+	Transport      http.RoundTripper
+	BudgetEnforcer *BudgetEnforcer
 }
 
 type anthropicProxy struct {
-	store  *CredentialSessionStore
-	secret []byte
-	client *http.Client
-	state  SandboxAuthorizer
+	store    *CredentialSessionStore
+	secret   []byte
+	client   *http.Client
+	state    SandboxAuthorizer
+	budgetMu sync.RWMutex
+	budget   *BudgetEnforcer
 }
 
 func NewAnthropicProxy(cfg AnthropicProxyConfig) (http.Handler, error) {
@@ -63,7 +68,27 @@ func NewAnthropicProxy(cfg AnthropicProxyConfig) (http.Handler, error) {
 			DisableCompression:    true,
 		}
 	}
-	return &anthropicProxy{store: cfg.Store, secret: append([]byte(nil), cfg.HMACSecret...), client: &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, state: cfg.SandboxState}, nil
+	return &anthropicProxy{
+		store:  cfg.Store,
+		secret: append([]byte(nil), cfg.HMACSecret...),
+		client: &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		state:  cfg.SandboxState,
+		budget: cfg.BudgetEnforcer,
+	}, nil
+}
+
+// SetBudgetEnforcer configures the task budget enforcer used by the Anthropic proxy.
+func (p *anthropicProxy) SetBudgetEnforcer(enforcer *BudgetEnforcer) {
+	p.budgetMu.Lock()
+	p.budget = enforcer
+	p.budgetMu.Unlock()
+}
+
+func (p *anthropicProxy) budgetEnforcer() *BudgetEnforcer {
+	p.budgetMu.RLock()
+	b := p.budget
+	p.budgetMu.RUnlock()
+	return b
 }
 
 //nolint:gocyclo // Request validation, fixed-origin forwarding, and bounded streaming share one trust boundary.
@@ -132,8 +157,8 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mediaReserve := estimateMediaReferenceTokens(body)
-	reserved := addTokenEstimate(int64(len(body)), mediaReserve)
-	reserved = addTokenEstimate(reserved, input.MaxTokens)
+	inputReserve := addTokenEstimate(int64(len(body)), mediaReserve)
+	reserved := addTokenEstimate(inputReserve, input.MaxTokens)
 	if reserved == math.MaxInt64 {
 		w.Header().Set("X-Buddy-Rate-Limited", "true")
 		http.Error(w, "Provider request exceeds session budget", http.StatusTooManyRequests)
@@ -146,6 +171,27 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.store.finishRequest(session)
+
+	budgetRes, budgetStatus, budgetErrMsg := p.budgetEnforcer().Reserve(
+		r.Context(), session.taskID, session.executionID, "anthropic", input.Model, inputReserve, input.MaxTokens,
+	)
+	if budgetStatus != 0 {
+		p.store.reconcileReservation(session, reservationID, reserved, 0)
+		if budgetStatus == http.StatusTooManyRequests {
+			writeBudgetExceededError(w, budgetErrMsg)
+			return
+		}
+		http.Error(w, budgetErrMsg, budgetStatus)
+		return
+	}
+	var (
+		finalUsage         TokenUsage
+		finalTurns         int
+		upstreamStatusCode int
+	)
+	defer func() {
+		budgetRes.Reconcile(finalUsage, finalTurns, upstreamStatusCode)
+	}()
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
 	defer cancel()
 	proxyToken, err := egressgateway.GenerateToken(egressgateway.Claims{Sub: "buddy-api", Ns: "buddy-sandboxes-system", Domains: []string{"api.anthropic.com"}, Exp: time.Now().Add(providerRequestTimeout + 30*time.Second).Unix()}, p.secret)
@@ -183,10 +229,15 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider request failed", http.StatusBadGateway)
 		return
 	}
+	upstreamStatusCode = response.StatusCode
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		p.store.reconcileReservation(session, reservationID, reserved, 0)
 		http.Error(w, "Provider redirects are not supported", http.StatusBadGateway)
 		return
+	}
+	if response.StatusCode >= http.StatusBadRequest {
+		p.store.reconcileReservation(session, reservationID, reserved, 0)
 	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "Request-Id"} {
 		if v := response.Header.Get(name); v != "" && !strings.ContainsAny(v, "\r\n") {
@@ -197,10 +248,25 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	flusher, _ := w.(http.Flusher)
 	remaining := int64(maxProviderResponse)
 	buf := make([]byte, 32<<10)
-	usageBody := make([]byte, 0, 16<<10)
 	isEventStream := strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), providerEventStream)
+	scanner := newAnthropicUsageScanner(isEventStream)
 	idle := time.AfterFunc(time.Minute, cancel)
 	defer idle.Stop()
+	reconcileStream := func(eof bool) {
+		usage, complete := scanner.Finish()
+		if response.StatusCode >= http.StatusBadRequest {
+			return
+		}
+		if eof && complete {
+			p.store.reconcileReservation(session, reservationID, reserved, usage.InputTokens+usage.OutputTokens)
+			finalUsage = usage
+			finalTurns = 1
+			return
+		}
+		if !eof {
+			p.store.reconcileReservation(session, reservationID, reserved, reserved)
+		}
+	}
 	for remaining > 0 {
 		size := int64(len(buf))
 		if size > remaining {
@@ -209,10 +275,9 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n, readErr := response.Body.Read(buf[:size])
 		if n > 0 {
 			idle.Reset(time.Minute)
-			if len(usageBody)+n <= maxProviderResponse {
-				usageBody = append(usageBody, buf[:n]...)
-			}
+			scanner.Feed(buf[:n])
 			if _, err := w.Write(buf[:n]); err != nil {
+				reconcileStream(false)
 				return
 			}
 			remaining -= int64(n)
@@ -221,71 +286,170 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				if used, ok := parseAnthropicUsage(usageBody, isEventStream); ok {
-					p.store.reconcileReservation(session, reservationID, reserved, used)
-				}
-			}
+			reconcileStream(errors.Is(readErr, io.EOF))
 			return
 		}
 	}
+	reconcileStream(true)
 }
 
-func parseAnthropicUsage(body []byte, eventStream bool) (int64, bool) {
+type anthropicUsageScanner struct {
+	isEventStream  bool
+	lineBuf        []byte
+	jsonBuf        []byte
+	truncated      bool
+	input          int64
+	output         int64
+	cacheRead      int64
+	cacheCreation  int64
+	hasInput       bool
+	hasOutput      bool
+	messageStopped bool
+}
+
+func newAnthropicUsageScanner(isEventStream bool) *anthropicUsageScanner {
+	return &anthropicUsageScanner{isEventStream: isEventStream}
+}
+
+func (s *anthropicUsageScanner) Feed(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+	if !s.isEventStream {
+		if len(s.jsonBuf) < maxProviderResponse {
+			rem := maxProviderResponse - len(s.jsonBuf)
+			if len(chunk) > rem {
+				chunk = chunk[:rem]
+			}
+			s.jsonBuf = append(s.jsonBuf, chunk...)
+		}
+		return
+	}
+	for len(chunk) > 0 {
+		idx := bytes.IndexByte(chunk, '\n')
+		if idx < 0 {
+			s.appendLineBytes(chunk)
+			return
+		}
+		s.appendLineBytes(chunk[:idx])
+		s.processLine()
+		chunk = chunk[idx+1:]
+	}
+}
+
+func (s *anthropicUsageScanner) appendLineBytes(part []byte) {
+	if s.truncated {
+		return
+	}
+	if len(s.lineBuf)+len(part) > maxSSELineBytes {
+		s.truncated = true
+		s.lineBuf = s.lineBuf[:0]
+		return
+	}
+	s.lineBuf = append(s.lineBuf, part...)
+}
+
+func (s *anthropicUsageScanner) processLine() {
+	if s.truncated {
+		s.truncated = false
+		s.lineBuf = s.lineBuf[:0]
+		return
+	}
+	line := strings.TrimSpace(string(s.lineBuf))
+	s.lineBuf = s.lineBuf[:0]
+	if !strings.HasPrefix(line, "data:") {
+		return
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if payload == "" || payload == providerSSEDone {
+		return
+	}
+	var frame struct {
+		Type    string `json:"type"`
+		Message struct {
+			Usage map[string]any `json:"usage"`
+		} `json:"message"`
+		Usage map[string]any `json:"usage"`
+	}
+	if json.Unmarshal([]byte(payload), &frame) != nil {
+		return
+	}
+	switch frame.Type {
+	case "message_start":
+		s.applyUsageFields(frame.Message.Usage)
+	case "message_delta":
+		s.applyUsageFields(frame.Usage)
+	case "message_stop":
+		s.messageStopped = true
+	}
+}
+
+func (s *anthropicUsageScanner) applyUsageFields(usage map[string]any) {
+	if usage == nil {
+		return
+	}
+	if value, ok := numericJSONField(usage["input_tokens"]); ok {
+		s.input, s.hasInput = value, true
+	}
+	if value, ok := numericJSONField(usage["output_tokens"]); ok {
+		// Keep the greatest cumulative count instead of summing repeated deltas.
+		if !s.hasOutput || value > s.output {
+			s.output = value
+		}
+		s.hasOutput = true
+	}
+	if value, ok := numericJSONField(usage["cache_read_input_tokens"]); ok && value > s.cacheRead {
+		s.cacheRead = value
+	}
+	if value, ok := numericJSONField(usage["cache_creation_input_tokens"]); ok && value > s.cacheCreation {
+		s.cacheCreation = value
+	}
+}
+
+func (s *anthropicUsageScanner) Finish() (TokenUsage, bool) {
+	if !s.isEventStream {
+		usage, ok := parseAnthropicUsageDetails(s.jsonBuf, false)
+		return usage, ok
+	}
+	if len(s.lineBuf) > 0 || s.truncated {
+		s.processLine()
+	}
+	known := s.hasInput || s.hasOutput || s.cacheRead > 0 || s.cacheCreation > 0
+	complete := s.messageStopped && s.hasInput && s.hasOutput
+	return TokenUsage{
+		InputTokens:         s.input,
+		OutputTokens:        s.output,
+		CacheReadTokens:     s.cacheRead,
+		CacheCreationTokens: s.cacheCreation,
+		Known:               known,
+	}, complete
+}
+
+func parseAnthropicUsageDetails(body []byte, eventStream bool) (TokenUsage, bool) {
 	if !eventStream {
 		var response struct {
 			Usage map[string]any `json:"usage"`
 		}
 		if json.Unmarshal(body, &response) != nil || response.Usage == nil {
-			return 0, false
+			return TokenUsage{}, false
 		}
 		input, inputOK := numericJSONField(response.Usage["input_tokens"])
 		output, outputOK := numericJSONField(response.Usage["output_tokens"])
-		return input + output, inputOK && outputOK
+		cacheRead, _ := numericJSONField(response.Usage["cache_read_input_tokens"])
+		cacheCreation, _ := numericJSONField(response.Usage["cache_creation_input_tokens"])
+		if !inputOK || !outputOK {
+			return TokenUsage{}, false
+		}
+		return TokenUsage{
+			InputTokens:         input,
+			OutputTokens:        output,
+			CacheReadTokens:     cacheRead,
+			CacheCreationTokens: cacheCreation,
+			Known:               true,
+		}, true
 	}
 
-	var input int64
-	var output int64
-	var hasInput, hasOutput, messageStopped bool
-	// Anthropic reports input usage at message_start and cumulative output usage in message_delta.
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "" || payload == "[DONE]" {
-			continue
-		}
-		var frame struct {
-			Type    string `json:"type"`
-			Message struct {
-				Usage map[string]any `json:"usage"`
-			} `json:"message"`
-			Usage map[string]any `json:"usage"`
-		}
-		if json.Unmarshal([]byte(payload), &frame) != nil {
-			continue
-		}
-		switch frame.Type {
-		case "message_start":
-			if value, ok := numericJSONField(frame.Message.Usage["input_tokens"]); ok {
-				input, hasInput = value, true
-			}
-		case "message_delta":
-			if value, ok := numericJSONField(frame.Usage["output_tokens"]); ok {
-				// Keep the greatest cumulative count instead of summing repeated deltas.
-				if !hasOutput || value > output {
-					output = value
-				}
-				hasOutput = true
-			}
-		case "message_stop":
-			messageStopped = true
-		}
-	}
-	if !messageStopped || !hasInput || !hasOutput {
-		return 0, false
-	}
-	return input + output, true
+	scanner := newAnthropicUsageScanner(true)
+	scanner.Feed(body)
+	return scanner.Finish()
 }

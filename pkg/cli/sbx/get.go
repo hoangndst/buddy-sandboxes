@@ -3,6 +3,7 @@ package sbx
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -526,34 +527,7 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return err
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
-		isWide := output == outputWide
-		if isWide {
-			_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tAGENT\tNAMESPACE\tCREATED")
-		} else {
-			_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tCREATED")
-		}
-		promptStr := t.Prompt
-		if len(promptStr) > 40 {
-			promptStr = promptStr[:37] + "..."
-		}
-		activeExec := "-"
-		if t.ActiveExecutionID != nil && *t.ActiveExecutionID != "" {
-			activeExec = *t.ActiveExecutionID
-		}
-		createdStr := t.CreatedAt.Local().Format("2006-01-02 15:04:05")
-		if isWide {
-			agentStr := "-"
-			if t.AgentID != nil && *t.AgentID != "" {
-				agentStr = *t.AgentID
-			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, agentStr, t.Namespace, createdStr)
-		} else {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, createdStr)
-		}
-		return w.Flush()
+		return printTasksTable(cmd.OutOrStdout(), []apiv1.TaskResponse{*t}, output == outputWide)
 	}
 
 	resp, err := c.ListTasks(cmd.Context(), "", workspace, "")
@@ -573,10 +547,28 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No tasks found.")
 		return err
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
-	isWide := output == outputWide
+	return printTasksTable(cmd.OutOrStdout(), tasks, output == outputWide)
+}
+
+func formatTaskBudgetMetric[T ~int | ~int64](used T, limit *T) string {
+	if limit != nil {
+		return fmt.Sprintf("%d/%d", used, *limit)
+	}
+	return fmt.Sprintf("%d", used)
+}
+
+func formatTaskCost(usedCents float64, limitCents *int64) string {
+	if limitCents != nil {
+		return fmt.Sprintf("$%.2f/$%.2f", usedCents/100.0, float64(*limitCents)/100.0)
+	}
+	return fmt.Sprintf("$%.2f", usedCents/100.0)
+}
+
+func printTasksTable(out io.Writer, tasks []apiv1.TaskResponse, isWide bool) error {
+	w := tabwriter.NewWriter(out, 0, 8, 2, ' ', 0)
 	if isWide {
-		_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tAGENT\tNAMESPACE\tCREATED")
+		_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tTOKENS\tCOST\tTURNS\t"+
+			"ACTIVE EXECUTION\tAGENT\tNAMESPACE\tCREATED")
 	} else {
 		_, _ = fmt.Fprintln(w, "TASK ID\tSTATUS\tWORKSPACE\tPROMPT\tACTIVE EXECUTION\tCREATED")
 	}
@@ -595,8 +587,13 @@ func runGetTasks(cmd *cobra.Command, c *client.Client, taskID, workspace, output
 			if t.AgentID != nil && *t.AgentID != "" {
 				agentStr = *t.AgentID
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, agentStr, t.Namespace, createdStr)
+			totalTokens := t.UsedInputTokens + t.UsedOutputTokens + t.UsedCachedTokens
+			tokensStr := formatTaskBudgetMetric(totalTokens, t.MaxTotalTokens)
+			costStr := formatTaskCost(t.UsedCostCents, t.MaxCostCents)
+			turnsStr := formatTaskBudgetMetric(t.UsedTurns, t.MaxTurns)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				t.ID, t.Status, t.WorkspaceName, promptStr, tokensStr, costStr, turnsStr,
+				activeExec, agentStr, t.Namespace, createdStr)
 		} else {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				t.ID, t.Status, t.WorkspaceName, promptStr, activeExec, createdStr)

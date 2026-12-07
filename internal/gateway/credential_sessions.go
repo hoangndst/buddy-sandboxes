@@ -56,6 +56,8 @@ type credentialSession struct {
 	tokenHash      [sha256.Size]byte
 	expiresAt      time.Time
 	limits         CredentialSessionLimits
+	taskID         string
+	executionID    string
 	reservedTokens int64
 	inFlight       int
 	requestTimes   []time.Time
@@ -225,9 +227,11 @@ func (s *CredentialSessionStore) bindCapability(token string, capability credent
 	if existing := s.byToken[tokenHash]; existing != nil {
 		existing.expiresAt = capability.ExpiresAt
 		existing.limits = limits
+		existing.taskID = capability.TaskID
+		existing.executionID = capability.ExecutionID
 		return existing
 	}
-	session := &credentialSession{key: key, tokenHash: tokenHash, expiresAt: capability.ExpiresAt, limits: limits}
+	session := &credentialSession{key: key, tokenHash: tokenHash, expiresAt: capability.ExpiresAt, limits: limits, taskID: capability.TaskID, executionID: capability.ExecutionID}
 	s.byToken[tokenHash] = session
 	s.byKey[key] = session
 	return session
