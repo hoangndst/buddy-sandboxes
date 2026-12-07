@@ -43,6 +43,13 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
       session.destroy();
       await session.save();
     }
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    if (!response.ok && contentType.includes("text/html")) {
+      return Response.json(
+        { error: `Upstream gateway error (HTTP ${response.status})` },
+        { status: response.status, headers: { "cache-control": "no-store" } },
+      );
+    }
     return new Response(response.body, { status: response.status, headers: outgoing });
   } catch {
     return Response.json({ error: "Buddy API is unavailable" }, { status: 502 });
