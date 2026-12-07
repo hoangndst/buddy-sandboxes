@@ -17,6 +17,8 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -715,11 +717,12 @@ func (m *mockProviderPolicy) GetRecordForSandbox(ctx context.Context, userID, se
 }
 
 type mockCapabilityLifecycle struct {
-	issuedToken     string
-	issuedHash      []byte
-	issuedExpiresAt time.Time
-	activatedUID    string
-	revokedHashes   [][]byte
+	issuedToken      string
+	issuedHash       []byte
+	issuedExpiresAt  time.Time
+	activatedUID     string
+	revokedHashes    [][]byte
+	revokedSandboxes []string
 }
 
 const mockTokenValue = "mock-token-xyz"
@@ -742,6 +745,7 @@ func (m *mockCapabilityLifecycle) Revoke(ctx context.Context, hash []byte) error
 }
 
 func (m *mockCapabilityLifecycle) RevokeSandbox(ctx context.Context, namespace, sandbox, creationID string) error {
+	m.revokedSandboxes = append(m.revokedSandboxes, namespace+"/"+sandbox+"/"+creationID)
 	return nil
 }
 
@@ -2360,5 +2364,172 @@ func TestDispatcherPersistsTamperingDuringShutdown(t *testing.T) {
 	}
 	if len(memStore.executions) != 1 {
 		t.Fatalf("expected no retry execution scheduled, got %d executions", len(memStore.executions))
+	}
+}
+
+func TestDispatcherBudgetExceedTaskExecution(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+	ctx := context.Background()
+
+	task := &store.Task{
+		ID:             "task-budget-exceed",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		WorkspaceName:  "ws-budget",
+		Prompt:         "Run until budget exceeded",
+		MaxAttempts:    3,
+		IdempotencyKey: "idem-budget-exceed-1",
+	}
+	if _, _, err := memStore.CreateTask(ctx, task, "exec-budget-1"); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	sbxName := "sbx-exec-budget-1"
+	podName := "sbx-exec-budget-1-pod"
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      sbxName,
+			Namespace: "default",
+		},
+		Status: sandboxesv1alpha1.SandboxStatus{
+			Phase:   sandboxesv1alpha1.SandboxPhaseRunning,
+			PodName: podName,
+		},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      podName,
+			Namespace: "default",
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx, pod).Build()
+	mockCaps := &mockCapabilityLifecycle{}
+
+	dispatcher := NewTaskDispatcher(memStore, fakeClient, nil, "worker-budget")
+	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, mockCaps)
+
+	startedCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
+		_ = memStore.BindExecutionRunner(execCtx, exec.ID, "", sbxName)
+		close(startedCh)
+		<-execCtx.Done()
+		return store.ExecutionResult{
+			Status: statusFailed,
+		}, execCtx.Err()
+	})
+
+	exec, err := memStore.ClaimNextExecution(ctx, "worker-budget")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	go func() {
+		dispatcher.runExecution(ctx, exec)
+		close(doneCh)
+	}()
+
+	<-startedCh
+	dispatcher.BudgetExceedTaskExecution(task.ID, "cost limit reached: 250 cents")
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for runExecution to finish after BudgetExceedTaskExecution")
+	}
+
+	gotTask, err := memStore.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if gotTask.Status != statusBudgetExceeded {
+		t.Fatalf("expected task status %q, got %q", statusBudgetExceeded, gotTask.Status)
+	}
+	if len(memStore.executions) != 1 {
+		t.Fatalf("expected non-retryable BudgetExceeded (1 execution), got %d", len(memStore.executions))
+	}
+	gotExec, err := memStore.GetExecution(ctx, exec.ID)
+	if err != nil {
+		t.Fatalf("GetExecution: %v", err)
+	}
+	if gotExec.Status != statusBudgetExceeded {
+		t.Fatalf("expected exec status %q, got %q", statusBudgetExceeded, gotExec.Status)
+	}
+	if gotExec.ErrorMessage == nil || *gotExec.ErrorMessage != "cost limit reached: 250 cents" {
+		t.Fatalf("expected ErrorMessage %q, got %v", "cost limit reached: 250 cents", gotExec.ErrorMessage)
+	}
+	if len(mockCaps.revokedSandboxes) != 1 {
+		t.Fatalf("expected capability revocation for sandbox, got %v", mockCaps.revokedSandboxes)
+	}
+	if err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: sbxName}, &sandboxesv1alpha1.Sandbox{}); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected sandbox to be deleted immediately, got err=%v", err)
+	}
+	if err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: podName}, &corev1.Pod{}); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected pod to be deleted immediately, got err=%v", err)
+	}
+}
+
+func TestDispatcherBudgetExceededOnShutdown(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+	runCtx, cancelRun := context.WithCancel(context.Background())
+
+	task := &store.Task{
+		ID:             "task-budget-shutdown",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		WorkspaceName:  "ws-budget-shutdown",
+		Prompt:         "Run during shutdown",
+		MaxAttempts:    3,
+		IdempotencyKey: "idem-budget-shutdown",
+	}
+	if _, _, err := memStore.CreateTask(context.Background(), task, "exec-budget-shutdown"); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	sbxName := "sbx-exec-budget-shutdown"
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      sbxName,
+			Namespace: "default",
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
+	mockCaps := &mockCapabilityLifecycle{}
+
+	dispatcher := NewTaskDispatcher(memStore, fakeClient, nil, "worker-budget-shutdown")
+	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, mockCaps)
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, profile *store.Agent) (store.ExecutionResult, error) {
+		_ = memStore.BindExecutionRunner(execCtx, exec.ID, "", sbxName)
+		cancelRun()
+		return store.ExecutionResult{
+			Status:       statusBudgetExceeded,
+			ErrorMessage: "token limit exceeded",
+		}, nil
+	})
+
+	exec, err := memStore.ClaimNextExecution(context.Background(), "worker-budget-shutdown")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	dispatcher.runExecution(runCtx, exec)
+
+	gotTask, err := memStore.GetTask(context.Background(), task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if gotTask.Status != statusBudgetExceeded {
+		t.Fatalf("expected task status %q during shutdown, got %q", statusBudgetExceeded, gotTask.Status)
+	}
+	if len(memStore.executions) != 1 {
+		t.Fatalf("expected no retry execution scheduled, got %d executions", len(memStore.executions))
+	}
+	if len(mockCaps.revokedSandboxes) != 1 {
+		t.Fatalf("expected capability revocation during shutdown, got %v", mockCaps.revokedSandboxes)
+	}
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: sbxName}, &sandboxesv1alpha1.Sandbox{}); !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected sandbox to be deleted during shutdown, got err=%v", err)
 	}
 }

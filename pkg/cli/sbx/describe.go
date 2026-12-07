@@ -27,6 +27,7 @@ func newDescribeCmd(opts ...*RootOptions) *cobra.Command {
 Supported resource types:
   - sandboxes (aliases: sandbox, sbx)
   - sessions  (aliases: session, sess)
+  - tasks     (alias: task)
   - users     (aliases: user)`,
 		Example: `  # Describe a sandbox
   buddy-sbx describe sandbox my-box
@@ -39,6 +40,9 @@ Supported resource types:
 
   # Describe a session in path format
   buddy-sbx describe sess my-box/sess-9b9ad3488cc2
+
+  # Describe a task
+  buddy-sbx describe task task_01jfa3
 
   # Describe a user account
   buddy-sbx describe user usr_alice`,
@@ -86,6 +90,12 @@ Supported resource types:
 				}
 				return runDescribeSession(cmd, c, sbxID, sessID, flagOutput)
 
+			case resourceTasks, resourceTask:
+				if len(args) != 2 {
+					return fmt.Errorf("expected exactly one task ID")
+				}
+				return runDescribeTask(cmd, c, args[1], flagOutput)
+
 			case resourceUsers, resourceUser:
 				if len(args) != 2 {
 					return fmt.Errorf("expected exactly one user ID or username")
@@ -93,7 +103,7 @@ Supported resource types:
 				return runDescribeUser(cmd, c, args[1], flagOutput)
 
 			default:
-				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), users", args[0])
+				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), tasks, users", args[0])
 			}
 		},
 	}
@@ -251,4 +261,69 @@ func runDescribeUser(cmd *cobra.Command, c *client.Client, userID, output string
 	}
 
 	return fmt.Errorf("user %q not found", userID)
+}
+
+func runDescribeTask(cmd *cobra.Command, c *client.Client, taskID, output string) error {
+	t, err := c.GetTask(cmd.Context(), taskID)
+	if err != nil {
+		return err
+	}
+
+	if output == outputJSON {
+		data, err := json.MarshalIndent(t, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+		return err
+	}
+
+	out := cmd.OutOrStdout()
+	ws := t.WorkspaceName
+	if ws == "" {
+		ws = "scratch"
+	}
+	_, _ = fmt.Fprintf(out, "Task ID:          %s\n", t.ID)
+	_, _ = fmt.Fprintf(out, "Namespace:        %s\n", t.Namespace)
+	_, _ = fmt.Fprintf(out, "Workspace:        %s\n", ws)
+	if t.AgentID != nil && *t.AgentID != "" {
+		_, _ = fmt.Fprintf(out, "Agent:            %s\n", *t.AgentID)
+	}
+	_, _ = fmt.Fprintf(out, "Status:           %s\n", t.Status)
+	_, _ = fmt.Fprintf(out, "Prompt:           %s\n", t.Prompt)
+	if t.TargetBranch != nil && *t.TargetBranch != "" {
+		_, _ = fmt.Fprintf(out, "Target Branch:    %s\n", *t.TargetBranch)
+	}
+	if t.ActiveExecutionID != nil && *t.ActiveExecutionID != "" {
+		_, _ = fmt.Fprintf(out, "Active Execution: %s\n", *t.ActiveExecutionID)
+	}
+	_, _ = fmt.Fprintf(out, "Max Attempts:     %d\n", t.MaxAttempts)
+
+	if t.MaxTotalTokens != nil || t.MaxCostCents != nil || t.MaxTurns != nil {
+		_, _ = fmt.Fprintln(out, "Budget:")
+		if t.MaxTotalTokens != nil {
+			_, _ = fmt.Fprintf(out, "  Max Tokens:     %d\n", *t.MaxTotalTokens)
+		}
+		if t.MaxCostCents != nil {
+			_, _ = fmt.Fprintf(out, "  Max Cost:       $%.2f (%d cents)\n", float64(*t.MaxCostCents)/100.0, *t.MaxCostCents)
+		}
+		if t.MaxTurns != nil {
+			_, _ = fmt.Fprintf(out, "  Max Turns:      %d\n", *t.MaxTurns)
+		}
+	}
+
+	_, _ = fmt.Fprintln(out, "Usage:")
+	_, _ = fmt.Fprintf(out, "  Tokens:         %d total (%d input, %d output, %d cached)\n",
+		t.UsedInputTokens+t.UsedOutputTokens, t.UsedInputTokens, t.UsedOutputTokens, t.UsedCachedTokens)
+	_, _ = fmt.Fprintf(out, "  Cost:           $%.4f (%.2f cents)\n", t.UsedCostCents/100.0, t.UsedCostCents)
+	_, _ = fmt.Fprintf(out, "  Turns:          %d\n", t.UsedTurns)
+
+	if !t.CreatedAt.IsZero() {
+		_, _ = fmt.Fprintf(out, "Created:          %s\n", t.CreatedAt.Local().Format(time.RFC1123))
+	}
+	if t.CompletedAt != nil && !t.CompletedAt.IsZero() {
+		_, _ = fmt.Fprintf(out, "Completed:        %s\n", t.CompletedAt.Local().Format(time.RFC1123))
+	}
+
+	return nil
 }

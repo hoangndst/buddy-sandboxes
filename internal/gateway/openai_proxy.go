@@ -49,11 +49,12 @@ const (
 
 // OpenAIProxyConfig configures the fixed-origin provider broker.
 type OpenAIProxyConfig struct {
-	HMACSecret   []byte
-	ProxyAddr    string
-	Store        *CredentialSessionStore
-	SandboxState SandboxAuthorizer
-	Transport    http.RoundTripper
+	HMACSecret     []byte
+	ProxyAddr      string
+	Store          *CredentialSessionStore
+	SandboxState   SandboxAuthorizer
+	Transport      http.RoundTripper
+	BudgetEnforcer *BudgetEnforcer
 }
 
 // SandboxAuthorizer binds a credential session to the current Kubernetes Sandbox state.
@@ -68,6 +69,8 @@ type openAIProxy struct {
 	client         *http.Client
 	sandboxState   SandboxAuthorizer
 	chatTokenCache *chatTokenParamCache
+	budgetMu       sync.RWMutex
+	budget         *BudgetEnforcer
 }
 
 // NewOpenAIProxy creates a provider handler that forwards OpenAI-compatible endpoints.
@@ -107,7 +110,22 @@ func NewOpenAIProxy(cfg OpenAIProxyConfig) (http.Handler, error) {
 		client:         &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sandboxState:   cfg.SandboxState,
 		chatTokenCache: newChatTokenParamCache(chatTokenCacheTTL, chatTokenCacheMaxEntries),
+		budget:         cfg.BudgetEnforcer,
 	}, nil
+}
+
+// SetBudgetEnforcer configures the task budget enforcer used by the OpenAI proxy.
+func (p *openAIProxy) SetBudgetEnforcer(enforcer *BudgetEnforcer) {
+	p.budgetMu.Lock()
+	p.budget = enforcer
+	p.budgetMu.Unlock()
+}
+
+func (p *openAIProxy) budgetEnforcer() *BudgetEnforcer {
+	p.budgetMu.RLock()
+	b := p.budget
+	p.budgetMu.RUnlock()
+	return b
 }
 
 //nolint:gocyclo // Validation, quota reservation, fixed-origin forwarding, and bounded streaming form one request boundary.
@@ -143,7 +161,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	body, accept, reserve, hasBody, status, errMsg := prepareOpenAIRequest(r, relPath, cred.DefaultModel)
+	reqInfo, accept, reserve, hasBody, status, errMsg := prepareOpenAIRequestInfo(r, relPath, cred.DefaultModel)
 	if status != 0 {
 		if status == http.StatusTooManyRequests {
 			w.Header().Set("X-Buddy-Rate-Limited", "true")
@@ -151,6 +169,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errMsg, status)
 		return
 	}
+	body := reqInfo.body
 	reservationID, ok := p.store.reserve(session, reserve)
 	if !ok {
 		w.Header().Set("X-Buddy-Rate-Limited", "true")
@@ -158,6 +177,26 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer p.store.finishRequest(session)
+
+	budgetRes, budgetStatus, budgetErrMsg := p.budgetEnforcer().Reserve(
+		r.Context(), session.taskID, session.executionID, "openai", reqInfo.model, reqInfo.inputReserve, reqInfo.outputReserve,
+	)
+	if budgetStatus != 0 {
+		p.store.reconcileReservation(session, reservationID, reserve, 0)
+		if budgetStatus == http.StatusTooManyRequests {
+			writeBudgetExceededError(w, budgetErrMsg)
+			return
+		}
+		http.Error(w, budgetErrMsg, budgetStatus)
+		return
+	}
+	var (
+		finalUsage TokenUsage
+		finalTurns int
+	)
+	defer func() {
+		budgetRes.Reconcile(finalUsage, finalTurns)
+	}()
 
 	upstreamURL, targetHost, err := buildOpenAIUpstreamURL(cred.BaseURL, r.URL.Query(), relPath)
 	if err != nil {
@@ -231,7 +270,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(response.StatusCode)
-	p.streamOpenAIResponse(w, response, probedBody, probeErr, cancel, session, reservationID, reserve)
+	finalUsage, finalTurns = p.streamOpenAIResponse(w, response, probedBody, probeErr, cancel, session, reservationID, reserve)
 }
 
 func buildOpenAIUpstreamRequest(
@@ -317,17 +356,22 @@ func (p *openAIProxy) streamOpenAIResponse(
 	session *credentialSession,
 	reservationID uint64,
 	reserve int64,
-) {
+) (TokenUsage, int) {
 	flusher, _ := w.(http.Flusher)
 	remaining := int64(maxProviderResponse)
-	usageBody := make([]byte, 0, 16<<10)
+	scanner := newOpenAIUsageScanner(response.Header.Get("Content-Type"))
 	if len(probedBody) > 0 {
 		if int64(len(probedBody)) > remaining {
 			probedBody = probedBody[:remaining]
 		}
-		usageBody = append(usageBody, probedBody...)
+		scanner.Feed(probedBody)
 		if _, writeErr := w.Write(probedBody); writeErr != nil {
-			return
+			usage := scanner.Finish()
+			if response.StatusCode < http.StatusBadRequest && usage.Known {
+				p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+				return usage, 1
+			}
+			return TokenUsage{}, 0
 		}
 		remaining -= int64(len(probedBody))
 		if flusher != nil {
@@ -335,7 +379,7 @@ func (p *openAIProxy) streamOpenAIResponse(
 		}
 	}
 	if probeErr != nil {
-		return
+		return TokenUsage{}, 0
 	}
 	buffer := make([]byte, 32<<10)
 	idleTimer := time.AfterFunc(time.Minute, cancel)
@@ -348,11 +392,14 @@ func (p *openAIProxy) streamOpenAIResponse(
 		n, readErr := response.Body.Read(buffer[:readSize])
 		if n > 0 {
 			idleTimer.Reset(time.Minute)
-			if len(usageBody)+n <= maxProviderResponse {
-				usageBody = append(usageBody, buffer[:n]...)
-			}
+			scanner.Feed(buffer[:n])
 			if _, writeErr := w.Write(buffer[:n]); writeErr != nil {
-				return
+				usage := scanner.Finish()
+				if response.StatusCode < http.StatusBadRequest && usage.Known {
+					p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+					return usage, 1
+				}
+				return TokenUsage{}, 0
 			}
 			remaining -= int64(n)
 			if flusher != nil {
@@ -360,18 +407,23 @@ func (p *openAIProxy) streamOpenAIResponse(
 			}
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) {
-				return
+			usage := scanner.Finish()
+			if response.StatusCode < http.StatusBadRequest && usage.Known {
+				p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+				return usage, 1
 			}
-			mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-			if mediaType == providerJSONContentType || mediaType == "text/event-stream" {
-				if used, ok := parseUsage(usageBody); ok {
-					p.store.reconcileReservation(session, reservationID, reserve, used)
-				}
+			if !errors.Is(readErr, io.EOF) && response.StatusCode < http.StatusBadRequest {
+				p.store.reconcileReservation(session, reservationID, reserve, 0)
 			}
-			return
+			return TokenUsage{}, 0
 		}
 	}
+	usage := scanner.Finish()
+	if response.StatusCode < http.StatusBadRequest && usage.Known {
+		p.store.reconcileReservation(session, reservationID, reserve, usage.InputTokens+usage.CacheReadTokens+usage.OutputTokens)
+		return usage, 1
+	}
+	return TokenUsage{}, 0
 }
 
 func extractOpenAIRelativePath(r *http.Request) (string, bool) {
@@ -454,85 +506,131 @@ func isBodyEmpty(r *http.Request) bool {
 	return n == 0 && errors.Is(err, io.EOF)
 }
 
-func prepareOpenAIRequest(r *http.Request, relPath, defaultModel string) ([]byte, string, int64, bool, int, string) {
+type openAIRequestInfo struct {
+	body          []byte
+	model         string
+	inputReserve  int64
+	outputReserve int64
+}
+
+func prepareOpenAIRequestInfo(r *http.Request, relPath, defaultModel string) (openAIRequestInfo, string, int64, bool, int, string) {
 	accept, err := parseProviderAcceptHeader(r)
 	if err != nil {
 		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "invalid_accept_header")
-		return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
+		return openAIRequestInfo{}, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
 		if !isBodyEmpty(r) {
 			slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "unexpected_request_body")
-			return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
+			return openAIRequestInfo{}, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
 		}
-		return nil, accept, 0, false, 0, ""
+		return openAIRequestInfo{}, accept, 0, false, 0, ""
 	}
 	if r.Header.Get("Content-Type") == "" && isBodyEmpty(r) && !requiresOpenAIJSONBody(relPath) {
-		return nil, accept, 0, false, 0, ""
+		return openAIRequestInfo{}, accept, 0, false, 0, ""
 	}
 	body, _, err := decodeProviderRequest(r)
 	if err != nil {
 		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", err.Error())
-		return nil, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
+		return openAIRequestInfo{}, "", 0, false, http.StatusBadRequest, errInvalidProviderRequest
 	}
 	if err := validateJSONNoDuplicateKeys(body); err != nil {
 		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", "duplicate_json_keys")
-		return nil, "", 0, false, http.StatusBadRequest, "Duplicate JSON keys are not allowed"
+		return openAIRequestInfo{}, "", 0, false, http.StatusBadRequest, "Duplicate JSON keys are not allowed"
 	}
-	body, reserve, status, errMsg, reason := validateAndCapOpenAIJSON(body, relPath, defaultModel)
+	info, reserve, status, errMsg, reason := validateAndCapOpenAIJSONInfo(body, relPath, defaultModel)
 	if status != 0 {
 		slog.Warn("openai proxy validation failed", "method", r.Method, "path", r.URL.Path, "reason", reason)
-		return nil, "", 0, false, status, errMsg
+		return openAIRequestInfo{}, "", 0, false, status, errMsg
 	}
-	return body, accept, reserve, true, 0, ""
+	return info, accept, reserve, true, 0, ""
 }
 
-func validateAndCapOpenAIJSON(body []byte, relPath, defaultModel string) ([]byte, int64, int, string, string) {
+func validateAndCapOpenAIJSONInfo(body []byte, relPath, defaultModel string) (openAIRequestInfo, int64, int, string, string) {
 	var envelope struct {
 		Model               string `json:"model"`
+		Stream              bool   `json:"stream"`
 		MaxOutputTokens     int64  `json:"max_output_tokens"`
 		MaxCompletionTokens int64  `json:"max_completion_tokens"`
 		MaxTokens           int64  `json:"max_tokens"`
 		N                   *int64 `json:"n"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON", "invalid_json_envelope"
+		return openAIRequestInfo{}, 0, http.StatusBadRequest, "Invalid provider request JSON", "invalid_json_envelope"
 	}
 	if (relPath == openAIChatSubpath || relPath == openAICompletionsSubpath) && envelope.N != nil && *envelope.N != 1 {
-		return nil, 0, http.StatusBadRequest, "Unsupported choice count: n must be 1", "unsupported_choice_count"
+		return openAIRequestInfo{}, 0, http.StatusBadRequest, "Unsupported choice count: n must be 1", "unsupported_choice_count"
 	}
 	var requestFields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &requestFields); err != nil {
-		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
+		return openAIRequestInfo{}, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
 	}
 	if requestFields == nil {
-		return nil, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
+		return openAIRequestInfo{}, 0, http.StatusBadRequest, "Invalid provider request JSON object", "invalid_json_object"
 	}
 
 	bodyModified, ok := validateOpenAIModelField(requestFields, relPath, envelope.Model, defaultModel)
 	if !ok {
-		return nil, 0, http.StatusBadRequest, "Invalid or missing model name", "invalid_model"
+		return openAIRequestInfo{}, 0, http.StatusBadRequest, "Invalid or missing model name", "invalid_model"
 	}
 	outputBudget, capModified, ok := validateOpenAIEndpointTokens(
 		requestFields, relPath, envelope.MaxOutputTokens, envelope.MaxCompletionTokens, envelope.MaxTokens,
 	)
 	if !ok {
-		return nil, 0, http.StatusBadRequest, "Invalid output token limit", "invalid_output_tokens"
+		return openAIRequestInfo{}, 0, http.StatusBadRequest, "Invalid output token limit", "invalid_output_tokens"
 	}
-	if bodyModified || capModified {
+	streamOptsModified := injectOpenAIStreamOptions(requestFields, relPath, envelope.Stream)
+	if bodyModified || capModified || streamOptsModified {
 		var err error
 		body, err = json.Marshal(requestFields)
 		if err != nil {
-			return nil, 0, http.StatusBadRequest, "Failed to encode provider request", "marshal_error"
+			return openAIRequestInfo{}, 0, http.StatusBadRequest, "Failed to encode provider request", "marshal_error"
 		}
 	}
 	mediaReserve := estimateMediaReferenceTokens(body)
-	reserve := addTokenEstimate(int64(len(body)), mediaReserve)
-	reserve = addTokenEstimate(reserve, outputBudget)
+	inputReserve := addTokenEstimate(int64(len(body)), mediaReserve)
+	reserve := addTokenEstimate(inputReserve, outputBudget)
 	if reserve == math.MaxInt64 {
-		return nil, 0, http.StatusTooManyRequests, "Provider request exceeds session budget", "session_budget_overflow"
+		return openAIRequestInfo{}, 0, http.StatusTooManyRequests, "Provider request exceeds session budget", "session_budget_overflow"
 	}
-	return body, reserve, 0, "", ""
+	resolvedModel := envelope.Model
+	if resolvedModel == "" {
+		resolvedModel = defaultModel
+	}
+	return openAIRequestInfo{
+		body:          body,
+		model:         resolvedModel,
+		inputReserve:  inputReserve,
+		outputReserve: outputBudget,
+	}, reserve, 0, "", ""
+}
+
+// injectOpenAIStreamOptions ensures streaming /chat/completions requests include
+// stream_options.include_usage=true when absent.
+func injectOpenAIStreamOptions(fields map[string]json.RawMessage, relPath string, stream bool) bool {
+	if relPath != openAIChatSubpath || !stream {
+		return false
+	}
+	rawOpts, exists := fields["stream_options"]
+	trimmed := bytes.TrimSpace(rawOpts)
+	if !exists || len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		fields["stream_options"] = json.RawMessage(`{"include_usage":true}`)
+		return true
+	}
+	var opts map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &opts) != nil || opts == nil {
+		return false
+	}
+	if _, hasIncludeUsage := opts["include_usage"]; hasIncludeUsage {
+		return false
+	}
+	opts["include_usage"] = json.RawMessage(`true`)
+	encoded, err := json.Marshal(opts)
+	if err != nil {
+		return false
+	}
+	fields["stream_options"] = encoded
+	return true
 }
 
 func validateOpenAIModelField(fields map[string]json.RawMessage, relPath, model, defaultModel string) (bool, bool) {
@@ -651,27 +749,137 @@ func decodeProviderRequest(r *http.Request) ([]byte, string, error) {
 	return body, accept, nil
 }
 
+const maxSSELineBytes = 1 << 20
+
+type openAIStreamUsageScanner struct {
+	isEventStream bool
+	lineBuf       []byte
+	jsonBuf       []byte
+	latest        TokenUsage
+	truncated     bool
+}
+
+func newOpenAIUsageScanner(contentType string) *openAIStreamUsageScanner {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	switch mediaType {
+	case "text/event-stream":
+		return &openAIStreamUsageScanner{isEventStream: true}
+	case providerJSONContentType:
+		return &openAIStreamUsageScanner{isEventStream: false}
+	default:
+		return nil
+	}
+}
+
+func (s *openAIStreamUsageScanner) Feed(chunk []byte) {
+	if s == nil || len(chunk) == 0 {
+		return
+	}
+	if !s.isEventStream {
+		if len(s.jsonBuf) < maxProviderResponse {
+			rem := maxProviderResponse - len(s.jsonBuf)
+			if len(chunk) > rem {
+				chunk = chunk[:rem]
+			}
+			s.jsonBuf = append(s.jsonBuf, chunk...)
+		}
+		return
+	}
+	for len(chunk) > 0 {
+		idx := bytes.IndexByte(chunk, '\n')
+		if idx < 0 {
+			s.appendLineBytes(chunk)
+			return
+		}
+		s.appendLineBytes(chunk[:idx])
+		s.processLine()
+		chunk = chunk[idx+1:]
+	}
+}
+
+func (s *openAIStreamUsageScanner) appendLineBytes(part []byte) {
+	if s.truncated {
+		return
+	}
+	if len(s.lineBuf)+len(part) > maxSSELineBytes {
+		s.truncated = true
+		s.lineBuf = s.lineBuf[:0]
+		return
+	}
+	s.lineBuf = append(s.lineBuf, part...)
+}
+
+func (s *openAIStreamUsageScanner) processLine() {
+	if s.truncated {
+		s.truncated = false
+		s.lineBuf = s.lineBuf[:0]
+		return
+	}
+	line := strings.TrimSpace(string(s.lineBuf))
+	s.lineBuf = s.lineBuf[:0]
+	if line == "" || !strings.HasPrefix(line, "data:") {
+		return
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if payload == "" || payload == providerSSEDone {
+		return
+	}
+	var value any
+	if json.Unmarshal([]byte(payload), &value) != nil {
+		return
+	}
+	if usage, ok := findOpenAIUsage(value); ok {
+		s.latest = usage
+	}
+}
+
+func (s *openAIStreamUsageScanner) Finish() TokenUsage {
+	if s == nil {
+		return TokenUsage{}
+	}
+	if !s.isEventStream {
+		if len(s.jsonBuf) == 0 {
+			return TokenUsage{}
+		}
+		var value any
+		if json.Unmarshal(s.jsonBuf, &value) == nil {
+			if usage, ok := findOpenAIUsage(value); ok {
+				return usage
+			}
+		}
+		return TokenUsage{}
+	}
+	if len(s.lineBuf) > 0 || s.truncated {
+		s.processLine()
+	}
+	return s.latest
+}
+
 func parseUsage(body []byte) (int64, bool) {
 	lines := strings.Split(string(body), "\n")
+	var latest TokenUsage
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		line = strings.TrimPrefix(line, "data:")
 		line = strings.TrimSpace(line)
-		if line == "" || line == "[DONE]" {
+		if line == "" || line == providerSSEDone {
 			continue
 		}
 		var value any
 		if json.Unmarshal([]byte(line), &value) != nil {
 			continue
 		}
-		if input, output, ok := findUsage(value); ok {
-			return input + output, true
+		if usage, ok := findOpenAIUsage(value); ok {
+			latest = usage
 		}
 	}
-	return 0, false
+	if !latest.Known {
+		return 0, false
+	}
+	return latest.InputTokens + latest.CacheReadTokens + latest.OutputTokens, true
 }
 
-func findUsage(value any) (int64, int64, bool) {
+func findOpenAIUsage(value any) (TokenUsage, bool) {
 	switch node := value.(type) {
 	case map[string]any:
 		if raw, ok := node["usage"].(map[string]any); ok {
@@ -684,25 +892,46 @@ func findUsage(value any) (int64, int64, bool) {
 				output, outputOK = numericJSONField(raw["completion_tokens"])
 			}
 			if inputOK && outputOK {
-				return input, output, true
+				cached := extractOpenAICachedTokens(raw)
+				uncachedInput := input - cached
+				if uncachedInput < 0 {
+					uncachedInput = 0
+				}
+				return TokenUsage{
+					InputTokens:     uncachedInput,
+					OutputTokens:    output,
+					CacheReadTokens: cached,
+					Known:           true,
+				}, true
 			}
 			if total, totalOK := numericJSONField(raw["total_tokens"]); totalOK {
-				return total, 0, true
+				return TokenUsage{InputTokens: total, Known: true}, true
 			}
 		}
 		for _, child := range node {
-			if input, output, ok := findUsage(child); ok {
-				return input, output, true
+			if usage, ok := findOpenAIUsage(child); ok {
+				return usage, true
 			}
 		}
 	case []any:
 		for _, child := range node {
-			if input, output, ok := findUsage(child); ok {
-				return input, output, true
+			if usage, ok := findOpenAIUsage(child); ok {
+				return usage, true
 			}
 		}
 	}
-	return 0, 0, false
+	return TokenUsage{}, false
+}
+
+func extractOpenAICachedTokens(raw map[string]any) int64 {
+	for _, detailsKey := range []string{"prompt_tokens_details", "input_tokens_details"} {
+		if details, ok := raw[detailsKey].(map[string]any); ok {
+			if cached, ok := numericJSONField(details["cached_tokens"]); ok {
+				return cached
+			}
+		}
+	}
+	return 0
 }
 
 func numericJSONField(value any) (int64, bool) {

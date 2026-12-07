@@ -63,6 +63,9 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 		flagAgent       string
 		flagBranch      string
 		flagMaxAttempts int
+		flagMaxTokens   int64
+		flagMaxCost     int64
+		flagMaxTurns    int
 		flagNamespace   string
 		flagTestOracle  []string
 	)
@@ -74,8 +77,9 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 		Example: `  # Create a task targeting a workspace with an agent and prompt
   buddy-sbx create task --workspace repo-auth --agent agent-go --prompt "Fix race condition in session manager"
 
-  # Create a task with a retry budget
-  buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" --max-attempts 2`,
+  # Create a task with a retry and resource budget
+  buddy-sbx create task -w repo-auth -a agent-go -p "Fix bug" \
+    --max-attempts 2 --max-tokens 100000 --max-cost 500 --max-turns 20`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(flagAgent) == "" {
@@ -83,6 +87,15 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			}
 			if strings.TrimSpace(flagPrompt) == "" {
 				return fmt.Errorf("--prompt is required")
+			}
+			if cmd.Flags().Changed("max-tokens") && flagMaxTokens <= 0 {
+				return fmt.Errorf("--max-tokens must be greater than 0")
+			}
+			if cmd.Flags().Changed("max-cost") && flagMaxCost <= 0 {
+				return fmt.Errorf("--max-cost must be greater than 0")
+			}
+			if cmd.Flags().Changed("max-turns") && flagMaxTurns <= 0 {
+				return fmt.Errorf("--max-turns must be greater than 0")
 			}
 			c, err := opt.GetClient()
 			if err != nil {
@@ -94,6 +107,15 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 				AgentID:       flagAgent,
 				Prompt:        flagPrompt,
 				MaxAttempts:   &flagMaxAttempts,
+			}
+			if cmd.Flags().Changed("max-tokens") {
+				req.MaxTotalTokens = &flagMaxTokens
+			}
+			if cmd.Flags().Changed("max-cost") {
+				req.MaxCostCents = &flagMaxCost
+			}
+			if cmd.Flags().Changed("max-turns") {
+				req.MaxTurns = &flagMaxTurns
 			}
 			if flagBranch != "" {
 				req.TargetBranch = &flagBranch
@@ -124,6 +146,9 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Task instructions for the agent (required)")
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target git branch")
 	cmd.Flags().IntVar(&flagMaxAttempts, "max-attempts", 1, "Maximum execution attempts")
+	cmd.Flags().Int64Var(&flagMaxTokens, "max-tokens", 0, "Maximum total tokens budget (input + output)")
+	cmd.Flags().Int64Var(&flagMaxCost, "max-cost", 0, "Maximum cost budget in cents")
+	cmd.Flags().IntVar(&flagMaxTurns, "max-turns", 0, "Maximum agent turns budget")
 	cmd.Flags().StringVarP(&flagNamespace, "namespace", "n", "", "Kubernetes namespace (defaults to user namespace)")
 	cmd.Flags().StringArrayVar(&flagTestOracle, "test-oracle", nil, "Protected test paths or globs (repeatable)")
 

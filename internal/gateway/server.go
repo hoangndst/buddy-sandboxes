@@ -225,6 +225,30 @@ func NewServer(cfg Config) *Server {
 		} else if hr, ok := s.taskStore.(HarnessReader); ok {
 			s.taskHandlers.SetHarnesses(hr, cfg.CustomHarnesses)
 		}
+		if budgetStore, ok := s.taskStore.(TaskBudgetStore); ok {
+			type budgetExceedNotifier interface {
+				BudgetExceedTaskExecution(taskID, reason string)
+			}
+			var onExceeded func(taskID, execID, reason string)
+			if notifier, ok := any(s.taskDispatcher).(budgetExceedNotifier); ok {
+				onExceeded = func(taskID, _ string, reason string) {
+					notifier.BudgetExceedTaskExecution(taskID, reason)
+				}
+			}
+			enforcer := NewBudgetEnforcer(BudgetEnforcerConfig{
+				Store:            budgetStore,
+				OnBudgetExceeded: onExceeded,
+			})
+			type budgetEnforcerSetter interface {
+				SetBudgetEnforcer(*BudgetEnforcer)
+			}
+			if setter, ok := s.providerHandler.(budgetEnforcerSetter); ok {
+				setter.SetBudgetEnforcer(enforcer)
+			}
+			if setter, ok := s.anthropicHandler.(budgetEnforcerSetter); ok {
+				setter.SetBudgetEnforcer(enforcer)
+			}
+		}
 	}
 	if cfg.HarnessStore != nil {
 		s.harnessHandlers = NewHarnessHandlers(cfg.HarnessStore)

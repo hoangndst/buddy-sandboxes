@@ -122,7 +122,10 @@ type HarnessReader interface {
 	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
 }
 
-const statusTestTamperingDetected = "TestTamperingDetected"
+const (
+	statusTestTamperingDetected = "TestTamperingDetected"
+	statusBudgetExceeded        = "BudgetExceeded"
+)
 
 // AgentMemoryStore persists and retrieves agent-scoped memories within a tenant namespace.
 type AgentMemoryStore interface {
@@ -153,7 +156,25 @@ type TaskDispatcher struct {
 	activeCancels       map[string]context.CancelCauseFunc
 }
 
-var errTaskCancelled = errors.New("task was cancelled")
+var (
+	errTaskCancelled  = errors.New("task was cancelled")
+	errBudgetExceeded = errors.New("task budget exceeded")
+)
+
+type budgetExceededError struct {
+	reason string
+}
+
+func (e *budgetExceededError) Error() string {
+	if e.reason != "" {
+		return e.reason
+	}
+	return errBudgetExceeded.Error()
+}
+
+func (e *budgetExceededError) Unwrap() error {
+	return errBudgetExceeded
+}
 
 // NewTaskDispatcher creates a new TaskDispatcher instance.
 func NewTaskDispatcher(taskStore TaskStore, k8sClient client.Client, executor RemoteStreamExecutor, workerID string) *TaskDispatcher {
@@ -181,6 +202,16 @@ func (d *TaskDispatcher) CancelTaskExecution(taskID string) {
 	d.mu.Unlock()
 	if ok && cancel != nil {
 		cancel(errTaskCancelled)
+	}
+}
+
+// BudgetExceedTaskExecution cancels any active execution context for the specified task due to budget exhaustion.
+func (d *TaskDispatcher) BudgetExceedTaskExecution(taskID, reason string) {
+	d.mu.Lock()
+	cancel, ok := d.activeCancels[taskID]
+	d.mu.Unlock()
+	if ok && cancel != nil {
+		cancel(&budgetExceededError{reason: reason})
 	}
 }
 
@@ -363,9 +394,15 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 			case <-hbTicker.C:
 				_ = d.store.UpdateExecutionHeartbeat(ctx, exec.ID)
 				t, err := d.store.GetTask(ctx, exec.TaskID)
-				if err == nil && t.Status == statusCancelled {
-					cancelExec(errTaskCancelled)
-					return
+				if err == nil {
+					if t.Status == statusCancelled {
+						cancelExec(errTaskCancelled)
+						return
+					}
+					if t.Status == statusBudgetExceeded {
+						cancelExec(errBudgetExceeded)
+						return
+					}
 				}
 			}
 		}
@@ -422,7 +459,32 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
 		return
 	}
+	if errors.Is(context.Cause(execCtx), errBudgetExceeded) {
+		result.Status = statusBudgetExceeded
+		if result.ErrorMessage == "" {
+			if cause := context.Cause(execCtx); cause != nil {
+				result.ErrorMessage = cause.Error()
+			} else {
+				result.ErrorMessage = errBudgetExceeded.Error()
+			}
+		}
+		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer saveCancel()
+		_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
+		d.cleanupBudgetExceededRunner(saveCtx, exec)
+		return
+	}
 	if ctx.Err() != nil {
+		if result.Status == statusBudgetExceeded {
+			if result.ErrorMessage == "" {
+				result.ErrorMessage = errBudgetExceeded.Error()
+			}
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer saveCancel()
+			_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
+			d.cleanupBudgetExceededRunner(saveCtx, exec)
+			return
+		}
 		if result.Status == statusSucceeded || result.Status == statusTestTamperingDetected {
 			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer saveCancel()
@@ -451,6 +513,41 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		nextExecID = ""
 	}
 	_, _ = d.store.CompleteExecution(ctx, exec.ID, result, nextExecID)
+}
+
+func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, exec *store.Execution) {
+	if exec == nil {
+		return
+	}
+	sbxName := ""
+	if exec.SandboxName != nil {
+		sbxName = *exec.SandboxName
+	}
+	if sbxName == "" && d.store != nil {
+		if latest, err := d.store.GetExecution(ctx, exec.ID); err == nil && latest != nil && latest.SandboxName != nil {
+			sbxName = *latest.SandboxName
+		}
+	}
+	if sbxName == "" {
+		sbxName = fmt.Sprintf("sbx-%s", cleanResourceID(exec.ID))
+	}
+	if d.brokerCapabilities != nil {
+		_ = d.brokerCapabilities.RevokeSandbox(ctx, exec.Namespace, sbxName, cleanResourceID(exec.ID))
+	}
+	if d.client != nil {
+		sbx := &sandboxesv1alpha1.Sandbox{}
+		if err := d.client.Get(ctx, client.ObjectKey{Namespace: exec.Namespace, Name: sbxName}, sbx); err == nil {
+			if sbx.Status.PodName != "" {
+				_ = d.client.Delete(ctx, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: exec.Namespace,
+						Name:      sbx.Status.PodName,
+					},
+				})
+			}
+			_ = d.client.Delete(ctx, sbx)
+		}
+	}
 }
 
 const (
@@ -505,6 +602,8 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 		Provider:    provider,
 		Model:       model,
 		ExpiresAt:   expiresAt,
+		TaskID:      task.ID,
+		ExecutionID: exec.ID,
 	}, sbx)
 	if err != nil {
 		var pErr *ProviderBindingError
@@ -834,7 +933,8 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	var finalSuccess bool
 	defer func() {
-		_ = runner.Release(context.Background(), exec.AttemptNumber, task.MaxAttempts, finalSuccess)
+		forceDelete := finalSuccess || errors.Is(context.Cause(ctx), errBudgetExceeded)
+		_ = runner.Release(context.Background(), exec.AttemptNumber, task.MaxAttempts, forceDelete)
 	}()
 
 	cleanExecID := cleanResourceID(exec.ID)

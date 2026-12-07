@@ -456,6 +456,18 @@
             "format": "int64",
             "type": "integer"
           },
+          "maxCostCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxTotalTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxTurns": {
+            "format": "int64",
+            "type": "integer"
+          },
           "namespace": {
             "type": "string"
           },
@@ -647,6 +659,26 @@
           "taskId": {
             "type": "string"
           },
+          "usedCachedTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedCostCents": {
+            "format": "double",
+            "type": "number"
+          },
+          "usedInputTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedOutputTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedTurns": {
+            "format": "int64",
+            "type": "integer"
+          },
           "verificationOutput": {
             "type": "string"
           },
@@ -667,6 +699,11 @@
           "workspaceName",
           "attemptNumber",
           "status",
+          "usedInputTokens",
+          "usedOutputTokens",
+          "usedCachedTokens",
+          "usedTurns",
+          "usedCostCents",
           "createdAt"
         ],
         "type": "object"
@@ -1377,6 +1414,18 @@
             "format": "int64",
             "type": "integer"
           },
+          "maxCostCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxTotalTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxTurns": {
+            "format": "int64",
+            "type": "integer"
+          },
           "namespace": {
             "type": "string"
           },
@@ -1402,6 +1451,26 @@
             "format": "date-time",
             "type": "string"
           },
+          "usedCachedTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedCostCents": {
+            "format": "double",
+            "type": "number"
+          },
+          "usedInputTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedOutputTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "usedTurns": {
+            "format": "int64",
+            "type": "integer"
+          },
           "userId": {
             "type": "string"
           },
@@ -1418,6 +1487,11 @@
           "idempotencyKey",
           "status",
           "maxAttempts",
+          "usedInputTokens",
+          "usedOutputTokens",
+          "usedCachedTokens",
+          "usedTurns",
+          "usedCostCents",
           "createdAt",
           "updatedAt"
         ],

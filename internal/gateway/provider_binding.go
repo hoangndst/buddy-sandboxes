@@ -43,9 +43,15 @@ type ProviderBindingParams struct {
 	Provider                string
 	CredentialKey           string
 	Model                   string
+	TaskID                  string
+	ExecutionID             string
 	MaxDurationSeconds      *int64
 	ProviderTokenTTLSeconds *int64
 	ExpiresAt               *time.Time
+}
+
+type taskAwareCapabilityIssuer interface {
+	IssuePendingWithTask(ctx context.Context, userID, namespace, sandboxName, creationID, service, credentialKey string, expiresAt time.Time, routes []string, taskID, executionID string) (string, []byte, error)
 }
 
 // BuildProviderBinding validates provider credentials, configures environment variables,
@@ -123,7 +129,19 @@ func BuildProviderBinding(
 		}
 	}
 
-	token, hash, err := brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
+	var (
+		token string
+		hash  []byte
+	)
+	if (params.TaskID != "" || params.ExecutionID != "") && brokerCaps != nil {
+		if issuer, ok := brokerCaps.(taskAwareCapabilityIssuer); ok {
+			token, hash, err = issuer.IssuePendingWithTask(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
+		} else {
+			token, hash, err = brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
+		}
+	} else {
+		token, hash, err = brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
+	}
 	if err != nil {
 		return nil, &ProviderBindingError{
 			StatusCode: http.StatusServiceUnavailable,
