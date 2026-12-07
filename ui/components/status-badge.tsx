@@ -23,6 +23,8 @@ const tone = (status: string) => {
     case "canceled":
     case "cancelled":
     case "disconnected":
+    case "budgetexceeded":
+    case "testtamperingdetected":
       return "border-destructive/20 bg-destructive/10 text-destructive";
     default:
       return "border-border text-muted-foreground";
