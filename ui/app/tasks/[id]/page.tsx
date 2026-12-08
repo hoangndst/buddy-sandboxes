@@ -61,6 +61,8 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   ]);
   if (!task || !executions) redirect("/login");
   if (!task.id) notFound();
+  const agent = task.agentId ? await gatewayGet<{ name?: string }>(`agents/${encodeURIComponent(task.agentId)}`).catch(() => null) : null;
+  const agentLabel = agent?.name || task.agentId || "-";
   const rows = executions.executions ?? [];
   const workspaceLabel = task.workspaceName || "Scratch workspace";
   const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
@@ -82,7 +84,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
           <CardContent><dl className="grid gap-4 text-sm">
             {[
               ["Namespace", task.namespace],
-              ["Agent", task.agentId || "-"],
+              ["Agent", agentLabel],
               ["Target branch", task.targetBranch || "-"],
               ["Max attempts", String(task.maxAttempts)],
               ["Total tokens", tokensLabel],
