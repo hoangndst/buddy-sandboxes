@@ -268,6 +268,22 @@ func (p *ImagePrePuller) desiredImageDaemonSet(image string) *appsv1.DaemonSet {
 			Tolerations: []corev1.Toleration{
 				{Operator: corev1.TolerationOpExists},
 			},
+			Affinity: &corev1.Affinity{
+				NodeAffinity: &corev1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+						NodeSelectorTerms: []corev1.NodeSelectorTerm{
+							{
+								MatchExpressions: []corev1.NodeSelectorRequirement{
+									{
+										Key:      "node-role.kubernetes.io/control-plane",
+										Operator: corev1.NodeSelectorOpDoesNotExist,
+									},
+								},
+							},
+						},
+					},
+				},
+			},
 			InitContainers: []corev1.Container{
 				{
 					Name:            "prepull",
@@ -364,7 +380,7 @@ func resolveEnabledPrePullImages(harnesses []store.Harness) []string {
 			Builtin: h.Builtin,
 		})
 		img := strings.TrimSpace(resolved.Image)
-		if img == "" {
+		if img == "" || strings.HasSuffix(img, ":local") {
 			continue
 		}
 		if _, dup := seen[img]; dup {

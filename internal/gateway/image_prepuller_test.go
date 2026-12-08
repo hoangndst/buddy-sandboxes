@@ -12,17 +12,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestImagePrePullerReconcileLifecycle(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := appsv1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme appsv1: %v", err)
-	}
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme corev1: %v", err)
-	}
-
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+func setupPrePullTestHarnesses(t *testing.T) *memHarnessStore {
+	t.Helper()
 	hs := newMemHarnessStore()
+	// Configure remote images for 4 builtins; keep shell as :local to verify :local images are skipped.
+	for id, img := range map[string]string{
+		"codex":       "ghcr.io/hoangndst/buddy-sandboxes-codex:0.173.0",
+		"claude-code": "ghcr.io/hoangndst/buddy-sandboxes-claude-code:2.1.335",
+		"opencode":    "ghcr.io/hoangndst/buddy-sandboxes-opencode:1.19.6",
+		"hermes":      "ghcr.io/hoangndst/buddy-sandboxes-hermes:0.19.0",
+	} {
+		imgCopy := img
+		if _, err := hs.UpdateHarness(context.Background(), "admin_1", id, store.HarnessUpdate{Image: &imgCopy}); err != nil {
+			t.Fatalf("set remote image for %s: %v", id, err)
+		}
+	}
 	disabled := false
 	if _, err := hs.UpdateHarness(context.Background(), "admin_1", "hermes", store.HarnessUpdate{Enabled: &disabled}); err != nil {
 		t.Fatalf("disable hermes: %v", err)
@@ -37,6 +41,21 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create custom harness: %v", err)
 	}
+	return hs
+}
+
+func TestImagePrePullerReconcileLifecycle(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme appsv1: %v", err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme corev1: %v", err)
+	}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	hs := setupPrePullTestHarnesses(t)
+	disabled := false
 
 	prepuller := NewImagePrePuller(k8sClient, hs, ImagePrePullConfig{
 		Enabled:    true,
@@ -52,8 +71,8 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 	if err := k8sClient.List(context.Background(), &list, client.InNamespace("buddy-sandboxes-system")); err != nil {
 		t.Fatalf("list DaemonSets: %v", err)
 	}
-	if len(list.Items) != 4 {
-		t.Fatalf("expected 4 per-image DaemonSets (5 builtins - 1 disabled), got %d", len(list.Items))
+	if len(list.Items) != 3 {
+		t.Fatalf("expected 3 per-image DaemonSets (4 remote builtins - 1 disabled; :local shell skipped), got %d", len(list.Items))
 	}
 
 	byImage := make(map[string]appsv1.DaemonSet, len(list.Items))
@@ -62,10 +81,13 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 		byImage[img] = ds
 		assertPrePullDaemonSet(t, ds, img)
 	}
-	if _, ok := byImage["buddy-sandboxes-hermes:local"]; ok {
+	if _, ok := byImage["ghcr.io/hoangndst/buddy-sandboxes-hermes:0.19.0"]; ok {
 		t.Fatal("did not expect disabled hermes image DaemonSet")
 	}
-	codexDS, ok := byImage["buddy-sandboxes-codex:local"]
+	if _, ok := byImage["buddy-sandboxes-base:local"]; ok {
+		t.Fatal("did not expect :local shell image DaemonSet")
+	}
+	codexDS, ok := byImage["ghcr.io/hoangndst/buddy-sandboxes-codex:0.173.0"]
 	if !ok {
 		t.Fatal("expected enabled codex image DaemonSet")
 	}
@@ -93,13 +115,13 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 	if err := k8sClient.List(context.Background(), &list, client.InNamespace("buddy-sandboxes-system")); err != nil {
 		t.Fatalf("list DaemonSets after update: %v", err)
 	}
-	if len(list.Items) != 4 {
-		t.Fatalf("expected 4 DaemonSets after image swap, got %d", len(list.Items))
+	if len(list.Items) != 3 {
+		t.Fatalf("expected 3 DaemonSets after image swap, got %d", len(list.Items))
 	}
 	foundNew := false
 	for _, ds := range list.Items {
-		if ds.Annotations[prePullImageAnn] == "buddy-sandboxes-codex:local" {
-			t.Fatal("expected stale codex:local DaemonSet to be pruned")
+		if ds.Annotations[prePullImageAnn] == "ghcr.io/hoangndst/buddy-sandboxes-codex:0.173.0" {
+			t.Fatal("expected stale codex DaemonSet to be pruned")
 		}
 		if ds.Annotations[prePullImageAnn] == newImg {
 			foundNew = true
@@ -131,14 +153,17 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 
 func assertPrePullDaemonSet(t *testing.T, ds appsv1.DaemonSet, wantImage string) {
 	t.Helper()
-	hasWildcardToleration := false
+	hasWildcardTol := false
 	for _, tol := range ds.Spec.Template.Spec.Tolerations {
 		if tol.Operator == corev1.TolerationOpExists && tol.Key == "" {
-			hasWildcardToleration = true
+			hasWildcardTol = true
 		}
 	}
-	if !hasWildcardToleration {
-		t.Fatalf("expected TolerationOpExists wildcard toleration on %s", ds.Name)
+	if !hasWildcardTol {
+		t.Fatalf("expected wildcard toleration on %s for tainted worker nodes", ds.Name)
+	}
+	if ds.Spec.Template.Spec.Affinity == nil || ds.Spec.Template.Spec.Affinity.NodeAffinity == nil {
+		t.Fatalf("expected control-plane exclusion NodeAffinity on %s", ds.Name)
 	}
 	if len(ds.Spec.Template.Spec.InitContainers) != 1 || ds.Spec.Template.Spec.InitContainers[0].Image != wantImage {
 		t.Fatalf("expected single initContainer for %s, got %+v", wantImage, ds.Spec.Template.Spec.InitContainers)
