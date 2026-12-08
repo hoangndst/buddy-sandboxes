@@ -35,7 +35,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   );
   const hasResponse = Boolean(execution.response?.trim());
   const hasVerificationOutput = Boolean(execution.verificationOutput);
-  const isActive = ["pending", "queued", "starting", "running"].includes(execution.status.toLowerCase());
+  const isActive = ["pending", "queued", "starting", "scheduled", "running", "verifying"].includes(execution.status.toLowerCase());
   const details = [
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
