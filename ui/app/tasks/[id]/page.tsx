@@ -1,5 +1,6 @@
 import { StatusBadge } from "@/components/status-badge";
 import { MarkdownContent } from "@/components/markdown-content";
+import { CopyResponseButton } from "@/components/copy-response-button";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -67,6 +68,8 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   const agentLabel = agent?.name || task.agentId || "-";
   const rows = executions.executions ?? [];
   const latestResponseExecution = [...rows].reverse().find((execution) => Boolean(execution.response?.trim()));
+  const taskResponse = latestResponseExecution?.response;
+  const hasTaskResponse = Boolean(taskResponse?.trim());
   const terminalTask = new Set(["succeeded", "failed", "cancelled", "canceled", "budgetexceeded", "testtamperingdetected"]).has(task.status.trim().toLowerCase());
   const workspaceLabel = task.workspaceName || "Scratch workspace";
   const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
@@ -93,10 +96,13 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
         {(latestResponseExecution || (rows.length > 0 && terminalTask)) && (
           <section className="min-w-0" aria-labelledby="response-heading">
             <h2 id="response-heading" className="mb-4 text-base font-medium">Response</h2>
-            <Card className="min-w-0">
-              <CardContent>
-                {latestResponseExecution?.response ? (
-                  <MarkdownContent content={latestResponseExecution.response}/>
+            <Card className="flex min-w-0 flex-col">
+              {hasTaskResponse && <CardHeader className="flex flex-row justify-end"><CopyResponseButton content={taskResponse!}/></CardHeader>}
+              <CardContent className="flex min-w-0 flex-col">
+                {hasTaskResponse ? (
+                  <div className="max-h-[70dvh] min-w-0 overflow-auto bg-muted p-4">
+                    <MarkdownContent content={taskResponse!}/>
+                  </div>
                 ) : (
                   <p className="text-sm text-muted-foreground">No structured response was returned. Check the execution logs in the attempts below.</p>
                 )}

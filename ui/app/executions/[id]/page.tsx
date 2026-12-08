@@ -4,12 +4,12 @@ import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { ExecutionLogs } from "@/app/executions/execution-logs";
 import { ExecutionWorkspace } from "@/app/executions/execution-workspace";
+import { CopyResponseButton } from "@/components/copy-response-button";
 import { MarkdownContent } from "@/components/markdown-content";
 import { StatusBadge } from "@/components/status-badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { gatewayGet } from "@/lib/gateway";
 
 export const instant = false;
@@ -35,6 +35,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   );
   const hasResponse = Boolean(execution.response?.trim());
   const hasVerificationOutput = Boolean(execution.verificationOutput);
+  const isActive = ["pending", "queued", "starting", "running"].includes(execution.status.toLowerCase());
   const details = [
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
@@ -49,47 +50,39 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   ];
   return <ConsoleLayout breadcrumb={breadcrumb} fullWidth><div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4">
     <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
-    <ExecutionWorkspace details={details}>
-      <Tabs defaultValue={hasResponse ? "response" : "logs"} className="min-h-0 flex-1">
-        <TabsList className="shrink-0">
-          <TabsTrigger value="response">Response</TabsTrigger>
-          <TabsTrigger value="logs">Execution logs</TabsTrigger>
-          {hasVerificationOutput && <TabsTrigger value="verification">Verification</TabsTrigger>}
-        </TabsList>
-        <TabsContent value="response" className="flex min-h-0 flex-1 flex-col">
-          <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
-            <CardHeader className="shrink-0">
-              <CardTitle>Response</CardTitle>
-              <CardDescription>Final output returned by the agent.</CardDescription>
-            </CardHeader>
-            <CardContent className="min-h-0 flex-1 overflow-y-auto">
-              {hasResponse ? (
+    <ExecutionWorkspace
+      details={details}
+      defaultTab={hasResponse ? "response" : "logs"}
+      hasVerificationOutput={hasVerificationOutput}
+      response={
+        <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
+          {hasResponse && <CardHeader className="flex shrink-0 flex-row justify-end"><CopyResponseButton content={execution.response!}/></CardHeader>}
+          <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {hasResponse ? (
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-muted p-4">
                 <MarkdownContent content={execution.response!} />
-              ) : (
-                <Empty className="py-8">
-                  <EmptyHeader>
-                    <EmptyTitle>No structured response</EmptyTitle>
-                    <EmptyDescription>This execution did not produce a response file. Check the Execution logs tab.</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-        <TabsContent value="logs" className="flex min-h-0 flex-1 flex-col">
-          <ExecutionLogs id={execution.id} className="h-full min-h-[18rem] flex-1"/>
-        </TabsContent>
-        {hasVerificationOutput && (
-          <TabsContent value="verification" className="flex min-h-0 flex-1 flex-col">
-            <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
-              <CardHeader className="shrink-0"><CardTitle>Verification output</CardTitle></CardHeader>
-              <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
-              </CardContent>
-            </Card>
-          </TabsContent>
-        )}
-      </Tabs>
-    </ExecutionWorkspace>
+              </div>
+            ) : (
+              <Empty className="items-start py-6 text-left">
+                <EmptyHeader className="items-start">
+                  <EmptyTitle>{isActive ? "Response not available yet" : "No response returned"}</EmptyTitle>
+                  <EmptyDescription>
+                    {isActive ? "The execution is still running. Check Logs for current output." : "Check Logs for output from this execution."}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
+          </CardContent>
+        </Card>
+      }
+      logs={<ExecutionLogs id={execution.id} className="h-full min-h-[18rem] flex-1" />}
+      verification={hasVerificationOutput ? (
+        <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
+          <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
+          </CardContent>
+        </Card>
+      ) : undefined}
+    />
   </div></ConsoleLayout>;
 }
