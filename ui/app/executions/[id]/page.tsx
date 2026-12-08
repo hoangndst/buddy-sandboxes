@@ -32,6 +32,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   );
   const hasVerificationOutput = Boolean(execution.verificationOutput);
   const details = [
+    { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
     { label: "Sandbox", value: execution.sandboxName ?? "-" },
     { label: "Exit code", value: String(execution.exitCode ?? "-") },
