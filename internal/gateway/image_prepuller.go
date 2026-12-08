@@ -265,6 +265,9 @@ func (p *ImagePrePuller) desiredImageDaemonSet(image string) *appsv1.DaemonSet {
 		},
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: &automount,
+			Tolerations: []corev1.Toleration{
+				{Operator: corev1.TolerationOpExists},
+			},
 			Affinity: &corev1.Affinity{
 				NodeAffinity: &corev1.NodeAffinity{
 					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{

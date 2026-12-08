@@ -153,10 +153,14 @@ func TestImagePrePullerReconcileLifecycle(t *testing.T) {
 
 func assertPrePullDaemonSet(t *testing.T, ds appsv1.DaemonSet, wantImage string) {
 	t.Helper()
+	hasWildcardTol := false
 	for _, tol := range ds.Spec.Template.Spec.Tolerations {
 		if tol.Operator == corev1.TolerationOpExists && tol.Key == "" {
-			t.Fatalf("did not expect wildcard toleration on %s", ds.Name)
+			hasWildcardTol = true
 		}
+	}
+	if !hasWildcardTol {
+		t.Fatalf("expected wildcard toleration on %s for tainted worker nodes", ds.Name)
 	}
 	if ds.Spec.Template.Spec.Affinity == nil || ds.Spec.Template.Spec.Affinity.NodeAffinity == nil {
 		t.Fatalf("expected control-plane exclusion NodeAffinity on %s", ds.Name)
