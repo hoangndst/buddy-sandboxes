@@ -18,7 +18,10 @@ const (
 	DefaultPromptFile       = "/run/buddy/prompt.txt"
 	DefaultSystemPromptFile = "/run/buddy/system-prompt.txt"
 	DefaultMemoryFile       = "/run/buddy/memory.md"
+	DefaultResponseFile     = "/run/buddy/response.md"
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
+
+	responseFileInstruction = "When you finish, write your final user-facing response in Markdown to /run/buddy/response.md (or $BUDDY_RESPONSE_FILE). Keep it concise and focused on the result."
 )
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
@@ -33,6 +36,7 @@ type TaskSpec struct {
 	PromptFile       string            `json:"prompt_file,omitempty"`
 	SystemPromptFile string            `json:"system_prompt_file,omitempty"`
 	MemoryFile       string            `json:"memory_file,omitempty"`
+	ResponseFile     string            `json:"response_file,omitempty"`
 	MaxSteps         int               `json:"max_steps,omitempty"`
 	Model            string            `json:"model,omitempty"`
 	Provider         string            `json:"provider,omitempty"`
@@ -457,6 +461,12 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		} else {
 			effectiveSystemPrompt = string(memoryBytes)
 		}
+	}
+	taskSpec.ResponseFile = DefaultResponseFile
+	if strings.TrimSpace(effectiveSystemPrompt) != "" {
+		effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + responseFileInstruction
+	} else {
+		effectiveSystemPrompt = responseFileInstruction
 	}
 	if strings.TrimSpace(effectiveSystemPrompt) != "" {
 		taskSpec.SystemPrompt = effectiveSystemPrompt

@@ -1066,6 +1066,8 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 		return result, false, nil
 	}
 
+	result.Response = resSpec.Summary
+
 	if resSpec.Verification != nil {
 		result.VerificationPassed = &resSpec.Verification.Passed
 		result.VerificationOutput = resSpec.Verification.Output

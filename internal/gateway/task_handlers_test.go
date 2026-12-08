@@ -500,6 +500,10 @@ func (m *memTaskStore) CompleteExecution(ctx context.Context, executionID string
 	e.Diff = &res.Diff
 	e.ErrorMessage = &res.ErrorMessage
 	e.LogBuffer = &res.LogBuffer
+	if res.Response != "" {
+		resp := res.Response
+		e.Response = &resp
+	}
 	e.CompletedAt = &now
 
 	t := m.tasks[e.TaskID]

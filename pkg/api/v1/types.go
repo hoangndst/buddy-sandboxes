@@ -339,6 +339,7 @@ type ExecutionResponse struct {
 	Diff               *string        `json:"diff,omitempty"`
 	ErrorMessage       *string        `json:"errorMessage,omitempty"`
 	LogBuffer          *string        `json:"logBuffer,omitempty"`
+	Response           *string        `json:"response,omitempty"`
 	UsedInputTokens    int64          `json:"usedInputTokens"`
 	UsedOutputTokens   int64          `json:"usedOutputTokens"`
 	UsedCachedTokens   int64          `json:"usedCachedTokens"`

@@ -75,8 +75,15 @@ func runAgentRun(args []string) error {
 		}
 	}
 
+	responseFile := strings.TrimSpace(taskSpec.ResponseFile)
+	if responseFile == "" {
+		responseFile = agents.DefaultResponseFile
+	}
+	// Remove stale response output from any prior attempt on reused pods.
+	_ = os.Remove(responseFile)
+
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
-	setupAgentRunEnv(*taskFile, *resultFile, *pristineDir, &taskSpec)
+	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
@@ -84,6 +91,9 @@ func runAgentRun(args []string) error {
 
 	harnessExitCode, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh)
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
+	if respText := readResponseFile(responseFile); respText != "" {
+		summary = respText
+	}
 	if err != nil {
 		resultSpec := agents.ResultSpec{
 			SpecVersion:      agents.SpecVersion,
@@ -165,7 +175,24 @@ func readHarnessResultFields(path string) (string, []agents.ProposedMemory) {
 	return harnessRes.Summary, harnessRes.ProposedMemories
 }
 
-func setupAgentRunEnv(taskFile, resultFile, pristineDir string, taskSpec *agents.TaskSpec) {
+func readResponseFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	const maxResponseBytes = 64 * 1024
+	if len(data) > maxResponseBytes {
+		const marker = "\n[TRUNCATED]"
+		cut := maxResponseBytes - len(marker)
+		for cut > 0 && !utf8.RuneStart(data[cut]) {
+			cut--
+		}
+		return strings.TrimSpace(string(data[:cut])) + marker
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, taskSpec *agents.TaskSpec) {
 	for k, v := range taskSpec.Env {
 		kTrim := strings.TrimSpace(k)
 		if kTrim == "" || strings.Contains(kTrim, "=") {
@@ -185,6 +212,7 @@ func setupAgentRunEnv(taskFile, resultFile, pristineDir string, taskSpec *agents
 
 	_ = os.Setenv("BUDDY_TASK_FILE", taskFile)
 	_ = os.Setenv("BUDDY_RESULT_FILE", resultFile)
+	_ = os.Setenv("BUDDY_RESPONSE_FILE", responseFile)
 	if len(taskSpec.TestOracle) > 0 {
 		_ = os.Setenv(agents.AgentEnvPristineTestsDir, filepath.Join(pristineDir, "files"))
 		_ = os.Setenv("PYTHONDONTWRITEBYTECODE", "1")
