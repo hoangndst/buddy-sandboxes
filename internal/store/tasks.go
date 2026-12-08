@@ -110,7 +110,10 @@ type Execution struct {
 	CreatedAt             time.Time  `json:"createdAt"`
 }
 
-const maxOutputCap = 64 * 1024 // 64 KB truncation cap
+const (
+	maxOutputCap   = 64 * 1024 // 64 KB truncation cap for logs and diffs
+	maxResponseCap = 1 << 20   // 1 MiB cap for structured execution responses
+)
 
 func truncateTail(s string) string {
 	if len(s) <= maxOutputCap {
@@ -134,11 +137,19 @@ func truncateTail(s string) string {
 }
 
 func truncateHead(s string) string {
-	if len(s) <= maxOutputCap {
+	return truncateHeadLimit(s, maxOutputCap)
+}
+
+func truncateResponse(s string) string {
+	return truncateHeadLimit(s, maxResponseCap)
+}
+
+func truncateHeadLimit(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
 	const marker = "\n[TRUNCATED]"
-	avail := maxOutputCap - len(marker)
+	avail := limit - len(marker)
 	cut := s[:avail]
 	// Snap backward to avoid cutting in the middle of a UTF-8 rune sequence.
 	for len(cut) > 0 && !utf8.ValidString(cut) {
@@ -684,7 +695,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	diffStat := truncateHead(res.DiffStat)
 	diff := truncateHead(res.Diff)
 	logBuffer := truncateTail(res.LogBuffer)
-	response := truncateHead(res.Response)
+	response := truncateResponse(res.Response)
 
 	updateExecQuery := `
 		UPDATE executions
@@ -728,7 +739,7 @@ func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, ex
 	diffStat := truncateHead(res.DiffStat)
 	diff := truncateHead(res.Diff)
 	logBuffer := truncateTail(res.LogBuffer)
-	response := truncateHead(res.Response)
+	response := truncateResponse(res.Response)
 
 	_, err := tx.Exec(ctx, `
 		UPDATE executions

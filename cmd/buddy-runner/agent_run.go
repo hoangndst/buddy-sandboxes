@@ -182,7 +182,7 @@ func readResponseFile(path string) string {
 	}
 	defer func() { _ = f.Close() }()
 
-	const maxResponseBytes = 64 * 1024
+	const maxResponseBytes = 1 << 20 // 1 MiB safety bound for structured responses
 	data, err := io.ReadAll(io.LimitReader(f, maxResponseBytes+1))
 	if err != nil || len(data) == 0 {
 		return ""

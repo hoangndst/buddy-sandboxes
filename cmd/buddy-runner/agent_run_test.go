@@ -519,15 +519,28 @@ printf "## Final Answer\nAll checks passed.\n" > "$BUDDY_RESPONSE_FILE"
 	}
 }
 
-func TestReadResponseFileTruncatesLargeInput(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "large-response.md")
-	large := strings.Repeat("a", 80*1024)
-	if err := os.WriteFile(path, []byte(large), 0o644); err != nil {
+func TestReadResponseFilePreservesNormalAndBoundsHugeInput(t *testing.T) {
+	dir := t.TempDir()
+
+	// 128 KiB response must be preserved in full without truncation.
+	mediumPath := filepath.Join(dir, "medium-response.md")
+	medium := strings.Repeat("b", 128*1024)
+	if err := os.WriteFile(mediumPath, []byte(medium), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := readResponseFile(path)
-	if len(got) > 64*1024 {
-		t.Fatalf("expected truncated response <= 64 KiB, got %d bytes", len(got))
+	if got := readResponseFile(mediumPath); got != medium {
+		t.Fatalf("expected 128 KiB response to be preserved without truncation, got len=%d", len(got))
+	}
+
+	// Responses above the 1 MiB safety bound are truncated without reading unbounded memory.
+	hugePath := filepath.Join(dir, "huge-response.md")
+	huge := strings.Repeat("a", (1<<20)+4096)
+	if err := os.WriteFile(hugePath, []byte(huge), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readResponseFile(hugePath)
+	if len(got) > 1<<20 {
+		t.Fatalf("expected truncated response <= 1 MiB, got %d bytes", len(got))
 	}
 	if !strings.HasSuffix(got, "\n[TRUNCATED]") {
 		t.Fatalf("expected truncation marker suffix, got tail %q", got[len(got)-20:])
