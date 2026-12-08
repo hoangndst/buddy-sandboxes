@@ -4,5 +4,5 @@ import { ConsoleLayout } from "@/app/console-layout";
 import { TasksConsole } from "@/app/tasks/tasks-console";
 
 export default function TasksPage() {
-  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Tasks</h1><p className="mt-2 max-w-prose text-sm text-muted-foreground">Track active agent runs and review finished work.</p></header><TasksConsole/></div></ConsoleLayout>;
+  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><TasksConsole/></div></ConsoleLayout>;
 }

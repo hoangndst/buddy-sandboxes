@@ -5,7 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { gatewayGet } from "@/lib/gateway";
@@ -78,11 +78,29 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       <StatusBadge status={task.status}/>
     </header>
 
-    <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_16rem]">
-      <aside className="order-2 min-w-0 lg:sticky lg:top-6" aria-label="Task information">
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid min-w-0 gap-8">
+        <section className="min-w-0" aria-labelledby="prompt-heading">
+          <h2 id="prompt-heading" className="mb-4 text-base font-medium">Prompt</h2>
+          <Card className="min-w-0">
+            <CardContent><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
+          </Card>
+        </section>
+
+        <section className="min-w-0" aria-labelledby="attempts-heading">
+          <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
+          {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[840px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Usage</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
+            const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
+            const execCost = `$${((execution.usedCostCents ?? 0) / 100).toFixed(4)}`;
+            return <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{execTokens.toLocaleString()} tok · {execCost} · {execution.usedTurns ?? 0}t</TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>;
+          })}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
+        </section>
+      </div>
+
+      <aside className="min-w-0" aria-label="Task information">
         <Card>
-          <CardHeader><CardTitle>Task information</CardTitle></CardHeader>
-          <CardContent><dl className="grid gap-4 text-sm">
+          <CardHeader><CardTitle>Task information</CardTitle><CardDescription>Run metadata and usage.</CardDescription></CardHeader>
+          <CardContent><Table className="table-fixed"><TableBody>
             {[
               ["Namespace", task.namespace],
               ["Agent", agentLabel],
@@ -95,26 +113,11 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               ["Test oracle", task.testOracle?.length ? task.testOracle.join(", ") : "-"],
               ["Submitted", date(task.createdAt)],
               ["Updated", date(task.updatedAt)],
-            ].map(([label, value]) => <div key={label} className="min-w-0"><dt className="mb-1 text-xs text-muted-foreground">{label}</dt><dd className="break-words">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</dd></div>)}
-          </dl></CardContent>
+            ].map(([label, value]) => <TableRow key={label}><TableCell className="w-1/2 pl-0 text-muted-foreground">{label}</TableCell><TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</TableCell></TableRow>)}
+          </TableBody></Table></CardContent>
         </Card>
       </aside>
 
-      <div className="order-1 grid min-w-0 gap-8">
-        <Card>
-          <CardHeader><CardTitle>Prompt</CardTitle></CardHeader>
-          <CardContent><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
-        </Card>
-
-        <section className="min-w-0" aria-labelledby="attempts-heading">
-          <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
-          {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[840px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Usage</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
-            const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
-            const execCost = `$${((execution.usedCostCents ?? 0) / 100).toFixed(4)}`;
-            return <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{execTokens.toLocaleString()} tok · {execCost} · {execution.usedTurns ?? 0}t</TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>;
-          })}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
-        </section>
-      </div>
     </div>
   </div></ConsoleLayout>;
 }

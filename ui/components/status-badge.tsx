@@ -1,6 +1,38 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
+import { CheckCircleIcon, ClockIcon, SpinnerIcon, XCircleIcon } from "@phosphor-icons/react";
+
+const statusIcon = (status: string) => {
+  const props = { "data-icon": "inline-start" as const, "aria-hidden": true };
+  switch (status.trim().toLowerCase()) {
+    case "succeeded":
+    case "success":
+    case "completed":
+    case "connected":
+    case "ready":
+    case "enabled":
+      return <CheckCircleIcon {...props} />;
+    case "failed":
+    case "error":
+    case "canceled":
+    case "cancelled":
+    case "disconnected":
+    case "budgetexceeded":
+    case "testtamperingdetected":
+      return <XCircleIcon {...props} />;
+    case "running":
+      return <SpinnerIcon {...props} className="animate-spin" />;
+    case "pending":
+    case "queued":
+    case "starting":
+    case "creating":
+    case "connecting":
+      return <ClockIcon {...props} />;
+    default:
+      return null;
+  }
+};
 
 const tone = (status: string) => {
   switch (status.trim().toLowerCase()) {
@@ -35,5 +67,5 @@ export function StatusBadge({ status, label }: { status?: string | null; label?:
   const value = status?.trim() || "Unknown";
   const formatted = value.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
   const display = label?.toLowerCase().startsWith(value.toLowerCase()) ? formatted + label.slice(value.length) : label ?? formatted;
-  return <Badge variant="outline" className={tone(value)}>{display}</Badge>;
+  return <Badge variant="outline" className={tone(value)}>{statusIcon(value)}{display}</Badge>;
 }

@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Label } from "@/components/ui/label";
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -308,79 +308,58 @@ export function SandboxLogs({
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <Label htmlFor="sandbox-log-container" className="text-xs text-muted-foreground">
-                  Container
-                </Label>
+          <div className="flex flex-wrap items-center gap-4">
+            <Field className="min-w-0 gap-2 sm:w-fit sm:flex-none">
+              <FieldLabel htmlFor="sandbox-log-container">Container</FieldLabel>
+              <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
                 <Select value={selectedContainer} onValueChange={handleContainerChange}>
-                  <SelectTrigger id="sandbox-log-container" className="min-w-64">
-                    <SelectValue>
-                      {selectedDiag ? (
-                        <span className="flex items-center gap-2">
-                          <span className="font-mono">{selectedDiag.name}</span>
-                          <Badge variant={kindBadgeVariant(selectedDiag.kind)}>
-                            {selectedDiag.kind}
-                          </Badge>
-                          <Badge variant={stateBadgeVariant(selectedDiag.state)}>
-                            {selectedDiag.state}
-                          </Badge>
-                        </span>
-                      ) : (
-                        selectedContainer
-                      )}
-                    </SelectValue>
+                  <SelectTrigger id="sandbox-log-container" className="w-full min-w-0 sm:w-52">
+                    <SelectValue>{selectedDiag?.name ?? selectedContainer}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     {containers.map((container) => (
                       <SelectItem key={container.name} value={container.name}>
-                        <span className="flex items-center gap-2">
-                          <span className="font-mono">{container.name}</span>
-                          <Badge variant={kindBadgeVariant(container.kind)}>
-                            {container.kind}
-                          </Badge>
-                          <Badge variant={stateBadgeVariant(container.state)}>
-                            {container.state}
-                          </Badge>
+                        <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                          <span className="min-w-0 truncate font-mono">{container.name}</span>
+                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                            {container.kind} · {container.state}
+                          </span>
                         </span>
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="sandbox-log-previous"
-                  checked={previous && (selectedDiag?.restartCount ?? 0) > 0}
-                  disabled={!selectedDiag || selectedDiag.restartCount === 0}
-                  onCheckedChange={handlePreviousChange}
-                />
-                <Label
-                  htmlFor="sandbox-log-previous"
-                  className={
-                    !selectedDiag || selectedDiag.restartCount === 0
-                      ? "text-xs text-muted-foreground"
-                      : "text-xs"
-                  }
-                >
-                  Previous
-                </Label>
-                {selectedDiag && selectedDiag.restartCount > 0 ? (
-                  <Badge variant="outline">
-                    {selectedDiag.restartCount}{" "}
-                    {selectedDiag.restartCount === 1 ? "restart" : "restarts"}
-                  </Badge>
-                ) : (
-                  <span className="text-xs text-muted-foreground">(0 restarts)</span>
+                {selectedDiag && (
+                  <>
+                    <Badge variant={kindBadgeVariant(selectedDiag.kind)}>{selectedDiag.kind}</Badge>
+                    <Badge variant={stateBadgeVariant(selectedDiag.state)}>{selectedDiag.state}</Badge>
+                  </>
                 )}
               </div>
-            </div>
+            </Field>
+
+            <Field orientation="horizontal" className="min-h-9 w-full items-center justify-between gap-4 sm:w-auto sm:min-w-52">
+              <FieldContent className="min-w-0">
+                <FieldLabel htmlFor="sandbox-log-previous">Previous logs</FieldLabel>
+                <FieldDescription>
+                  {selectedDiag && selectedDiag.restartCount > 0
+                    ? `${selectedDiag.restartCount} ${selectedDiag.restartCount === 1 ? "restart" : "restarts"} available`
+                    : "No previous logs available"}
+                </FieldDescription>
+              </FieldContent>
+              <Switch
+                id="sandbox-log-previous"
+                className="shrink-0 self-center"
+                checked={previous && (selectedDiag?.restartCount ?? 0) > 0}
+                disabled={!selectedDiag || selectedDiag.restartCount === 0}
+                onCheckedChange={handlePreviousChange}
+              />
+            </Field>
 
             <Button
               variant="outline"
               size="sm"
+              className="w-full sm:ml-auto sm:w-auto"
               disabled={loading}
               onClick={() => void loadAll()}
             >
