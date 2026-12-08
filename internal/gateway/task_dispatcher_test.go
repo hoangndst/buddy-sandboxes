@@ -1997,7 +1997,7 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 					wroteMemoryMD = true
 				}
 			}
-			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
 				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"proposed_memories":[{"key":"build-cmd","content":"Use make fmt vet"}]}`)
 			}
 			return 0, nil
@@ -2069,7 +2069,10 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 	}
 }
 
-const testVerifyOracleCmd = "verify-oracle"
+const (
+	testCatCmd          = "cat"
+	testVerifyOracleCmd = "verify-oracle"
+)
 
 func TestDispatcherRejectsTestOracleTampering(t *testing.T) {
 	scheme := setupTestScheme(t)
@@ -2082,7 +2085,7 @@ func TestDispatcherRejectsTestOracleTampering(t *testing.T) {
 				return 86, nil
 			}
 			// Even if forged result.json claims succeeded, dispatcher must reject with TestTamperingDetected.
-			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
 				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"verification":{"passed":true,"exit_code":0}}`)
 			}
 			return 0, nil
@@ -2539,7 +2542,7 @@ func TestDispatcherPersistsExecutionResponse(t *testing.T) {
 	memStore := newMemTaskStore()
 	mockExec := &memoryMockExecutor{
 		execFn: func(_ context.Context, _ string, _ string, cmd []string, _ bool, _ io.Reader, stdout, _ io.Writer) (int, error) {
-			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
 				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"summary":"## Summary\nPR looks good."}`)
 			}
 			return 0, nil

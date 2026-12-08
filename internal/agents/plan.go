@@ -1,6 +1,7 @@
 package agents
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,9 +21,10 @@ const (
 	DefaultMemoryFile       = "/run/buddy/memory.md"
 	DefaultResponseFile     = "/run/buddy/response.md"
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
-
-	responseFileInstruction = "When you finish, write your final user-facing response in Markdown to /run/buddy/response.md (or $BUDDY_RESPONSE_FILE). Keep it concise and focused on the result."
 )
+
+//go:embed prompts/response_instruction.md
+var responseFileInstructionRaw string
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
 type TaskSpec struct {
@@ -463,10 +465,12 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		}
 	}
 	taskSpec.ResponseFile = DefaultResponseFile
-	if strings.TrimSpace(effectiveSystemPrompt) != "" {
-		effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + responseFileInstruction
-	} else {
-		effectiveSystemPrompt = responseFileInstruction
+	if instruction := strings.TrimSpace(responseFileInstructionRaw); instruction != "" {
+		if strings.TrimSpace(effectiveSystemPrompt) != "" {
+			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + instruction
+		} else {
+			effectiveSystemPrompt = instruction
+		}
 	}
 	if strings.TrimSpace(effectiveSystemPrompt) != "" {
 		taskSpec.SystemPrompt = effectiveSystemPrompt
