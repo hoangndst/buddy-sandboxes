@@ -10,8 +10,10 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { MarkdownContent } from "@/components/markdown-content";
 
 type Task = {
   id: string;
@@ -50,6 +52,7 @@ export function TasksConsole() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [workspaceName, setWorkspaceName] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [promptTab, setPromptTab] = useState("edit");
   const [agentId, setAgentId] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
   const [namespace, setNamespace] = useState("");
@@ -89,7 +92,9 @@ export function TasksConsole() {
   }, []);
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError(""); setMessage("");
+    event.preventDefault(); setError(""); setMessage("");
+    if (!prompt.trim()) { setError("Prompt is required."); return; }
+    setBusy(true);
     try {
       const parsedOracle = testOracle
         .split(/[\n,]/)
@@ -112,7 +117,7 @@ export function TasksConsole() {
       const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
       if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
       submissionRef.current = null;
-      setWorkspaceName(""); setPrompt(""); setAgentId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
+      setWorkspaceName(""); setPrompt(""); setPromptTab("edit"); setAgentId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit task"); }
     finally { setBusy(false); }
   }
@@ -139,7 +144,7 @@ export function TasksConsole() {
   return <div className="grid min-w-0 gap-6">
     <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Submit a task</DialogTitle><DialogDescription>Submit a prompt to run in a workspace or scratch environment.</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={create}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="task-workspace">Workspace name (optional)</FieldLabel><Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Leave blank for scratch workspace"/></Field>
-      <Field><FieldLabel htmlFor="task-prompt">Prompt</FieldLabel><Textarea id="task-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} required/></Field>
+      <Field><FieldLabel htmlFor="task-prompt">Prompt</FieldLabel><Tabs value={promptTab} onValueChange={setPromptTab} className="w-full"><TabsList><TabsTrigger value="edit">Edit</TabsTrigger><TabsTrigger value="preview">Preview</TabsTrigger></TabsList><TabsContent value="edit"><Textarea id="task-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} required={promptTab === "edit"} className="resize-y font-mono text-sm"/></TabsContent><TabsContent value="preview"><MarkdownContent content={prompt}/></TabsContent></Tabs></Field>
       <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent</FieldLabel><Select value={agentId} onValueChange={(value) => { if (value) setAgentId(value); }}><SelectTrigger id="task-agent" className="w-full"><SelectValue placeholder="Choose an agent">{(value) => (value ? agentNames.get(String(value)) || String(value) : "Choose an agent")}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{agents.filter((agent) => agent.enabled !== false).map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{agents.length ? "Select the agent for this task." : "Create an agent before submitting a task."}</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
       <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>

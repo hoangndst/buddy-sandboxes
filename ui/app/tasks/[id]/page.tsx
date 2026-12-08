@@ -1,6 +1,5 @@
 import { StatusBadge } from "@/components/status-badge";
-export const instant = false;
-
+import { MarkdownContent } from "@/components/markdown-content";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -10,6 +9,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { gatewayGet } from "@/lib/gateway";
+
+export const instant = false;
 
 type Task = {
   id: string;
@@ -102,7 +103,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       <div className="order-1 grid min-w-0 gap-8">
         <Card>
           <CardHeader><CardTitle>Prompt</CardTitle></CardHeader>
-          <CardContent><p className="whitespace-pre-wrap break-words text-sm leading-6">{task.prompt || "No prompt provided."}</p></CardContent>
+          <CardContent><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
         </Card>
 
         <section className="min-w-0" aria-labelledby="attempts-heading">

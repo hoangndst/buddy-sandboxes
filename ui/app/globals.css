@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./typeset.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
@@ -116,4 +117,15 @@
   * { @apply border-border outline-ring/50; }
   html { @apply min-h-full font-sans; }
   body { @apply min-h-screen bg-background text-foreground antialiased; }
+}
+
+@layer components {
+  .typeset-markdown {
+    --typeset-font-body: var(--font-sans);
+    --typeset-font-heading: var(--font-heading);
+    --typeset-font-mono: var(--font-mono);
+    --typeset-size: 0.875rem;
+    --typeset-leading: 1.7;
+    --typeset-flow: 0.875em;
+  }
 }

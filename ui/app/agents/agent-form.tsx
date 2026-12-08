@@ -13,12 +13,16 @@ import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/componen
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { MarkdownContent } from "@/components/markdown-content";
 
 export function AgentForm({ agent, canManage = false }: { agent?: Agent; canManage?: boolean }) {
   const [harnesses, setHarnesses] = useState<Harness[]>([]);
   const [harnessId, setHarnessId] = useState(agent?.harnessId ?? (canManage ? "" : "codex"));
   const [enabled, setEnabled] = useState(agent?.enabled !== false);
+  const [description, setDescription] = useState(agent?.description ?? "");
+  const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -35,8 +39,8 @@ export function AgentForm({ agent, canManage = false }: { agent?: Agent; canMana
     const value = (key: string) => String(form.get(key) ?? "").trim();
     const payload = {
       ...(!agent && value("id") ? { id: value("id") } : {}), name: value("name"), harnessId,
-      ...(!agent && canManage ? { ownerKind: "platform" } : {}), modelName: value("modelName"), description: value("description"),
-      systemPrompt: value("systemPrompt"), verificationCommand: value("verificationCommand"), enabled,
+      ...(!agent && canManage ? { ownerKind: "platform" } : {}), modelName: value("modelName"), description: description.trim(),
+      systemPrompt: systemPrompt.trim(), verificationCommand: value("verificationCommand"), enabled,
       ...(value("maxSteps") ? { maxSteps: Number(value("maxSteps")) } : {}), ...(value("timeoutSeconds") ? { timeoutSeconds: Number(value("timeoutSeconds")) } : {}),
       ...(value("verificationTimeoutSeconds") ? { verificationTimeoutSeconds: Number(value("verificationTimeoutSeconds")) } : {}),
     };
@@ -51,7 +55,10 @@ export function AgentForm({ agent, canManage = false }: { agent?: Agent; canMana
     <FieldGroup>
       <FieldSet><FieldLegend>Agent</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-name">Name</FieldLabel><Input id="agent-name" name="name" defaultValue={agent?.name} required/></Field>{agent && <Field orientation="horizontal" className="items-center justify-between"><FieldLabel htmlFor="agent-enabled">Enabled</FieldLabel><Switch id="agent-enabled" checked={enabled} onCheckedChange={setEnabled}/></Field>}{!agent && <Field><FieldLabel htmlFor="agent-id">ID (optional)</FieldLabel><Input id="agent-id" name="id"/></Field>}</div></FieldSet>
       <FieldSet><FieldLegend>Runtime</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-harness">Harness</FieldLabel><Select value={harnessId} onValueChange={(value) => value && setHarnessId(value)}><SelectTrigger id="agent-harness" className="w-full"><SelectValue placeholder="Choose a harness">{harnessId && <><HarnessIcon id={harnessId}/>{choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId}</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{choices.map(([id, name]) => <SelectItem key={id} value={id}><HarnessIcon id={id}/>{name}</SelectItem>)}</SelectGroup></SelectContent></Select></Field><Field><FieldLabel htmlFor="agent-model">Model name</FieldLabel><Input id="agent-model" name="modelName" defaultValue={agent?.modelName} required/></Field></div></FieldSet>
-      <FieldSet><FieldLegend>Instructions</FieldLegend><Field><FieldLabel htmlFor="agent-description">Description</FieldLabel><Input id="agent-description" name="description" defaultValue={agent?.description}/></Field><Field><FieldLabel htmlFor="agent-system-prompt">System prompt</FieldLabel><Textarea id="agent-system-prompt" name="systemPrompt" rows={4} className="field-sizing-fixed resize-y" defaultValue={agent?.systemPrompt}/></Field></FieldSet>
+      <FieldSet><FieldLegend>Instructions</FieldLegend>
+        <Field><FieldLabel htmlFor="agent-description">Description</FieldLabel><Tabs defaultValue="edit" className="w-full"><TabsList><TabsTrigger value="edit">Edit</TabsTrigger><TabsTrigger value="preview">Preview</TabsTrigger></TabsList><TabsContent value="edit"><Textarea id="agent-description" value={description} onChange={(event) => setDescription(event.target.value)} rows={2} className="resize-y font-mono text-sm"/></TabsContent><TabsContent value="preview"><MarkdownContent content={description}/></TabsContent></Tabs></Field>
+        <Field><FieldLabel htmlFor="agent-system-prompt">System prompt</FieldLabel><Tabs defaultValue="edit" className="w-full"><TabsList><TabsTrigger value="edit">Edit</TabsTrigger><TabsTrigger value="preview">Preview</TabsTrigger></TabsList><TabsContent value="edit"><Textarea id="agent-system-prompt" value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} rows={4} className="field-sizing-fixed resize-y font-mono text-sm"/></TabsContent><TabsContent value="preview"><MarkdownContent content={systemPrompt}/></TabsContent></Tabs></Field>
+      </FieldSet>
       <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
         <CollapsibleTrigger render={<Button type="button" variant="ghost" className="w-full justify-between px-0" aria-expanded={advancedOpen}/>}>Advanced options <CaretDown aria-hidden="true"/></CollapsibleTrigger>
         <CollapsibleContent className="mt-5 border-t pt-5">
