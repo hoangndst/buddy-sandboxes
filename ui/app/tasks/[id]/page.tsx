@@ -44,6 +44,7 @@ type Execution = {
   usedTurns?: number;
   usedCostCents?: number;
   errorMessage?: string;
+  response?: string;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -65,6 +66,8 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   const agent = task.agentId ? await gatewayGet<{ name?: string }>(`agents/${encodeURIComponent(task.agentId)}`).catch(() => null) : null;
   const agentLabel = agent?.name || task.agentId || "-";
   const rows = executions.executions ?? [];
+  const latestResponseExecution = [...rows].reverse().find((execution) => Boolean(execution.response?.trim()));
+  const terminalTask = new Set(["succeeded", "failed", "cancelled", "canceled", "budgetexceeded", "testtamperingdetected"]).has(task.status.trim().toLowerCase());
   const workspaceLabel = task.workspaceName || "Scratch workspace";
   const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
   const costLabel = `$${((task.usedCostCents ?? 0) / 100).toFixed(4)}${task.maxCostCents ? ` / $${(task.maxCostCents / 100).toFixed(2)}` : ""}`;
@@ -86,6 +89,21 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             <CardContent><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
           </Card>
         </section>
+
+        {(latestResponseExecution || (rows.length > 0 && terminalTask)) && (
+          <section className="min-w-0" aria-labelledby="response-heading">
+            <h2 id="response-heading" className="mb-4 text-base font-medium">Response</h2>
+            <Card className="min-w-0">
+              <CardContent>
+                {latestResponseExecution?.response ? (
+                  <MarkdownContent content={latestResponseExecution.response}/>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No structured response was returned. Check the execution logs in the attempts below.</p>
+                )}
+              </CardContent>
+            </Card>
+          </section>
+        )}
 
         <section className="min-w-0" aria-labelledby="attempts-heading">
           <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>

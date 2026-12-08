@@ -290,7 +290,7 @@ export function SandboxLogs({
     }
     const state = selectedDiag?.state?.toLowerCase();
     if (state === "running") {
-      return `Container "${selectedContainer}" is running, but has not written any output to stdout or stderr yet.`;
+      return `Container "${selectedContainer}" is running, but has not written any output to stdout or stderr yet. Interactive or idle containers run task and terminal commands via exec sessions rather than container stdout.`;
     }
     if (state === "terminated") {
       return `Container "${selectedContainer}" terminated without writing any logs.`;
@@ -459,7 +459,7 @@ export function SandboxLogs({
                 <EmptyTitle>No pod events</EmptyTitle>
                 <EmptyDescription>
                   {diagnostics
-                    ? "No Kubernetes events have been recorded for this pod."
+                    ? "No recent Kubernetes events (Kubernetes expires pod events after ~1 hour)."
                     : loading
                       ? "Loading pod events…"
                       : "Open the Runtime tab to load pod events."}
