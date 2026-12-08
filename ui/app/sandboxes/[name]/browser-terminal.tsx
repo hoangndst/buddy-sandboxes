@@ -51,6 +51,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
     fitRef.current = fit;
     terminal.loadAddon(fit);
     terminal.open(host.current);
+    terminal.element?.style.setProperty("padding", "8px 8px 20px");
     fit.fit();
     setStatus("connecting");
     setMessage("");
@@ -203,7 +204,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         {!sessionId && <Button size="sm" variant="outline" onClick={() => { socket.current?.close(); setStarted(false); setMessage(""); }}>Change shell</Button>}<Button size="sm" variant="outline" onClick={connect} disabled={status === "connecting"}>Reconnect</Button><Button size="icon-sm" variant="outline" aria-label={fullscreen ? "Exit full screen" : "Enter full screen"} title={fullscreen ? "Exit full screen" : "Enter full screen"} onClick={() => void toggleFullscreen()}>{fullscreen ? <ArrowsIn aria-hidden="true"/> : <ArrowsOut aria-hidden="true"/>}</Button>
       </div></div>
       {message && <Alert variant={status === "connected" ? "default" : "destructive"}><AlertTitle>Terminal connection</AlertTitle><AlertDescription>{message}</AlertDescription></Alert>}
-      <div ref={host} aria-label={`Terminal for ${name}`} className={`${hostClassName} w-full min-w-0 overflow-hidden bg-background p-2 font-mono`} />
+      <div ref={host} aria-label={`Terminal for ${name}`} className={`${hostClassName} w-full min-w-0 overflow-hidden bg-background font-mono`} />
     </CardContent></Card>
   </div>;
 }

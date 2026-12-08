@@ -22,10 +22,12 @@ const statusIcon = (status: string) => {
     case "testtamperingdetected":
       return <XCircleIcon {...props} />;
     case "running":
+    case "verifying":
       return <SpinnerIcon {...props} className="animate-spin" />;
     case "pending":
     case "queued":
     case "starting":
+    case "scheduled":
     case "creating":
     case "connecting":
       return <ClockIcon {...props} />;
@@ -37,6 +39,7 @@ const statusIcon = (status: string) => {
 const tone = (status: string) => {
   switch (status.trim().toLowerCase()) {
     case "running":
+    case "verifying":
     case "connected":
     case "ready":
     case "succeeded":
@@ -47,6 +50,7 @@ const tone = (status: string) => {
     case "pending":
     case "queued":
     case "starting":
+    case "scheduled":
     case "creating":
     case "connecting":
       return "border-amber-600/20 bg-amber-500/10 text-amber-800 dark:text-amber-400";
