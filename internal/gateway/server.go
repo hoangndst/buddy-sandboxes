@@ -328,6 +328,13 @@ func NewServer(cfg Config) *Server {
 		sbx.Get("/diagnostics", s.handlers.GetSandboxDiagnosticsHandler)
 		sbx.Post("/upload", s.handlers.UploadHandler)
 		sbx.Get("/download", s.handlers.DownloadHandler)
+		sbx.Route("/files", func(files chi.Router) {
+			files.Get("/", s.handlers.ListFilesHandler)
+			files.Delete("/", s.handlers.DeleteFileHandler)
+			files.Get("/content", s.handlers.ReadFileHandler)
+			files.Put("/content", s.handlers.WriteFileHandler)
+			files.Post("/mkdir", s.handlers.MkdirHandler)
+		})
 		sbx.Get("/exec", s.wsHandler.ExecHandler)
 		sbx.Get("/portforward", s.wsHandler.PortForwardHandler)
 

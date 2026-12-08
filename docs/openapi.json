@@ -567,6 +567,22 @@
         ],
         "type": "object"
       },
+      "DeleteFileResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "deleted"
+        ],
+        "type": "object"
+      },
       "DeleteSessionOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -708,6 +724,43 @@
           "usedTurns",
           "usedCostCents",
           "createdAt"
+        ],
+        "type": "object"
+      },
+      "FileEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "isSymlink": {
+            "type": "boolean"
+          },
+          "modTime": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "type",
+          "size",
+          "mode",
+          "modTime"
         ],
         "type": "object"
       },
@@ -867,6 +920,31 @@
         ],
         "type": "object"
       },
+      "ListFilesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "entries"
+        ],
+        "type": "object"
+      },
       "ListSandboxesResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1002,6 +1080,18 @@
         ],
         "type": "object"
       },
+      "MkdirResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
       "NetworkSpec": {
         "additionalProperties": false,
         "properties": {
@@ -1079,6 +1169,37 @@
           "reason",
           "message",
           "count"
+        ],
+        "type": "object"
+      },
+      "ReadFileResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "isBinary": {
+            "type": "boolean"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "size",
+          "mimeType",
+          "isBinary"
         ],
         "type": "object"
       },
@@ -1765,6 +1886,23 @@
         },
         "required": [
           "ephemeral"
+        ],
+        "type": "object"
+      },
+      "WriteFileResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "size"
         ],
         "type": "object"
       }
@@ -3433,6 +3571,324 @@
           }
         },
         "summary": "Interactive terminal exec WebSocket",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{name}/files": {
+      "delete": {
+        "description": "Deletes a file or directory inside the sandbox workspace root.",
+        "operationId": "deleteSandboxFile",
+        "parameters": [
+          {
+            "description": "Unique sandbox identifier",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Unique sandbox identifier",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace-relative file or directory path",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "Workspace-relative file or directory path",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Delete directory contents recursively",
+            "explode": false,
+            "in": "query",
+            "name": "recursive",
+            "schema": {
+              "description": "Delete directory contents recursively",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteFileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete a workspace file or directory",
+        "tags": [
+          "Sandboxes"
+        ]
+      },
+      "get": {
+        "description": "Lists files and directories inside the sandbox workspace root.",
+        "operationId": "listSandboxFiles",
+        "parameters": [
+          {
+            "description": "Unique sandbox identifier",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Unique sandbox identifier",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace-relative directory path",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "description": "Workspace-relative directory path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListFilesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List workspace files",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{name}/files/content": {
+      "get": {
+        "description": "Returns UTF-8 text preview JSON or streams raw bytes when download=true.",
+        "operationId": "readSandboxFileContent",
+        "parameters": [
+          {
+            "description": "Unique sandbox identifier",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Unique sandbox identifier",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace-relative file path",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "Workspace-relative file path",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stream raw file bytes as attachment when true",
+            "explode": false,
+            "in": "query",
+            "name": "download",
+            "schema": {
+              "description": "Stream raw file bytes as attachment when true",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadFileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Read or download a workspace file",
+        "tags": [
+          "Sandboxes"
+        ]
+      },
+      "put": {
+        "description": "Writes a single file inside the sandbox workspace root.",
+        "operationId": "writeSandboxFileContent",
+        "parameters": [
+          {
+            "description": "Unique sandbox identifier",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Unique sandbox identifier",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace-relative file path",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "Workspace-relative file path",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "Raw file bytes or multipart form upload",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteFileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Upload or overwrite a workspace file",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/api/v1/sandboxes/{name}/files/mkdir": {
+      "post": {
+        "description": "Creates a directory hierarchy inside the sandbox workspace root.",
+        "operationId": "mkdirSandboxWorkspace",
+        "parameters": [
+          {
+            "description": "Unique sandbox identifier",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Unique sandbox identifier",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace-relative directory path",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "Workspace-relative directory path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MkdirResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create a workspace directory",
         "tags": [
           "Sandboxes"
         ]

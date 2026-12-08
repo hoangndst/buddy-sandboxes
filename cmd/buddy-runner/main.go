@@ -127,6 +127,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Write file error: %v\n", err)
 			os.Exit(1)
 		}
+	case "fs":
+		if err := runFS(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "FS error: %v\n", err)
+			os.Exit(1)
+		}
 	case "wait":
 		runWait()
 	default:

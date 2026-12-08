@@ -139,6 +139,54 @@ type UploadSandboxWorkspaceInput struct {
 	RawBody   []byte
 }
 
+type ListSandboxFilesInput struct {
+	Name string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
+	Path string `query:"path" doc:"Workspace-relative directory path"`
+}
+
+type ListSandboxFilesOutput struct {
+	Body apiv1.ListFilesResponse
+}
+
+type ReadSandboxFileContentInput struct {
+	Name     string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
+	Path     string `query:"path" doc:"Workspace-relative file path" required:"true"`
+	Download bool   `query:"download" doc:"Stream raw file bytes as attachment when true"`
+}
+
+type ReadSandboxFileContentOutput struct {
+	Body apiv1.ReadFileResponse
+}
+
+type WriteSandboxFileContentInput struct {
+	Name    string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
+	Path    string `query:"path" doc:"Workspace-relative file path" required:"true"`
+	RawBody []byte
+}
+
+type WriteSandboxFileContentOutput struct {
+	Body apiv1.WriteFileResponse
+}
+
+type MkdirSandboxWorkspaceInput struct {
+	Name string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
+	Path string `query:"path" doc:"Workspace-relative directory path" required:"true"`
+}
+
+type MkdirSandboxWorkspaceOutput struct {
+	Body apiv1.MkdirResponse
+}
+
+type DeleteSandboxFileInput struct {
+	Name      string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
+	Path      string `query:"path" doc:"Workspace-relative file or directory path" required:"true"`
+	Recursive bool   `query:"recursive" doc:"Delete directory contents recursively"`
+}
+
+type DeleteSandboxFileOutput struct {
+	Body apiv1.DeleteFileResponse
+}
+
 type UploadSandboxWorkspaceOutput struct {
 	Body UploadSandboxWorkspaceResponse
 }
@@ -688,6 +736,75 @@ func RegisterOpenAPIOperations(api huma.API) {
 		},
 	}, func(ctx context.Context, input *DownloadSandboxWorkspaceInput) (*DownloadSandboxWorkspaceOutput, error) {
 		return &DownloadSandboxWorkspaceOutput{ContentType: "application/x-tar"}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listSandboxFiles",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/sandboxes/{name}/files",
+		Summary:       "List workspace files",
+		Description:   "Lists files and directories inside the sandbox workspace root.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+	}, func(ctx context.Context, input *ListSandboxFilesInput) (*ListSandboxFilesOutput, error) {
+		return &ListSandboxFilesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "readSandboxFileContent",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/sandboxes/{name}/files/content",
+		Summary:       "Read or download a workspace file",
+		Description:   "Returns UTF-8 text preview JSON or streams raw bytes when download=true.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+	}, func(ctx context.Context, input *ReadSandboxFileContentInput) (*ReadSandboxFileContentOutput, error) {
+		return &ReadSandboxFileContentOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "writeSandboxFileContent",
+		Method:        http.MethodPut,
+		Path:          "/api/v1/sandboxes/{name}/files/content",
+		Summary:       "Upload or overwrite a workspace file",
+		Description:   "Writes a single file inside the sandbox workspace root.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+		RequestBody: &huma.RequestBody{
+			Description: "Raw file bytes or multipart form upload",
+			Content: map[string]*huma.MediaType{
+				"application/octet-stream": {
+					Schema: &huma.Schema{Type: "string", Format: "binary"},
+				},
+			},
+			Required: true,
+		},
+	}, func(ctx context.Context, input *WriteSandboxFileContentInput) (*WriteSandboxFileContentOutput, error) {
+		return &WriteSandboxFileContentOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "mkdirSandboxWorkspace",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/sandboxes/{name}/files/mkdir",
+		Summary:       "Create a workspace directory",
+		Description:   "Creates a directory hierarchy inside the sandbox workspace root.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+	}, func(ctx context.Context, input *MkdirSandboxWorkspaceInput) (*MkdirSandboxWorkspaceOutput, error) {
+		return &MkdirSandboxWorkspaceOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteSandboxFile",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/sandboxes/{name}/files",
+		Summary:       "Delete a workspace file or directory",
+		Description:   "Deletes a file or directory inside the sandbox workspace root.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+	}, func(ctx context.Context, input *DeleteSandboxFileInput) (*DeleteSandboxFileOutput, error) {
+		return &DeleteSandboxFileOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{
