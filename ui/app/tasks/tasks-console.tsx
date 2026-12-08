@@ -33,7 +33,7 @@ type Agent = { id: string; name: string; enabled?: boolean };
 const activeStatuses = new Set(["pending", "running", "queued"]);
 
 function formatTaskTokens(task: Task): string {
-  const total = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0);
+  const total = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
   if (total === 0 && !task.maxTotalTokens) return "-";
   return task.maxTotalTokens ? `${total.toLocaleString()} / ${task.maxTotalTokens.toLocaleString()}` : total.toLocaleString();
 }

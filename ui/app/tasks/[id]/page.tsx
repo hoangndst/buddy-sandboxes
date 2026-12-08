@@ -63,7 +63,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   if (!task.id) notFound();
   const rows = executions.executions ?? [];
   const workspaceLabel = task.workspaceName || "Scratch workspace";
-  const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0);
+  const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
   const costLabel = `$${((task.usedCostCents ?? 0) / 100).toFixed(4)}${task.maxCostCents ? ` / $${(task.maxCostCents / 100).toFixed(2)}` : ""}`;
   const tokensLabel = `${totalTokens.toLocaleString()}${task.maxTotalTokens ? ` / ${task.maxTotalTokens.toLocaleString()}` : ""}`;
   const turnsLabel = `${task.usedTurns ?? 0}${task.maxTurns ? ` / ${task.maxTurns}` : ""}`;
@@ -85,7 +85,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               ["Agent", task.agentId || "-"],
               ["Target branch", task.targetBranch || "-"],
               ["Max attempts", String(task.maxAttempts)],
-              ["Tokens (in+out)", tokensLabel],
+              ["Total tokens", tokensLabel],
               ["Cached tokens", String((task.usedCachedTokens ?? 0).toLocaleString())],
               ["Turns", turnsLabel],
               ["Cost", costLabel],
@@ -106,7 +106,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
         <section className="min-w-0" aria-labelledby="attempts-heading">
           <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
           {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[840px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Usage</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
-            const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0);
+            const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
             const execCost = `$${((execution.usedCostCents ?? 0) / 100).toFixed(4)}`;
             return <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{execTokens.toLocaleString()} tok · {execCost} · {execution.usedTurns ?? 0}t</TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>;
           })}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
