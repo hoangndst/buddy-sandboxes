@@ -518,3 +518,18 @@ printf "## Final Answer\nAll checks passed.\n" > "$BUDDY_RESPONSE_FILE"
 		t.Fatalf("expected Summary %q, got %q", want, res.Summary)
 	}
 }
+
+func TestReadResponseFileTruncatesLargeInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "large-response.md")
+	large := strings.Repeat("a", 80*1024)
+	if err := os.WriteFile(path, []byte(large), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readResponseFile(path)
+	if len(got) > 64*1024 {
+		t.Fatalf("expected truncated response <= 64 KiB, got %d bytes", len(got))
+	}
+	if !strings.HasSuffix(got, "\n[TRUNCATED]") {
+		t.Fatalf("expected truncation marker suffix, got tail %q", got[len(got)-20:])
+	}
+}

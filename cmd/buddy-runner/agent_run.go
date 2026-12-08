@@ -176,11 +176,17 @@ func readHarnessResultFields(path string) (string, []agents.ProposedMemory) {
 }
 
 func readResponseFile(path string) string {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	const maxResponseBytes = 64 * 1024
+	data, err := io.ReadAll(io.LimitReader(f, maxResponseBytes+1))
 	if err != nil || len(data) == 0 {
 		return ""
 	}
-	const maxResponseBytes = 64 * 1024
 	if len(data) > maxResponseBytes {
 		const marker = "\n[TRUNCATED]"
 		cut := maxResponseBytes - len(marker)
