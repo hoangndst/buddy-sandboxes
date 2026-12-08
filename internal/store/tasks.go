@@ -98,6 +98,7 @@ type Execution struct {
 	Diff                  *string    `json:"diff,omitempty"`
 	ErrorMessage          *string    `json:"errorMessage,omitempty"`
 	LogBuffer             *string    `json:"logBuffer,omitempty"`
+	Response              *string    `json:"response,omitempty"`
 	UsedInputTokens       int64      `json:"usedInputTokens"`
 	UsedOutputTokens      int64      `json:"usedOutputTokens"`
 	UsedCachedTokens      int64      `json:"usedCachedTokens"`
@@ -109,7 +110,10 @@ type Execution struct {
 	CreatedAt             time.Time  `json:"createdAt"`
 }
 
-const maxOutputCap = 64 * 1024 // 64 KB truncation cap
+const (
+	maxOutputCap   = 64 * 1024 // 64 KB truncation cap for logs and diffs
+	maxResponseCap = 1 << 20   // 1 MiB cap for structured execution responses
+)
 
 func truncateTail(s string) string {
 	if len(s) <= maxOutputCap {
@@ -133,11 +137,19 @@ func truncateTail(s string) string {
 }
 
 func truncateHead(s string) string {
-	if len(s) <= maxOutputCap {
+	return truncateHeadLimit(s, maxOutputCap)
+}
+
+func truncateResponse(s string) string {
+	return truncateHeadLimit(s, maxResponseCap)
+}
+
+func truncateHeadLimit(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
 	const marker = "\n[TRUNCATED]"
-	avail := maxOutputCap - len(marker)
+	avail := limit - len(marker)
 	cut := s[:avail]
 	// Snap backward to avoid cutting in the middle of a UTF-8 rune sequence.
 	for len(cut) > 0 && !utf8.ValidString(cut) {
@@ -370,7 +382,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		       resolved_harness_image, resolved_image, resolved_model,
 		       resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
-		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer,
+		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer, response,
 		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
@@ -383,7 +395,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
 		&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 		&e.Status, &e.ExitCode, &e.VerificationPassed,
-		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
+		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
 		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 	)
@@ -403,7 +415,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 		       resolved_harness_image, resolved_image, resolved_model,
 		       resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
-		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer,
+		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer, response,
 		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
 		       started_at, last_heartbeat_at, completed_at, created_at
 		FROM executions
@@ -425,7 +437,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 			&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
 			&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 			&e.Status, &e.ExitCode, &e.VerificationPassed,
-			&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer,
+			&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
 			&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
 			&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 		); err != nil {
@@ -632,6 +644,7 @@ type ExecutionResult struct {
 	Diff               string
 	ErrorMessage       string
 	LogBuffer          string
+	Response           string
 }
 
 // CompleteExecution records terminal results for an execution and evaluates retry budget.
@@ -682,6 +695,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	diffStat := truncateHead(res.DiffStat)
 	diff := truncateHead(res.Diff)
 	logBuffer := truncateTail(res.LogBuffer)
+	response := truncateResponse(res.Response)
 
 	updateExecQuery := `
 		UPDATE executions
@@ -694,12 +708,13 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		    diff = $8,
 		    error_message = $9,
 		    log_buffer = $10,
+		    response = NULLIF($11, ''),
 		    completed_at = NOW()
 		WHERE id = $1
 	`
 	_, err = tx.Exec(ctx, updateExecQuery,
 		executionID, res.Status, res.ExitCode, res.VerificationPassed,
-		verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer,
+		verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer, response,
 	)
 	if err != nil {
 		return false, fmt.Errorf("update execution terminal state: %w", err)
@@ -724,6 +739,7 @@ func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, ex
 	diffStat := truncateHead(res.DiffStat)
 	diff := truncateHead(res.Diff)
 	logBuffer := truncateTail(res.LogBuffer)
+	response := truncateResponse(res.Response)
 
 	_, err := tx.Exec(ctx, `
 		UPDATE executions
@@ -735,9 +751,10 @@ func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, ex
 		    diff = CASE WHEN $7 <> '' THEN $7 ELSE diff END,
 		    error_message = CASE WHEN COALESCE(error_message, '') <> '' THEN error_message ELSE $8 END,
 		    log_buffer = CASE WHEN $9 <> '' THEN $9 ELSE log_buffer END,
+		    response = CASE WHEN $10 <> '' THEN $10 ELSE response END,
 		    completed_at = COALESCE(completed_at, NOW())
 		WHERE id = $1
-	`, executionID, res.ExitCode, res.VerificationPassed, verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer)
+	`, executionID, res.ExitCode, res.VerificationPassed, verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer, response)
 	if err != nil {
 		return fmt.Errorf("update budget-exceeded execution diagnostics: %w", err)
 	}

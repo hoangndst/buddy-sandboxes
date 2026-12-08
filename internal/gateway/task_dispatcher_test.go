@@ -1997,7 +1997,7 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 					wroteMemoryMD = true
 				}
 			}
-			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
 				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"proposed_memories":[{"key":"build-cmd","content":"Use make fmt vet"}]}`)
 			}
 			return 0, nil
@@ -2069,7 +2069,10 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 	}
 }
 
-const testVerifyOracleCmd = "verify-oracle"
+const (
+	testCatCmd          = "cat"
+	testVerifyOracleCmd = "verify-oracle"
+)
 
 func TestDispatcherRejectsTestOracleTampering(t *testing.T) {
 	scheme := setupTestScheme(t)
@@ -2082,7 +2085,7 @@ func TestDispatcherRejectsTestOracleTampering(t *testing.T) {
 				return 86, nil
 			}
 			// Even if forged result.json claims succeeded, dispatcher must reject with TestTamperingDetected.
-			if len(cmd) >= 2 && cmd[0] == "cat" && cmd[1] == agents.DefaultResultFile {
+			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
 				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"verification":{"passed":true,"exit_code":0}}`)
 			}
 			return 0, nil
@@ -2531,5 +2534,55 @@ func TestDispatcherBudgetExceededOnShutdown(t *testing.T) {
 	}
 	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: sbxName}, &sandboxesv1alpha1.Sandbox{}); !k8serrors.IsNotFound(err) {
 		t.Fatalf("expected sandbox to be deleted during shutdown, got err=%v", err)
+	}
+}
+
+func TestDispatcherPersistsExecutionResponse(t *testing.T) {
+	scheme := setupTestScheme(t)
+	memStore := newMemTaskStore()
+	mockExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, cmd []string, _ bool, _ io.Reader, stdout, _ io.Writer) (int, error) {
+			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
+				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"summary":"## Summary\nPR looks good."}`)
+			}
+			return 0, nil
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).Build()
+	disp := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-resp")
+
+	task := &store.Task{ID: "task-resp-disp", Namespace: "default"}
+	execID := "exec-resp-disp"
+	if _, _, err := memStore.CreateTask(context.Background(), &store.Task{
+		ID:             task.ID,
+		UserID:         "usr-1",
+		Namespace:      "default",
+		Prompt:         "review PR",
+		IdempotencyKey: "idem-resp-disp",
+		MaxAttempts:    1,
+	}, execID); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	runner := &dedicatedSandboxRunner{
+		podName:   "sbx-resp-pod",
+		namespace: "default",
+	}
+	res, ok, err := disp.evaluateInGuestResult(context.Background(), task, execID, nil, runner, 0, "raw log line")
+	if err != nil || !ok {
+		t.Fatalf("evaluateInGuestResult: ok=%v err=%v", ok, err)
+	}
+	if res.Response != "## Summary\nPR looks good." {
+		t.Fatalf("expected Response to equal summary, got %q", res.Response)
+	}
+	if _, err := memStore.CompleteExecution(context.Background(), execID, res, ""); err != nil {
+		t.Fatalf("CompleteExecution: %v", err)
+	}
+	gotExec, err := memStore.GetExecution(context.Background(), execID)
+	if err != nil {
+		t.Fatalf("GetExecution: %v", err)
+	}
+	if gotExec.Response == nil || *gotExec.Response != "## Summary\nPR looks good." {
+		t.Fatalf("expected persisted execution Response, got %v", gotExec.Response)
 	}
 }

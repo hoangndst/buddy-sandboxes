@@ -550,6 +550,7 @@ func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 		Diff:               e.Diff,
 		ErrorMessage:       e.ErrorMessage,
 		LogBuffer:          e.LogBuffer,
+		Response:           e.Response,
 		UsedInputTokens:    e.UsedInputTokens,
 		UsedOutputTokens:   e.UsedOutputTokens,
 		UsedCachedTokens:   e.UsedCachedTokens,

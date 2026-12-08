@@ -643,6 +643,9 @@
           "namespace": {
             "type": "string"
           },
+          "response": {
+            "type": "string"
+          },
           "sandboxName": {
             "type": "string"
           },

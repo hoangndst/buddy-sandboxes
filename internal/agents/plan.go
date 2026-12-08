@@ -1,6 +1,7 @@
 package agents
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,12 @@ const (
 	DefaultPromptFile       = "/run/buddy/prompt.txt"
 	DefaultSystemPromptFile = "/run/buddy/system-prompt.txt"
 	DefaultMemoryFile       = "/run/buddy/memory.md"
+	DefaultResponseFile     = "/run/buddy/response.md"
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
 )
+
+//go:embed prompts/response_instruction.md
+var responseFileInstructionRaw string
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
 type TaskSpec struct {
@@ -33,6 +38,7 @@ type TaskSpec struct {
 	PromptFile       string            `json:"prompt_file,omitempty"`
 	SystemPromptFile string            `json:"system_prompt_file,omitempty"`
 	MemoryFile       string            `json:"memory_file,omitempty"`
+	ResponseFile     string            `json:"response_file,omitempty"`
 	MaxSteps         int               `json:"max_steps,omitempty"`
 	Model            string            `json:"model,omitempty"`
 	Provider         string            `json:"provider,omitempty"`
@@ -456,6 +462,14 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + string(memoryBytes)
 		} else {
 			effectiveSystemPrompt = string(memoryBytes)
+		}
+	}
+	taskSpec.ResponseFile = DefaultResponseFile
+	if instruction := strings.TrimSpace(responseFileInstructionRaw); instruction != "" {
+		if strings.TrimSpace(effectiveSystemPrompt) != "" {
+			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + instruction
+		} else {
+			effectiveSystemPrompt = instruction
 		}
 	}
 	if strings.TrimSpace(effectiveSystemPrompt) != "" {

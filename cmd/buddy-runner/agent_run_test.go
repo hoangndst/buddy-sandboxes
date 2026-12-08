@@ -452,3 +452,97 @@ func TestAgentRunDetectsTestOracleTampering(t *testing.T) {
 		t.Fatalf("expected verification output to mention auth_test.go, got %+v", res.Verification)
 	}
 }
+
+func TestAgentRunCollectsResponseFileAndCleansStale(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	pristineDir := filepath.Join(dir, "pristine")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	harnessScript := filepath.Join(dir, "run.sh")
+
+	// Seed a stale response file that must be removed before running the harness.
+	if err := os.WriteFile(responseFile, []byte("stale output from prior attempt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := agents.TaskSpec{
+		SpecVersion:  agents.SpecVersion,
+		TaskID:       "task-resp-1",
+		ResponseFile: responseFile,
+	}
+	specData, _ := json.Marshal(spec)
+	if err := os.WriteFile(taskFile, specData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	script := `#!/bin/sh
+if [ -e "$BUDDY_RESPONSE_FILE" ]; then
+  echo "stale response file was not removed" >&2
+  exit 1
+fi
+printf "## Final Answer\nAll checks passed.\n" > "$BUDDY_RESPONSE_FILE"
+`
+	if err := os.WriteFile(harnessScript, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harnessScript,
+		"--workdir", workDir,
+		"--pristine-dir", pristineDir,
+	}); err != nil {
+		t.Fatalf("runAgentRun failed: %v", err)
+	}
+
+	resData, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("read result file: %v", err)
+	}
+	var res agents.ResultSpec
+	if err := json.Unmarshal(resData, &res); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if res.Status != statusSucceeded {
+		t.Fatalf("expected status succeeded, got %q", res.Status)
+	}
+	want := "## Final Answer\nAll checks passed."
+	if res.Summary != want {
+		t.Fatalf("expected Summary %q, got %q", want, res.Summary)
+	}
+}
+
+func TestReadResponseFilePreservesNormalAndBoundsHugeInput(t *testing.T) {
+	dir := t.TempDir()
+
+	// 128 KiB response must be preserved in full without truncation.
+	mediumPath := filepath.Join(dir, "medium-response.md")
+	medium := strings.Repeat("b", 128*1024)
+	if err := os.WriteFile(mediumPath, []byte(medium), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readResponseFile(mediumPath); got != medium {
+		t.Fatalf("expected 128 KiB response to be preserved without truncation, got len=%d", len(got))
+	}
+
+	// Responses above the 1 MiB safety bound are truncated without reading unbounded memory.
+	hugePath := filepath.Join(dir, "huge-response.md")
+	huge := strings.Repeat("a", (1<<20)+4096)
+	if err := os.WriteFile(hugePath, []byte(huge), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readResponseFile(hugePath)
+	if len(got) > 1<<20 {
+		t.Fatalf("expected truncated response <= 1 MiB, got %d bytes", len(got))
+	}
+	if !strings.HasSuffix(got, "\n[TRUNCATED]") {
+		t.Fatalf("expected truncation marker suffix, got tail %q", got[len(got)-20:])
+	}
+}
