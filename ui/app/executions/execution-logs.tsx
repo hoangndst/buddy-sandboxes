@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { WarningCircle } from "@phosphor-icons/react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +10,7 @@ import { cn } from "cn";
 export function ExecutionLogs({ id, className }: { id: string; className?: string }) {
   const [logs, setLogs] = useState("");
   const [error, setError] = useState("");
+  const logOutputRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -40,6 +41,11 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
     };
   }, [id]);
 
+  useEffect(() => {
+    const output = logOutputRef.current;
+    if (output) output.scrollTop = output.scrollHeight;
+  }, [logs]);
+
   return (
     <Card className={cn("flex min-h-[18rem] min-w-0 flex-col", className)}>
       <CardHeader className="shrink-0">
@@ -54,7 +60,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : (
-          <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
+          <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
             {logs || "No logs returned."}
           </pre>
         )}
