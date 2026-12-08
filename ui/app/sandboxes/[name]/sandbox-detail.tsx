@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { TerminalWindow, WarningCircle } from "@phosphor-icons/react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -21,6 +21,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/sandboxes/[name]/sandbox-logs";
 import { readGatewayError } from "@/lib/gateway-error";
+
+const sandboxTabs = ["overview", "runtime", "workspace", "sessions", "configuration"] as const;
 
 export function SandboxDetail({
   name,
@@ -49,8 +51,19 @@ export function SandboxDetail({
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [tab, setTab] = useState<string | null>("overview");
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const tab = sandboxTabs.find((value) => value === searchParams.get("tab")) ?? "overview";
   const router = useRouter();
+
+  function changeTab(value: string) {
+    if (!sandboxTabs.some((tab) => tab === value)) return;
+    const params = new URLSearchParams(searchParams.toString());
+    if (value === "overview") params.delete("tab");
+    else params.set("tab", value);
+    const query = params.toString();
+    window.history.pushState(null, "", query ? `${pathname}?${query}` : pathname);
+  }
 
   async function action(kind: "suspend" | "resume" | "delete") {
     setBusy(true);
@@ -82,7 +95,7 @@ export function SandboxDetail({
   const resuming = suspensionPhase?.toLowerCase() === "resuming";
 
   return (
-    <Tabs value={tab} onValueChange={setTab}>
+    <Tabs value={tab} onValueChange={changeTab}>
       <TabsList className="w-full justify-start overflow-x-auto">
         <TabsTrigger value="overview">Overview</TabsTrigger>
         <TabsTrigger value="runtime">Runtime</TabsTrigger>

@@ -1,41 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { CaretUpDown, Cube, Desktop, House, Key, ListChecks, Moon, Robot, SignOut, Sun, UsersThree } from "@phosphor-icons/react";
+import { useRouter } from "next/navigation";
+import { CaretUpDown, Desktop, Key, Moon, SignOut, Sun } from "@phosphor-icons/react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useTheme } from "@teispace/next-themes";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
-
-type NavItem = { href: string; label: string; icon: typeof House };
-
-const platformLinks: NavItem[] = [
-  { href: "/", label: "Overview", icon: House },
-  { href: "/sandboxes", label: "Sandboxes", icon: Cube },
-  { href: "/tasks", label: "Tasks", icon: ListChecks },
-  { href: "/credentials", label: "Credentials", icon: Key },
-  { href: "/agents", label: "Agents", icon: Robot },
-];
-
-const adminLinks: NavItem[] = [
-  { href: "/admin/users", label: "Users", icon: UsersThree },
-];
-
-function NavGroup({ label, items, pathname }: { label: string; items: NavItem[]; pathname: string }) {
-  return <SidebarGroup><SidebarGroupLabel>{label}</SidebarGroupLabel><SidebarGroupContent><SidebarMenu>{items.map(({ href, label: itemLabel, icon: Icon }) => {
-    const active = pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
-    return <SidebarMenuItem key={href}><SidebarMenuButton render={<Link href={href} aria-current={active ? "page" : undefined} />} isActive={active}><Icon size={16} weight="regular" aria-hidden="true"/><span>{itemLabel}</span></SidebarMenuButton></SidebarMenuItem>;
-  })}</SidebarMenu></SidebarGroupContent></SidebarGroup>;
-}
-
-export function ConsoleNav({ role }: { role?: string }) {
-  const pathname = usePathname();
-  return <>
-    <NavGroup label="Platform" items={platformLinks} pathname={pathname} />
-    {role === "admin" && <NavGroup label="Administration" items={adminLinks} pathname={pathname} />}
-  </>;
-}
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
 export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: string }) {
   const router = useRouter();
