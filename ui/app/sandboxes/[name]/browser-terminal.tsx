@@ -30,7 +30,7 @@ const terminalFontLabels = {
   menlo: "Menlo",
   courier: "Courier New",
 } as const;
-export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96", sessionId }: { name: string; wsOrigin: string; enabled: boolean; hostClassName?: string; sessionId?: string }) {
+export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96", sessionId, workingDir = "/workspace" }: { name: string; wsOrigin: string; enabled: boolean; hostClassName?: string; sessionId?: string; workingDir?: string }) {
   const host = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const socket = useRef<WebSocket | null>(null);
@@ -54,7 +54,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
       const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ command: [command], workingDir: "/workspace", tty: true }),
+        body: JSON.stringify({ command: [command], workingDir, tty: true }),
       });
       if (!response.ok) throw new Error((await response.text()) || `Could not start terminal (${response.status})`);
       const session = await response.json() as { id?: string };

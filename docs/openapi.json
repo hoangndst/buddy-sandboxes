@@ -599,6 +599,21 @@
         ],
         "type": "object"
       },
+      "EffectiveWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "mountPath": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mountPath"
+        ],
+        "type": "object"
+      },
       "EnvVar": {
         "additionalProperties": false,
         "properties": {
@@ -1279,6 +1294,9 @@
           "creationID": {
             "type": "string"
           },
+          "effectiveWorkspace": {
+            "$ref": "#/components/schemas/EffectiveWorkspace"
+          },
           "exitCode": {
             "format": "int32",
             "type": "integer"
@@ -1379,6 +1397,9 @@
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceSpec"
+          },
+          "workspaceRef": {
+            "type": "string"
           }
         },
         "required": [
