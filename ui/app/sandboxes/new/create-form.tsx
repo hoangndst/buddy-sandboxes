@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { CaretDown, Cube, Plus, Trash } from "@phosphor-icons/react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
@@ -14,6 +13,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { toast } from "@/components/ui/toast";
 
 const images = {
   codex: "ghcr.io/hoangndst/buddy-sandboxes-codex:0.173.0",
@@ -86,7 +86,6 @@ export function CreateSandboxForm() {
   const [networkChanged, setNetworkChanged] = useState(false);
   const [allowedDomains, setAllowedDomains] = useState<string[]>([]);
   const [mcpServers, setMcpServers] = useState<MCPServerInput[]>([]);
-  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const router = useRouter();
   const image = imageChoice === "custom" ? customImage : images[imageChoice as keyof typeof images];
@@ -97,7 +96,7 @@ export function CreateSandboxForm() {
     fetch("/api/gateway/credentials", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load provider credentials (${response.status})`);
       return response.json() as Promise<{ items?: ProviderCredential[] }>;
-    }).then((data) => { if (current) setProviderCredentials(data.items ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load provider credentials"); });
+    }).then((data) => { if (current) setProviderCredentials(data.items ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load provider credentials", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
   function updateNetwork(key: keyof typeof network, value: string) {
@@ -106,7 +105,7 @@ export function CreateSandboxForm() {
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); setBusy(true);
     try {
       const envValues = envEntries(env, "environment variable");
       const labelValues = keyValueMap(labels, "label");
@@ -167,8 +166,9 @@ export function CreateSandboxForm() {
       const response = await fetch("/api/gateway/sandboxes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.error || result.detail || `Could not create sandbox (${response.status})`); }
       const result = await response.json();
+      toast.add({ title: "Sandbox created", type: "success" });
       router.push(`/sandboxes/${encodeURIComponent(result.name || name)}`); router.refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create sandbox"); }
+    } catch (cause) { toast.add({ title: "Could not create sandbox", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
@@ -269,7 +269,6 @@ export function CreateSandboxForm() {
           </CollapsibleContent>
           </Collapsible>
           <div className="flex flex-wrap justify-end gap-2"><Button type="submit" disabled={busy || !image}>{busy ? "Creating sandbox…" : "Create sandbox"}</Button><Button nativeButton={false} variant="outline" render={<Link href="/sandboxes"/>}>Cancel</Button></div>
-          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
         </FieldGroup>
       </form>
   </>;

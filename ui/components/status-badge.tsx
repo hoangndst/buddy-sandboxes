@@ -17,6 +17,7 @@ const statusIcon = (status: string) => {
     case "error":
     case "canceled":
     case "cancelled":
+    case "terminated":
     case "disconnected":
     case "budgetexceeded":
     case "testtamperingdetected":
@@ -58,6 +59,7 @@ const tone = (status: string) => {
     case "error":
     case "canceled":
     case "cancelled":
+    case "terminated":
     case "disconnected":
     case "budgetexceeded":
     case "testtamperingdetected":

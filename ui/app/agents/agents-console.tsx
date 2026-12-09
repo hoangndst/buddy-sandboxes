@@ -13,13 +13,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { toast } from "@/components/ui/toast";
 
 export function AgentsConsole({ canManage = false, namespace = "" }: { canManage?: boolean; namespace?: string }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [harnesses, setHarnesses] = useState<Harness[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const refresh = useCallback(async () => {
     const response = await fetch("/api/gateway/agents", { cache: "no-store" });
@@ -38,7 +37,7 @@ export function AgentsConsole({ canManage = false, namespace = "" }: { canManage
     fetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load agents (${response.status})`);
       return response.json() as Promise<{ agents?: Agent[]; items?: Agent[] }>;
-    }).then((data) => { if (current) setAgents(data.agents ?? data.items ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load agents"); });
+    }).then((data) => { if (current) setAgents(data.agents ?? data.items ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
   useEffect(() => {
@@ -47,17 +46,17 @@ export function AgentsConsole({ canManage = false, namespace = "" }: { canManage
     fetch("/api/gateway/admin/harnesses", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load harnesses (${response.status})`);
       return response.json() as Promise<{ items?: Harness[] }>;
-    }).then((data) => { if (current) setHarnesses(data.items ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load harnesses"); });
+    }).then((data) => { if (current) setHarnesses(data.items ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load harnesses", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, [canManage]);
   async function remove() {
     if (!deleteTarget) return;
-    setBusy(true); setError("");
+    setBusy(true);
     try {
       const response = await fetch(`/api/gateway/agents/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
-      setDeleteTarget(null); setMessage("Agent removed or disabled."); await refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete agent"); }
+      setDeleteTarget(null); await refresh(); toast.add({ title: "Agent removed or disabled", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not delete agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
   const canManageAgent = (agent: Agent) => canManage || (agent.ownerKind !== "platform" && Boolean(namespace) && agent.ownerNamespace === namespace);
@@ -78,6 +77,5 @@ export function AgentsConsole({ canManage = false, namespace = "" }: { canManage
       </div>
       <CollapsibleContent className="pt-4"><HarnessesConsole harnesses={harnesses} refresh={refreshHarnesses}/></CollapsibleContent>
     </Collapsible>}
-    {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;
 }

@@ -6,7 +6,7 @@ import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { SandboxDetail } from "@/app/sandboxes/[name]/sandbox-detail";
 import { SandboxSessions } from "@/app/sandboxes/[name]/sandbox-sessions";
-import { SandboxActions } from "@/app/sandboxes/[name]/sandbox-actions";
+import { SandboxFiles } from "@/app/sandboxes/[name]/sandbox-files";
 import { gatewayGet } from "@/lib/gateway";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -33,6 +33,6 @@ export default async function SandboxPage({ params }: PageProps<"/sandboxes/[nam
   </div>;
   return <ConsoleLayout breadcrumb={<SandboxBreadcrumb name={sandbox.name}/>}><div className="mx-auto w-full max-w-7xl">
     <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-3xl font-medium tracking-tight">{sandbox.name}</h1><p className="mt-2 text-sm text-muted-foreground">Sandbox environment</p></div><StatusBadge status={sandbox.phase}/></header>
-    <SandboxDetail name={name} phase={sandbox.phase} suspend={sandbox.suspend} suspensionPhase={sandbox.suspensionPhase} canSuspend={canSuspend} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxActions name={name}/>} sessions={<SandboxSessions name={name} enabled={running}/>} configuration={configuration}/>
+    <SandboxDetail name={name} phase={sandbox.phase} suspend={sandbox.suspend} suspensionPhase={sandbox.suspensionPhase} canSuspend={canSuspend} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxFiles name={name} rootPath={sandbox.workspace?.mountPath || "/workspace"} enabled={running} readOnly={Boolean(sandbox.workspace?.persistentVolumeClaim?.readOnly)}/>} sessions={<SandboxSessions name={name} enabled={running}/>} configuration={configuration}/>
   </div></ConsoleLayout>;
 }

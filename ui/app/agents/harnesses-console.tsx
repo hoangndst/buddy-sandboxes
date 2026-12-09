@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { toast } from "@/components/ui/toast";
 
 export type Harness = {
   id: string;
@@ -48,21 +49,20 @@ export function HarnessesConsole({ harnesses, refresh }: { harnesses: Harness[];
   const [allowedNamespaces, setAllowedNamespaces] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Harness | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
 
   function openCreate() {
     setEditing(null); setName(""); setImage(""); setEntrypoint(""); setProvider("none");
-    setRequiresWorkspace("true"); setEnabled("true"); setModelAllowlist(""); setAllowedNamespaces(""); setError(""); setDialogOpen(true);
+    setRequiresWorkspace("true"); setEnabled("true"); setModelAllowlist(""); setAllowedNamespaces(""); setDialogOpen(true);
   }
 
   function openEdit(item: Harness) {
     setEditing(item); setName(item.name ?? item.id); setImage(item.image); setEntrypoint(item.entrypoint);
     setProvider(item.provider || "none"); setRequiresWorkspace(String(item.requiresWorkspace)); setEnabled(String(item.enabled));
-    setModelAllowlist(item.modelAllowlist?.join("\n") ?? ""); setAllowedNamespaces(item.allowedNamespaces?.join("\n") ?? ""); setError(""); setDialogOpen(true);
+    setModelAllowlist(item.modelAllowlist?.join("\n") ?? ""); setAllowedNamespaces(item.allowedNamespaces?.join("\n") ?? ""); setDialogOpen(true);
   }
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); setBusy(true);
     const common = { enabled: enabled === "true" };
     const payload = editing
       ? editing.builtin
@@ -73,19 +73,19 @@ export function HarnessesConsole({ harnesses, refresh }: { harnesses: Harness[];
       const path = editing ? `/api/gateway/admin/harnesses/${encodeURIComponent(editing.id)}` : "/api/gateway/admin/harnesses";
       const response = await fetch(path, { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
-      setDialogOpen(false); await refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save harness"); }
+      setDialogOpen(false); await refresh(); toast.add({ title: editing ? "Harness updated" : "Harness added", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not save harness", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
   async function remove() {
     if (!deleteTarget) return;
-    setBusy(true); setError("");
+    setBusy(true);
     try {
       const response = await fetch(`/api/gateway/admin/harnesses/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
-      setDeleteTarget(null); await refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete harness"); }
+      setDeleteTarget(null); await refresh(); toast.add({ title: "Harness deleted", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not delete harness", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
@@ -98,8 +98,6 @@ export function HarnessesConsole({ harnesses, refresh }: { harnesses: Harness[];
       {!editing?.builtin && <Field><FieldLabel htmlFor="harness-workspace">Requires persistent workspace</FieldLabel><Select value={requiresWorkspace} onValueChange={(value) => { if (value) setRequiresWorkspace(value); }}><SelectTrigger id="harness-workspace" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="true">Yes</SelectItem><SelectItem value="false">No</SelectItem></SelectContent></Select></Field>}
       {!editing?.builtin && <><Field><FieldLabel htmlFor="harness-models">Allowed models</FieldLabel><Textarea id="harness-models" value={modelAllowlist} onChange={(event) => setModelAllowlist(event.target.value)} rows={3}/><FieldDescription>Leave empty to allow any model.</FieldDescription></Field><Field><FieldLabel htmlFor="harness-namespaces">Allowed namespaces</FieldLabel><Textarea id="harness-namespaces" value={allowedNamespaces} onChange={(event) => setAllowedNamespaces(event.target.value)} rows={3}/><FieldDescription>Leave empty to allow any namespace.</FieldDescription></Field></>}
       <Field><FieldLabel htmlFor="harness-enabled">Status</FieldLabel><Select value={enabled} onValueChange={(value) => { if (value) setEnabled(value); }}><SelectTrigger id="harness-enabled" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="true">Enabled</SelectItem><SelectItem value="false">Disabled</SelectItem></SelectContent></Select></Field>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : editing ? "Save harness" : "Add harness"}</Button></DialogFooter></form></DialogContent></Dialog>
-    {error && !dialogOpen && <p role="alert" className="px-6 pb-4 text-sm text-destructive">{error}</p>}
   </Card>;
 }

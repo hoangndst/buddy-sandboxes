@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowsClockwise, Info, WarningCircle } from "@phosphor-icons/react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ArrowsClockwise } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isHtmlResponse, readGatewayError } from "@/lib/gateway-error";
+import { toast } from "@/components/ui/toast";
 
 export type ContainerDiagnostic = {
   name: string;
@@ -134,6 +134,7 @@ export function SandboxLogs({
           if (requestIdRef.current !== requestId) return;
           setLogs("");
           setLogsError(message);
+          toast.add({ title: "Could not load container logs", description: message, type: "error" });
           return;
         }
 
@@ -143,6 +144,7 @@ export function SandboxLogs({
         if (isHtmlResponse(response, text)) {
           setLogs("");
           setLogsError("Unexpected HTML response from gateway");
+          toast.add({ title: "Could not load container logs", description: "Unexpected HTML response from gateway", type: "error" });
           return;
         }
 
@@ -151,7 +153,9 @@ export function SandboxLogs({
       } catch (cause) {
         if (requestIdRef.current !== requestId) return;
         setLogs("");
-        setLogsError(cause instanceof Error ? cause.message : "Could not load container logs");
+        const message = cause instanceof Error ? cause.message : "Could not load container logs";
+        setLogsError(message);
+        toast.add({ title: "Could not load container logs", description: message, type: "error" });
       }
     },
     [logsUrl],
@@ -189,6 +193,7 @@ export function SandboxLogs({
             setDiagnosticsError(
               cause instanceof Error ? cause.message : "Could not load pod diagnostics",
             );
+            toast.add({ title: "Could not load pod diagnostics", description: cause instanceof Error ? cause.message : undefined, type: "error" });
             return null;
           });
 
@@ -369,29 +374,11 @@ export function SandboxLogs({
           </div>
 
           {logsError ? (
-            <Alert variant="destructive">
-              <WarningCircle aria-hidden="true" />
-              <AlertTitle>Could not load container logs</AlertTitle>
-              <AlertDescription>{logsError}</AlertDescription>
-            </Alert>
+            null
           ) : selectedDiag?.state?.toLowerCase() === "waiting" && !previous ? (
-            <Alert>
-              <Info aria-hidden="true" />
-              <AlertTitle>
-                Container <span className="font-mono">{selectedDiag.name}</span> is waiting
-              </AlertTitle>
-              <AlertDescription>
-                {waitingReason
-                  ? `${waitingReason}. Logs will appear once the container starts.`
-                  : "The container has not started yet. Logs will appear once it is running."}
-              </AlertDescription>
-            </Alert>
+            <Empty><EmptyHeader><EmptyTitle>Container {selectedDiag.name} is waiting</EmptyTitle><EmptyDescription>{waitingReason ? `${waitingReason}. Logs will appear once the container starts.` : "Logs will appear once the container starts."}</EmptyDescription></EmptyHeader></Empty>
           ) : hasLoaded && !logs ? (
-            <Alert>
-              <Info aria-hidden="true" />
-              <AlertTitle>No log output</AlertTitle>
-              <AlertDescription>{emptyMessage}</AlertDescription>
-            </Alert>
+            <Empty><EmptyHeader><EmptyTitle>No log output</EmptyTitle><EmptyDescription>{emptyMessage}</EmptyDescription></EmptyHeader></Empty>
           ) : (
             <pre className="max-h-[60vh] min-h-48 overflow-auto bg-muted p-4 font-mono text-xs leading-5">
               {logs || (loading ? "Loading logs…" : "Select Runtime to load logs.")}
@@ -411,11 +398,7 @@ export function SandboxLogs({
         </CardHeader>
         <CardContent>
           {diagnosticsError ? (
-            <Alert variant="destructive">
-              <WarningCircle aria-hidden="true" />
-              <AlertTitle>Could not load pod diagnostics</AlertTitle>
-              <AlertDescription>{diagnosticsError}</AlertDescription>
-            </Alert>
+            null
           ) : diagnostics?.events?.length ? (
             <div className="overflow-x-auto">
               <Table>

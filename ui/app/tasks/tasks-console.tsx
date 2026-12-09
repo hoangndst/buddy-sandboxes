@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { MarkdownContent } from "@/components/markdown-content";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { toast } from "@/components/ui/toast";
 
 type Task = {
   id: string;
@@ -63,8 +64,6 @@ export function TasksConsole() {
   const [maxTurns, setMaxTurns] = useState("");
   const [testOracle, setTestOracle] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
 
@@ -80,7 +79,7 @@ export function TasksConsole() {
     fetch("/api/gateway/tasks", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load tasks (${response.status})`);
       return response.json() as Promise<{ tasks?: Task[] }>;
-    }).then((data) => { if (current) setTasks(data.tasks ?? []); }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load tasks"); });
+    }).then((data) => { if (current) setTasks(data.tasks ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
   useEffect(() => {
@@ -88,13 +87,13 @@ export function TasksConsole() {
     fetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load agents (${response.status})`);
       return response.json() as Promise<{ agents?: Agent[]; items?: Agent[] }>;
-    }).then((data) => { if (current) { const items = data.agents ?? data.items ?? []; setAgents(items); setAgentId((id) => id || items.find((agent) => agent.enabled !== false)?.id || ""); } }).catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load agents"); });
+    }).then((data) => { if (current) { const items = data.agents ?? data.items ?? []; setAgents(items); setAgentId((id) => id || items.find((agent) => agent.enabled !== false)?.id || ""); } }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError(""); setMessage("");
-    if (!prompt.trim()) { setError("Prompt is required."); return; }
+    event.preventDefault();
+    if (!prompt.trim()) { toast.add({ title: "Prompt is required", type: "warning" }); return; }
     setBusy(true);
     try {
       const parsedOracle = testOracle
@@ -118,19 +117,19 @@ export function TasksConsole() {
       const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
       if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
       submissionRef.current = null;
-      setWorkspaceName(""); setPrompt(""); setPromptMode("edit"); setAgentId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); setMessage("Task submitted."); await refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit task"); }
+      setWorkspaceName(""); setPrompt(""); setPromptMode("edit"); setAgentId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); await refresh(); toast.add({ title: "Task submitted", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not submit task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
   async function cancel(id: string, method: "DELETE" | "POST") {
-    setBusy(true); setError(""); setMessage("");
+    setBusy(true);
     try {
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
       if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      setMessage("Task cancellation requested."); await refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not cancel task"); }
+      await refresh(); toast.add({ title: "Task cancellation requested", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
@@ -153,7 +152,6 @@ export function TasksConsole() {
       <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent</FieldLabel><Select value={agentId} onValueChange={(value) => { if (value) setAgentId(value); }}><SelectTrigger id="task-agent" className="w-full"><SelectValue placeholder="Choose an agent">{(value) => (value ? agentNames.get(String(value)) || String(value) : "Choose an agent")}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{agents.filter((agent) => agent.enabled !== false).map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{agents.length ? "Select the agent for this task." : "Create an agent before submitting a task."}</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
       <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents.some((agent) => agent.enabled !== false)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
     <section className="min-w-0">
       {tasks.length ? <div className="grid min-w-0 gap-8">
@@ -161,6 +159,5 @@ export function TasksConsole() {
         <section className="min-w-0" aria-labelledby="task-history-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="task-history-heading" className="text-sm font-medium">History</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{finishedTasks.length}</span></div>{taskTable(finishedTasks, false, "No finished runs", "Completed, failed, or cancelled runs will appear here.")}</section>
       </div> : <Empty className="border-y"><EmptyHeader><EmptyTitle>No tasks yet</EmptyTitle><EmptyDescription>Submit a task to start an agent run.</EmptyDescription></EmptyHeader></Empty>}
     </section>
-    {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;
 }

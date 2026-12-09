@@ -5,6 +5,7 @@ import { gatewayGet } from "@/lib/gateway";
 import { Card, CardContent } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ToastOnMount } from "@/components/toast-on-mount";
 
 type Row = Record<string, unknown>;
 
@@ -32,11 +33,11 @@ export async function ResourceList({ title, description, endpoint, rowsKey = "it
           <p className="mt-3 max-w-prose text-sm text-muted-foreground">{description}</p>
         </header>
         <div className="mb-3 flex items-baseline justify-between gap-4">
-          <h2 className="text-base font-medium">{failed ? "Could not load records" : "Records"}</h2>
+          <h2 className="text-base font-medium">Records</h2>
           {!failed && <p className="text-sm text-muted-foreground">{String(data.total ?? rows.length)} total</p>}
         </div>
         {failed ? (
-          <Card role="status"><CardContent><Empty><EmptyHeader><EmptyTitle>Data is temporarily unavailable</EmptyTitle><EmptyDescription>Buddy API did not return this resource. Try again in a moment.</EmptyDescription></EmptyHeader></Empty></CardContent></Card>
+          <ToastOnMount title="Data is temporarily unavailable" description="Buddy API did not return this resource. Try again in a moment." />
         ) : rows.length ? (
           <Card className="overflow-x-auto"><CardContent className="p-0"><Table className="min-w-[620px]"><TableHeader><TableRow>{columns.map((key) => <TableHead key={key}>{labelFor(key)}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row, index) => <TableRow key={String(row.id ?? row.name ?? row.service ?? index)}>{columns.map((key) => <TableCell key={key} className="max-w-80 truncate">{typeof row[key] === "object" && row[key] !== null ? <code className="font-mono text-xs">{JSON.stringify(row[key])}</code> : String(row[key] ?? "-")}</TableCell>)}</TableRow>)}</TableBody></Table></CardContent></Card>
         ) : (

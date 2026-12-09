@@ -133,6 +133,8 @@ func (h *SessionHub) Attach(ctx context.Context, wsConn *websocket.Conn, req Att
 
 	// Writer goroutine to client
 	go func() {
+		keepalive := time.NewTicker(25 * time.Second)
+		defer keepalive.Stop()
 		defer func() {
 			close(client.done)
 			client.writeMu.Lock()
@@ -145,6 +147,13 @@ func (h *SessionHub) Attach(ctx context.Context, wsConn *websocket.Conn, req Att
 			select {
 			case <-clientCtx.Done():
 				return
+			case <-keepalive.C:
+				client.writeMu.Lock()
+				err := wsConn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				client.writeMu.Unlock()
+				if err != nil {
+					return
+				}
 			case msg, ok := <-client.sendChan:
 				if !ok {
 					return

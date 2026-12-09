@@ -17,6 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { MarkdownContent } from "@/components/markdown-content";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { toast } from "@/components/ui/toast";
 
 export function AgentForm({ agent, canManage = false }: { agent?: Agent; canManage?: boolean }) {
   const [harnesses, setHarnesses] = useState<Harness[]>([]);
@@ -27,17 +28,16 @@ export function AgentForm({ agent, canManage = false }: { agent?: Agent; canMana
   const [descriptionMode, setDescriptionMode] = useState("edit");
   const [systemPromptMode, setSystemPromptMode] = useState("edit");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
     if (!canManage) return;
     fetch("/api/gateway/admin/harnesses", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load harnesses (${response.status})`);
       return response.json() as Promise<{ items?: Harness[] }>;
-    }).then(({ items = [] }) => { setHarnesses(items); setHarnessId((current) => current || items.find((item) => item.enabled)?.id || ""); }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load harnesses"));
+    }).then(({ items = [] }) => { setHarnesses(items); setHarnessId((current) => current || items.find((item) => item.enabled)?.id || ""); }).catch((cause: unknown) => toast.add({ title: "Could not load harnesses", description: cause instanceof Error ? cause.message : undefined, type: "error" }));
   }, [canManage]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); setBusy(true);
     const form = new FormData(event.currentTarget);
     const value = (key: string) => String(form.get(key) ?? "").trim();
     const payload = {
@@ -50,8 +50,9 @@ export function AgentForm({ agent, canManage = false }: { agent?: Agent; canMana
     try {
       const response = await fetch(agent ? `/api/gateway/agents/${encodeURIComponent(agent.id)}` : "/api/gateway/agents", { method: agent ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       if (!response.ok) throw new Error((await response.text()) || `Could not ${agent ? "save" : "create"} agent (${response.status})`);
+      toast.add({ title: agent ? "Agent updated" : "Agent created", type: "success" });
       window.location.assign(agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save agent"); setBusy(false); }
+    } catch (cause) { toast.add({ title: "Could not save agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); setBusy(false); }
   }
   const choices = canManage ? harnesses.filter((item) => item.enabled).map((item) => [item.id, item.name || harnessNames[item.id] || item.id] as const) : Object.entries(harnessNames).filter(([id]) => id !== "claude");
   return <form className="grid gap-8" onSubmit={save}>
@@ -68,7 +69,6 @@ export function AgentForm({ agent, canManage = false }: { agent?: Agent; canMana
           <FieldSet><FieldLegend>Execution</FieldLegend><Field><FieldLabel htmlFor="agent-verification">Verification command</FieldLabel><Input id="agent-verification" name="verificationCommand" defaultValue={agent?.verificationCommand}/></Field><div className="grid gap-4 sm:grid-cols-3">{([ ["maxSteps", "Max steps"], ["timeoutSeconds", "Timeout (sec)"], ["verificationTimeoutSeconds", "Verify timeout (sec)"] ] as const).map(([key, label]) => <Field key={key}><FieldLabel htmlFor={`agent-${key}`}>{label}</FieldLabel><Input id={`agent-${key}`} name={key} type="number" min="1" defaultValue={agent?.[key]}/></Field>)}</div></FieldSet>
         </CollapsibleContent>
       </Collapsible>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </FieldGroup>
     <div className="flex justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" nativeButton={false} render={<Link href={agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents"}/>}>Cancel</Button><Button type="submit" disabled={busy || (canManage && !harnessId)}>{busy ? "Saving…" : agent ? "Save changes" : "Create agent"}</Button></div>
   </form>;

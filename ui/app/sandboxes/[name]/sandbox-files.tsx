@@ -1,0 +1,535 @@
+"use client";
+
+import { Fragment, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  Archive,
+  ArrowClockwise,
+  CaretRight,
+  DownloadSimple,
+  File,
+  Folder,
+  UploadSimple,
+} from "@phosphor-icons/react";
+import { Badge } from "@/components/ui/badge";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block";
+import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import { readGatewayError } from "@/lib/gateway-error";
+import { cn } from "@/lib/utils";
+import { toast } from "@/components/ui/toast";
+
+type FileEntry = {
+  name: string;
+  path: string;
+  type: "file" | "dir" | "symlink";
+  size: number;
+  mode: string;
+  modTime: string;
+  isSymlink?: boolean;
+};
+
+type ListFilesResponse = { path: string; entries: FileEntry[]; truncated?: boolean };
+type DirectoryState = { entries: FileEntry[]; truncated: boolean; loading: boolean; error?: string };
+type ReadFileResponse = {
+  path: string;
+  size: number;
+  mimeType: string;
+  isBinary: boolean;
+  truncated?: boolean;
+  content?: string;
+};
+
+function formatSize(size: number) {
+  if (size < 1024) return `${size} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = size / 1024;
+  let unit = units[0];
+  for (let index = 1; value >= 1024 && index < units.length; index += 1) {
+    value /= 1024;
+    unit = units[index];
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${unit}`;
+}
+
+function codeLanguage(name: string) {
+  const basename = name.split("/").pop()?.toLowerCase() ?? "";
+  if (basename === "dockerfile") return "docker";
+  const extension = basename.split(".").pop() ?? "";
+  const languages: Record<string, string> = {
+    bash: "bash", c: "c", cc: "cpp", cpp: "cpp", css: "css", diff: "diff", go: "go", h: "c", hpp: "cpp", html: "html", ini: "ini", js: "javascript", jsx: "jsx", json: "json", md: "markdown", mjs: "javascript", py: "python", rs: "rust", sh: "bash", sql: "sql", toml: "toml", ts: "typescript", tsx: "tsx", yml: "yaml", yaml: "yaml",
+  };
+  return languages[extension] ?? "text";
+}
+
+async function fetchDirectory(url: string, path: string, signal?: AbortSignal): Promise<ListFilesResponse> {
+  const params = new URLSearchParams({ path });
+  const response = await fetch(`${url}?${params}`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(await readGatewayError(response));
+  return response.json() as Promise<ListFilesResponse>;
+}
+
+export function SandboxFiles({
+  name,
+  rootPath,
+  enabled,
+  readOnly,
+}: {
+  name: string;
+  rootPath: string;
+  enabled: boolean;
+  readOnly: boolean;
+}) {
+  const active = useSearchParams().get("tab") === "workspace";
+  const [directories, setDirectories] = useState<Record<string, DirectoryState>>({});
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["."]));
+  const [activeDirectory, setActiveDirectory] = useState(".");
+  const [selected, setSelected] = useState<FileEntry | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<{ key: string; value?: ReadFileResponse; error?: string } | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [uploading, setUploading] = useState<"file" | "archive" | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const archiveInput = useRef<HTMLInputElement>(null);
+
+  const sandboxPath = `/api/gateway/sandboxes/${encodeURIComponent(name)}/files`;
+  const displayRoot = rootPath.replace(/\/+$/, "") || "/";
+  const root = directories["."];
+  const loading = active && enabled && !root;
+  const pathSegments = activeDirectory === "." ? [] : activeDirectory.split("/");
+  const currentWorkspacePath = activeDirectory === "."
+    ? displayRoot
+    : `${displayRoot === "/" ? "" : displayRoot}/${activeDirectory}`;
+  const previewKey = selected ? `${selected.path}:${refreshKey}` : "";
+  const currentPreview = previewState?.key === previewKey ? previewState : null;
+  const preview = currentPreview?.value ?? null;
+  const highlightedLines = useHighlightedCode(preview?.content ?? "", codeLanguage(selected?.name ?? ""));
+  const previewError = currentPreview?.error ?? "";
+  const previewLoading = active && enabled && selected?.type === "file" && !currentPreview;
+
+  useEffect(() => {
+    if (!active || !enabled || root) return;
+    const controller = new AbortController();
+    void fetchDirectory(sandboxPath, ".", controller.signal)
+      .then((result) => {
+        setDirectories((current) => ({
+          ...current,
+          ".": { entries: result.entries ?? [], truncated: Boolean(result.truncated), loading: false },
+        }));
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          const message = cause instanceof Error ? cause.message : "Could not load workspace files.";
+          setDirectories((current) => ({
+            ...current,
+            ".": { entries: [], truncated: false, loading: false, error: message },
+          }));
+          toast.add({ title: "Could not load workspace files", description: message, type: "error" });
+        }
+      });
+    return () => controller.abort();
+  }, [active, enabled, root, sandboxPath]);
+
+  useEffect(() => {
+    if (!active || !enabled || !selected || selected.type !== "file") return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ path: selected.path });
+    void fetch(`${sandboxPath}/content?${params}`, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readGatewayError(response));
+        return response.json() as Promise<ReadFileResponse>;
+      })
+      .then((value) => setPreviewState({ key: previewKey, value }))
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          const message = cause instanceof Error ? cause.message : "Could not preview this file.";
+          setPreviewState({ key: previewKey, error: message });
+          toast.add({ title: "Could not preview this file", description: message, type: "error" });
+        }
+      });
+    return () => controller.abort();
+  }, [active, enabled, previewKey, sandboxPath, selected]);
+
+  function loadDirectory(path: string, force = false) {
+    if (!force && ((directories[path] && !directories[path].error) || !path)) return;
+    setDirectories((current) => ({
+      ...current,
+      [path]: { entries: current[path]?.entries ?? [], truncated: current[path]?.truncated ?? false, loading: true },
+    }));
+    void fetchDirectory(sandboxPath, path)
+      .then((result) => {
+        setDirectories((current) => ({
+          ...current,
+          [path]: { entries: result.entries ?? [], truncated: Boolean(result.truncated), loading: false },
+        }));
+      })
+      .catch((cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : "Could not load this directory.";
+        setDirectories((current) => ({
+          ...current,
+          [path]: {
+            entries: current[path]?.entries ?? [],
+            truncated: current[path]?.truncated ?? false,
+            loading: false,
+            error: message,
+          },
+        }));
+        toast.add({ title: "Could not load folder", description: message, type: "error" });
+      });
+  }
+
+  function setFolderOpen(path: string, open: boolean) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+    if (open) {
+      setActiveDirectory(path);
+      setSelected(null);
+      if (!directories[path] || directories[path].error) loadDirectory(path);
+    }
+  }
+
+  function refreshTree() {
+    const openDirectories = [...expanded];
+    for (const path of openDirectories) loadDirectory(path, true);
+    setRefreshKey((key) => key + 1);
+  }
+
+  function renderTree(path: string): React.ReactNode {
+    const entries = directories[path]?.entries ?? [];
+    return (
+      <ul className="flex flex-col">
+        {entries.map((entry) => {
+          const isDirectory = entry.type === "dir";
+          const isExpanded = expanded.has(entry.path);
+          const isSelected = selected?.path === entry.path || (isDirectory && activeDirectory === entry.path);
+          const isUnavailable = entry.type === "symlink";
+          if (!isDirectory) {
+            return (
+              <li key={entry.path}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isUnavailable}
+                  title={isUnavailable ? "Symbolic links cannot be opened" : undefined}
+                  aria-current={selected?.path === entry.path ? "true" : undefined}
+                  onClick={() => {
+                    setSelected(entry);
+                    setActiveDirectory(path);
+                  }}
+                  className={cn("w-full min-w-0 justify-start gap-2 rounded-none pl-3 text-left", isSelected && "bg-muted")}
+                >
+                  <span className="w-4 shrink-0" aria-hidden="true" />
+                  <File data-icon="inline-start" aria-hidden="true" className="text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  {isUnavailable ? <Badge variant="outline">Link</Badge> : <span className="shrink-0 text-muted-foreground">{formatSize(entry.size)}</span>}
+                </Button>
+              </li>
+            );
+          }
+
+          return (
+            <li
+              key={entry.path}
+              onDragOver={(event) => handleFileDragOver(event, entry.path)}
+              onDragLeave={(event) => handleFileDragLeave(event, entry.path)}
+              onDrop={(event) => handleFileDrop(event, entry.path)}
+            >
+              <Collapsible open={isExpanded} onOpenChange={(open) => setFolderOpen(entry.path, open)}>
+                <CollapsibleTrigger
+                  render={<Button variant="ghost" size="sm" className={cn("w-full justify-start gap-2 rounded-none text-left", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
+                  aria-current={isSelected ? "true" : undefined}
+                  className="w-full"
+                >
+                  <CaretRight aria-hidden="true" className={`shrink-0 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+                  <Folder data-icon="inline-start" aria-hidden="true" className="text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  {dropTarget === entry.path && <span className="text-[10px] text-primary">Drop here</span>}
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <div className="ml-4 border-l pl-2">
+                    {directories[entry.path]?.error ? null : directories[entry.path]?.loading && !directories[entry.path]?.entries.length ? (
+                      <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading…</p>
+                    ) : directories[entry.path]?.entries.length ? (
+                      renderTree(entry.path)
+                    ) : (
+                      <p className="px-3 py-2 text-xs text-muted-foreground">This folder is empty.</p>
+                    )}
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  function downloadSelected() {
+    if (!selected) return;
+    const params = new URLSearchParams({ path: selected.path, download: "true" });
+    const anchor = document.createElement("a");
+    anchor.href = `${sandboxPath}/content?${params}`;
+    anchor.download = selected.name;
+    anchor.click();
+  }
+
+  function openDirectory(path: string) {
+    setActiveDirectory(path);
+    setSelected(null);
+  }
+
+  async function uploadFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = "";
+    await uploadWorkspaceFile(file, activeDirectory);
+  }
+
+  async function uploadWorkspaceFile(file: File, directory: string) {
+    if (readOnly || uploading) return;
+    const path = directory === "." ? file.name : `${directory}/${file.name}`;
+    const destination = directory === "." ? displayRoot : `${displayRoot === "/" ? "" : displayRoot}/${directory}`;
+    const params = new URLSearchParams({ path });
+    setUploading("file");
+    try {
+      const request = fetch(`${sandboxPath}/content?${params}`, {
+        method: "PUT",
+        headers: { "content-type": file.type || "application/octet-stream" },
+        body: file,
+      }).then(async (response) => {
+        if (!response.ok) throw new Error(await readGatewayError(response));
+      });
+      await toast.promise(request, {
+        loading: { title: file.name, description: `Uploading to ${destination}`, type: "loading", timeout: 0, data: { attachment: true } },
+        success: { title: file.name, description: `Uploaded to ${destination}`, type: "success", data: { attachment: true } },
+        error: (cause) => ({ title: file.name, description: cause instanceof Error ? cause.message : "Upload failed.", type: "error", data: { attachment: true } }),
+      });
+      loadDirectory(directory, true);
+    } catch {
+      // toast.promise displays the upload error.
+    } finally {
+      setUploading(null);
+    }
+  }
+
+  function handleFileDragOver(event: React.DragEvent<HTMLElement>, directory: string) {
+    if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!readOnly && !uploading) setDropTarget(directory);
+  }
+
+  function handleFileDragLeave(event: React.DragEvent<HTMLElement>, directory: string) {
+    event.stopPropagation();
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setDropTarget((current) => current === directory ? null : current);
+    }
+  }
+
+  function handleFileDrop(event: React.DragEvent<HTMLElement>, directory: string) {
+    if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDropTarget(null);
+    if (readOnly) {
+      toast.add({ title: "Workspace is read-only", type: "error" });
+      return;
+    }
+    if (uploading) return;
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length !== 1) {
+      toast.add({ title: "Drop one file at a time", type: "warning" });
+      return;
+    }
+    void uploadWorkspaceFile(files[0], directory);
+  }
+
+  async function uploadArchive(event: React.ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const archive = input.files?.[0];
+    if (!archive) return;
+    const params = new URLSearchParams({ path: currentWorkspacePath });
+    setUploading("archive");
+    try {
+      const request = fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/upload?${params}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-tar" },
+        body: archive,
+      }).then(async (response) => {
+        if (!response.ok) throw new Error(await readGatewayError(response));
+      });
+      await toast.promise(request, {
+        loading: { title: archive.name, description: `Uploading to ${currentWorkspacePath}`, type: "loading", timeout: 0, data: { attachment: true } },
+        success: { title: archive.name, description: `Uploaded to ${currentWorkspacePath}`, type: "success", data: { attachment: true } },
+        error: (cause) => ({ title: archive.name, description: cause instanceof Error ? cause.message : "Archive upload failed.", type: "error", data: { attachment: true } }),
+      });
+      loadDirectory(activeDirectory, true);
+    } catch {
+      // toast.promise displays the upload error.
+    } finally {
+      setUploading(null);
+      input.value = "";
+    }
+  }
+
+  function downloadWorkspace() {
+    const params = rootPath === "/workspace"
+      ? new URLSearchParams({ workspaceRoot: "true" })
+      : new URLSearchParams({ path: rootPath });
+    const anchor = document.createElement("a");
+    anchor.href = `/api/gateway/sandboxes/${encodeURIComponent(name)}/download?${params}`;
+    anchor.download = `${name}-workspace.tar`;
+    anchor.click();
+  }
+
+  if (!enabled) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Workspace</CardTitle></CardHeader>
+        <CardContent>
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>Sandbox is not running</EmptyTitle>
+              <EmptyDescription>Start the sandbox to browse its workspace files.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader className="border-b">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CardTitle>Workspace</CardTitle>
+            {readOnly && <Badge variant="outline">Read only</Badge>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input ref={fileInput} className="sr-only" type="file" onChange={uploadFile} aria-label="Choose a file to upload" />
+            <input ref={archiveInput} className="sr-only" type="file" accept=".tar,application/x-tar" onChange={uploadArchive} aria-label="Choose a tar archive to upload" />
+            <Button variant="outline" size="xs" disabled={loading || Boolean(uploading) || readOnly} onClick={() => fileInput.current?.click()}>
+              <UploadSimple data-icon="inline-start" aria-hidden="true" />
+              {uploading === "file" ? "Uploading…" : "Upload file"}
+            </Button>
+            <Button variant="outline" size="xs" disabled={loading || Boolean(uploading) || readOnly} onClick={() => archiveInput.current?.click()}>
+              <Archive data-icon="inline-start" aria-hidden="true" />
+              {uploading === "archive" ? "Uploading…" : "Upload archive"}
+            </Button>
+            <Button variant="outline" size="xs" onClick={downloadWorkspace}>
+              <DownloadSimple data-icon="inline-start" aria-hidden="true" />
+              Download
+            </Button>
+            <Button variant="outline" size="xs" disabled={loading || Boolean(uploading)} onClick={refreshTree}>
+              <ArrowClockwise data-icon="inline-start" aria-hidden="true" />
+              Refresh
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="grid min-w-0 gap-4 pt-0 md:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.4fr)]">
+        <section aria-label="Workspace file tree" className="min-w-0">
+          <div
+            className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border", dropTarget === activeDirectory && "ring-1 ring-primary")}
+            onDragOver={(event) => handleFileDragOver(event, activeDirectory)}
+            onDragLeave={(event) => handleFileDragLeave(event, activeDirectory)}
+            onDrop={(event) => handleFileDrop(event, activeDirectory)}
+          >
+            <div className="flex h-10 shrink-0 items-center overflow-hidden border-b px-3">
+              <Breadcrumb className="min-w-0 overflow-hidden">
+                <BreadcrumbList className="flex-nowrap overflow-x-auto">
+                  <BreadcrumbItem>
+                    {pathSegments.length ? (
+                      <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(".")} />} className="max-w-40 truncate">
+                        {displayRoot}
+                      </BreadcrumbLink>
+                    ) : <BreadcrumbPage className="max-w-40 truncate">{displayRoot}</BreadcrumbPage>}
+                  </BreadcrumbItem>
+                  {pathSegments.map((segment, index) => {
+                    const path = pathSegments.slice(0, index + 1).join("/");
+                    const current = index === pathSegments.length - 1;
+                    return (
+                      <Fragment key={path}>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem>
+                          {current ? <BreadcrumbPage>{segment}</BreadcrumbPage> : (
+                            <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(path)} />}>{segment}</BreadcrumbLink>
+                          )}
+                        </BreadcrumbItem>
+                      </Fragment>
+                    );
+                  })}
+                </BreadcrumbList>
+              </Breadcrumb>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto">
+            {root?.error ? (
+              <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Workspace unavailable</EmptyTitle></EmptyHeader></Empty>
+            ) : loading ? (
+              <p role="status" className="p-4 text-xs text-muted-foreground">Loading files…</p>
+            ) : (directories["."]?.entries.length ?? 0) > 0 ? (
+              renderTree(".")
+            ) : (
+              <Empty className="min-h-40">
+                <EmptyHeader>
+                  <EmptyTitle>This workspace is empty</EmptyTitle>
+                </EmptyHeader>
+              </Empty>
+            )}
+            </div>
+            {directories[activeDirectory]?.truncated && <p className="border-t px-3 py-2 text-xs text-muted-foreground">First 1,000 entries shown.</p>}
+          </div>
+        </section>
+
+        <section aria-label="File preview" className="min-w-0">
+          <div className="flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border bg-background">
+            {previewError ? (
+              <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Preview unavailable</EmptyTitle></EmptyHeader></Empty>
+            ) : previewLoading ? (
+              <p role="status" className="p-4 text-xs text-muted-foreground">Loading preview…</p>
+            ) : preview?.isBinary ? (
+              <Empty className="min-h-40">
+                <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType} · {formatSize(preview.size)}</EmptyDescription></EmptyHeader>
+              </Empty>
+            ) : preview ? (
+              <>
+                <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="max-w-[min(50vw,24rem)] truncate font-medium text-foreground">{selected?.name}</span>
+                    <span>{formatSize(preview.size)}</span>
+                    {preview.truncated && <Badge variant="outline">Preview limited to 1 MiB</Badge>}
+                  </div>
+                  <Button variant="outline" size="icon-xs" aria-label="Download file" title="Download file" onClick={downloadSelected}>
+                    <DownloadSimple data-icon="inline-start" aria-hidden="true" />
+                  </Button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto">
+                  <CodeBlock size="sm" className="min-h-full border-0 bg-transparent">
+                    <CodeBlockContent lineNumbers className="min-h-full px-0 py-2">
+                      {highlightedLines.map((line, index) => <CodeBlockLine key={index}>{line}</CodeBlockLine>)}
+                    </CodeBlockContent>
+                  </CodeBlock>
+                </div>
+              </>
+            ) : (
+              <Empty className="h-full min-h-40">
+                <EmptyHeader><EmptyTitle>Select a file</EmptyTitle></EmptyHeader>
+              </Empty>
+            )}
+          </div>
+        </section>
+      </CardContent>
+    </Card>
+  );
+}
