@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -153,5 +155,71 @@ func TestSandboxFilesHandlers(t *testing.T) {
 	h.DeleteFileHandler(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete failed: code=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// Oversized raw upload (>50 MiB) must fail with 413 without invoking StreamExec.
+	execCalled := false
+	oversizeExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, _ []string, _ bool, _ io.Reader, _, _ io.Writer) (int, error) {
+			execCalled = true
+			return 0, nil
+		},
+	}
+	hOversize := NewHandlers(fakeClient, nil, oversizeExec)
+	bigPayload := bytes.NewReader(make([]byte, maxSingleFileWriteSize+10))
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/dev-box/files/content?path=new.txt", bigPayload).WithContext(ctx)
+	w = httptest.NewRecorder()
+	hOversize.WriteFileHandler(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge || execCalled {
+		t.Fatalf("expected 413 without calling StreamExec, got code=%d execCalled=%v", w.Code, execCalled)
+	}
+
+	// WorkspaceRef custom mountPath and readOnly must override inline Workspace.
+	refWS := &sandboxesv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-ws", Namespace: "default"},
+		Spec: sandboxesv1alpha1.WorkspaceSpec{
+			MountPath: "/custom/ws",
+			PersistentVolumeClaim: &sandboxesv1alpha1.PersistentVolumeClaimWorkspace{
+				ClaimName: "team-pvc",
+				ReadOnly:  true,
+			},
+		},
+	}
+	refSbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "ref-box", Namespace: "default"},
+		Spec: sandboxesv1alpha1.SandboxSpec{
+			WorkspaceRef: &corev1.LocalObjectReference{Name: "team-ws"},
+			Workspace:    sandboxesv1alpha1.WorkspaceSpec{MountPath: "/workspace"},
+		},
+		Status: sandboxesv1alpha1.SandboxStatus{
+			Phase:   sandboxesv1alpha1.SandboxPhaseRunning,
+			PodName: "ref-box-sandbox",
+		},
+	}
+	refClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(refWS, refSbx).Build()
+	var gotRoot string
+	refExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, cmd []string, _ bool, _ io.Reader, stdout, _ io.Writer) (int, error) {
+			for i := 0; i+1 < len(cmd); i++ {
+				if cmd[i] == "--root" {
+					gotRoot = cmd[i+1]
+				}
+			}
+			_ = json.NewEncoder(stdout).Encode(apiv1.ListFilesResponse{Path: "", Entries: []apiv1.FileEntry{}})
+			return 0, nil
+		},
+	}
+	hRef := NewHandlers(refClient, nil, refExec)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/ref-box/files", nil).WithContext(ctx)
+	w = httptest.NewRecorder()
+	hRef.ListFilesHandler(w, req)
+	if w.Code != http.StatusOK || gotRoot != "/custom/ws" {
+		t.Fatalf("expected referenced workspace root /custom/ws, got code=%d root=%q", w.Code, gotRoot)
+	}
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/ref-box/files/content?path=a.txt", strings.NewReader("x")).WithContext(ctx)
+	w = httptest.NewRecorder()
+	hRef.WriteFileHandler(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only referenced workspace, got %d", w.Code)
 	}
 }

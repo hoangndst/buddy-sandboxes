@@ -250,4 +250,24 @@ func TestFSWriteMkdirDownloadDelete(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, "nested")); !os.IsNotExist(err) {
 		t.Fatalf("expected nested dir to be removed, stat err=%v", err)
 	}
+
+	// Leading/trailing whitespace in filenames must be preserved across write and delete.
+	if _, err := withStdin(t, []byte("normal"), func() error {
+		return runFS([]string{"write", "--root", ws, "--path", "report"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withStdin(t, []byte("trailing-space"), func() error {
+		return runFS([]string{"write", "--root", ws, "--path", "report "})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runFS([]string{"delete", "--root", ws, "--path", "report "})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "report")); err != nil {
+		t.Fatalf("expected 'report' to remain intact after deleting 'report ', err=%v", err)
+	}
 }

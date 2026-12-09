@@ -84,7 +84,7 @@ func normalizeWorkspaceRelPath(rootDir, raw string, allowRoot bool) (string, err
 	if strings.ContainsRune(raw, 0) {
 		return "", errors.New("forbidden: path contains NUL byte")
 	}
-	trimmed := strings.TrimSpace(raw)
+	trimmed := raw
 	if trimmed == "" || trimmed == "." || trimmed == "/" {
 		if !allowRoot {
 			return "", errors.New("invalid: path is required")

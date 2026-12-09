@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 
@@ -22,61 +23,89 @@ const (
 	maxSingleFileWriteSize = 50 << 20 // 50 MiB
 )
 
+type sandboxFileTarget struct {
+	ns       string
+	podName  string
+	wsRoot   string
+	readOnly bool
+}
+
 func (h *Handlers) resolveRunningSandboxForFiles(
 	w http.ResponseWriter,
 	r *http.Request,
-) (*sandboxesv1alpha1.Sandbox, string, string, bool) {
+) (sandboxFileTarget, bool) {
 	ns, ok := TenantNamespaceFromContext(r.Context())
 	if !ok || ns == "" {
 		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
-		return nil, "", "", false
+		return sandboxFileTarget{}, false
 	}
 
 	id := extractIDFromRequest(r)
 	if id == "" {
 		http.Error(w, "Missing sandbox ID", http.StatusBadRequest)
-		return nil, "", "", false
+		return sandboxFileTarget{}, false
 	}
 
 	var sbx sandboxesv1alpha1.Sandbox
 	if err := h.client.Get(r.Context(), types.NamespacedName{Namespace: ns, Name: id}, &sbx); err != nil {
 		if apierrors.IsNotFound(err) {
 			http.Error(w, fmt.Sprintf("Sandbox %s not found", id), http.StatusNotFound)
-			return nil, "", "", false
+			return sandboxFileTarget{}, false
 		}
 		http.Error(w, fmt.Sprintf("Failed to get sandbox: %v", err), http.StatusInternalServerError)
-		return nil, "", "", false
+		return sandboxFileTarget{}, false
 	}
 	if rejectSuspendedPodAccess(w, &sbx) {
-		return nil, "", "", false
+		return sandboxFileTarget{}, false
 	}
 	if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {
 		http.Error(w, fmt.Sprintf("Sandbox is in phase %s, must be Running to access files", sbx.Status.Phase), http.StatusConflict)
-		return nil, "", "", false
+		return sandboxFileTarget{}, false
 	}
 	if h.remoteExec == nil {
 		http.Error(w, "Remote execution is not configured on gateway", http.StatusInternalServerError)
-		return nil, "", "", false
+		return sandboxFileTarget{}, false
+	}
+
+	wsRoot, readOnly, err := h.resolveEffectiveWorkspace(r.Context(), ns, &sbx)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return sandboxFileTarget{}, false
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return sandboxFileTarget{}, false
 	}
 
 	podName := sbx.Status.PodName
 	if podName == "" {
 		podName = sbx.Name
 	}
-	return &sbx, ns, podName, true
+	return sandboxFileTarget{ns: ns, podName: podName, wsRoot: wsRoot, readOnly: readOnly}, true
 }
 
-func workspaceRootForSandbox(sbx *sandboxesv1alpha1.Sandbox) string {
-	if sbx != nil && strings.TrimSpace(sbx.Spec.Workspace.MountPath) != "" {
-		return path.Clean(strings.TrimSpace(sbx.Spec.Workspace.MountPath))
+func (h *Handlers) resolveEffectiveWorkspace(
+	ctx context.Context,
+	ns string,
+	sbx *sandboxesv1alpha1.Sandbox,
+) (string, bool, error) {
+	ws := sbx.Spec.Workspace
+	if sbx.Spec.WorkspaceRef != nil && strings.TrimSpace(sbx.Spec.WorkspaceRef.Name) != "" {
+		var referenced sandboxesv1alpha1.Workspace
+		if err := h.client.Get(ctx, types.NamespacedName{
+			Namespace: ns,
+			Name:      strings.TrimSpace(sbx.Spec.WorkspaceRef.Name),
+		}, &referenced); err != nil {
+			return "", false, fmt.Errorf("resolve referenced workspace %q: %w", sbx.Spec.WorkspaceRef.Name, err)
+		}
+		ws = referenced.Spec
 	}
-	return workspaceMountPath
-}
-
-func isReadOnlyWorkspace(sbx *sandboxesv1alpha1.Sandbox) bool {
-	return sbx != nil &&
-		sbx.Spec.Workspace.PersistentVolumeClaim != nil &&
-		sbx.Spec.Workspace.PersistentVolumeClaim.ReadOnly
+	mountPath := workspaceMountPath
+	if strings.TrimSpace(ws.MountPath) != "" {
+		mountPath = path.Clean(strings.TrimSpace(ws.MountPath))
+	}
+	readOnly := ws.PersistentVolumeClaim != nil && ws.PersistentVolumeClaim.ReadOnly
+	return mountPath, readOnly, nil
 }
 
 func writeRunnerFSError(w http.ResponseWriter, stderr string, execErr error, exitCode int) {
@@ -124,41 +153,40 @@ func (h *Handlers) execRunnerFSJSON(
 
 // ListFilesHandler handles GET /api/v1/sandboxes/{name}/files.
 func (h *Handlers) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
-	sbx, ns, podName, ok := h.resolveRunningSandboxForFiles(w, r)
+	target, ok := h.resolveRunningSandboxForFiles(w, r)
 	if !ok {
 		return
 	}
 	rel := r.URL.Query().Get("path")
-	if strings.TrimSpace(rel) == "" {
+	if rel == "" {
 		rel = "."
 	}
-	h.execRunnerFSJSON(w, r.Context(), ns, podName, nil, "list", "--root", workspaceRootForSandbox(sbx), "--path", rel)
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, "list", "--root", target.wsRoot, "--path", rel)
 }
 
 // ReadFileHandler handles GET /api/v1/sandboxes/{name}/files/content.
 func (h *Handlers) ReadFileHandler(w http.ResponseWriter, r *http.Request) {
-	sbx, ns, podName, ok := h.resolveRunningSandboxForFiles(w, r)
+	target, ok := h.resolveRunningSandboxForFiles(w, r)
 	if !ok {
 		return
 	}
-	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	rel := r.URL.Query().Get("path")
 	if rel == "" {
 		http.Error(w, "Missing path query parameter", http.StatusBadRequest)
 		return
 	}
-	wsRoot := workspaceRootForSandbox(sbx)
 	if r.URL.Query().Get("download") != queryTrue {
-		h.execRunnerFSJSON(w, r.Context(), ns, podName, nil, "read", "--root", wsRoot, "--path", rel)
+		h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, "read", "--root", target.wsRoot, "--path", rel)
 		return
 	}
 
 	pr, pw := io.Pipe()
 	defer func() { _ = pr.Close() }()
 	var stderrBuf strings.Builder
-	cmd := []string{buddyRunnerBinary, "fs", "download", "--root", wsRoot, "--path", rel}
+	cmd := []string{buddyRunnerBinary, "fs", "download", "--root", target.wsRoot, "--path", rel}
 
 	go func() {
-		exitCode, execErr := h.remoteExec.StreamExec(r.Context(), ns, podName, cmd, false, nil, pw, &stderrBuf, nil)
+		exitCode, execErr := h.remoteExec.StreamExec(r.Context(), target.ns, target.podName, cmd, false, nil, pw, &stderrBuf, nil)
 		if execErr != nil {
 			_ = pw.CloseWithError(execErr)
 		} else if exitCode != 0 {
@@ -206,15 +234,15 @@ func (h *Handlers) ReadFileHandler(w http.ResponseWriter, r *http.Request) {
 
 // WriteFileHandler handles PUT /api/v1/sandboxes/{name}/files/content.
 func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
-	sbx, ns, podName, ok := h.resolveRunningSandboxForFiles(w, r)
+	target, ok := h.resolveRunningSandboxForFiles(w, r)
 	if !ok {
 		return
 	}
-	if isReadOnlyWorkspace(sbx) {
+	if target.readOnly {
 		http.Error(w, "forbidden: workspace is mounted read-only", http.StatusForbidden)
 		return
 	}
-	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	rel := r.URL.Query().Get("path")
 	if rel == "" {
 		http.Error(w, "Missing path query parameter", http.StatusBadRequest)
 		return
@@ -241,45 +269,76 @@ func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
 		bodyReader = file
 	}
 
-	h.execRunnerFSJSON(w, r.Context(), ns, podName, bodyReader, "write", "--root", workspaceRootForSandbox(sbx), "--path", rel)
+	// Stage and validate the complete bounded upload before invoking the remote write
+	// so oversized or aborted payloads never overwrite the destination with truncated bytes.
+	stagedFile, err := os.CreateTemp("", "buddy-upload-*")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Stage upload: %v", err), http.StatusInternalServerError)
+		return
+	}
+	defer func() {
+		_ = stagedFile.Close()
+		_ = os.Remove(stagedFile.Name())
+	}()
+
+	written, err := io.Copy(stagedFile, io.LimitReader(bodyReader, maxSingleFileWriteSize+1))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "too large: file exceeds maximum upload size", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, fmt.Sprintf("Read upload body: %v", err), http.StatusBadRequest)
+		return
+	}
+	if written > maxSingleFileWriteSize {
+		http.Error(w, "too large: file exceeds maximum upload size", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if _, err := stagedFile.Seek(0, io.SeekStart); err != nil {
+		http.Error(w, fmt.Sprintf("Rewind staged upload: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, stagedFile, "write", "--root", target.wsRoot, "--path", rel)
 }
 
 // MkdirHandler handles POST /api/v1/sandboxes/{name}/files/mkdir.
 func (h *Handlers) MkdirHandler(w http.ResponseWriter, r *http.Request) {
-	sbx, ns, podName, ok := h.resolveRunningSandboxForFiles(w, r)
+	target, ok := h.resolveRunningSandboxForFiles(w, r)
 	if !ok {
 		return
 	}
-	if isReadOnlyWorkspace(sbx) {
+	if target.readOnly {
 		http.Error(w, "forbidden: workspace is mounted read-only", http.StatusForbidden)
 		return
 	}
-	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	rel := r.URL.Query().Get("path")
 	if rel == "" {
 		http.Error(w, "Missing path query parameter", http.StatusBadRequest)
 		return
 	}
-	h.execRunnerFSJSON(w, r.Context(), ns, podName, nil, "mkdir", "--root", workspaceRootForSandbox(sbx), "--path", rel)
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, "mkdir", "--root", target.wsRoot, "--path", rel)
 }
 
 // DeleteFileHandler handles DELETE /api/v1/sandboxes/{name}/files.
 func (h *Handlers) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
-	sbx, ns, podName, ok := h.resolveRunningSandboxForFiles(w, r)
+	target, ok := h.resolveRunningSandboxForFiles(w, r)
 	if !ok {
 		return
 	}
-	if isReadOnlyWorkspace(sbx) {
+	if target.readOnly {
 		http.Error(w, "forbidden: workspace is mounted read-only", http.StatusForbidden)
 		return
 	}
-	rel := strings.TrimSpace(r.URL.Query().Get("path"))
+	rel := r.URL.Query().Get("path")
 	if rel == "" {
 		http.Error(w, "Missing path query parameter", http.StatusBadRequest)
 		return
 	}
-	args := []string{"delete", "--root", workspaceRootForSandbox(sbx), "--path", rel}
+	args := []string{"delete", "--root", target.wsRoot, "--path", rel}
 	if r.URL.Query().Get("recursive") == queryTrue {
 		args = append(args, "--recursive")
 	}
-	h.execRunnerFSJSON(w, r.Context(), ns, podName, nil, args...)
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, args...)
 }
