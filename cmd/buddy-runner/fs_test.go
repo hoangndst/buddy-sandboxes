@@ -270,4 +270,12 @@ func TestFSWriteMkdirDownloadDelete(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, "report")); err != nil {
 		t.Fatalf("expected 'report' to remain intact after deleting 'report ', err=%v", err)
 	}
+
+	// Filenames near NAME_MAX (e.g. 250 bytes) must succeed without tmp-name overflow.
+	longName := strings.Repeat("a", 250)
+	if _, err := withStdin(t, []byte("long-name-content"), func() error {
+		return runFS([]string{"write", "--root", ws, "--path", longName})
+	}); err != nil {
+		t.Fatalf("write 250-char filename failed: %v", err)
+	}
 }

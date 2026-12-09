@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
@@ -354,7 +355,7 @@ func runFSWrite(args []string) error {
 		}
 	}
 
-	tmpName := fmt.Sprintf(".buddy-tmp-%d-%s", os.Getpid(), path.Base(rel))
+	tmpName := fmt.Sprintf(".buddy-tmp-%d-%d", os.Getpid(), time.Now().UnixNano())
 	tmpRel := tmpName
 	if parent != "." {
 		tmpRel = path.Join(parent, tmpName)
