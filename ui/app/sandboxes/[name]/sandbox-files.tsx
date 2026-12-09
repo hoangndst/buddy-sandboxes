@@ -374,7 +374,18 @@ export function SandboxFiles({
         success: { title: archive.name, description: `Uploaded to ${currentWorkspacePath}`, type: "success", data: { attachment: true } },
         error: (cause) => ({ title: archive.name, description: cause instanceof Error ? cause.message : "Archive upload failed.", type: "error", data: { attachment: true } }),
       });
-      loadDirectory(activeDirectory, true);
+      const destination = activeDirectory;
+      const isDestinationDescendant = (path: string) => destination === "." ? path !== "." : path.startsWith(`${destination}/`);
+      setDirectories((current) => {
+        const next = { ...current };
+        for (const path of Object.keys(current)) {
+          if (path === destination || isDestinationDescendant(path)) delete next[path];
+        }
+        return next;
+      });
+      const expandedDestinationPaths = [...expanded].filter((path) => path === destination || isDestinationDescendant(path));
+      if (!expandedDestinationPaths.includes(destination)) expandedDestinationPaths.push(destination);
+      for (const path of expandedDestinationPaths) loadDirectory(path, true);
       setRefreshKey((key) => key + 1);
     } catch {
       // toast.promise displays the upload error.
