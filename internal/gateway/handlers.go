@@ -792,15 +792,9 @@ func (h *Handlers) GetSandboxHandler(w http.ResponseWriter, r *http.Request) {
 
 	resp := mapSandboxToResponse(&sbx)
 	mountPath, readOnly, err := h.resolveEffectiveWorkspace(r.Context(), ns, &sbx)
-	if err != nil {
-		status := http.StatusInternalServerError
-		if apierrors.IsNotFound(err) {
-			status = http.StatusNotFound
-		}
-		http.Error(w, err.Error(), status)
-		return
+	if err == nil {
+		resp.EffectiveWorkspace = &apiv1.EffectiveWorkspace{MountPath: mountPath, ReadOnly: readOnly}
 	}
-	resp.EffectiveWorkspace = &apiv1.EffectiveWorkspace{MountPath: mountPath, ReadOnly: readOnly}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)

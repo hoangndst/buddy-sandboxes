@@ -315,6 +315,7 @@ export function SandboxFiles({
         error: (cause) => ({ title: file.name, description: cause instanceof Error ? cause.message : "Upload failed.", type: "error", data: { attachment: true } }),
       });
       loadDirectory(directory, true);
+      setRefreshKey((key) => key + 1);
     } catch {
       // toast.promise displays the upload error.
     } finally {
@@ -374,6 +375,7 @@ export function SandboxFiles({
         error: (cause) => ({ title: archive.name, description: cause instanceof Error ? cause.message : "Archive upload failed.", type: "error", data: { attachment: true } }),
       });
       loadDirectory(activeDirectory, true);
+      setRefreshKey((key) => key + 1);
     } catch {
       // toast.promise displays the upload error.
     } finally {
