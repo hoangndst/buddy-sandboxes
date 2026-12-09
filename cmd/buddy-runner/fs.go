@@ -160,7 +160,7 @@ func runFSList(args []string) error {
 	defer func() { _ = dir.Close() }()
 
 	dirEntries, err := dir.ReadDir(maxListEntries + 1)
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read directory %q: %w", rel, err)
 	}
 	truncated := len(dirEntries) > maxListEntries
@@ -271,10 +271,7 @@ func runFSRead(args []string) error {
 
 	truncated := len(data) > maxPreviewBytes
 	if truncated {
-		data = data[:maxPreviewBytes]
-		for len(data) > 0 && !utf8.Valid(data) {
-			data = data[:len(data)-1]
-		}
+		data = trimIncompleteTrailingRune(data[:maxPreviewBytes])
 	}
 
 	sample := data
@@ -337,6 +334,7 @@ func runFSWrite(args []string) error {
 	}
 	defer func() { _ = root.Close() }()
 
+	mode := os.FileMode(0o644)
 	if info, lerr := root.Lstat(rel); lerr == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("forbidden: refusing to overwrite symlink %q", rel)
@@ -344,6 +342,7 @@ func runFSWrite(args []string) error {
 		if info.IsDir() {
 			return fmt.Errorf("invalid: %q is a directory", rel)
 		}
+		mode = info.Mode().Perm()
 	} else if !errors.Is(lerr, os.ErrNotExist) {
 		return wrapFSError(lerr, rel)
 	}
@@ -360,10 +359,11 @@ func runFSWrite(args []string) error {
 	if parent != "." {
 		tmpRel = path.Join(parent, tmpName)
 	}
-	tmpFile, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	tmpFile, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	if err != nil {
 		return wrapFSError(err, tmpRel)
 	}
+	_ = tmpFile.Chmod(mode)
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
@@ -440,4 +440,19 @@ func runFSDelete(args []string) error {
 		Path:    rel,
 		Deleted: true,
 	})
+}
+
+func trimIncompleteTrailingRune(data []byte) []byte {
+	// Only strip an incomplete multi-byte UTF-8 sequence split across the read boundary
+	// (at most utf8.UTFMax-1 bytes) so invalid interior bytes still trigger binary detection.
+	for i := 1; i < utf8.UTFMax && i <= len(data); i++ {
+		tail := data[len(data)-i:]
+		if utf8.RuneStart(tail[0]) {
+			if !utf8.FullRune(tail) {
+				return data[:len(data)-i]
+			}
+			return data
+		}
+	}
+	return data
 }

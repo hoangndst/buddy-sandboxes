@@ -73,8 +73,25 @@ func TestFSListAndConfinement(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(ws, "escape-link")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(ws, "empty-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := captureStdout(t, func() error {
+		return runFS([]string{"list", "--root", ws, "--path", "empty-dir"})
+	})
+	if err != nil {
+		t.Fatalf("list empty dir failed: %v", err)
+	}
+	var emptyResp apiv1.ListFilesResponse
+	if err := json.Unmarshal([]byte(out), &emptyResp); err != nil {
+		t.Fatalf("unmarshal empty list: %v", err)
+	}
+	if len(emptyResp.Entries) != 0 {
+		t.Fatalf("expected 0 entries in empty dir, got %+v", emptyResp.Entries)
+	}
+
+	out, err = captureStdout(t, func() error {
 		return runFS([]string{"list", "--root", ws, "--path", "."})
 	})
 	if err != nil {
@@ -84,7 +101,7 @@ func TestFSListAndConfinement(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &listResp); err != nil {
 		t.Fatalf("unmarshal list: %v", err)
 	}
-	if len(listResp.Entries) != 3 || listResp.Entries[0].Name != "src" || listResp.Entries[0].Type != fsTypeDir {
+	if len(listResp.Entries) != 4 || listResp.Entries[0].Name != "empty-dir" || listResp.Entries[0].Type != fsTypeDir {
 		t.Fatalf("expected dir first then files, got %+v", listResp.Entries)
 	}
 
@@ -108,6 +125,10 @@ func TestFSReadBinaryFIFOAndTruncation(t *testing.T) {
 	}
 	bigBytes := bytes.Repeat([]byte("x"), maxPreviewBytes+100)
 	if err := os.WriteFile(filepath.Join(ws, "big.txt"), bigBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	largeInvalid := bytes.Repeat([]byte{0xff}, maxPreviewBytes+100)
+	if err := os.WriteFile(filepath.Join(ws, "large-bin.dat"), largeInvalid, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	fifoPath := filepath.Join(ws, "pipe.fifo")
@@ -146,6 +167,20 @@ func TestFSReadBinaryFIFOAndTruncation(t *testing.T) {
 		)
 	}
 
+	out, err = captureStdout(t, func() error {
+		return runFS([]string{"read", "--root", ws, "--path", "large-bin.dat"})
+	})
+	if err != nil {
+		t.Fatalf("read large-bin.dat failed: %v", err)
+	}
+	var largeBinResp apiv1.ReadFileResponse
+	if err := json.Unmarshal([]byte(out), &largeBinResp); err != nil {
+		t.Fatal(err)
+	}
+	if !largeBinResp.IsBinary || largeBinResp.Content != "" {
+		t.Fatalf("expected large invalid UTF-8 file to be detected as binary, got %+v", largeBinResp)
+	}
+
 	if _, err := captureStdout(t, func() error {
 		return runFS([]string{"read", "--root", ws, "--path", "pipe.fifo"})
 	}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
@@ -174,6 +209,24 @@ func TestFSWriteMkdirDownloadDelete(t *testing.T) {
 	}
 	if writeResp.Path != "nested/dir/hello.txt" || writeResp.Size != 12 {
 		t.Fatalf("unexpected write response: %+v", writeResp)
+	}
+
+	// Overwriting an executable file must preserve its permission bits.
+	scriptPath := filepath.Join(ws, "run.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withStdin(t, []byte("#!/bin/sh\necho 2\n"), func() error {
+		return runFS([]string{"write", "--root", ws, "--path", "run.sh"})
+	}); err != nil {
+		t.Fatalf("overwrite run.sh failed: %v", err)
+	}
+	info, err := os.Stat(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Fatalf("expected preserved mode 0755, got %o", info.Mode().Perm())
 	}
 
 	dl, err := captureStdout(t, func() error {
