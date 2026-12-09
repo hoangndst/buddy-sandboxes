@@ -441,3 +441,48 @@ type SandboxDiagnosticsResponse struct {
 	Containers  []ContainerDiagnostic `json:"containers"`
 	Events      []PodEventDiagnostic  `json:"events"`
 }
+
+// FileEntry describes a single file or directory inside a sandbox workspace.
+type FileEntry struct {
+	Name      string    `json:"name"`
+	Path      string    `json:"path"`
+	Type      string    `json:"type"` // file, dir, symlink
+	Size      int64     `json:"size"`
+	Mode      string    `json:"mode"`
+	ModTime   time.Time `json:"modTime"`
+	IsSymlink bool      `json:"isSymlink,omitempty"`
+}
+
+// ListFilesResponse represents a directory listing inside a sandbox workspace.
+type ListFilesResponse struct {
+	Path      string      `json:"path"`
+	Entries   []FileEntry `json:"entries"`
+	Truncated bool        `json:"truncated,omitempty"`
+}
+
+// ReadFileResponse represents a text preview or binary metadata response for a workspace file.
+type ReadFileResponse struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	MimeType  string `json:"mimeType"`
+	IsBinary  bool   `json:"isBinary"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Content   string `json:"content,omitempty"`
+}
+
+// WriteFileResponse represents the result of uploading/writing a workspace file.
+type WriteFileResponse struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// MkdirResponse represents the result of creating a directory in a sandbox workspace.
+type MkdirResponse struct {
+	Path string `json:"path"`
+}
+
+// DeleteFileResponse represents the result of deleting a file or directory in a sandbox workspace.
+type DeleteFileResponse struct {
+	Path    string `json:"path"`
+	Deleted bool   `json:"deleted"`
+}
