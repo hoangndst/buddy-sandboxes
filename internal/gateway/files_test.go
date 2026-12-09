@@ -271,4 +271,19 @@ func TestSandboxFilesUploadLimitsAndWorkspaceRef(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for read-only referenced workspace, got %d", w.Code)
 	}
+
+	// Early runner exit (e.g. forbidden symlink) interrupting an upload must preserve 403 instead of returning 400.
+	earlyExitExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, _ []string, _ bool, _ io.Reader, _, stderr io.Writer) (int, error) {
+			_, _ = io.WriteString(stderr, "FS error: forbidden: refusing to overwrite symlink")
+			return 1, nil
+		},
+	}
+	hEarly := NewHandlers(fakeClient, nil, earlyExitExec)
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/dev-box/files/content?path=sym.txt", bytes.NewReader(make([]byte, 512*1024))).WithContext(ctx)
+	w = httptest.NewRecorder()
+	hEarly.WriteFileHandler(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 preserved on early runner exit, got %d body=%s", w.Code, w.Body.String())
+	}
 }

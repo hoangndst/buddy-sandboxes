@@ -293,17 +293,29 @@ func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "too large: file exceeds maximum upload size", http.StatusRequestEntityTooLarge)
 			return
 		}
-		http.Error(w, fmt.Sprintf("Read upload body: %v", uploadErr), http.StatusBadRequest)
-		return
+		var pipeErr *pipeWriteError
+		if !errors.As(uploadErr, &pipeErr) {
+			http.Error(w, fmt.Sprintf("Read upload body: %v", uploadErr), http.StatusBadRequest)
+			return
+		}
 	}
 	if execErr != nil || exitCode != 0 {
 		writeRunnerFSError(w, stderr.String(), execErr, exitCode)
+		return
+	}
+	if uploadErr != nil {
+		http.Error(w, fmt.Sprintf("Stream upload body: %v", uploadErr), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(stdout.Bytes())
 }
+
+type pipeWriteError struct{ err error }
+
+func (e *pipeWriteError) Error() string { return e.err.Error() }
+func (e *pipeWriteError) Unwrap() error { return e.err }
 
 func streamFramedUpload(pw *io.PipeWriter, src io.Reader, maxBytes int64) error {
 	var hdr [4]byte
@@ -318,17 +330,17 @@ func streamFramedUpload(pw *io.PipeWriter, src io.Reader, maxBytes int64) error 
 			}
 			binary.BigEndian.PutUint32(hdr[:], uint32(n))
 			if _, werr := pw.Write(hdr[:]); werr != nil {
-				return werr
+				return &pipeWriteError{err: werr}
 			}
 			if _, werr := pw.Write(buf[:n]); werr != nil {
-				return werr
+				return &pipeWriteError{err: werr}
 			}
 			total += int64(n)
 		}
 		if err == io.EOF {
 			binary.BigEndian.PutUint32(hdr[:], 0)
 			if _, werr := pw.Write(hdr[:]); werr != nil {
-				return werr
+				return &pipeWriteError{err: werr}
 			}
 			return pw.Close()
 		}
