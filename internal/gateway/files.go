@@ -285,6 +285,13 @@ func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
 	cmd := []string{buddyRunnerBinary, "fs", "write", "--framed", "--root", target.wsRoot, "--path", rel}
 	var stdout, stderr bytes.Buffer
 	exitCode, execErr := h.remoteExec.StreamExec(r.Context(), target.ns, target.podName, cmd, false, pr, &stdout, &stderr, nil)
+	remoteFailed := execErr != nil || exitCode != 0
+	if remoteFailed {
+		// Closing the request body interrupts a producer blocked waiting for more client data.
+		// Otherwise waiting for uploadErrCh can hold this handler open after the remote command
+		// has already exited.
+		_ = r.Body.Close()
+	}
 	_ = pr.Close()
 	uploadErr := <-uploadErrCh
 	if uploadErr != nil {
@@ -294,12 +301,12 @@ func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var pipeErr *pipeWriteError
-		if !errors.As(uploadErr, &pipeErr) {
+		if !remoteFailed && !errors.As(uploadErr, &pipeErr) {
 			http.Error(w, fmt.Sprintf("Read upload body: %v", uploadErr), http.StatusBadRequest)
 			return
 		}
 	}
-	if execErr != nil || exitCode != 0 {
+	if remoteFailed {
 		writeRunnerFSError(w, stderr.String(), execErr, exitCode)
 		return
 	}

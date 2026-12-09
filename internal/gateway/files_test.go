@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,6 +49,27 @@ func newTestSandboxForFiles(name string, readOnly, suspended bool) *sandboxesv1a
 			PodName:         name + "-sandbox",
 		},
 	}
+}
+
+type blockingUploadBody struct {
+	started chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingUploadBody) Read([]byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.closed
+	return 0, errors.New("request body closed")
+}
+
+func (b *blockingUploadBody) Close() error {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+	return nil
 }
 
 func TestSandboxFilesHandlers(t *testing.T) {
@@ -285,5 +309,29 @@ func TestSandboxFilesUploadLimitsAndWorkspaceRef(t *testing.T) {
 	hEarly.WriteFileHandler(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 preserved on early runner exit, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// An early runner exit must close a request body whose read is blocked waiting for more client data.
+	blockedBody := &blockingUploadBody{started: make(chan struct{}), closed: make(chan struct{})}
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/dev-box/files/content?path=sym.txt", nil).WithContext(ctx)
+	req.Body = blockedBody
+	w = httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		hEarly.WriteFileHandler(w, req)
+		close(done)
+	}()
+	select {
+	case <-blockedBody.started:
+	case <-time.After(time.Second):
+		t.Fatal("upload producer did not start reading the request body")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("handler remained blocked after the runner exited")
+	}
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 after interrupting the blocked upload, got %d body=%s", w.Code, w.Body.String())
 	}
 }
