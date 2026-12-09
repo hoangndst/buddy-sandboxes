@@ -278,4 +278,20 @@ func TestFSWriteMkdirDownloadDelete(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write 250-char filename failed: %v", err)
 	}
+
+	// Incomplete framed stream (missing terminating zero-length frame) must preserve existing file.
+	keepPath := filepath.Join(ws, "keep.txt")
+	if err := os.WriteFile(keepPath, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	incompleteFrame := []byte{0, 0, 0, 4, 't', 'r', 'u', 'n'} // 4-byte chunk without terminating 0-frame
+	if _, err := withStdin(t, incompleteFrame, func() error {
+		return runFS([]string{"write", "--framed", "--root", ws, "--path", "keep.txt"})
+	}); err == nil {
+		t.Fatal("expected error for incomplete framed upload")
+	}
+	gotKeep, err := os.ReadFile(keepPath)
+	if err != nil || string(gotKeep) != "original" {
+		t.Fatalf("expected original file to remain untouched, got %q err=%v", string(gotKeep), err)
+	}
 }

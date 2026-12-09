@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -79,8 +80,19 @@ func TestSandboxFilesHandlers(t *testing.T) {
 				_, _ = io.WriteString(stdout, "raw-bytes")
 			case "write":
 				raw, _ := io.ReadAll(stdin)
+				// Unwrap length-prefixed frames if present.
+				var total int64
+				for len(raw) >= 4 {
+					n := int(binary.BigEndian.Uint32(raw[:4]))
+					raw = raw[4:]
+					if n == 0 || n > len(raw) {
+						break
+					}
+					total += int64(n)
+					raw = raw[n:]
+				}
 				_ = json.NewEncoder(stdout).Encode(apiv1.WriteFileResponse{
-					Path: "new.txt", Size: int64(len(raw)),
+					Path: "new.txt", Size: total,
 				})
 			case "mkdir":
 				_ = json.NewEncoder(stdout).Encode(apiv1.MkdirResponse{Path: "sub"})
@@ -156,8 +168,16 @@ func TestSandboxFilesHandlers(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete failed: code=%d body=%s", w.Code, w.Body.String())
 	}
+}
 
-	// Oversized raw upload (>50 MiB) must fail with 413 without invoking StreamExec.
+func TestSandboxFilesUploadLimitsAndWorkspaceRef(t *testing.T) {
+	scheme := setupTestScheme(t)
+	sbx := newTestSandboxForFiles("dev-box", false, false)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
+	ctx := WithTenantNamespace(context.Background(), "default")
+
+	// Oversized raw upload (>50 MiB) must fail with 413 without invoking StreamExec when Content-Length is known,
+	// and must abort without a zero-length terminating frame when chunked.
 	execCalled := false
 	oversizeExec := &memoryMockExecutor{
 		execFn: func(_ context.Context, _ string, _ string, _ []string, _ bool, _ io.Reader, _, _ io.Writer) (int, error) {
@@ -167,11 +187,40 @@ func TestSandboxFilesHandlers(t *testing.T) {
 	}
 	hOversize := NewHandlers(fakeClient, nil, oversizeExec)
 	bigPayload := bytes.NewReader(make([]byte, maxSingleFileWriteSize+10))
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/dev-box/files/content?path=new.txt", bigPayload).WithContext(ctx)
-	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/dev-box/files/content?path=new.txt", bigPayload).WithContext(ctx)
+	w := httptest.NewRecorder()
 	hOversize.WriteFileHandler(w, req)
 	if w.Code != http.StatusRequestEntityTooLarge || execCalled {
 		t.Fatalf("expected 413 without calling StreamExec, got code=%d execCalled=%v", w.Code, execCalled)
+	}
+
+	// Chunked oversized upload (ContentLength == -1) must also return 413 and omit the zero-length sentinel frame.
+	var sawZeroSentinel bool
+	chunkedOversizeExec := &memoryMockExecutor{
+		execFn: func(_ context.Context, _ string, _ string, _ []string, _ bool, stdin io.Reader, _, _ io.Writer) (int, error) {
+			raw, _ := io.ReadAll(stdin)
+			for len(raw) >= 4 {
+				n := int(binary.BigEndian.Uint32(raw[:4]))
+				raw = raw[4:]
+				if n == 0 {
+					sawZeroSentinel = true
+					break
+				}
+				if n > len(raw) {
+					break
+				}
+				raw = raw[n:]
+			}
+			return 1, nil
+		},
+	}
+	hChunkedOversize := NewHandlers(fakeClient, nil, chunkedOversizeExec)
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/sandboxes/dev-box/files/content?path=new.txt", bytes.NewReader(make([]byte, maxSingleFileWriteSize+10))).WithContext(ctx)
+	req.ContentLength = -1
+	w = httptest.NewRecorder()
+	hChunkedOversize.WriteFileHandler(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge || sawZeroSentinel {
+		t.Fatalf("expected 413 without zero sentinel frame, got code=%d sawZeroSentinel=%v", w.Code, sawZeroSentinel)
 	}
 
 	// WorkspaceRef custom mountPath and readOnly must override inline Workspace.

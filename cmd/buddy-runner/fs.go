@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -325,7 +326,10 @@ func runFSDownload(args []string) error {
 }
 
 func runFSWrite(args []string) error {
-	rootDir, rawRel, err := parseFSFlags("write", args, nil)
+	var framed bool
+	rootDir, rawRel, err := parseFSFlags("write", args, func(fs *flag.FlagSet) {
+		fs.BoolVar(&framed, "framed", false, "Read length-prefixed chunks terminated by a zero-length frame")
+	})
 	if err != nil {
 		return err
 	}
@@ -372,10 +376,15 @@ func runFSWrite(args []string) error {
 		}
 	}()
 
-	written, err := io.Copy(tmpFile, io.LimitReader(os.Stdin, maxWriteBytes+1))
+	var written int64
+	if framed {
+		written, err = copyFramedUpload(tmpFile, os.Stdin, maxWriteBytes)
+	} else {
+		written, err = io.Copy(tmpFile, io.LimitReader(os.Stdin, maxWriteBytes+1))
+	}
 	if err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("write %q: %w", rel, err)
+		return err
 	}
 	if written > maxWriteBytes {
 		_ = tmpFile.Close()
@@ -393,6 +402,34 @@ func runFSWrite(args []string) error {
 		Path: rel,
 		Size: written,
 	})
+}
+
+func copyFramedUpload(dst io.Writer, src io.Reader, maxBytes int64) (int64, error) {
+	var hdr [4]byte
+	var total int64
+	buf := make([]byte, 64*1024)
+	for {
+		if _, err := io.ReadFull(src, hdr[:]); err != nil {
+			return total, fmt.Errorf("invalid: incomplete upload stream: %w", err)
+		}
+		chunkLen := binary.BigEndian.Uint32(hdr[:])
+		if chunkLen == 0 {
+			return total, nil
+		}
+		if int64(chunkLen) > int64(len(buf)) {
+			return total, fmt.Errorf("invalid: frame size %d exceeds buffer", chunkLen)
+		}
+		if total+int64(chunkLen) > maxBytes {
+			return total, fmt.Errorf("too large: upload exceeds %d byte limit", maxBytes)
+		}
+		if _, err := io.ReadFull(src, buf[:chunkLen]); err != nil {
+			return total, fmt.Errorf("invalid: truncated upload frame: %w", err)
+		}
+		if _, err := dst.Write(buf[:chunkLen]); err != nil {
+			return total, fmt.Errorf("write framed chunk: %w", err)
+		}
+		total += int64(chunkLen)
+	}
 }
 
 func runFSMkdir(args []string) error {

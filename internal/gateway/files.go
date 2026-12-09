@@ -3,12 +3,12 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 
@@ -136,12 +136,11 @@ func (h *Handlers) execRunnerFSJSON(
 	w http.ResponseWriter,
 	ctx context.Context,
 	ns, podName string,
-	stdin io.Reader,
 	args ...string,
 ) {
 	cmd := append([]string{buddyRunnerBinary, "fs"}, args...)
 	var stdout, stderr bytes.Buffer
-	exitCode, err := h.remoteExec.StreamExec(ctx, ns, podName, cmd, false, stdin, &stdout, &stderr, nil)
+	exitCode, err := h.remoteExec.StreamExec(ctx, ns, podName, cmd, false, nil, &stdout, &stderr, nil)
 	if err != nil || exitCode != 0 {
 		writeRunnerFSError(w, stderr.String(), err, exitCode)
 		return
@@ -161,7 +160,7 @@ func (h *Handlers) ListFilesHandler(w http.ResponseWriter, r *http.Request) {
 	if rel == "" {
 		rel = "."
 	}
-	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, "list", "--root", target.wsRoot, "--path", rel)
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, "list", "--root", target.wsRoot, "--path", rel)
 }
 
 // ReadFileHandler handles GET /api/v1/sandboxes/{name}/files/content.
@@ -176,7 +175,7 @@ func (h *Handlers) ReadFileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("download") != queryTrue {
-		h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, "read", "--root", target.wsRoot, "--path", rel)
+		h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, "read", "--root", target.wsRoot, "--path", rel)
 		return
 	}
 
@@ -248,6 +247,11 @@ func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.ContentLength > maxSingleFileWriteSize {
+		http.Error(w, "too large: file exceeds maximum upload size", http.StatusRequestEntityTooLarge)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxSingleFileWriteSize)
 	var bodyReader io.Reader = r.Body
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
@@ -269,38 +273,70 @@ func (h *Handlers) WriteFileHandler(w http.ResponseWriter, r *http.Request) {
 		bodyReader = file
 	}
 
-	// Stage and validate the complete bounded upload before invoking the remote write
-	// so oversized or aborted payloads never overwrite the destination with truncated bytes.
-	stagedFile, err := os.CreateTemp("", "buddy-upload-*")
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Stage upload: %v", err), http.StatusInternalServerError)
-		return
-	}
-	defer func() {
-		_ = stagedFile.Close()
-		_ = os.Remove(stagedFile.Name())
+	// Stream length-prefixed chunks terminated by a zero-length frame so oversized or aborted
+	// uploads never commit a truncated replacement in-guest, without writing temp files on the gateway.
+	pr, pw := io.Pipe()
+	defer func() { _ = pr.Close() }()
+	uploadErrCh := make(chan error, 1)
+	go func() {
+		uploadErrCh <- streamFramedUpload(pw, bodyReader, maxSingleFileWriteSize)
 	}()
 
-	written, err := io.Copy(stagedFile, io.LimitReader(bodyReader, maxSingleFileWriteSize+1))
-	if err != nil {
+	cmd := []string{buddyRunnerBinary, "fs", "write", "--framed", "--root", target.wsRoot, "--path", rel}
+	var stdout, stderr bytes.Buffer
+	exitCode, execErr := h.remoteExec.StreamExec(r.Context(), target.ns, target.podName, cmd, false, pr, &stdout, &stderr, nil)
+	_ = pr.Close()
+	uploadErr := <-uploadErrCh
+	if uploadErr != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if errors.As(uploadErr, &maxErr) || strings.Contains(uploadErr.Error(), "too large:") {
 			http.Error(w, "too large: file exceeds maximum upload size", http.StatusRequestEntityTooLarge)
 			return
 		}
-		http.Error(w, fmt.Sprintf("Read upload body: %v", err), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Read upload body: %v", uploadErr), http.StatusBadRequest)
 		return
 	}
-	if written > maxSingleFileWriteSize {
-		http.Error(w, "too large: file exceeds maximum upload size", http.StatusRequestEntityTooLarge)
+	if execErr != nil || exitCode != 0 {
+		writeRunnerFSError(w, stderr.String(), execErr, exitCode)
 		return
 	}
-	if _, err := stagedFile.Seek(0, io.SeekStart); err != nil {
-		http.Error(w, fmt.Sprintf("Rewind staged upload: %v", err), http.StatusInternalServerError)
-		return
-	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(stdout.Bytes())
+}
 
-	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, stagedFile, "write", "--root", target.wsRoot, "--path", rel)
+func streamFramedUpload(pw *io.PipeWriter, src io.Reader, maxBytes int64) error {
+	var hdr [4]byte
+	var total int64
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if total+int64(n) > maxBytes {
+				_ = pw.CloseWithError(errors.New("too large: file exceeds maximum upload size"))
+				return errors.New("too large: file exceeds maximum upload size")
+			}
+			binary.BigEndian.PutUint32(hdr[:], uint32(n))
+			if _, werr := pw.Write(hdr[:]); werr != nil {
+				return werr
+			}
+			if _, werr := pw.Write(buf[:n]); werr != nil {
+				return werr
+			}
+			total += int64(n)
+		}
+		if err == io.EOF {
+			binary.BigEndian.PutUint32(hdr[:], 0)
+			if _, werr := pw.Write(hdr[:]); werr != nil {
+				return werr
+			}
+			return pw.Close()
+		}
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return err
+		}
+	}
 }
 
 // MkdirHandler handles POST /api/v1/sandboxes/{name}/files/mkdir.
@@ -318,7 +354,7 @@ func (h *Handlers) MkdirHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Missing path query parameter", http.StatusBadRequest)
 		return
 	}
-	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, "mkdir", "--root", target.wsRoot, "--path", rel)
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, "mkdir", "--root", target.wsRoot, "--path", rel)
 }
 
 // DeleteFileHandler handles DELETE /api/v1/sandboxes/{name}/files.
@@ -340,5 +376,5 @@ func (h *Handlers) DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("recursive") == queryTrue {
 		args = append(args, "--recursive")
 	}
-	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, nil, args...)
+	h.execRunnerFSJSON(w, r.Context(), target.ns, target.podName, args...)
 }
