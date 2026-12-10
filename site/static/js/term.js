@@ -34,7 +34,7 @@
       ],
     },
     {
-      cmd: 'buddy-sbx run codex . -- "Fix unit tests in pkg/auth"',
+      cmd: 'buddy-sbx run --agent codex . -- "Fix unit tests in pkg/auth"',
       out: [
         "Project snapshot: 128 files, 140 entries, 84210 bytes",
         "Excluded paths: none",
@@ -44,7 +44,7 @@
       ],
     },
     {
-      cmd: 'buddy-sbx run claude . -- "Summarize the open pull requests"',
+      cmd: 'buddy-sbx run --agent claude . -- "Summarize the open pull requests"',
       out: [
         "Project snapshot: 128 files, 140 entries, 84210 bytes",
         "Excluded paths: none",
@@ -52,7 +52,7 @@
       ],
     },
     {
-      cmd: "buddy-sbx run codex -d -n task-runner --pvc workspace",
+      cmd: "buddy-sbx run --agent codex --detach --name task-runner --pvc workspace",
       out: ["task-runner"],
     },
     {

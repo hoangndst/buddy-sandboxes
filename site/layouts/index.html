@@ -7,18 +7,12 @@
         <h1 id="hero-title">Isolated sandboxes for agents.</h1>
         <p class="lede">Run agents on your cluster. Isolation, a fenced network, and keys that never enter the pod.</p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="#quickstart">Read the quickstart</a>
-          <a class="btn btn-secondary" href="{{ .Site.Params.github }}">
-            <img class="btn-icon logo-mono" src="{{ "logos/github.svg" | relURL }}" width="16" height="16" alt="">
-            GitHub
-          </a>
+          <a class="btn btn-primary" href="{{ .Site.Params.console }}">Open Console</a>
+          <a class="btn btn-secondary" href="#quickstart">Read the quickstart</a>
         </div>
         <ul class="logo-strip" aria-label="Works with">
           <li>
-            <picture>
-              <source srcset="{{ "logos/openai-dark.svg" | relURL }}" media="(prefers-color-scheme: dark)">
-              <img src="{{ "logos/openai.svg" | relURL }}" width="20" height="20" alt="OpenAI">
-            </picture>
+            <img class="logo-mono" src="{{ "logos/codex.svg" | relURL }}" width="20" height="20" alt="Codex">
           </li>
           <li>
             <img class="logo-mono" src="{{ "logos/claude-code.svg" | relURL }}" width="20" height="20" alt="Claude Code">
@@ -42,6 +36,75 @@
       </div>
     </div>
   </section>
+
+  <section class="console-showcase band band-raised" aria-labelledby="console-title">
+    <div class="wrap console-grid">
+      <div class="console-copy">
+        <div>
+          <p class="eyebrow">Buddy Console</p>
+          <h2 id="console-title">Your agent workflow, in one console.</h2>
+        </div>
+        <p class="console-description">See how sandboxes, agent setup, task runs, and live terminals fit together.</p>
+        <a class="btn btn-primary" href="{{ .Site.Params.console }}">Open Console</a>
+      </div>
+      <div class="console-showcase-media">
+        <div class="console-gallery" role="group" aria-roledescription="carousel" aria-label="Buddy Console screens" data-console-carousel tabindex="0">
+        <figure class="console-screen" role="group" aria-roledescription="slide" aria-label="1 of 5">
+          <button class="console-zoom" type="button" data-console-zoom data-zoom-src="{{ "images/console/sandboxes.png" | relURL }}" data-zoom-alt="Full-screen Buddy Console sandbox list with running environments" data-zoom-title="Sandboxes" aria-label="Enlarge Sandboxes screenshot">
+            <img src="{{ "images/console/sandboxes.png" | relURL }}" width="2772" height="1560" loading="lazy" decoding="async" alt="Full-screen Buddy Console sandbox list with running environments">
+            <span class="console-zoom-hint" aria-hidden="true">Click to enlarge</span>
+          </button>
+          <figcaption><h3>Sandboxes</h3><p>Start and inspect isolated workspaces.</p></figcaption>
+        </figure>
+        <figure class="console-screen" role="group" aria-roledescription="slide" aria-label="2 of 5">
+          <button class="console-zoom" type="button" data-console-zoom data-zoom-src="{{ "images/console/workspace.png" | relURL }}" data-zoom-alt="Buddy Console workspace file explorer with a selected source configuration file" data-zoom-title="Workspace files" aria-label="Enlarge Workspace files screenshot">
+            <img src="{{ "images/console/workspace.png" | relURL }}" width="2772" height="1560" loading="lazy" decoding="async" alt="Buddy Console workspace file explorer with a selected source configuration file">
+            <span class="console-zoom-hint" aria-hidden="true">Click to enlarge</span>
+          </button>
+          <figcaption><h3>Workspace</h3><p>Browse files and inspect source.</p></figcaption>
+        </figure>
+        <figure class="console-screen" role="group" aria-roledescription="slide" aria-label="3 of 5">
+          <button class="console-zoom" type="button" data-console-zoom data-zoom-src="{{ "images/console/agents.png" | relURL }}" data-zoom-alt="Full-screen Buddy Console agent configuration list" data-zoom-title="Agents" aria-label="Enlarge Agents screenshot">
+            <img src="{{ "images/console/agents.png" | relURL }}" width="2772" height="1560" loading="lazy" decoding="async" alt="Full-screen Buddy Console agent configuration list">
+            <span class="console-zoom-hint" aria-hidden="true">Click to enlarge</span>
+          </button>
+          <figcaption><h3>Agents</h3><p>Choose a runtime, model, and instructions.</p></figcaption>
+        </figure>
+        <figure class="console-screen" role="group" aria-roledescription="slide" aria-label="4 of 5">
+          <button class="console-zoom" type="button" data-console-zoom data-zoom-src="{{ "images/console/tasks.png" | relURL }}" data-zoom-alt="Buddy Console task history with successful and failed runs" data-zoom-title="Tasks" aria-label="Enlarge Tasks screenshot">
+            <img src="{{ "images/console/tasks.png" | relURL }}" width="2772" height="1560" loading="lazy" decoding="async" alt="Buddy Console task history with successful and failed runs">
+            <span class="console-zoom-hint" aria-hidden="true">Click to enlarge</span>
+          </button>
+          <figcaption><h3>Tasks</h3><p>Track runs and review finished work.</p></figcaption>
+        </figure>
+        <figure class="console-screen" role="group" aria-roledescription="slide" aria-label="5 of 5">
+          <button class="console-zoom" type="button" data-console-zoom data-zoom-src="{{ "images/console/terminal.png" | relURL }}" data-zoom-alt="Buddy Console terminal running Codex in YOLO mode inside a sandbox" data-zoom-title="Terminal" aria-label="Enlarge Terminal screenshot">
+            <img src="{{ "images/console/terminal.png" | relURL }}" width="2772" height="1560" loading="lazy" decoding="async" alt="Buddy Console terminal running Codex in YOLO mode inside a sandbox">
+            <span class="console-zoom-hint" aria-hidden="true">Click to enlarge</span>
+          </button>
+          <figcaption><h3>Terminal</h3><p>Run Codex in a live sandbox.</p></figcaption>
+        </figure>
+        </div>
+        <div class="console-carousel-controls" aria-label="Screenshot navigation">
+          <button class="console-carousel-arrow" type="button" data-carousel-prev aria-label="Previous screenshot">←</button>
+          <div class="console-carousel-dots" aria-label="Choose a screenshot">
+            <button type="button" data-carousel-to="0" aria-label="Show Sandboxes screenshot" aria-current="true"></button>
+            <button type="button" data-carousel-to="1" aria-label="Show Workspace screenshot"></button>
+            <button type="button" data-carousel-to="2" aria-label="Show Agents screenshot"></button>
+            <button type="button" data-carousel-to="3" aria-label="Show Tasks screenshot"></button>
+            <button type="button" data-carousel-to="4" aria-label="Show Terminal screenshot"></button>
+          </div>
+          <span class="console-carousel-status" aria-live="polite">1 / 5</span>
+          <button class="console-carousel-arrow" type="button" data-carousel-next aria-label="Next screenshot">→</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <dialog class="console-lightbox" id="console-lightbox" aria-label="Enlarged Console screenshot">
+    <form method="dialog"><button class="console-lightbox-close" aria-label="Close enlarged screenshot">Close</button></form>
+    <img class="console-lightbox-image" alt="">
+    <p class="console-lightbox-title" aria-live="polite"></p>
+  </dialog>
 
   <section class="band" aria-labelledby="controls-title">
     <div class="wrap">
@@ -150,17 +213,17 @@
 <span class="term-out">SERVICE    SCOPE  SANDBOX  REPOSITORY  BASE_URL  MODEL  UPDATED</span>
 <span class="term-out">openai     user   -        -           -         -      2026-11-25 17:30:00 UTC</span>
 <span class="term-out">anthropic  user   -        -           -         -      2026-11-25 17:31:00 UTC</span>
-<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run codex . -- "Fix unit tests in pkg/auth"</span>
+<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run --agent codex . -- "Fix unit tests in pkg/auth"</span>
 <span class="term-out">Project snapshot: 128 files, 140 entries, 84210 bytes</span>
 <span class="term-out">Excluded paths: none</span>
 <span class="term-out">✓ Workspace synchronized:</span>
 <span class="term-out">  M pkg/auth/token.go</span>
 <span class="term-out">  A pkg/auth/token_test.go</span>
-<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run claude . -- "Summarize the open pull requests"</span>
+<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run --agent claude . -- "Summarize the open pull requests"</span>
 <span class="term-out">Project snapshot: 128 files, 140 entries, 84210 bytes</span>
 <span class="term-out">Excluded paths: none</span>
 <span class="term-out">✓ Workspace synchronized (no files changed).</span>
-<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run codex -d -n task-runner --pvc workspace</span>
+<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run --agent codex --detach --name task-runner --pvc workspace</span>
 <span class="term-out">task-runner</span>
 <span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx get sbx</span>
 <span class="term-out">NAME         IMAGE                                            PHASE    AGE  NETWORK  MCP  LABELS</span>
