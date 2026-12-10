@@ -43,15 +43,25 @@
   <section class="console-showcase band band-raised" aria-labelledby="console-title">
     <div class="wrap console-grid">
       <div class="console-copy">
-        <p class="eyebrow">Buddy Console</p>
-        <h2 id="console-title">Browse a workspace. Open a terminal. Keep moving.</h2>
-        <p>Inspect sandbox files in a tree, preview code, and manage your environment from one place.</p>
-        <a class="btn btn-primary" href="{{ .Site.Params.console }}">Go to the Console</a>
+        <div>
+          <p class="eyebrow">Buddy Console</p>
+          <h2 id="console-title">Manage every run from one console.</h2>
+        </div>
+        <div class="console-summary">
+          <p>Manage sandboxes, configure agents, follow tasks, and open a terminal—all in one place.</p>
+          <a class="btn btn-primary" href="{{ .Site.Params.console }}">Open Console</a>
+        </div>
       </div>
       <figure class="console-preview">
-        <img src="{{ "images/console-workspace.png" | relURL }}" width="1272" height="652" loading="lazy" decoding="async" alt="Buddy Console workspace with a file tree, file sizes, and a numbered code preview">
-        <figcaption>Workspace files and code preview in the Buddy Console.</figcaption>
+        <img src="{{ "images/console-overview.png" | relURL }}" width="1440" height="1000" loading="lazy" decoding="async" alt="Full Buddy Console screen showing its navigation, sandbox workspace, and file preview">
+        <figcaption>A sandbox workspace in the Buddy Console.</figcaption>
       </figure>
+      <ul class="console-areas" aria-label="Console areas">
+        <li><h3>Sandboxes</h3><p>Create and inspect isolated environments.</p></li>
+        <li><h3>Agents</h3><p>Set the runtime and instructions for runs.</p></li>
+        <li><h3>Tasks</h3><p>Follow execution status, logs, and results.</p></li>
+        <li><h3>Terminal</h3><p>Connect to a live sandbox shell.</p></li>
+      </ul>
     </div>
   </section>
 
