@@ -507,34 +507,34 @@ export function SandboxFiles({
 
         <section aria-label="File preview" className="min-w-0">
           <div className="flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border bg-background">
+            {selected?.type === "file" && (
+              <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="max-w-[min(50vw,24rem)] truncate font-medium text-foreground">{selected.name}</span>
+                  <span>{formatSize(preview?.size ?? selected.size)}</span>
+                  {preview?.truncated && <Badge variant="outline">Preview limited to 1 MiB</Badge>}
+                </div>
+                <Button variant="outline" size="icon-xs" aria-label="Download file" title="Download file" onClick={downloadSelected}>
+                  <DownloadSimple aria-hidden="true" />
+                </Button>
+              </div>
+            )}
             {previewError ? (
               <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Preview unavailable</EmptyTitle></EmptyHeader></Empty>
             ) : previewLoading ? (
               <p role="status" className="p-4 text-xs text-muted-foreground">Loading preview…</p>
             ) : preview?.isBinary ? (
-              <Empty className="min-h-40">
-                <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType} · {formatSize(preview.size)}</EmptyDescription></EmptyHeader>
+              <Empty className="min-h-0 flex-1">
+                <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType}</EmptyDescription></EmptyHeader>
               </Empty>
             ) : preview ? (
-              <>
-                <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="max-w-[min(50vw,24rem)] truncate font-medium text-foreground">{selected?.name}</span>
-                    <span>{formatSize(preview.size)}</span>
-                    {preview.truncated && <Badge variant="outline">Preview limited to 1 MiB</Badge>}
-                  </div>
-                  <Button variant="outline" size="icon-xs" aria-label="Download file" title="Download file" onClick={downloadSelected}>
-                    <DownloadSimple data-icon="inline-start" aria-hidden="true" />
-                  </Button>
-                </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+              <div className="min-h-0 flex-1 overflow-auto">
                   <CodeBlock size="sm" className="min-h-full border-0 bg-transparent">
                     <CodeBlockContent lineNumbers className="min-h-full px-0 py-2">
                       {highlightedLines.map((line, index) => <CodeBlockLine key={index}>{line}</CodeBlockLine>)}
                     </CodeBlockContent>
                   </CodeBlock>
-                </div>
-              </>
+              </div>
             ) : (
               <Empty className="h-full min-h-40">
                 <EmptyHeader><EmptyTitle>Select a file</EmptyTitle></EmptyHeader>
