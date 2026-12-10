@@ -26,6 +26,7 @@ export default async function SandboxPage({ params }: PageProps<"/sandboxes/[nam
   if (!sandbox.name) notFound();
   const running = sandbox.phase?.toLowerCase() === "running";
   const readOnly = sandbox.effectiveWorkspace?.readOnly ?? Boolean(sandbox.workspace?.persistentVolumeClaim?.readOnly);
+  const workspaceMountPath = sandbox.effectiveWorkspace?.mountPath ?? sandbox.workspace?.mountPath ?? "/workspace";
   const canSuspend = sandbox.workspaceRef ? !readOnly : sandbox.workspace?.persistentVolumeClaim?.claimName ? !readOnly : Boolean(sandbox.workspace && !sandbox.workspace.ephemeral);
   const details = <Card><CardHeader><CardTitle>Environment details</CardTitle><CardDescription>Current state reported by Buddy.</CardDescription></CardHeader><CardContent><Table><TableBody>{[["Container image", sandbox.image], ["Namespace", sandbox.namespace ?? "default"], ["Created", sandbox.createdAt ? new Date(sandbox.createdAt).toLocaleString() : undefined], ["Started", sandbox.startTime ? new Date(sandbox.startTime).toLocaleString() : undefined], ["Pod", sandbox.podName], ["Pod address", sandbox.podIP], ["Failure reason", sandbox.failureReason], ["Failure details", sandbox.failureMessage]].filter((entry): entry is [string, string] => Boolean(entry[1])).map(([label, value]) => <TableRow key={label}><TableCell className="w-48 text-muted-foreground">{label}</TableCell><TableCell className="break-all">{value}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card>;
   const configuration = <div className="grid gap-6">
@@ -35,6 +36,6 @@ export default async function SandboxPage({ params }: PageProps<"/sandboxes/[nam
   </div>;
   return <ConsoleLayout breadcrumb={<SandboxBreadcrumb name={sandbox.name}/>}><div className="mx-auto w-full max-w-7xl">
     <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h1 className="text-3xl font-medium tracking-tight">{sandbox.name}</h1><p className="mt-2 text-sm text-muted-foreground">Sandbox environment</p></div><StatusBadge status={sandbox.phase}/></header>
-    <SandboxDetail name={name} phase={sandbox.phase} suspend={sandbox.suspend} suspensionPhase={sandbox.suspensionPhase} canSuspend={canSuspend} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxFiles name={name} rootPath={sandbox.effectiveWorkspace?.mountPath ?? sandbox.workspace?.mountPath ?? "/workspace"} enabled={running} readOnly={readOnly}/>} sessions={<SandboxSessions name={name} enabled={running}/>} configuration={configuration}/>
+    <SandboxDetail name={name} phase={sandbox.phase} suspend={sandbox.suspend} suspensionPhase={sandbox.suspensionPhase} canSuspend={canSuspend} logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`} overview={details} workspace={<SandboxFiles key={`${name}:${workspaceMountPath}`} name={name} rootPath={workspaceMountPath} enabled={running} readOnly={readOnly}/>} sessions={<SandboxSessions key={name} name={name} enabled={running} workingDir={workspaceMountPath}/>} configuration={configuration}/>
   </div></ConsoleLayout>;
 }

@@ -197,8 +197,10 @@ export function SandboxFiles({
   }
 
   function refreshTree() {
-    const openDirectories = [...expanded];
-    for (const path of openDirectories) loadDirectory(path, true);
+    setDirectories({});
+    for (const path of expanded) {
+      if (path !== ".") loadDirectory(path, true);
+    }
     setRefreshKey((key) => key + 1);
   }
 

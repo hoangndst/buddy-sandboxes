@@ -20,11 +20,11 @@ import { toast } from "@/components/ui/toast";
 type Session = { id: string; command: string[]; workingDir: string; tty: boolean; state: string; exitCode?: number; createdAt: string };
 const shellCommands = ["/bin/sh", "/bin/bash", "/bin/ash", "/bin/zsh"];
 
-export function SandboxSessions({ name, enabled }: { name: string; enabled: boolean }) {
+export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir = "/workspace" }: { name: string; enabled: boolean; workingDir?: string }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [command, setCommand] = useState("/bin/sh");
   const [args, setArgs] = useState("");
-  const [workingDir, setWorkingDir] = useState("/workspace");
+  const [workingDir, setWorkingDir] = useState(defaultWorkingDir);
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const router = useRouter();
