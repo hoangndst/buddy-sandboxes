@@ -2,7 +2,7 @@
    Accent: bandana purple from buddy.svg, oklch(0.539 0.169 300.8).
    Radius: buttons and specimens 8px. A cell that wraps a specimen uses 24px
    so the inner 8px radius stays concentric with 16px of padding.
-   Theme follows the system. Sections do not invert. */
+   Dark theme for the console showcase. */
 
 @font-face {
   font-family: Geist;
@@ -50,39 +50,22 @@
 }
 
 :root {
-  color-scheme: light;
-  --bg: oklch(0.962 0.012 80);
-  --bg-raised: oklch(0.935 0.014 78);
-  --text: oklch(0.25 0.012 40);
-  --muted: oklch(0.46 0.02 45);
-  --line: oklch(0.62 0.022 60);
+  color-scheme: dark;
+  --bg: oklch(0.2 0.008 40);
+  --bg-raised: oklch(0.245 0.01 40);
+  --text: oklch(0.955 0.012 80);
+  --muted: oklch(0.76 0.02 65);
+  --line: oklch(0.55 0.016 55);
   --accent: oklch(0.539 0.169 300.8);
-  --accent-text: oklch(0.46 0.15 301);
+  --accent-text: oklch(0.8 0.09 305);
   --on-accent: oklch(0.975 0.01 80);
-  --tint: oklch(0.539 0.169 300.8 / 0.1);
-  --focus: oklch(0.46 0.15 301);
-  --code: oklch(0.905 0.014 78);
+  --tint: oklch(0.539 0.169 300.8 / 0.22);
+  --focus: oklch(0.8 0.09 305);
+  --code: oklch(0.155 0.008 40);
   --header-h: 4rem;
   --radius: 0.5rem;
   --wrap: 72rem;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: oklch(0.2 0.008 40);
-    --bg-raised: oklch(0.245 0.01 40);
-    --text: oklch(0.955 0.012 80);
-    --muted: oklch(0.76 0.02 65);
-    --line: oklch(0.55 0.016 55);
-    --accent: oklch(0.539 0.169 300.8);
-    --accent-text: oklch(0.8 0.09 305);
-    --on-accent: oklch(0.975 0.01 80);
-    --tint: oklch(0.539 0.169 300.8 / 0.22);
-    --focus: oklch(0.8 0.09 305);
-    --code: oklch(0.155 0.008 40);
-  }
 }
 
 *,
@@ -487,23 +470,197 @@ a:hover {
 }
 
 .console-gallery {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(1.5rem, 3vw, 2.5rem);
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  border-radius: 0.5rem;
+  scroll-behavior: smooth;
+}
+
+.console-gallery::-webkit-scrollbar {
+  display: none;
 }
 
 .console-screen {
+  flex: 0 0 100%;
   min-width: 0;
   margin: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
 }
 
-.console-screen img {
+.console-showcase-media {
+  min-width: 0;
+}
+
+.console-carousel-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding-block-start: 0.85rem;
+}
+
+.console-carousel-arrow {
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.console-carousel-arrow:hover {
+  background: var(--bg-raised);
+}
+
+.console-carousel-arrow:focus-visible,
+.console-carousel-dots button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.console-carousel-dots {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.console-carousel-dots button {
+  width: 0.5rem;
+  height: 0.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line);
+  cursor: pointer;
+  transition: width 160ms ease, background-color 160ms ease;
+}
+
+.console-carousel-dots button[aria-current="true"] {
+  width: 1.25rem;
+  background: var(--accent);
+}
+
+.console-carousel-status {
+  min-width: 2.75rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.console-zoom {
+  position: relative;
+  display: block;
   width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 0.5rem;
   background: var(--code);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: zoom-in;
+}
+
+.console-zoom img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  transition: transform 180ms ease;
+}
+
+.console-zoom:hover img {
+  transform: scale(1.025);
+}
+
+.console-zoom:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 3px;
+}
+
+.console-zoom-hint {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 0.25rem;
+  background: rgb(20 18 17 / 82%);
+  color: #fff;
+  font-size: 0.75rem;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.console-zoom:hover .console-zoom-hint,
+.console-zoom:focus-visible .console-zoom-hint {
+  opacity: 1;
+}
+
+.console-lightbox {
+  position: fixed;
+  width: min(96vw, 1600px);
+  max-width: none;
+  max-height: 96vh;
+  padding: 0.75rem;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.console-lightbox::backdrop {
+  background: rgb(0 0 0 / 84%);
+  backdrop-filter: blur(3px);
+}
+
+.console-lightbox form {
+  position: absolute;
+  z-index: 1;
+  top: 1.25rem;
+  right: 1.25rem;
+  margin: 0;
+}
+
+.console-lightbox-close {
+  padding: 0.45rem 0.7rem;
+  border: 1px solid rgb(255 255 255 / 25%);
+  border-radius: 0.35rem;
+  background: rgb(20 18 17 / 88%);
+  color: #fff;
+  cursor: pointer;
+}
+
+.console-lightbox-image {
+  display: block;
+  width: 100%;
+  max-height: calc(96vh - 3rem);
+  object-fit: contain;
+  border-radius: 0.35rem;
+}
+
+.console-lightbox-title {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-zoom img,
+  .console-zoom-hint {
+    transition: none;
+  }
 }
 
 .console-screen figcaption {
@@ -550,12 +707,7 @@ a:hover {
 
 .logo-mono {
   color: var(--text);
-}
-
-@media (prefers-color-scheme: dark) {
-  .logo-mono {
-    filter: invert(1);
-  }
+  filter: invert(1);
 }
 
 .band {
@@ -861,8 +1013,7 @@ a:hover {
   }
 
   .console-gallery {
-    grid-template-columns: 1fr;
-    gap: 1.5rem;
+    gap: 0;
   }
 
   .console-screen figcaption {

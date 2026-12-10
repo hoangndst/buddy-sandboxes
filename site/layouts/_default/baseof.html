@@ -40,6 +40,7 @@
   {{ block "main" . }}{{ end }}
   {{- if .IsHome -}}
   <script src="{{ "js/term.js" | relURL }}" defer></script>
+  <script src="{{ "js/console-zoom.js" | relURL }}" defer></script>
   {{- end -}}
   <footer class="site-footer">
     <div class="wrap footer-bar">
