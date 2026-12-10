@@ -12,10 +12,7 @@
         </div>
         <ul class="logo-strip" aria-label="Works with">
           <li>
-            <picture>
-              <source srcset="{{ "logos/openai-dark.svg" | relURL }}" media="(prefers-color-scheme: dark)">
-              <img src="{{ "logos/openai.svg" | relURL }}" width="20" height="20" alt="OpenAI">
-            </picture>
+            <img class="logo-mono" src="{{ "logos/codex.svg" | relURL }}" width="20" height="20" alt="Codex">
           </li>
           <li>
             <img class="logo-mono" src="{{ "logos/claude-code.svg" | relURL }}" width="20" height="20" alt="Claude Code">
@@ -216,17 +213,17 @@
 <span class="term-out">SERVICE    SCOPE  SANDBOX  REPOSITORY  BASE_URL  MODEL  UPDATED</span>
 <span class="term-out">openai     user   -        -           -         -      2026-11-25 17:30:00 UTC</span>
 <span class="term-out">anthropic  user   -        -           -         -      2026-11-25 17:31:00 UTC</span>
-<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run codex . -- "Fix unit tests in pkg/auth"</span>
+<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run --agent codex . -- "Fix unit tests in pkg/auth"</span>
 <span class="term-out">Project snapshot: 128 files, 140 entries, 84210 bytes</span>
 <span class="term-out">Excluded paths: none</span>
 <span class="term-out">✓ Workspace synchronized:</span>
 <span class="term-out">  M pkg/auth/token.go</span>
 <span class="term-out">  A pkg/auth/token_test.go</span>
-<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run claude . -- "Summarize the open pull requests"</span>
+<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run --agent claude . -- "Summarize the open pull requests"</span>
 <span class="term-out">Project snapshot: 128 files, 140 entries, 84210 bytes</span>
 <span class="term-out">Excluded paths: none</span>
 <span class="term-out">✓ Workspace synchronized (no files changed).</span>
-<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run codex -d -n task-runner --pvc workspace</span>
+<span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx run --agent codex --detach --name task-runner --pvc workspace</span>
 <span class="term-out">task-runner</span>
 <span class="term-prompt">$</span> <span class="term-cmd">buddy-sbx get sbx</span>
 <span class="term-out">NAME         IMAGE                                            PHASE    AGE  NETWORK  MCP  LABELS</span>

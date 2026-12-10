@@ -1,33 +1,12 @@
 /* Buddy Sandboxes landing
-   Accent: bandana purple from buddy.svg, oklch(0.539 0.169 300.8).
-   Radius: buttons and specimens 8px. A cell that wraps a specimen uses 24px
-   so the inner 8px radius stays concentric with 16px of padding.
-   Dark theme for the console showcase. */
+   Dark theme and semantic tokens match the console in ui/app/globals.css. */
 
 @font-face {
-  font-family: Geist;
+  font-family: Inter;
   font-style: normal;
-  font-weight: 400;
+  font-weight: 100 900;
   font-display: swap;
-  src: url("/fonts/geist-sans-latin-400-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-@font-face {
-  font-family: Geist;
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/geist-sans-latin-500-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-@font-face {
-  font-family: Geist;
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/fonts/geist-sans-latin-600-normal.woff2") format("woff2");
+  src: url("/fonts/inter-latin-variable.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
@@ -49,25 +28,44 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* Matches the console's .dark tokens in ui/app/globals.css. */
 :root {
   color-scheme: dark;
-  --bg: oklch(0.2 0.008 40);
-  --bg-raised: oklch(0.245 0.01 40);
-  --text: oklch(0.955 0.012 80);
-  --muted: oklch(0.76 0.02 65);
-  --line: oklch(0.55 0.016 55);
-  --accent: oklch(0.539 0.169 300.8);
-  --accent-text: oklch(0.8 0.09 305);
-  --on-accent: oklch(0.975 0.01 80);
-  --tint: oklch(0.539 0.169 300.8 / 0.22);
-  --focus: oklch(0.8 0.09 305);
-  --code: oklch(0.155 0.008 40);
+  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --background: oklch(0.22 0.012 61);
+  --foreground: oklch(0.94 0.008 78);
+  --card: oklch(0.26 0.014 61);
+  --card-foreground: oklch(0.94 0.008 78);
+  --popover: oklch(0.26 0.014 61);
+  --popover-foreground: oklch(0.94 0.008 78);
+  --primary: oklch(0.72 0.1 49);
+  --primary-foreground: oklch(0.22 0.012 61);
+  --secondary: oklch(0.32 0.015 61);
+  --secondary-foreground: oklch(0.94 0.008 78);
+  --muted: oklch(0.3 0.014 61);
+  --muted-foreground: oklch(0.72 0.012 72);
+  --accent: oklch(0.32 0.015 61);
+  --accent-foreground: oklch(0.94 0.008 78);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.72 0.1 49);
+  --sidebar: oklch(0.19 0.012 61);
+  --sidebar-foreground: oklch(0.94 0.008 78);
+  --sidebar-primary: oklch(0.72 0.1 49);
+  --sidebar-primary-foreground: oklch(0.22 0.012 61);
+  --sidebar-accent: oklch(0.29 0.014 61);
+  --sidebar-accent-foreground: oklch(0.94 0.008 78);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.72 0.1 49);
+  --primary-subtle: color-mix(in oklch, var(--primary) 18%, transparent);
+  --code: oklch(0.17 0.012 61);
   --header-h: 4rem;
-  --radius: 0.5rem;
+  --radius: 0.625rem;
   --wrap: 72rem;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
-
 *,
 *::before,
 *::after {
@@ -82,9 +80,9 @@ html {
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: Geist, ui-sans-serif, system-ui, sans-serif;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
   font-size: 1.0625rem;
   font-weight: 400;
   line-height: 1.55;
@@ -92,8 +90,8 @@ body {
 }
 
 ::selection {
-  background: oklch(0.539 0.169 300.8 / 0.35);
-  color: var(--text);
+  background: color-mix(in oklch, var(--primary) 35%, transparent);
+  color: var(--foreground);
 }
 
 img {
@@ -140,7 +138,7 @@ p {
 }
 
 a {
-  color: var(--accent-text);
+  color: var(--primary);
   text-decoration-thickness: from-font;
   text-underline-offset: 0.18em;
   text-decoration-skip-ink: auto;
@@ -155,7 +153,7 @@ a:hover {
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 
@@ -165,9 +163,9 @@ a:hover {
   top: 0.75rem;
   z-index: 3;
   padding: 0.5rem 0.75rem;
-  background: var(--bg-raised);
-  color: var(--text);
-  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--foreground);
+  border-radius: 0;
   transform: translateY(-150%);
 }
 
@@ -186,8 +184,8 @@ a:hover {
   top: 0;
   z-index: 2;
   height: var(--header-h);
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
 }
 
 .header-bar,
@@ -203,7 +201,7 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  color: var(--text);
+  color: var(--foreground);
   text-decoration: none;
   font-weight: 600;
   letter-spacing: -0.03em;
@@ -222,13 +220,13 @@ a:hover {
 }
 
 .site-nav > a:not(.btn) {
-  color: var(--text);
+  color: var(--foreground);
   text-decoration: none;
   font-size: 0.9375rem;
 }
 
 .site-nav > a:not(.btn):hover {
-  color: var(--accent-text);
+  color: var(--primary);
 }
 
 .btn {
@@ -237,7 +235,7 @@ a:hover {
   justify-content: center;
   min-height: 2.75rem;
   padding: 0.5rem 1rem;
-  border-radius: var(--radius);
+  border-radius: 0;
   border: 1px solid transparent;
   font: inherit;
   font-size: 0.9375rem;
@@ -248,25 +246,25 @@ a:hover {
 }
 
 .btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .btn-primary:hover {
   text-decoration: none;
-  background: oklch(0.48 0.16 301);
+  background: color-mix(in oklch, var(--primary) 90%, black);
 }
 
 .btn-secondary {
   background: transparent;
-  color: var(--text);
-  border-color: var(--line);
+  color: var(--foreground);
+  border-color: var(--border);
   gap: 0.45rem;
 }
 
 .btn-secondary:hover {
   text-decoration: none;
-  border-color: var(--text);
+  border-color: var(--foreground);
 }
 
 .hero {
@@ -292,11 +290,11 @@ a:hover {
 }
 
 .term-window {
-  border: 1px solid var(--line);
-  border-radius: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0;
   overflow: hidden;
   background: var(--code);
-  box-shadow: 0 18px 40px oklch(0.2 0.01 40 / 0.12);
+  box-shadow: 0 18px 40px oklch(0.12 0.01 61 / 0.3);
 }
 
 .term-bar {
@@ -306,22 +304,22 @@ a:hover {
   gap: 1rem;
   min-height: 2.75rem;
   padding: 0.5rem 0.85rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
 }
 
 .term-title {
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8125rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .term-toggle {
   appearance: none;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--background);
+  color: var(--foreground);
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 500;
@@ -331,7 +329,7 @@ a:hover {
 }
 
 .term-toggle:hover {
-  border-color: var(--text);
+  border-color: var(--foreground);
 }
 
 .term-toggle:active {
@@ -343,10 +341,10 @@ a:hover {
   height: min(22rem, 48dvh);
   overflow: auto;
   padding: 1rem 1.1rem;
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8125rem;
   line-height: 1.55;
-  color: var(--text);
+  color: var(--foreground);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 2;
@@ -357,16 +355,16 @@ a:hover {
 }
 
 .term-prompt {
-  color: var(--accent-text);
+  color: var(--primary);
   font-weight: 500;
 }
 
 .term-cmd {
-  color: var(--text);
+  color: var(--foreground);
 }
 
 .term-out {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .term-cursor {
@@ -375,7 +373,7 @@ a:hover {
   height: 1.05em;
   margin-inline-start: 0.1ch;
   vertical-align: text-bottom;
-  background: var(--accent-text);
+  background: var(--primary);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -406,7 +404,7 @@ a:hover {
 .lede,
 .section-intro p {
   max-width: 65ch;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 1.0625rem;
   line-height: 1.55;
 }
@@ -458,11 +456,11 @@ a:hover {
 .console-description {
   max-width: 40ch;
   margin: 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .eyebrow {
-  color: var(--accent-text);
+  color: var(--primary);
   font-size: 0.8rem;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -475,7 +473,7 @@ a:hover {
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  border-radius: 0.5rem;
+  border-radius: 0;
   scroll-behavior: smooth;
 }
 
@@ -508,22 +506,22 @@ a:hover {
   width: 2.25rem;
   height: 2.25rem;
   place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 50%;
+  border: 1px solid var(--border);
+  border-radius: 0;
   background: transparent;
-  color: var(--text);
+  color: var(--foreground);
   font: inherit;
   line-height: 1;
   cursor: pointer;
 }
 
 .console-carousel-arrow:hover {
-  background: var(--bg-raised);
+  background: var(--card);
 }
 
 .console-carousel-arrow:focus-visible,
 .console-carousel-dots button:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 
@@ -539,19 +537,19 @@ a:hover {
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--line);
+  background: var(--border);
   cursor: pointer;
   transition: width 160ms ease, background-color 160ms ease;
 }
 
 .console-carousel-dots button[aria-current="true"] {
   width: 1.25rem;
-  background: var(--accent);
+  background: var(--primary);
 }
 
 .console-carousel-status {
   min-width: 2.75rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -563,8 +561,8 @@ a:hover {
   width: 100%;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0;
   background: var(--code);
   color: inherit;
   font: inherit;
@@ -584,7 +582,7 @@ a:hover {
 }
 
 .console-zoom:focus-visible {
-  outline: 2px solid var(--accent-text);
+  outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
 
@@ -594,7 +592,7 @@ a:hover {
   bottom: 0.75rem;
   padding: 0.3rem 0.5rem;
   border: 1px solid rgb(255 255 255 / 16%);
-  border-radius: 0.25rem;
+  border-radius: 0;
   background: rgb(20 18 17 / 82%);
   color: #fff;
   font-size: 0.75rem;
@@ -614,10 +612,10 @@ a:hover {
   max-height: 96vh;
   padding: 0.75rem;
   overflow: visible;
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-  background: var(--bg-raised);
-  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--card);
+  color: var(--foreground);
 }
 
 .console-lightbox::backdrop {
@@ -636,7 +634,7 @@ a:hover {
 .console-lightbox-close {
   padding: 0.45rem 0.7rem;
   border: 1px solid rgb(255 255 255 / 25%);
-  border-radius: 0.35rem;
+  border-radius: 0;
   background: rgb(20 18 17 / 88%);
   color: #fff;
   cursor: pointer;
@@ -647,12 +645,12 @@ a:hover {
   width: 100%;
   max-height: calc(96vh - 3rem);
   object-fit: contain;
-  border-radius: 0.35rem;
+  border-radius: 0;
 }
 
 .console-lightbox-title {
   margin: 0.5rem 0 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.875rem;
 }
 
@@ -678,7 +676,7 @@ a:hover {
 
 .console-screen p {
   margin: 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.9375rem;
 }
 
@@ -706,7 +704,7 @@ a:hover {
 }
 
 .logo-mono {
-  color: var(--text);
+  color: var(--foreground);
   filter: invert(1);
 }
 
@@ -730,31 +728,31 @@ a:hover {
 
 .cell {
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0;
   padding: 1.5rem;
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
-  background: var(--bg);
+  background: var(--background);
 }
 
 .cell p,
 .rail p,
 .steps p {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 1rem;
   line-height: 1.5;
 }
 
 .cell-main {
   grid-row: span 2;
-  background: var(--bg-raised);
+  background: var(--card);
 }
 
 .cell-accent {
-  background: var(--tint);
-  border-color: oklch(0.539 0.169 300.8 / 0.45);
+  background: var(--primary-subtle);
+  border-color: color-mix(in oklch, var(--primary) 45%, transparent);
 }
 
 .cell-wide {
@@ -763,7 +761,7 @@ a:hover {
   grid-template-columns: minmax(10rem, 16rem) minmax(0, 1fr);
   gap: 0.5rem 2rem;
   align-items: baseline;
-  border-radius: var(--radius);
+  border-radius: 0;
   background: transparent;
 }
 
@@ -773,27 +771,27 @@ a:hover {
   margin: 0;
   padding: 0.875rem 1rem;
   overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-radius: 0;
   background: var(--code);
-  color: var(--text);
-  font-family: "Geist Mono", ui-monospace, monospace;
+  color: var(--foreground);
+  font-family: var(--font-mono);
   font-size: 0.875rem;
   line-height: 1.6;
   tab-size: 2;
 }
 
 .tok-key {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .tok-str,
 .tok-lit {
-  color: var(--accent-text);
+  color: var(--primary);
 }
 
 .band-raised {
-  background: var(--bg-raised);
+  background: var(--card);
 }
 
 .pillars {
@@ -810,7 +808,7 @@ a:hover {
   flex-direction: column;
   gap: 0.5rem;
   padding: 1.75rem 1.5rem 1.75rem 0;
-  border-block-start: 1px solid var(--line);
+  border-block-start: 1px solid var(--border);
 }
 
 .pillars li:nth-child(even) {
@@ -818,18 +816,18 @@ a:hover {
 }
 
 .pillars li:nth-last-child(-n + 2) {
-  border-block-end: 1px solid var(--line);
+  border-block-end: 1px solid var(--border);
 }
 
 .pillars p {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 1rem;
   line-height: 1.5;
   max-width: 36ch;
 }
 
 .steps > li > p {
-  color: var(--text);
+  color: var(--foreground);
   font-weight: 500;
 }
 
@@ -845,7 +843,7 @@ a:hover {
 .rail li {
   min-width: 0;
   padding-block-start: 1rem;
-  border-block-start: 1px solid var(--line);
+  border-block-start: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -864,9 +862,9 @@ a:hover {
 }
 
 .specimen figcaption {
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8125rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .steps {
@@ -886,7 +884,7 @@ a:hover {
 }
 
 .site-footer {
-  border-block-start: 1px solid var(--line);
+  border-block-start: 1px solid var(--border);
   padding-block: 1.5rem calc(1.5rem + env(safe-area-inset-bottom));
 }
 
@@ -909,7 +907,7 @@ a:hover {
 }
 
 .footer-bar a {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.9375rem;
 }
 
@@ -986,7 +984,7 @@ a:hover {
   }
 
   .pillars li:last-child {
-    border-block-end: 1px solid var(--line);
+    border-block-end: 1px solid var(--border);
   }
 
   .mascot {
@@ -1070,7 +1068,7 @@ a:hover {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--muted);
+  color: var(--muted-foreground);
   text-decoration: none;
   margin-bottom: 1rem;
 }
@@ -1091,27 +1089,27 @@ a:hover {
   padding: 0.35rem 0.65rem;
   font-size: 0.9375rem;
   font-weight: 500;
-  color: var(--text);
+  color: var(--foreground);
   text-decoration: none;
-  border-radius: calc(var(--radius) / 2);
+  border-radius: 0;
   transition: color 0.15s var(--ease), background-color 0.15s var(--ease);
 }
 
 .docs-nav-link:hover {
-  color: var(--accent-text);
-  background: var(--tint);
+  color: var(--primary);
+  background: var(--primary-subtle);
 }
 
 .docs-nav-link.active {
-  color: var(--accent-text);
-  background: var(--tint);
+  color: var(--primary);
+  background: var(--primary-subtle);
   font-weight: 600;
 }
 
 .docs-nav-submenu {
   margin-left: 0.75rem;
   padding-left: 0.75rem;
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--border);
   margin-top: 0.25rem;
   margin-bottom: 0.5rem;
 }
@@ -1124,9 +1122,9 @@ a:hover {
   display: block;
   padding: 0.25rem 0.5rem;
   font-size: 0.875rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
   text-decoration: none;
-  border-radius: calc(var(--radius) / 2);
+  border-radius: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1134,11 +1132,11 @@ a:hover {
 }
 
 .docs-nav-sublink:hover {
-  color: var(--text);
+  color: var(--foreground);
 }
 
 .docs-nav-sublink.active {
-  color: var(--accent-text);
+  color: var(--primary);
   font-weight: 500;
 }
 
@@ -1155,22 +1153,22 @@ a:hover {
   padding: 0;
   margin: 0 0 1.5rem 0;
   font-size: 0.8125rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .docs-breadcrumbs li:not(:last-child)::after {
   content: "/";
   margin-left: 0.5rem;
-  color: var(--line);
+  color: var(--border);
 }
 
 .docs-breadcrumbs a {
-  color: var(--muted);
+  color: var(--muted-foreground);
   text-decoration: none;
 }
 
 .docs-breadcrumbs a:hover {
-  color: var(--text);
+  color: var(--foreground);
 }
 
 .docs-body h1 {
@@ -1189,7 +1187,7 @@ a:hover {
   margin-top: 2.5rem;
   margin-bottom: 1rem;
   padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--border);
 }
 
 .docs-body h3 {
@@ -1213,13 +1211,13 @@ a:hover {
 }
 
 .docs-body a {
-  color: var(--accent-text);
+  color: var(--primary);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .docs-body a:hover {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 .docs-body ul,
@@ -1234,20 +1232,20 @@ a:hover {
 }
 
 .docs-body code {
-  font-family: "Geist Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 0.875em;
   background: var(--code);
   padding: 0.15rem 0.35rem;
-  border-radius: 4px;
+  border-radius: 0;
 }
 
 .docs-body pre {
   background: var(--code);
-  border-radius: var(--radius);
+  border-radius: 0;
   padding: 1rem 1.25rem;
   overflow-x: auto;
   margin: 1.5rem 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
 }
 
 .docs-body pre code {
@@ -1273,23 +1271,23 @@ a:hover {
 .docs-body th {
   text-align: left;
   padding: 0.75rem 1rem;
-  border-bottom: 2px solid var(--line);
+  border-bottom: 2px solid var(--border);
   font-weight: 600;
-  color: var(--text);
-  background: var(--bg-raised);
+  color: var(--foreground);
+  background: var(--card);
 }
 
 .docs-body td {
   padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
 
 .docs-body blockquote {
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--primary);
   padding-left: 1rem;
   margin: 1.5rem 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-style: italic;
 }
 
@@ -1302,7 +1300,7 @@ a:hover {
   .docs-sidebar-inner {
     position: static;
     max-height: none;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--border);
     padding-bottom: 1.5rem;
   }
 }
