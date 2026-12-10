@@ -45,23 +45,29 @@
       <div class="console-copy">
         <div>
           <p class="eyebrow">Buddy Console</p>
-          <h2 id="console-title">Manage every run from one console.</h2>
+          <h2 id="console-title">Your agent workflow, in one console.</h2>
         </div>
-        <div class="console-summary">
-          <p>Manage sandboxes, configure agents, follow tasks, and open a terminal—all in one place.</p>
-          <a class="btn btn-primary" href="{{ .Site.Params.console }}">Open Console</a>
-        </div>
+        <p class="console-description">See how sandboxes, agent setup, task runs, and live terminals fit together.</p>
+        <a class="btn btn-primary" href="{{ .Site.Params.console }}">Open Console</a>
       </div>
-      <figure class="console-preview">
-        <img src="{{ "images/console-overview.png" | relURL }}" width="1440" height="1000" loading="lazy" decoding="async" alt="Full Buddy Console screen showing its navigation, sandbox workspace, and file preview">
-        <figcaption>A sandbox workspace in the Buddy Console.</figcaption>
-      </figure>
-      <ul class="console-areas" aria-label="Console areas">
-        <li><h3>Sandboxes</h3><p>Create and inspect isolated environments.</p></li>
-        <li><h3>Agents</h3><p>Set the runtime and instructions for runs.</p></li>
-        <li><h3>Tasks</h3><p>Follow execution status, logs, and results.</p></li>
-        <li><h3>Terminal</h3><p>Connect to a live sandbox shell.</p></li>
-      </ul>
+      <div class="console-gallery" aria-label="Buddy Console screens">
+        <figure class="console-screen">
+          <img src="{{ "images/console/sandboxes.png" | relURL }}" width="1600" height="900" loading="lazy" decoding="async" alt="Full-screen Buddy Console sandbox list with running environments">
+          <figcaption><h3>Sandboxes</h3><p>Start and inspect isolated workspaces.</p></figcaption>
+        </figure>
+        <figure class="console-screen">
+          <img src="{{ "images/console/agents.png" | relURL }}" width="1600" height="900" loading="lazy" decoding="async" alt="Full-screen Buddy Console agent configuration list">
+          <figcaption><h3>Agents</h3><p>Choose a runtime, model, and instructions.</p></figcaption>
+        </figure>
+        <figure class="console-screen">
+          <img src="{{ "images/console/tasks.png" | relURL }}" width="1600" height="900" loading="lazy" decoding="async" alt="Full-screen Buddy Console task submission form">
+          <figcaption><h3>Tasks</h3><p>Submit work and follow each run.</p></figcaption>
+        </figure>
+        <figure class="console-screen">
+          <img src="{{ "images/console/terminal.png" | relURL }}" width="1600" height="900" loading="lazy" decoding="async" alt="Full-screen Buddy Console connected terminal in a sandbox">
+          <figcaption><h3>Terminal</h3><p>Connect to a live sandbox shell.</p></figcaption>
+        </figure>
+      </div>
     </div>
   </section>
 
