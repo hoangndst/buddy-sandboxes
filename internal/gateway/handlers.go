@@ -1338,6 +1338,19 @@ func (h *Handlers) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	workspaceRoot := r.URL.Query().Get("workspaceRoot") == queryTrue
+	if workspaceRoot {
+		mountPath, _, err := h.resolveEffectiveWorkspace(r.Context(), ns, &sbx)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if apierrors.IsNotFound(err) {
+				status = http.StatusNotFound
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		srcPath = mountPath
+	}
 	srcPath = path.Clean(srcPath)
 	dir := path.Dir(srcPath)
 	base := path.Base(srcPath)
@@ -1347,12 +1360,8 @@ func (h *Handlers) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cmd := []string{"tar", "-cf", "-", "-C", dir, base}
-	if r.URL.Query().Get("workspaceRoot") == queryTrue {
-		if srcPath != workspaceMountPath {
-			http.Error(w, "workspaceRoot is supported only for /workspace", http.StatusBadRequest)
-			return
-		}
-		cmd = []string{"tar", "-cf", "-", "-C", workspaceMountPath, "."}
+	if workspaceRoot {
+		cmd = []string{"tar", "-cf", "-", "-C", srcPath, "."}
 	}
 
 	pr, pw := io.Pipe()

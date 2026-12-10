@@ -396,9 +396,7 @@ export function SandboxFiles({
   }
 
   function downloadWorkspace() {
-    const params = rootPath === "/workspace"
-      ? new URLSearchParams({ workspaceRoot: "true" })
-      : new URLSearchParams({ path: rootPath });
+    const params = new URLSearchParams({ workspaceRoot: "true" });
     const anchor = document.createElement("a");
     anchor.href = `/api/gateway/sandboxes/${encodeURIComponent(name)}/download?${params}`;
     anchor.download = `${name}-workspace.tar`;

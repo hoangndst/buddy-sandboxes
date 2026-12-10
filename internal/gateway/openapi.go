@@ -194,7 +194,7 @@ type UploadSandboxWorkspaceOutput struct {
 type DownloadSandboxWorkspaceInput struct {
 	Name          string `path:"name" doc:"Unique sandbox identifier" minLength:"1" maxLength:"63"`
 	Path          string `query:"path" doc:"Path within workspace to archive and download"`
-	WorkspaceRoot bool   `query:"workspaceRoot" doc:"Archive entire workspace directory (/workspace)"`
+	WorkspaceRoot bool   `query:"workspaceRoot" doc:"Archive the contents of the effective workspace mount"`
 }
 
 type DownloadSandboxWorkspaceOutput struct {

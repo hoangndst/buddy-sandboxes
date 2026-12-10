@@ -3480,12 +3480,12 @@
             }
           },
           {
-            "description": "Archive entire workspace directory (/workspace)",
+            "description": "Archive the contents of the effective workspace mount",
             "explode": false,
             "in": "query",
             "name": "workspaceRoot",
             "schema": {
-              "description": "Archive entire workspace directory (/workspace)",
+              "description": "Archive the contents of the effective workspace mount",
               "type": "boolean"
             }
           }
