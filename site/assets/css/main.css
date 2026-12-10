@@ -655,6 +655,10 @@ a:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .console-gallery {
+    scroll-behavior: auto;
+  }
+
   .console-zoom img,
   .console-zoom-hint {
     transition: none;
