@@ -791,6 +791,10 @@ func (h *Handlers) GetSandboxHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := mapSandboxToResponse(&sbx)
+	mountPath, readOnly, err := h.resolveEffectiveWorkspace(r.Context(), ns, &sbx)
+	if err == nil {
+		resp.EffectiveWorkspace = &apiv1.EffectiveWorkspace{MountPath: mountPath, ReadOnly: readOnly}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
@@ -1334,6 +1338,19 @@ func (h *Handlers) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	workspaceRoot := r.URL.Query().Get("workspaceRoot") == queryTrue
+	if workspaceRoot {
+		mountPath, _, err := h.resolveEffectiveWorkspace(r.Context(), ns, &sbx)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if apierrors.IsNotFound(err) {
+				status = http.StatusNotFound
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		srcPath = mountPath
+	}
 	srcPath = path.Clean(srcPath)
 	dir := path.Dir(srcPath)
 	base := path.Base(srcPath)
@@ -1343,12 +1360,8 @@ func (h *Handlers) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cmd := []string{"tar", "-cf", "-", "-C", dir, base}
-	if r.URL.Query().Get("workspaceRoot") == queryTrue {
-		if srcPath != workspaceMountPath {
-			http.Error(w, "workspaceRoot is supported only for /workspace", http.StatusBadRequest)
-			return
-		}
-		cmd = []string{"tar", "-cf", "-", "-C", workspaceMountPath, "."}
+	if workspaceRoot {
+		cmd = []string{"tar", "-cf", "-", "-C", srcPath, "."}
 	}
 
 	pr, pw := io.Pipe()
@@ -1480,6 +1493,7 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		PodUID:                sbx.Status.PodUID,
 		Labels:                sbx.Labels,
 		Workspace:             wsSpec,
+		WorkspaceRef:          workspaceReferenceName(sbx),
 		MCPServers:            mcpServers,
 		Network: &apiv1.NetworkSpec{
 			AllowAPIBroker:       sbx.Spec.Network.AllowAPIBroker,
@@ -1495,6 +1509,13 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		CreatedAt:      sbx.CreationTimestamp.Time,
 		CreationID:     sbx.Annotations[sandboxCreationIDAnnotation],
 	}
+}
+
+func workspaceReferenceName(sbx *sandboxesv1alpha1.Sandbox) string {
+	if sbx.Spec.WorkspaceRef == nil {
+		return ""
+	}
+	return sbx.Spec.WorkspaceRef.Name
 }
 
 func boolPtr(v bool) *bool {

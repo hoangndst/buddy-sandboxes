@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { gatewayGet } from "@/lib/gateway";
 import { buddyApiUrl } from "@/lib/session";
 
-type Sandbox = { name: string; phase?: string };
+type Sandbox = { name: string; phase?: string; workspace?: { mountPath?: string }; effectiveWorkspace?: { mountPath: string } };
 
 export default async function SandboxTerminalPage({ params }: { params: Promise<{ name: string }> }) {
   await connection();
@@ -27,6 +27,6 @@ export default async function SandboxTerminalPage({ params }: { params: Promise<
       <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl font-medium">Terminal</h1><StatusBadge status={sandbox.phase}/><span className="text-sm text-muted-foreground">{sandbox.name}</span></div>
       <Button nativeButton={false} variant="outline" size="sm" render={<Link href={`/sandboxes/${encodeURIComponent(name)}`}/>}><ArrowLeft data-icon="inline-start" aria-hidden="true"/>Back to sandbox</Button>
     </header>
-    <BrowserTerminal name={sandbox.name} wsOrigin={buddyApiUrl("/").origin} enabled={running} hostClassName="min-h-0 flex-1"/>
+    <BrowserTerminal name={sandbox.name} wsOrigin={buddyApiUrl("/").origin} enabled={running} hostClassName="min-h-0 flex-1" workingDir={sandbox.effectiveWorkspace?.mountPath ?? sandbox.workspace?.mountPath ?? "/workspace"}/>
   </div></ConsoleLayout>;
 }

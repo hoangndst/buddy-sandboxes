@@ -599,6 +599,21 @@
         ],
         "type": "object"
       },
+      "EffectiveWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "mountPath": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mountPath"
+        ],
+        "type": "object"
+      },
       "EnvVar": {
         "additionalProperties": false,
         "properties": {
@@ -1279,6 +1294,9 @@
           "creationID": {
             "type": "string"
           },
+          "effectiveWorkspace": {
+            "$ref": "#/components/schemas/EffectiveWorkspace"
+          },
           "exitCode": {
             "format": "int32",
             "type": "integer"
@@ -1379,6 +1397,9 @@
           },
           "workspace": {
             "$ref": "#/components/schemas/WorkspaceSpec"
+          },
+          "workspaceRef": {
+            "type": "string"
           }
         },
         "required": [
@@ -3459,12 +3480,12 @@
             }
           },
           {
-            "description": "Archive entire workspace directory (/workspace)",
+            "description": "Archive the contents of the effective workspace mount",
             "explode": false,
             "in": "query",
             "name": "workspaceRoot",
             "schema": {
-              "description": "Archive entire workspace directory (/workspace)",
+              "description": "Archive the contents of the effective workspace mount",
               "type": "boolean"
             }
           }

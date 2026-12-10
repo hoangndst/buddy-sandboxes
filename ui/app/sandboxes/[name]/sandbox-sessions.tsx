@@ -15,17 +15,17 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { toast } from "@/components/ui/toast";
 
 type Session = { id: string; command: string[]; workingDir: string; tty: boolean; state: string; exitCode?: number; createdAt: string };
 const shellCommands = ["/bin/sh", "/bin/bash", "/bin/ash", "/bin/zsh"];
 
-export function SandboxSessions({ name, enabled }: { name: string; enabled: boolean }) {
+export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir = "/workspace" }: { name: string; enabled: boolean; workingDir?: string }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [command, setCommand] = useState("/bin/sh");
   const [args, setArgs] = useState("");
-  const [workingDir, setWorkingDir] = useState("/workspace");
+  const [workingDir, setWorkingDir] = useState(defaultWorkingDir);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const router = useRouter();
 
@@ -44,7 +44,7 @@ export function SandboxSessions({ name, enabled }: { name: string; enabled: bool
         return response.json() as Promise<{ sessions?: Session[] }>;
       })
       .then((data) => { if (current) setSessions(data.sessions ?? []); })
-      .catch((cause: unknown) => { if (current) setError(cause instanceof Error ? cause.message : "Could not load sessions"); });
+      .catch((cause: unknown) => { if (current) toast.add({ title: "Could not load sessions", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, [name]);
 
@@ -53,24 +53,26 @@ export function SandboxSessions({ name, enabled }: { name: string; enabled: bool
     const executable = command.trim();
     if (!executable) return;
     const argv = [executable, ...args.split("\n").map((part) => part.trim()).filter(Boolean)];
-    setBusy(true); setError("");
+    setBusy(true);
     try {
       const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ command: argv, workingDir, tty: true }) });
       if (!response.ok) throw new Error((await response.text()) || `Create failed (${response.status})`);
       setCommand("/bin/sh"); setArgs(""); setCreateOpen(false);
       await refresh();
       router.refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create session"); }
+      toast.add({ title: "Process session started", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not create session", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
   async function stop(id: string) {
-    setBusy(true); setError("");
+    setBusy(true);
     try {
       const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error((await response.text()) || `Stop failed (${response.status})`);
       await refresh();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not stop session"); }
+      toast.add({ title: "Process stopped", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not stop session", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
@@ -88,12 +90,11 @@ export function SandboxSessions({ name, enabled }: { name: string; enabled: bool
       <CardContent>
         {sessions.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Command</TableHead><TableHead>State</TableHead><TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{sessions.map((session) => <TableRow key={session.id}>
           <TableCell><span className="block max-w-96 truncate font-mono text-xs">{session.command.join(" ")}</span><span className="text-xs text-muted-foreground">{session.workingDir} · {session.id}</span></TableCell>
-          <TableCell><StatusBadge status={session.state} label={`${session.state}${session.exitCode !== undefined ? ` · ${session.exitCode}` : ""}`}/></TableCell>
+          <TableCell><div className="flex items-center gap-2"><StatusBadge status={session.state}/>{session.exitCode !== undefined && <span className="text-xs text-muted-foreground">Exit {session.exitCode}</span>}</div></TableCell>
           <TableCell className="text-muted-foreground">{new Date(session.createdAt).toLocaleString()}</TableCell>
           <TableCell><div className="flex justify-end gap-2"><Button nativeButton={false} size="sm" variant="outline" render={<Link href={`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`}/>}>Open stream</Button>{["running", "pending"].includes(session.state) && <AlertDialog><AlertDialogTrigger render={<Button size="sm" variant="outline" disabled={busy}/>}>Stop</AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Stop this process?</AlertDialogTitle><AlertDialogDescription>The process will be terminated inside the sandbox.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void stop(session.id)}>Stop process</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div></TableCell>
         </TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No process sessions</EmptyTitle><EmptyDescription>Start a supervised command to see it here.</EmptyDescription></EmptyHeader></Empty>}
       </CardContent>
     </Card>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;
 }

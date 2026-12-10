@@ -1,18 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowClockwise, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ArrowClockwise, MagnifyingGlass } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { isHtmlResponse, readGatewayError } from "@/lib/gateway-error";
 import { cn } from "cn";
+import { toast } from "@/components/ui/toast";
 
 export function ExecutionLogs({ id, className }: { id: string; className?: string }) {
   const [logs, setLogs] = useState("");
-  const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [searchTerm, setSearchTerm] = useState("");
@@ -40,13 +39,13 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
       })
       .then((text) => {
         if (current) {
-          setError("");
           setLogs(text);
         }
       })
       .catch((cause: unknown) => {
         if (current) {
-          setError(cause instanceof Error ? cause.message : "Could not load logs");
+          toast.add({ title: "Could not load execution logs", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+          setLogs("");
         }
       })
       .finally(() => {
@@ -89,14 +88,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
         </Button>
       </CardHeader>
       <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {error ? (
-          <Alert variant="destructive">
-            <WarningCircle aria-hidden="true" />
-            <AlertTitle>Could not load execution logs</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : (
-          <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
+        <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
             {matchingLines === 0 ? "No matching log lines." : matchingLogs ? (
               matchingLogs.map((line, index) => (
                 <span key={index}>
@@ -105,8 +97,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
                 </span>
               ))
             ) : logs || "No logs returned."}
-          </pre>
-        )}
+        </pre>
       </CardContent>
     </Card>
   );

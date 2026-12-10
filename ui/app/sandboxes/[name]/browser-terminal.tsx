@@ -3,44 +3,72 @@
 import { StatusBadge } from "@/components/status-badge";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useTheme } from "@teispace/next-themes";
-import { ArrowsIn, ArrowsOut, Minus, Plus } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowsIn, ArrowsOut, Minus, Plus, SlidersHorizontal, TerminalWindow } from "@phosphor-icons/react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { toast } from "@/components/ui/toast";
 
 type TerminalStatus = "connecting" | "connected" | "disconnected" | "exited" | "unavailable";
 const terminalFonts = {
   system: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+  cascadia: '"Cascadia Code PL", "Cascadia Code", ui-monospace, monospace',
   menlo: "Menlo, Monaco, monospace",
   courier: '"Courier New", monospace',
 } as const;
-
-export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96", sessionId }: { name: string; wsOrigin: string; enabled: boolean; hostClassName?: string; sessionId?: string }) {
+const terminalFontLabels = {
+  system: "System Monospace",
+  cascadia: "Cascadia Code PL",
+  menlo: "Menlo",
+  courier: "Courier New",
+} as const;
+export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96", sessionId, workingDir = "/workspace" }: { name: string; wsOrigin: string; enabled: boolean; hostClassName?: string; sessionId?: string; workingDir?: string }) {
   const host = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const socket = useRef<WebSocket | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const fontOptions = useRef<{ size: number; family: string }>({ size: 14, family: terminalFonts.system });
+  const fontOptions = useRef<{ size: number; family: string }>({ size: 12, family: terminalFonts.system });
   const { resolvedTheme } = useTheme();
+  const router = useRouter();
   const [status, setStatus] = useState<TerminalStatus>("connecting");
-  const [message, setMessage] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [command, setCommand] = useState("/bin/sh");
-  const [started, setStarted] = useState(Boolean(sessionId));
-  const [fontSize, setFontSize] = useState(14);
+  const [starting, setStarting] = useState(false);
+  const [fontSize, setFontSize] = useState(12);
   const [font, setFont] = useState<keyof typeof terminalFonts>("system");
   const [fullscreen, setFullscreen] = useState(false);
   const connect = useCallback(() => setAttempt((value) => value + 1), []);
 
+  async function startSession() {
+    setStarting(true);
+    try {
+      const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ command: [command], workingDir, tty: true }),
+      });
+      if (!response.ok) throw new Error((await response.text()) || `Could not start terminal (${response.status})`);
+      const session = await response.json() as { id?: string };
+      if (!session.id) throw new Error("The API did not return a terminal session ID");
+      router.replace(`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`);
+    } catch (error) {
+      toast.add({ title: "Could not start terminal", description: error instanceof Error ? error.message : undefined, type: "error" });
+      setStarting(false);
+    }
+  }
+
   useEffect(() => {
-    if (!enabled || !started || !host.current) return;
+    if (!enabled || !sessionId || !host.current) return;
+    const activeSessionId = sessionId;
 
     let disposed = false;
     const styles = getComputedStyle(host.current);
@@ -51,10 +79,10 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
     fitRef.current = fit;
     terminal.loadAddon(fit);
     terminal.open(host.current);
+    terminal.element?.querySelector<HTMLElement>(".xterm-viewport")?.style.setProperty("background-color", styles.getPropertyValue("--background").trim(), "important");
     terminal.element?.style.setProperty("padding", "8px 8px 20px");
     fit.fit();
     setStatus("connecting");
-    setMessage("");
 
     const sendResize = () => {
       const ws = socket.current;
@@ -87,21 +115,17 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         const response = await fetch("/api/gateway/ws-tickets", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ purpose: sessionId ? "session-stream" : "pty", targetId: sessionId ? `${name}/${sessionId}|lease=1|mode=rw|follow=1` : name }),
+          body: JSON.stringify({ purpose: "session-stream", targetId: `${name}/${activeSessionId}|lease=1|mode=rw|follow=1` }),
         });
         if (!response.ok) throw new Error(`Could not start terminal (${response.status})`);
         const { ticket } = await response.json() as { ticket?: string };
         if (!ticket) throw new Error("The API did not return a terminal ticket");
         if (disposed) return;
 
-        const route = sessionId ? `/api/v1/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/stream` : `/api/v1/sandboxes/${encodeURIComponent(name)}/exec`;
+        const route = `/api/v1/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(activeSessionId)}/stream`;
         const url = new URL(route, wsOrigin);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-        if (sessionId) url.searchParams.set("take_lease", "true");
-        else {
-          url.searchParams.set("tty", "true");
-          url.searchParams.set("cmd", command);
-        }
+        url.searchParams.set("take_lease", "true");
         url.searchParams.set("ticket", ticket);
         const ws = new WebSocket(url);
         socket.current = ws;
@@ -120,21 +144,21 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
           if (frame[0] === 3) {
             try {
               const exit = JSON.parse(new TextDecoder().decode(frame.subarray(1))) as { exitCode?: number };
-              setMessage(`Shell exited with code ${exit.exitCode ?? "unknown"}.`);
+              toast.add({ title: `Shell exited with code ${exit.exitCode ?? "unknown"}`, type: "info" });
             } catch {
-              setMessage("Shell exited.");
+              toast.add({ title: "Shell exited", type: "info" });
             }
             setStatus("exited");
           }
         };
-        ws.onerror = () => setMessage("WebSocket connection failed. Check the API's allowed origins and try again.");
+        ws.onerror = () => toast.add({ title: "Terminal connection failed", description: "Check the API's allowed origins and try again.", type: "error" });
         ws.onclose = () => {
           if (!disposed) setStatus((current) => current === "exited" ? current : "disconnected");
         };
       } catch (error) {
         if (!disposed) {
           setStatus("disconnected");
-          setMessage(error instanceof Error ? error.message : "Could not connect to the terminal.");
+          toast.add({ title: "Could not connect to the terminal", description: error instanceof Error ? error.message : undefined, type: "error" });
         }
       }
     }
@@ -151,7 +175,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
       fitRef.current = null;
       terminal.dispose();
     };
-  }, [attempt, command, enabled, name, sessionId, started, wsOrigin]);
+  }, [attempt, enabled, name, sessionId, wsOrigin]);
 
   useEffect(() => {
     fontOptions.current = { size: fontSize, family: terminalFonts[font] };
@@ -175,35 +199,59 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
       if (document.fullscreenElement === element) await document.exitFullscreen();
       else await element.requestFullscreen();
     } catch {
-      setMessage("Could not change full-screen mode.");
+      toast.add({ title: "Could not change full-screen mode", type: "error" });
     }
   }
 
   useEffect(() => {
     if (!host.current || !terminalRef.current) return;
     const styles = getComputedStyle(host.current);
+    const background = styles.getPropertyValue("--background").trim();
     const foreground = styles.getPropertyValue("--foreground").trim();
-    terminalRef.current.options.theme = { background: styles.getPropertyValue("--background").trim(), foreground, cursor: foreground };
+    terminalRef.current.options.theme = { background, foreground, cursor: foreground };
+    terminalRef.current.element?.querySelector<HTMLElement>(".xterm-viewport")?.style.setProperty("background-color", background, "important");
   }, [resolvedTheme]);
 
-  if (!enabled) return <Alert><AlertTitle>Sandbox is not running</AlertTitle><AlertDescription>Resume it before opening a terminal.</AlertDescription></Alert>;
+  if (!enabled) return <Empty><EmptyHeader><EmptyTitle>Sandbox is not running</EmptyTitle><EmptyDescription>Resume it before opening a terminal.</EmptyDescription></EmptyHeader></Empty>;
 
-  if (!started && !sessionId) return <div className="flex min-h-0 flex-1 items-start justify-center pt-8">
+  if (!sessionId) return <div className="flex min-h-0 flex-1 items-start justify-center pt-8">
     <Card className="w-full max-w-lg">
       <CardHeader><CardTitle>Start terminal</CardTitle><CardDescription>Choose a shell available in this sandbox image.</CardDescription></CardHeader>
       <CardContent><Field><FieldLabel htmlFor="terminal-shell">Shell</FieldLabel><Select value={command} onValueChange={(value) => { if (value) setCommand(value); }}><SelectTrigger id="terminal-shell" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="/bin/sh">sh</SelectItem><SelectItem value="/bin/bash">bash</SelectItem><SelectItem value="/bin/ash">ash</SelectItem><SelectItem value="/bin/zsh">zsh</SelectItem></SelectContent></Select><FieldDescription>The selected shell must be installed in the container image.</FieldDescription></Field></CardContent>
-      <CardFooter><Button onClick={() => setStarted(true)}>Connect</Button></CardFooter>
+      <CardFooter><Button disabled={starting} onClick={() => void startSession()}>{starting ? "Starting…" : "Connect"}</Button></CardFooter>
     </Card>
   </div>;
 
   return <div ref={frame} className={`flex min-h-0 flex-1 flex-col ${fullscreen ? "bg-background p-3" : ""}`}>
     <Card className="flex min-h-0 flex-1 flex-col"><CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><StatusBadge status={status}/><span className="font-mono text-xs text-muted-foreground">{sessionId ?? command}</span></div><div className="flex flex-wrap items-center gap-2">
-        <Select value={font} onValueChange={(value) => { if (value === "system" || value === "menlo" || value === "courier") setFont(value); }}><SelectTrigger aria-label="Terminal font" className="w-36"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="system">System mono</SelectItem><SelectItem value="menlo">Menlo</SelectItem><SelectItem value="courier">Courier New</SelectItem></SelectContent></Select>
-        <div className="flex items-center gap-1"><Button size="icon-sm" variant="outline" aria-label="Decrease terminal font size" title="Decrease font size" disabled={fontSize <= 10} onClick={() => setFontSize((size) => Math.max(10, size - 2))}><Minus aria-hidden="true"/></Button><span aria-live="polite" className="min-w-9 text-center text-xs tabular-nums">{fontSize}px</span><Button size="icon-sm" variant="outline" aria-label="Increase terminal font size" title="Increase font size" disabled={fontSize >= 24} onClick={() => setFontSize((size) => Math.min(24, size + 2))}><Plus aria-hidden="true"/></Button></div>
-        {!sessionId && <Button size="sm" variant="outline" onClick={() => { socket.current?.close(); setStarted(false); setMessage(""); }}>Change shell</Button>}<Button size="sm" variant="outline" onClick={connect} disabled={status === "connecting"}>Reconnect</Button><Button size="icon-sm" variant="outline" aria-label={fullscreen ? "Exit full screen" : "Enter full screen"} title={fullscreen ? "Exit full screen" : "Enter full screen"} onClick={() => void toggleFullscreen()}>{fullscreen ? <ArrowsIn aria-hidden="true"/> : <ArrowsOut aria-hidden="true"/>}</Button>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><StatusBadge status={status} label={status === "disconnected" ? "Connection lost" : undefined}/><span className="font-mono text-xs text-muted-foreground">{sessionId ?? command}</span></div><div className="flex flex-wrap items-center gap-2">
+        <Popover>
+          <PopoverTrigger render={<Button size="icon-xs" variant="outline" aria-label="Terminal settings" title="Terminal settings"/>}><SlidersHorizontal aria-hidden="true"/></PopoverTrigger>
+          <PopoverContent align="end" className="w-60">
+            <Field>
+              <FieldLabel htmlFor="terminal-font">Font family</FieldLabel>
+              <Select value={font} onValueChange={(value) => { if (value === "system" || value === "cascadia" || value === "menlo" || value === "courier") setFont(value); }}>
+                <SelectTrigger id="terminal-font" size="sm" className="w-full"><SelectValue style={{ fontFamily: terminalFonts[font] }}>{terminalFontLabels[font]}</SelectValue></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="system"><span style={{ fontFamily: terminalFonts.system }}>{terminalFontLabels.system}</span></SelectItem>
+                  <SelectItem value="cascadia"><span style={{ fontFamily: terminalFonts.cascadia }}>{terminalFontLabels.cascadia}</span></SelectItem>
+                  <SelectItem value="menlo"><span style={{ fontFamily: terminalFonts.menlo }}>{terminalFontLabels.menlo}</span></SelectItem>
+                  <SelectItem value="courier"><span style={{ fontFamily: terminalFonts.courier }}>{terminalFontLabels.courier}</span></SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-medium">Font size</span>
+              <div className="flex items-center gap-1">
+                <Button size="icon-xs" variant="outline" aria-label="Decrease terminal font size" disabled={fontSize <= 10} onClick={() => setFontSize((size) => Math.max(10, size - 2))}><Minus aria-hidden="true"/></Button>
+                <span aria-live="polite" className="min-w-8 text-center tabular-nums">{fontSize}px</span>
+                <Button size="icon-xs" variant="outline" aria-label="Increase terminal font size" disabled={fontSize >= 24} onClick={() => setFontSize((size) => Math.min(24, size + 2))}><Plus aria-hidden="true"/></Button>
+              </div>
+            </div>
+          </PopoverContent>
+        </Popover>
+        <Button size="icon-xs" variant="outline" aria-label="Change shell" title="Change shell" onClick={() => router.push(`/sandboxes/${encodeURIComponent(name)}/terminal`)}><TerminalWindow aria-hidden="true"/></Button><Button size="icon-xs" variant="outline" aria-label="Reconnect" title="Reconnect" onClick={connect} disabled={status === "connecting"}><ArrowClockwise aria-hidden="true"/></Button><Button size="icon-xs" variant="outline" aria-label={fullscreen ? "Exit full screen" : "Enter full screen"} title={fullscreen ? "Exit full screen" : "Enter full screen"} onClick={() => void toggleFullscreen()}>{fullscreen ? <ArrowsIn aria-hidden="true"/> : <ArrowsOut aria-hidden="true"/>}</Button>
       </div></div>
-      {message && <Alert variant={status === "connected" ? "default" : "destructive"}><AlertTitle>Terminal connection</AlertTitle><AlertDescription>{message}</AlertDescription></Alert>}
       <div ref={host} aria-label={`Terminal for ${name}`} className={`${hostClassName} w-full min-w-0 overflow-hidden bg-background font-mono`} />
     </CardContent></Card>
   </div>;

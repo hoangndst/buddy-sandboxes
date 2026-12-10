@@ -3,8 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { TerminalWindow, WarningCircle } from "@phosphor-icons/react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { TerminalWindow } from "@phosphor-icons/react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/sandboxes/[name]/sandbox-logs";
 import { readGatewayError } from "@/lib/gateway-error";
+import { toast } from "@/components/ui/toast";
 
 const sandboxTabs = ["overview", "runtime", "workspace", "sessions", "configuration"] as const;
 
@@ -47,8 +47,6 @@ export function SandboxDetail({
   sessions: ReactNode;
   configuration: ReactNode;
 }) {
-  const [actionStatus, setActionStatus] = useState("");
-  const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const pathname = usePathname();
@@ -67,8 +65,6 @@ export function SandboxDetail({
 
   async function action(kind: "suspend" | "resume" | "delete") {
     setBusy(true);
-    setActionStatus("");
-    setActionError("");
     try {
       const response = await fetch(
         `/api/gateway/sandboxes/${encodeURIComponent(name)}${kind === "delete" ? "" : `/${kind}`}`,
@@ -78,13 +74,14 @@ export function SandboxDetail({
         throw new Error(await readGatewayError(response));
       }
       if (kind === "delete") {
+        toast.add({ title: "Sandbox deleted", type: "success" });
         router.replace("/sandboxes");
       } else {
-        setActionStatus(`Sandbox ${kind} requested.`);
+        toast.add({ title: `Sandbox ${kind} requested`, type: "success" });
         router.refresh();
       }
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Request failed");
+      toast.add({ title: `Could not ${kind} sandbox`, description: error instanceof Error ? error.message : undefined, type: "error" });
     } finally {
       setBusy(false);
     }
@@ -170,12 +167,6 @@ export function SandboxDetail({
                 Suspension requires a writable persistent PVC workspace.
               </p>
             )}
-            {actionError && (
-              <Alert variant="destructive">
-                <WarningCircle aria-hidden="true" />
-                <AlertDescription>{actionError}</AlertDescription>
-              </Alert>
-            )}
           </CardContent>
         </Card>
         {overview}
@@ -192,11 +183,6 @@ export function SandboxDetail({
       <TabsContent value="configuration" className="pt-5">
         {configuration}
       </TabsContent>
-      {actionStatus && (
-        <p role="status" className="sr-only">
-          {actionStatus}
-        </p>
-      )}
     </Tabs>
   );
 }
