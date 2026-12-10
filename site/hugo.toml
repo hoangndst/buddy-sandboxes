@@ -14,6 +14,7 @@ disableKinds = ["taxonomy", "term"]
 
 [params]
   description = "Run agents on your cluster. Isolation, a fenced network, and keys that never enter the pod."
+  console = "https://bsbx.hoangndst.com/"
   github = "https://github.com/hoangndst/buddy-sandboxes"
   architecture = "https://github.com/hoangndst/buddy-sandboxes/blob/main/docs/architecture.md"
   license = "https://www.apache.org/licenses/LICENSE-2.0"

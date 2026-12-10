@@ -447,6 +447,60 @@ a:hover {
   gap: 0.45rem;
 }
 
+.console-showcase {
+  overflow: hidden;
+}
+
+.console-grid {
+  display: grid;
+  grid-template-columns: minmax(15rem, 0.72fr) minmax(0, 1.5fr);
+  align-items: center;
+  gap: clamp(2rem, 6vw, 5rem);
+}
+
+.console-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1rem;
+  max-width: 30rem;
+}
+
+.console-copy h2 {
+  max-width: 13ch;
+}
+
+.console-copy > p:not(.eyebrow) {
+  max-width: 38ch;
+  color: var(--muted);
+}
+
+.eyebrow {
+  color: var(--accent-text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.console-preview {
+  min-width: 0;
+  margin: 0;
+}
+
+.console-preview img {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  box-shadow: 0 22px 50px oklch(0.2 0.01 40 / 0.18);
+}
+
+.console-preview figcaption {
+  margin-block-start: 0.65rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
 .logo-strip {
   display: flex;
   flex-wrap: wrap;
@@ -766,8 +820,19 @@ a:hover {
     padding-block: 3.5rem;
   }
 
-  .nav-start {
-    display: none;
+  .console-grid {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
+
+  .console-copy h2 {
+    max-width: 18ch;
+  }
+
+  .nav-console {
+    min-height: 2.25rem;
+    padding-inline: 0.7rem;
+    font-size: 0.8125rem;
   }
 
   .footer-bar {

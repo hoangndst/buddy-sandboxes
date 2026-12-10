@@ -7,11 +7,8 @@
         <h1 id="hero-title">Isolated sandboxes for agents.</h1>
         <p class="lede">Run agents on your cluster. Isolation, a fenced network, and keys that never enter the pod.</p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="#quickstart">Read the quickstart</a>
-          <a class="btn btn-secondary" href="{{ .Site.Params.github }}">
-            <img class="btn-icon logo-mono" src="{{ "logos/github.svg" | relURL }}" width="16" height="16" alt="">
-            GitHub
-          </a>
+          <a class="btn btn-primary" href="{{ .Site.Params.console }}">Open Console</a>
+          <a class="btn btn-secondary" href="#quickstart">Read the quickstart</a>
         </div>
         <ul class="logo-strip" aria-label="Works with">
           <li>
@@ -40,6 +37,21 @@
           </li>
         </ul>
       </div>
+    </div>
+  </section>
+
+  <section class="console-showcase band band-raised" aria-labelledby="console-title">
+    <div class="wrap console-grid">
+      <div class="console-copy">
+        <p class="eyebrow">Buddy Console</p>
+        <h2 id="console-title">Browse a workspace. Open a terminal. Keep moving.</h2>
+        <p>Inspect sandbox files in a tree, preview code, and manage your environment from one place.</p>
+        <a class="btn btn-primary" href="{{ .Site.Params.console }}">Go to the Console</a>
+      </div>
+      <figure class="console-preview">
+        <img src="{{ "images/console-workspace.png" | relURL }}" width="1272" height="652" loading="lazy" decoding="async" alt="Buddy Console workspace with a file tree, file sizes, and a numbered code preview">
+        <figcaption>Workspace files and code preview in the Buddy Console.</figcaption>
+      </figure>
     </div>
   </section>
 
