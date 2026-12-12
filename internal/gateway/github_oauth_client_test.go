@@ -123,7 +123,7 @@ func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing
 			if err != nil {
 				return nil, err
 			}
-			if claims.Sub != "buddy-api" || claims.Ns != "buddy-sandboxes-system" || len(claims.Domains) != 1 || claims.Domains[0] != req.URL.Host || claims.Exp != provider.now().Add(2*time.Minute).Unix() {
+			if claims.Sub != buddyAPISubject || claims.Ns != defaultPrePullNamespace || len(claims.Domains) != 1 || claims.Domains[0] != req.URL.Host || claims.Exp != provider.now().Add(2*time.Minute).Unix() {
 				t.Fatalf("unexpected egress claims: %+v for %s", claims, req.URL.Host)
 			}
 			var payload string
@@ -186,7 +186,7 @@ func TestGitHubOAuthProviderSendsProxyAuthorizationOnConnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider.SetProxyConfig(proxyURL.Host, "buddy-sandboxes-system")
+	provider.SetProxyConfig(proxyURL.Host, defaultPrePullNamespace)
 
 	_, _, _ = provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
 
@@ -205,7 +205,7 @@ func TestGitHubOAuthProviderSendsProxyAuthorizationOnConnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected valid egress token, got error: %v", err)
 	}
-	if claims.Ns != "buddy-sandboxes-system" || claims.Sub != "buddy-api" {
+	if claims.Ns != defaultPrePullNamespace || claims.Sub != buddyAPISubject {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 }
