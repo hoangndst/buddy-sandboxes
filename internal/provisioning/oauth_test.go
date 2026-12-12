@@ -39,7 +39,7 @@ func TestGitHubOAuthStateHandoffAndLoginAttemptAreSingleUsePostgres(t *testing.T
 	}
 
 	op, _, err := s.Reserve(t.Context(), ReservationRequest{
-		ActorUserID: actorID, Source: "admin", Action: "create_user", DisplayName: "OAuth Test User", IdempotencyKey: actorID + "-oauth-attempt",
+		ActorUserID: actorID, Source: "admin", Action: "create_user", Email: "oauth-test@example.com", DisplayName: "OAuth Test User", IdempotencyKey: actorID + "-oauth-attempt",
 	}, AdmissionConfig{Enabled: true, TenantLimit: 1, ConcurrentLimit: 1, PolicyVersion: "test-v1", Policy: testTenantPolicy()})
 	if err != nil {
 		t.Fatal(err)

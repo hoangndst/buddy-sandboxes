@@ -44,7 +44,7 @@ type IdentityDataStore interface {
 	IdentityUserGetter
 	ListUsers(ctx context.Context) ([]identity.User, error)
 	NamespaceEnabled(ctx context.Context, namespace string) (bool, error)
-	CreateUser(ctx context.Context, displayName, namespace string) (identity.User, error)
+	CreateUser(ctx context.Context, email, displayName, namespace string) (identity.User, error)
 	Audit(ctx context.Context, actorID, action, target string, succeeded bool) error
 	SetDisabled(ctx context.Context, userID string, disabled bool) error
 	SetRole(ctx context.Context, userID string, role identity.Role) error

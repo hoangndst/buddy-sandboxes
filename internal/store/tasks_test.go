@@ -32,7 +32,7 @@ func newTasksTestDatabase(t *testing.T) (*Postgres, string) {
 	}
 
 	userID := fmt.Sprintf("usr_task_test_%d", time.Now().UnixNano())
-	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,display_name,role) VALUES($1,'Task Test','admin')", userID); err != nil {
+	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,email,display_name,role) VALUES($1,$2,'Task Test','admin')", userID, strings.ToLower(userID)+"@example.com"); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 	t.Cleanup(func() {
@@ -96,11 +96,11 @@ func TestRequireCurrentSchemaRejectsSchemaBeforeAuthMigrationsPostgres(t *testin
 	if err := db.RequireCurrentSchema(t.Context()); err != nil {
 		t.Fatalf("latest schema rejected: %v", err)
 	}
-	if _, err := pool.Exec(t.Context(), `DELETE FROM schema_migrations WHERE version='012_ws_tickets'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `DELETE FROM schema_migrations WHERE version='027_user_email'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.RequireCurrentSchema(t.Context()); err == nil {
-		t.Fatal("schema without the auth ticket migration was accepted")
+		t.Fatal("schema without the user email migration was accepted")
 	}
 }
 

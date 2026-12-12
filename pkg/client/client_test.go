@@ -542,7 +542,7 @@ func TestAdminClientMethods(t *testing.T) {
 		t.Fatalf("unexpected users: %+v", users)
 	}
 
-	newUser, err := c.RequestUserProvisioning(context.Background(), "request-key-1234567890", "Bob")
+	newUser, err := c.RequestUserProvisioning(context.Background(), "request-key-1234567890", "bob@example.com", "Bob")
 	if err != nil {
 		t.Fatalf("RequestUserProvisioning failed: %v", err)
 	}

@@ -100,6 +100,7 @@ type ExternalIdentitySummary struct {
 // WhoAmIResponse represents the authenticated caller identity and assigned namespace.
 type WhoAmIResponse struct {
 	ID                 string                    `json:"id,omitempty"`
+	Email              string                    `json:"email,omitempty"`
 	User               string                    `json:"user"`
 	Namespace          string                    `json:"namespace"`
 	Role               string                    `json:"role,omitempty"`
@@ -111,7 +112,8 @@ type WhoAmIResponse struct {
 // User represents a managed user identity.
 type User struct {
 	ID          string    `json:"id"`
-	DisplayName string    `json:"displayName"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"displayName,omitempty"`
 	Namespace   string    `json:"namespace"`
 	Role        string    `json:"role"`
 	Disabled    bool      `json:"disabled"`
@@ -122,8 +124,9 @@ type User struct {
 type ProvisioningOperation struct {
 	ID          string     `json:"id"`
 	UserID      string     `json:"userId"`
+	Email       string     `json:"email,omitempty"`
 	Namespace   string     `json:"namespace"`
-	DisplayName string     `json:"displayName"`
+	DisplayName string     `json:"displayName,omitempty"`
 	Source      string     `json:"source"`
 	Status      string     `json:"status"`
 	Stage       string     `json:"stage"`

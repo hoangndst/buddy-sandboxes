@@ -49,7 +49,7 @@ func provisioningTestStore(t *testing.T) (*Store, string) {
 	_, _ = db.Pool.Exec(t.Context(), `DELETE FROM personal_tenant_operations WHERE actor_user_id LIKE 'usr_provisioning_%'`)
 	_, _ = db.Pool.Exec(t.Context(), `UPDATE personal_tenant_capacity SET enabled=false,tenant_limit=0,concurrent_limit=0 WHERE id=true`)
 	userID := fmt.Sprintf("usr_provisioning_%d", time.Now().UnixNano())
-	if _, err := db.Pool.Exec(t.Context(), `INSERT INTO users(id,display_name,role) VALUES($1,'Provisioning Test','admin')`, userID); err != nil {
+	if _, err := db.Pool.Exec(t.Context(), `INSERT INTO users(id,email,display_name,role) VALUES($1,$2,'Provisioning Test','admin')`, userID, userID+"@example.com"); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func testTenantPolicy() TenantPolicy {
 func TestReserveEnforcesAtomicIdempotencyAndCapacityPostgres(t *testing.T) {
 	s, actorID := provisioningTestStore(t)
 	config := AdmissionConfig{Enabled: true, TenantLimit: 1, ConcurrentLimit: 1, PolicyVersion: "v1", Policy: testTenantPolicy()}
-	request := ReservationRequest{ActorUserID: actorID, Source: "admin", Action: "create_user", DisplayName: "New User", IdempotencyKey: actorID + "-request-key"}
+	request := ReservationRequest{ActorUserID: actorID, Source: "admin", Action: "create_user", Email: "new-user@example.com", DisplayName: "New User", IdempotencyKey: actorID + "-request-key"}
 	first, replayed, err := s.Reserve(t.Context(), request, config)
 	if err != nil || replayed {
 		t.Fatalf("first reservation=%+v replayed=%v err=%v", first, replayed, err)
@@ -101,6 +101,10 @@ func TestReserveEnforcesAtomicIdempotencyAndCapacityPostgres(t *testing.T) {
 	}
 	second := request
 	second.IdempotencyKey = actorID + "-another-request-key"
+	if _, _, err := s.Reserve(t.Context(), second, config); !errors.Is(err, ErrEmailConflict) {
+		t.Fatalf("duplicate in-flight email error=%v, want ErrEmailConflict", err)
+	}
+	second.Email = "another-user@example.com"
 	if _, _, err := s.Reserve(t.Context(), second, config); !errors.Is(err, ErrCapacity) {
 		t.Fatalf("over-capacity request error=%v, want capacity error", err)
 	}
@@ -113,7 +117,7 @@ func TestReserveEnforcesAtomicIdempotencyAndCapacityPostgres(t *testing.T) {
 func TestClaimLeaseFencesStaleWorkersPostgres(t *testing.T) {
 	s, actorID := provisioningTestStore(t)
 	config := AdmissionConfig{Enabled: true, TenantLimit: 2, ConcurrentLimit: 1, PolicyVersion: "v1", Policy: testTenantPolicy()}
-	_, _, err := s.Reserve(t.Context(), ReservationRequest{ActorUserID: actorID, Source: "admin", Action: "create_user", DisplayName: "Worker User", IdempotencyKey: actorID + "-worker-request"}, config)
+	_, _, err := s.Reserve(t.Context(), ReservationRequest{ActorUserID: actorID, Source: "admin", Action: "create_user", Email: "worker-user@example.com", DisplayName: "Worker User", IdempotencyKey: actorID + "-worker-request"}, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +149,7 @@ func TestClaimLeaseFencesStaleWorkersPostgres(t *testing.T) {
 func TestCompleteActivatesUserAndNamespaceAtomicallyPostgres(t *testing.T) {
 	s, actorID := provisioningTestStore(t)
 	config := AdmissionConfig{Enabled: true, TenantLimit: 2, ConcurrentLimit: 1, PolicyVersion: "v1", Policy: testTenantPolicy()}
-	reserved, _, err := s.Reserve(t.Context(), ReservationRequest{ActorUserID: actorID, Source: "admin", Action: "create_user", DisplayName: "Ready User", IdempotencyKey: actorID + "-ready-request"}, config)
+	reserved, _, err := s.Reserve(t.Context(), ReservationRequest{ActorUserID: actorID, Source: "admin", Action: "create_user", Email: "ready-user@example.com", DisplayName: "Ready User", IdempotencyKey: actorID + "-ready-request"}, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +195,8 @@ func TestFailReleasesSlotAndPendingIdentityPostgres(t *testing.T) {
 		ActorUserID:    actorID,
 		Source:         ReservationSourceGitHub,
 		Action:         "github_login",
+		Email:          "failed-user@example.com",
+		EmailVerified:  true,
 		DisplayName:    "Failed User",
 		Issuer:         "https://github.com",
 		Subject:        subject,
@@ -228,6 +234,7 @@ func TestFailReleasesSlotAndPendingIdentityPostgres(t *testing.T) {
 		ActorUserID:    actorID,
 		Source:         "admin",
 		Action:         "create_user",
+		Email:          "replacement-user@example.com",
 		DisplayName:    "Replacement User",
 		IdempotencyKey: actorID + "-replacement-request",
 	}, config)

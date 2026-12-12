@@ -500,14 +500,19 @@
         "additionalProperties": false,
         "properties": {
           "displayName": {
-            "description": "User display name",
+            "description": "Optional user display name",
             "maxLength": 80,
-            "minLength": 1,
+            "type": "string"
+          },
+          "email": {
+            "description": "User email address",
+            "maxLength": 254,
+            "minLength": 3,
             "type": "string"
           }
         },
         "required": [
-          "displayName"
+          "email"
         ],
         "type": "object"
       },
@@ -1330,6 +1335,9 @@
           "displayName": {
             "type": "string"
           },
+          "email": {
+            "type": "string"
+          },
           "failureCode": {
             "type": "string"
           },
@@ -1364,7 +1372,6 @@
           "id",
           "userId",
           "namespace",
-          "displayName",
           "source",
           "status",
           "stage",
@@ -2114,6 +2121,9 @@
           "displayName": {
             "type": "string"
           },
+          "email": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -2126,7 +2136,7 @@
         },
         "required": [
           "id",
-          "displayName",
+          "email",
           "namespace",
           "role",
           "disabled",
@@ -2138,6 +2148,9 @@
         "additionalProperties": false,
         "properties": {
           "authMode": {
+            "type": "string"
+          },
+          "email": {
             "type": "string"
           },
           "externalIdentities": {

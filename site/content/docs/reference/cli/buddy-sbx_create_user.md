@@ -12,12 +12,13 @@ slug: "buddy-sbx_create_user"
 Create a user with a generated personal namespace
 
 ```
-buddy-sbx create user <display-name> [flags]
+buddy-sbx create user [display-name] [flags]
 ```
 
 ### Options
 
 ```
+      --email string            User email address (required)
   -h, --help                    help for user
       --namespace string        Unsupported: Buddy assigns a personal namespace
       --wait-timeout duration   Maximum time to wait for namespace readiness (default 2m0s)

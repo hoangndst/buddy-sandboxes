@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func identityTestStore(t *testing.T) (*Store, string) {
 		t.Fatal(err)
 	}
 	userID := fmt.Sprintf("usr_auth_%d", time.Now().UnixNano())
-	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,display_name,role) VALUES($1,'Auth Test','admin')", userID); err != nil {
+	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,email,display_name,role) VALUES($1,$2,'Auth Test','admin')", userID, strings.ToLower(userID)+"@example.com"); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestRevokedAndDisabledSessionsAreUnauthorizedPostgres(t *testing.T) {
 	if err := s.EnableNamespace(t.Context(), namespace); err != nil {
 		t.Fatal(err)
 	}
-	disabledUser, err := s.CreateUser(t.Context(), "Disabled Test", namespace)
+	disabledUser, err := s.CreateUser(t.Context(), "disabled@example.com", "Disabled Test", namespace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +264,7 @@ func TestUnreadyNamespaceBlocksAuthenticationAndCredentialIssuancePostgres(t *te
 	if err := s.EnableNamespace(t.Context(), namespace); err != nil {
 		t.Fatal(err)
 	}
-	user, err := s.CreateUser(t.Context(), "Unready Test", namespace)
+	user, err := s.CreateUser(t.Context(), "unready@example.com", "Unready Test", namespace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,8 +306,8 @@ func TestCompleteGitHubLoginAttemptConsumesCapabilityAndIssuesSessionAtomicallyP
 		t.Fatal(err)
 	}
 	operationID := fmt.Sprintf("op_auth_%d", time.Now().UnixNano())
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO personal_tenant_operations(id,user_id,namespace,display_name,source,action,idempotency_key_hash,payload_hash,policy_version,status)
-		VALUES($1,$2,$3,'GitHub Test','admin','create_user',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'),'v1','ready')`, operationID, userID, namespace); err != nil {
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO personal_tenant_operations(id,user_id,email,namespace,display_name,source,action,idempotency_key_hash,payload_hash,policy_version,status)
+		VALUES($1,$2,$3,$4,'GitHub Test','admin','create_user',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'),'v1','ready')`, operationID, userID, strings.ToLower(userID)+"@example.com", namespace); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(t.Context(), `INSERT INTO login_attempts(id,capability_hash,operation_id,expires_at)

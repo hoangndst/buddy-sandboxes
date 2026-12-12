@@ -1162,6 +1162,7 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if principal, ok := PrincipalFromContext(r.Context()); ok {
 		resp.ID = principal.ID
+		resp.Email = principal.Email
 		resp.User = principal.DisplayName
 		resp.Role = string(principal.Role)
 		resp.Roles = []string{string(principal.Role)}

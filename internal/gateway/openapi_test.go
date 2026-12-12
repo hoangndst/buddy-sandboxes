@@ -324,7 +324,7 @@ func (m *memIdentityStore) NamespaceEnabled(ctx context.Context, namespace strin
 	return true, nil
 }
 
-func (m *memIdentityStore) CreateUser(ctx context.Context, displayName, namespace string) (identity.User, error) {
+func (m *memIdentityStore) CreateUser(ctx context.Context, email, displayName, namespace string) (identity.User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u := identity.User{

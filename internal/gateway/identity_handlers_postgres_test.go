@@ -31,7 +31,7 @@ func newGatewayIdentityTestStore(t *testing.T) (*identity.Store, string) {
 		t.Fatal(err)
 	}
 	userID := fmt.Sprintf("usr_gateway_auth_%d", time.Now().UnixNano())
-	if _, err := db.Pool.Exec(t.Context(), `INSERT INTO users(id,display_name,role) VALUES($1,'Gateway Auth Test','admin')`, userID); err != nil {
+	if _, err := db.Pool.Exec(t.Context(), `INSERT INTO users(id,email,display_name,role) VALUES($1,$2,'Gateway Auth Test','admin')`, userID, userID+"@example.com"); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}

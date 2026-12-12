@@ -44,7 +44,7 @@ func setupPostgresSessionTest(t *testing.T) (*Store, string, string, string) {
 	userNs := "ns_" + userID
 	sbxName := "sbx_" + userID
 	_, _ = db.Pool.Exec(ctx, "INSERT INTO namespace_registry(name) VALUES($1) ON CONFLICT DO NOTHING", userNs)
-	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,display_name,role,namespace) VALUES($1,'Session Test','user',$2)", userID, userNs); err != nil {
+	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,email,display_name,role,namespace) VALUES($1,$2,'Session Test','user',$3)", userID, userID+"@example.com", userNs); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 	t.Cleanup(func() {

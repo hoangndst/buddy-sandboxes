@@ -65,7 +65,8 @@ const (
 
 type Principal struct {
 	ID          string `json:"id"`
-	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName,omitempty"`
 	Namespace   string `json:"namespace"`
 	Role        Role   `json:"role"`
 	TokenID     string `json:"-"`
@@ -118,12 +119,12 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Principal, erro
 	hash := hashToken(token)
 	var principal Principal
 	now := s.now()
-	err := s.pool.QueryRow(ctx, `SELECT u.id, u.display_name, COALESCE(u.namespace, ''), u.role, t.id, t.kind
+	err := s.pool.QueryRow(ctx, `SELECT u.id, u.email, u.display_name, COALESCE(u.namespace, ''), u.role, t.id, t.kind
 		FROM auth_tokens t JOIN users u ON u.id=t.user_id
 		WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at > $2
 		AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at > $2) AND u.disabled=false
 		AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))`, hash, now).
-		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
+		Scan(&principal.ID, &principal.Email, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
 	}
@@ -600,16 +601,20 @@ func (s *Store) EnableNamespace(ctx context.Context, namespace string) error {
 	return nil
 }
 
-func (s *Store) CreateUser(ctx context.Context, displayName, namespace string) (User, error) {
+func (s *Store) CreateUser(ctx context.Context, email, displayName, namespace string) (User, error) {
+	normalizedEmail, err := NormalizeAndValidateEmail(email)
+	if err != nil {
+		return User{}, err
+	}
 	id, err := randomID()
 	if err != nil {
 		return User{}, err
 	}
 	var user User
-	err = s.pool.QueryRow(ctx, `INSERT INTO users(id, display_name, role, namespace)
-		SELECT $1,$2,'user',$3 WHERE EXISTS(SELECT 1 FROM namespace_registry WHERE name=$3 AND ready=true AND (verified_until IS NULL OR verified_until>now()))
-		RETURNING id, display_name, namespace, role, disabled, created_at`,
-		id, displayName, namespace).Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
+	err = s.pool.QueryRow(ctx, `INSERT INTO users(id, email, display_name, role, namespace)
+		SELECT $1,$2,$3,'user',$4 WHERE EXISTS(SELECT 1 FROM namespace_registry WHERE name=$4 AND ready=true AND (verified_until IS NULL OR verified_until>now()))
+		RETURNING id, email, display_name, namespace, role, disabled, created_at`,
+		id, normalizedEmail, strings.TrimSpace(displayName), namespace).Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
 	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
 	}
@@ -617,7 +622,7 @@ func (s *Store) CreateUser(ctx context.Context, displayName, namespace string) (
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, display_name, COALESCE(namespace,''), role, disabled, created_at FROM users ORDER BY created_at, id`)
+	rows, err := s.pool.Query(ctx, `SELECT id, email, display_name, COALESCE(namespace,''), role, disabled, created_at FROM users ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -625,7 +630,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	users := make([]User, 0)
 	for rows.Next() {
 		var user User
-		if err := rows.Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
+		if err := rows.Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
 		}
 		users = append(users, user)
@@ -638,8 +643,8 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 
 func (s *Store) GetUser(ctx context.Context, userID string) (User, error) {
 	var user User
-	err := s.pool.QueryRow(ctx, `SELECT id,display_name,COALESCE(namespace,''),role,disabled,created_at FROM users WHERE id=$1`, userID).
-		Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
+	err := s.pool.QueryRow(ctx, `SELECT id,email,display_name,COALESCE(namespace,''),role,disabled,created_at FROM users WHERE id=$1`, userID).
+		Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
 	if err != nil {
 		return User{}, fmt.Errorf("get user")
 	}
@@ -859,9 +864,10 @@ func (s *Store) BootstrapAdmin(ctx context.Context, bootstrapToken, displayName,
 		return User{}, IssuedToken{}, err
 	}
 	var user User
-	if err := tx.QueryRow(ctx, `INSERT INTO users(id,display_name,role,namespace) VALUES($1,$2,'admin',$3)
-		RETURNING id,display_name,COALESCE(namespace,''),role,disabled,created_at`, id, displayName, namespace).
-		Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
+	adminEmail := strings.ToLower(id) + "@local.buddy.invalid"
+	if err := tx.QueryRow(ctx, `INSERT INTO users(id,email,display_name,role,namespace) VALUES($1,$2,$3,'admin',$4)
+		RETURNING id,email,display_name,COALESCE(namespace,''),role,disabled,created_at`, id, adminEmail, displayName, namespace).
+		Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
 		return User{}, IssuedToken{}, fmt.Errorf("create first administrator: %w", err)
 	}
 	issued, tokenHash, err := newToken(s.now(), s.tokenLifetime)
@@ -908,9 +914,10 @@ func (s *Store) ImportLegacyAdmin(ctx context.Context, displayName, namespace, l
 		return User{}, IssuedToken{}, err
 	}
 	var user User
-	if err := tx.QueryRow(ctx, `INSERT INTO users(id,display_name,role,namespace) VALUES($1,$2,'admin',$3)
-		RETURNING id,display_name,COALESCE(namespace,''),role,disabled,created_at`, id, displayName, namespace).
-		Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
+	adminEmail := strings.ToLower(id) + "@local.buddy.invalid"
+	if err := tx.QueryRow(ctx, `INSERT INTO users(id,email,display_name,role,namespace) VALUES($1,$2,$3,'admin',$4)
+		RETURNING id,email,display_name,COALESCE(namespace,''),role,disabled,created_at`, id, adminEmail, displayName, namespace).
+		Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
 		return User{}, IssuedToken{}, fmt.Errorf("create migrated administrator: %w", err)
 	}
 	issued, tokenHash, err := newToken(s.now(), s.tokenLifetime)
