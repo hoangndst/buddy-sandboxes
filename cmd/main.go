@@ -18,9 +18,15 @@ package main
 
 import (
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -202,6 +208,26 @@ func main() {
 		os.Exit(1)
 	}
 
+	if raw := os.Getenv("BUDDY_TENANT_KEY"); raw != "" {
+		key, keyErr := hex.DecodeString(raw)
+		var policies map[string]provisioning.TenantPolicy
+		n, nErr := strconv.Atoi(os.Getenv("BUDDY_TENANT_CONCURRENCY"))
+		if keyErr != nil || nErr != nil || json.Unmarshal([]byte(os.Getenv("BUDDY_TENANT_POLICIES")), &policies) != nil {
+			setupLog.Error(nil, "invalid tenant controller settings")
+			os.Exit(1)
+		}
+		direct, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
+		if err != nil {
+			setupLog.Error(err, "create tenant client")
+			os.Exit(1)
+		}
+		tenants := provisioning.TenantReconciler{Client: direct,
+			SystemNamespace: provisioning.SystemNamespace, Key: key, Policies: policies}
+		if err := tenants.SetupWithManager(mgr, n); err != nil {
+			setupLog.Error(err, "register tenant controller")
+			os.Exit(1)
+		}
+	}
 	hmacSecret := os.Getenv("EGRESS_GATEWAY_HMAC_SECRET")
 	if err = (&controller.SandboxReconciler{
 		Client:         mgr.GetClient(),

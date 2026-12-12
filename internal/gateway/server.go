@@ -16,6 +16,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"golang.org/x/time/rate"
@@ -24,13 +25,18 @@ import (
 )
 
 type activeSession struct {
-	conn   *websocket.Conn
-	cancel context.CancelFunc
+	conn    *websocket.Conn
+	cancel  context.CancelFunc
+	tokenID string
 }
 
 // IdentityUserGetter retrieves user identity records by ID.
 type IdentityUserGetter interface {
 	GetUser(ctx context.Context, userID string) (identity.User, error)
+}
+
+type streamTokenChecker interface {
+	TokenStates(ctx context.Context, tokenIDs []string) (map[string]bool, error)
 }
 
 // IdentityDataStore provides storage operations for identity and user administration.
@@ -71,6 +77,8 @@ type Server struct {
 	sessionsMu          sync.Mutex
 	sessions            map[string]*activeSession
 	sessionWg           sync.WaitGroup
+	tokenMonitorMu      sync.Mutex
+	tokenMonitorCancel  context.CancelFunc
 	credentialStore     *CredentialSessionStore
 	providerHandler     http.Handler
 	anthropicHandler    http.Handler
@@ -78,6 +86,8 @@ type Server struct {
 	identityStore       IdentityDataStore
 	userGetter          IdentityUserGetter
 	identityHandlers    *IdentityHandlers
+	deviceAuthHandlers  *DeviceAuthHandlers
+	githubOAuthHandlers *GitHubOAuthHandlers
 	authSessionHandlers *AuthSessionHandlers
 	wsTicketHandlers    *WSTicketHandlers
 	wsAllowedOrigins    []string
@@ -100,35 +110,40 @@ type Server struct {
 
 // Config configures the Server.
 type Config struct {
-	ListenAddr          string
-	WSAllowedOrigins    []string
-	DrainTimeout        time.Duration
-	PropagationDelay    time.Duration
-	Auth                Authenticator
-	Client              client.Client
-	KubeClient          kubernetes.Interface
-	RemoteExecutor      RemoteStreamExecutor
-	PortForwardDialer   PortForwardDialer
-	CredentialStore     *CredentialSessionStore
-	ProviderHandler     http.Handler
-	AnthropicHandler    http.Handler
-	BrokerState         SandboxAuthorizer
-	IdentityStore       IdentityDataStore
-	UserGetter          IdentityUserGetter
-	SessionStore        *sessions.Store
-	SessionHub          *SessionHub
-	Credentials         http.Handler
-	ProviderCredentials *credentials.Store
-	GitCredentials      *credentials.GitStore
-	GitBrokerHandler    http.Handler
-	BrokerCapabilities  *credentials.Capabilities
-	StorageReady        func(context.Context) error
-	RateLimiter         *RateLimiter
-	TaskStore           TaskStore
-	TaskDispatcher      *TaskDispatcher
-	HarnessStore        store.HarnessStore
-	CustomHarnesses     CustomHarnessConfig
-	ImagePrePull        ImagePrePullConfig
+	ListenAddr              string
+	WSAllowedOrigins        []string
+	DrainTimeout            time.Duration
+	PropagationDelay        time.Duration
+	Auth                    Authenticator
+	Client                  client.Client
+	KubeClient              kubernetes.Interface
+	RemoteExecutor          RemoteStreamExecutor
+	PortForwardDialer       PortForwardDialer
+	CredentialStore         *CredentialSessionStore
+	ProviderHandler         http.Handler
+	AnthropicHandler        http.Handler
+	BrokerState             SandboxAuthorizer
+	IdentityStore           IdentityDataStore
+	UserProvisioner         provisioning.UserProvisioner
+	PersonalTenantAdmission provisioning.AdmissionConfig
+	CLIVerificationURI      string
+	GitHubOAuthHandlers     *GitHubOAuthHandlers
+	TrustedProxyCIDRs       []string
+	UserGetter              IdentityUserGetter
+	SessionStore            *sessions.Store
+	SessionHub              *SessionHub
+	Credentials             http.Handler
+	ProviderCredentials     *credentials.Store
+	GitCredentials          *credentials.GitStore
+	GitBrokerHandler        http.Handler
+	BrokerCapabilities      *credentials.Capabilities
+	StorageReady            func(context.Context) error
+	RateLimiter             *RateLimiter
+	TaskStore               TaskStore
+	TaskDispatcher          *TaskDispatcher
+	HarnessStore            store.HarnessStore
+	CustomHarnesses         CustomHarnessConfig
+	ImagePrePull            ImagePrePullConfig
 }
 
 // NewServer creates a new Server instance.
@@ -166,6 +181,7 @@ func NewServer(cfg Config) *Server {
 		gitCredentials:      cfg.GitCredentials,
 		gitBrokerHandler:    cfg.GitBrokerHandler,
 		brokerCapabilities:  cfg.BrokerCapabilities,
+		githubOAuthHandlers: cfg.GitHubOAuthHandlers,
 		storageReady:        cfg.StorageReady,
 		rateLimiter:         cfg.RateLimiter,
 	}
@@ -188,9 +204,15 @@ func NewServer(cfg Config) *Server {
 	}
 	if cfg.IdentityStore != nil {
 		s.identityHandlers = NewIdentityHandlers(cfg.IdentityStore)
+		s.identityHandlers.SetProvisioning(cfg.UserProvisioner, cfg.PersonalTenantAdmission)
 		s.authSessionHandlers = NewAuthSessionHandlers(cfg.IdentityStore)
 		s.wsTicketHandlers = NewWSTicketHandlers(cfg.IdentityStore, s)
 	}
+	var deviceStore deviceAuthorizationStore
+	if configuredDeviceStore, ok := cfg.IdentityStore.(deviceAuthorizationStore); ok {
+		deviceStore = configuredDeviceStore
+	}
+	s.deviceAuthHandlers = NewDeviceAuthHandlers(deviceStore, cfg.CLIVerificationURI, cfg.TrustedProxyCIDRs)
 	s.wsHandler = NewWSHandler(cfg.Client, s, cfg.RemoteExecutor)
 	if cfg.PortForwardDialer != nil {
 		s.wsHandler.SetPortForwardDialer(cfg.PortForwardDialer)
@@ -293,6 +315,13 @@ func NewServer(cfg Config) *Server {
 		r.Handle(gitbroker.RedeemPath, s.gitBrokerHandler)
 		r.Handle(gitbroker.CompletePath, s.gitBrokerHandler)
 	}
+	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
+	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
+	if s.githubOAuthHandlers != nil {
+		s.githubOAuthHandlers.Routes(r, s.rateLimiter)
+	} else {
+		registerUnavailableGitHubOAuthRoutes(r)
+	}
 
 	// Model provider proxy routes
 	s.registerProviderRoutes(r)
@@ -379,6 +408,9 @@ func NewServer(cfg Config) *Server {
 			sub.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.sessionIssueLimiter, next) }).Post("/auth/sessions", s.authSessionHandlers.Create)
 			sub.Delete("/auth/sessions/current", s.authSessionHandlers.RevokeCurrent)
 		}
+		sub.Post("/auth/device/authorizations/inspect", s.deviceAuthHandlers.Inspect)
+		sub.Post("/auth/device/authorizations/approve", s.deviceAuthHandlers.Approve)
+		sub.Post("/auth/device/authorizations/deny", s.deviceAuthHandlers.Deny)
 		if s.wsTicketHandlers != nil {
 			sub.Post("/ws-tickets", s.wsTicketHandlers.Issue)
 		}
@@ -456,6 +488,13 @@ func NewServer(cfg Config) *Server {
 				user.HandleFunc("/sandboxes", s.adminUserSandboxesHandler)
 				user.HandleFunc("/sandboxes/*", s.adminUserSandboxesHandler)
 			})
+		})
+		sub.Get("/admin/provisioning/{operationID}", func(w http.ResponseWriter, req *http.Request) {
+			if s.identityHandlers == nil {
+				http.NotFound(w, req)
+				return
+			}
+			s.identityHandlers.ProvisioningStatus(w, req)
 		})
 
 		// 2b. Admin harnesses
@@ -593,6 +632,17 @@ func (s *Server) registerProviderRoutes(r chi.Router) {
 	}
 }
 
+func registerUnavailableGitHubOAuthRoutes(r chi.Router) {
+	unavailable := func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "GitHub sign-in is unavailable", http.StatusServiceUnavailable)
+	}
+	r.Post("/api/v1/auth/github/transactions", unavailable)
+	r.Get("/api/v1/auth/github/callback", unavailable)
+	r.Post("/api/v1/auth/handoffs/exchange", unavailable)
+	r.Get("/api/v1/auth/login-attempts/{attemptID}", unavailable)
+	r.Post("/api/v1/auth/login-attempts/{attemptID}/complete", unavailable)
+}
+
 // SetPortForwardDialer sets a custom dialer on the WebSocket handler.
 func (s *Server) SetPortForwardDialer(d PortForwardDialer) {
 	s.wsHandler.SetPortForwardDialer(d)
@@ -605,6 +655,8 @@ func (s *Server) IsDraining() bool {
 
 // Start initiates listening.
 func (s *Server) Start() error {
+	s.startTokenMonitor()
+	defer s.stopTokenMonitor()
 	if s.taskDispatcher != nil || s.imagePrePuller != nil {
 		s.dispatcherMu.Lock()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -634,6 +686,7 @@ func (s *Server) Start() error {
 
 // Shutdown executes the two-phase coordinated drain sequence (DEC-004).
 func (s *Server) Shutdown(ctx context.Context) error {
+	defer s.stopTokenMonitor()
 	// Phase 1: Mark draining and delay to allow routing propagation
 	s.isDraining.Store(true)
 
@@ -682,11 +735,89 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (s *Server) registerSession(id string, conn *websocket.Conn, cancel context.CancelFunc) {
+func (s *Server) registerSession(id, tokenID string, conn *websocket.Conn, cancel context.CancelFunc) {
+	s.sessionsMu.Lock()
+	s.sessions[id] = &activeSession{conn: conn, cancel: cancel, tokenID: tokenID}
+	s.sessionWg.Add(1)
+	s.sessionsMu.Unlock()
+}
+
+func (s *Server) startTokenMonitor() {
+	checker, ok := s.identityStore.(streamTokenChecker)
+	if !ok {
+		return
+	}
+	s.tokenMonitorMu.Lock()
+	if s.tokenMonitorCancel != nil {
+		s.tokenMonitorMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.tokenMonitorCancel = cancel
+	s.tokenMonitorMu.Unlock()
+	go s.monitorSessionTokens(ctx, checker)
+}
+
+func (s *Server) stopTokenMonitor() {
+	s.tokenMonitorMu.Lock()
+	if s.tokenMonitorCancel != nil {
+		s.tokenMonitorCancel()
+		s.tokenMonitorCancel = nil
+	}
+	s.tokenMonitorMu.Unlock()
+}
+
+func (s *Server) monitorSessionTokens(ctx context.Context, checker streamTokenChecker) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.checkSessionTokens(ctx, checker)
+		}
+	}
+}
+
+func (s *Server) checkSessionTokens(parent context.Context, checker streamTokenChecker) {
+	s.sessionsMu.Lock()
+	tokenIDs := make([]string, 0, len(s.sessions))
+	seen := make(map[string]struct{}, len(s.sessions))
+	for _, session := range s.sessions {
+		if session.tokenID == "" {
+			continue
+		}
+		if _, ok := seen[session.tokenID]; ok {
+			continue
+		}
+		seen[session.tokenID] = struct{}{}
+		tokenIDs = append(tokenIDs, session.tokenID)
+	}
+	s.sessionsMu.Unlock()
+	if len(tokenIDs) == 0 {
+		return
+	}
+	ctx, stop := context.WithTimeout(parent, 3*time.Second)
+	states, err := checker.TokenStates(ctx, tokenIDs)
+	stop()
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
-	s.sessions[id] = &activeSession{conn: conn, cancel: cancel}
-	s.sessionWg.Add(1)
+	for _, session := range s.sessions {
+		if session.tokenID == "" {
+			continue
+		}
+		if _, queried := seen[session.tokenID]; !queried {
+			continue
+		}
+		active, found := states[session.tokenID]
+		if err == nil && found && active {
+			continue
+		}
+		_ = session.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "credential no longer valid"), time.Now().Add(time.Second))
+		session.cancel()
+		_ = session.conn.Close()
+	}
 }
 
 func (s *Server) deregisterSession(id string) {

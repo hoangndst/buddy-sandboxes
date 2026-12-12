@@ -46,6 +46,33 @@ func TestLoadRuntimeConfig(t *testing.T) {
 	}
 }
 
+func TestLoadRuntimeConfigRequiresCompleteGitHubSignInSettings(t *testing.T) {
+	values := map[string]string{
+		"BUDDY_DATABASE_URL":                         "postgres://user:pass@localhost:5432/buddy",
+		"BUDDY_CREDENTIAL_ENCRYPTION_KEYS_FILE":      "/etc/buddy/keys.json",
+		"BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION": "1",
+		"EGRESS_GATEWAY_HMAC_SECRET":                 "hmac-secret-material-which-is-long-enough",
+		"BUDDY_NAMESPACE_PROVISIONING_ENABLED":       "true",
+		"BUDDY_PERSONAL_TENANT_LIMIT":                "100",
+		"BUDDY_PROVISIONING_CONCURRENCY":             "4",
+		"BUDDY_TENANT_POLICY_VERSION":                "v1",
+		"BUDDY_TENANT_POLICY_TEMPLATE":               `{"resourceQuota":{"pods":"10","requests.cpu":"4","requests.memory":"8Gi","limits.cpu":"8","limits.memory":"16Gi","persistentvolumeclaims":"5","requests.storage":"50Gi"},"defaultRequests":{"cpu":"100m","memory":"256Mi"},"defaultLimits":{"cpu":"1","memory":"1Gi"}}`,
+		"BUDDY_GITHUB_SIGNIN_ENABLED":                "true",
+		"BUDDY_GITHUB_OAUTH_CLIENT_ID":               "oauth-client",
+		"BUDDY_GITHUB_OAUTH_CLIENT_SECRET":           "oauth-secret",
+		"BUDDY_GITHUB_API_CALLBACK_URL":              "https://api.buddy.example/api/v1/auth/github/callback",
+		"BUDDY_GITHUB_UI_CALLBACK_URL":               "https://ui.buddy.example/auth/github/callback",
+	}
+	getenv := func(key string) string { return values[key] }
+	if _, err := loadRuntimeConfig(getenv); err != nil {
+		t.Fatalf("complete GitHub sign-in configuration rejected: %v", err)
+	}
+	delete(values, "BUDDY_GITHUB_OAUTH_CLIENT_SECRET")
+	if _, err := loadRuntimeConfig(getenv); err == nil {
+		t.Fatal("incomplete GitHub OAuth credentials accepted")
+	}
+}
+
 func TestParseWSAllowedOrigins(t *testing.T) {
 	origins, err := parseWSAllowedOrigins("https://buddy-sandboxes-*-hoangndsts-projects.vercel.app,https://bsbx.hoangndst.com")
 	if err != nil {

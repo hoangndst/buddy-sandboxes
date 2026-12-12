@@ -41,11 +41,27 @@ subjects:
   name: buddy-api
   namespace: buddy-sandboxes-system
 ---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: buddy-prepull
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: buddy-prepull
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: buddy-api-prepull-daemonset
-  namespace: buddy-sandboxes-system
+  namespace: buddy-prepull
 rules:
 - apiGroups: ["apps"]
   resources: ["daemonsets"]
@@ -55,7 +71,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: buddy-api-prepull-daemonset
-  namespace: buddy-sandboxes-system
+  namespace: buddy-prepull
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -64,3 +80,12 @@ subjects:
 - kind: ServiceAccount
   name: buddy-api
   namespace: buddy-sandboxes-system
+---
+# Revoke the previous installation's grant on upgrade.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: buddy-api-prepull-daemonset
+  namespace: buddy-sandboxes-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: buddy-api-prepull-daemonset}
+subjects: []

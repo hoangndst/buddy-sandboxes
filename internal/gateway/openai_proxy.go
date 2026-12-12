@@ -35,6 +35,7 @@ const (
 	mediaFileRefTokenEstimate   = int64(65_536)
 	providerRequestTimeout      = 15 * time.Minute
 	providerResponseHeaderLimit = 60 * time.Second
+	buddyAPISubject             = "buddy-api"
 	providerJSONContentType     = "application/json"
 	errInvalidProviderRequest   = "Invalid provider request"
 	openAIResponsesSubpath      = "/responses"
@@ -214,7 +215,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
 	defer cancel()
-	sub := "buddy-api"
+	sub := buddyAPISubject
 	ns := "buddy-sandboxes-system"
 	if session.key.sandbox != "" {
 		sub = session.key.sandbox

@@ -579,34 +579,60 @@ func (c *Client) ListUsers(ctx context.Context) ([]apiv1.User, error) {
 	return result.Items, nil
 }
 
-// CreateUser creates a new user with an assigned namespace (admin only).
-func (c *Client) CreateUser(ctx context.Context, displayName, namespace string) (*apiv1.User, error) {
+// RequestUserProvisioning asks Buddy to create a user with a generated personal namespace.
+func (c *Client) RequestUserProvisioning(
+	ctx context.Context, idempotencyKey, displayName string,
+) (*apiv1.ProvisioningOperation, error) {
 	body, err := json.Marshal(map[string]string{
 		"displayName": displayName,
-		"namespace":   namespace,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("encode create user request: %w", err)
+		return nil, fmt.Errorf("encode user provisioning request: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/api/v1/admin/users", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	c.setHeaders(req)
+	req.Header.Set("Idempotency-Key", idempotencyKey)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("create user: %w", err)
+		return nil, fmt.Errorf("request user provisioning: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusCreated {
+	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("create user failed with status %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("request user provisioning failed with status %d: %s", resp.StatusCode, string(respBody))
 	}
-	var user apiv1.User
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		return nil, fmt.Errorf("decode create user response: %w", err)
+	var operation apiv1.ProvisioningOperation
+	if err := json.NewDecoder(resp.Body).Decode(&operation); err != nil {
+		return nil, fmt.Errorf("decode user provisioning response: %w", err)
 	}
-	return &user, nil
+	return &operation, nil
+}
+
+// GetProvisioning returns the current state of an administrator's user request.
+func (c *Client) GetProvisioning(ctx context.Context, operationID string) (*apiv1.ProvisioningOperation, error) {
+	path := c.endpoint + "/api/v1/admin/provisioning/" + url.PathEscape(operationID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.setHeaders(req)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("get provisioning status: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("get provisioning status failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var operation apiv1.ProvisioningOperation
+	if err := json.NewDecoder(resp.Body).Decode(&operation); err != nil {
+		return nil, fmt.Errorf("decode provisioning status: %w", err)
+	}
+	return &operation, nil
 }
 
 // SetUserDisabled sets a user's disabled status (admin only).

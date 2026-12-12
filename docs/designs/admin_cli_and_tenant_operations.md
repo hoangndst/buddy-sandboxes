@@ -4,7 +4,7 @@
 
 Buddy Sandboxes supports multi-tenant isolation where each user is assigned a dedicated Kubernetes namespace and accesses the API via scoped bearer tokens. While the gateway exposes administrative REST endpoints under `/api/v1/admin/`, the developer CLI (`buddy-sbx`) previously lacked administrative commands, requiring cluster operators to invoke raw HTTP requests or in-cluster database commands.
 
-This specification describes the **`buddy-sbx admin`** command hierarchy, enabling authorized administrators to manage platform users, issue and revoke access tokens, and inspect sandboxes across tenant namespaces directly from their workstations over secure HTTPS.
+This specification describes the **`buddy-sbx admin`** command hierarchy, enabling authorized administrators to manage platform users, issue and revoke access tokens, and inspect sandboxes across tenant namespaces directly from their workstations over secure HTTPS. User provisioning remains the top-level `buddy-sbx create user` command because it is part of the existing resource creation interface.
 
 ---
 
@@ -16,7 +16,6 @@ The administrative interface is organized under the `buddy-sbx admin` command gr
 buddy-sbx admin
 ├── users
 │   ├── ls                          # List all registered users
-│   ├── create <display-name>       # Create a new user with an assigned namespace
 │   ├── disable <user-id>           # Deactivate a user account
 │   ├── enable <user-id>            # Reactivate a user account
 │   └── set-role <user-id> <role>   # Update user role (admin | user)
@@ -30,7 +29,7 @@ buddy-sbx admin
 
 ### User Management Workflows
 * **Listing Users**: `buddy-sbx admin users ls` renders a formatted table showing User ID, Display Name, Tenant Namespace, Role, Status (`active` or `disabled`), and Creation Timestamp.
-* **Provisioning Users**: `buddy-sbx admin users create "Alice Smith" --namespace team-alice` creates the user identity bound to the specified namespace.
+* **Provisioning Users**: `buddy-sbx create user "Alice Smith"` requests a user with a generated personal namespace. The command reports the operation status; token issuance remains separate. New user creation does not accept `--namespace`. Existing namespace assignments are unchanged.
 * **Account Status**: `buddy-sbx admin users disable <user-id>` prevents subsequent token authentication; `enable` restores access.
 * **Role Management**: `buddy-sbx admin users set-role <user-id> admin` promotes a user to administrator.
 

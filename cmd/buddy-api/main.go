@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +17,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,6 +30,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/gateway"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -34,12 +38,18 @@ import (
 var scheme = runtime.NewScheme()
 
 type runtimeConfig struct {
-	databaseURL      string
-	encryptionKeys   string
-	activeKeyVersion int
-	hmac             []byte
-	authTokenTTL     time.Duration
-	wsAllowedOrigins []string
+	databaseURL             string
+	encryptionKeys          string
+	activeKeyVersion        int
+	hmac                    []byte
+	authTokenTTL            time.Duration
+	wsAllowedOrigins        []string
+	personalTenantAdmission provisioning.AdmissionConfig
+	githubOAuthEnabled      bool
+	githubOAuthClientID     string
+	githubOAuthSecret       string
+	githubAPICallbackURL    string
+	githubUICallbackURL     string
 }
 
 func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
@@ -59,6 +69,27 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 		return runtimeConfig{}, err
 	}
 	config.wsAllowedOrigins = origins
+	config.personalTenantAdmission, err = loadPersonalTenantAdmission(getenv)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	config.githubOAuthEnabled, err = strconv.ParseBool(strings.TrimSpace(getenv("BUDDY_GITHUB_SIGNIN_ENABLED")))
+	if err != nil && strings.TrimSpace(getenv("BUDDY_GITHUB_SIGNIN_ENABLED")) != "" {
+		return runtimeConfig{}, fmt.Errorf("BUDDY_GITHUB_SIGNIN_ENABLED must be a boolean")
+	}
+	config.githubOAuthClientID = strings.TrimSpace(getenv("BUDDY_GITHUB_OAUTH_CLIENT_ID"))
+	config.githubOAuthSecret = strings.TrimSpace(getenv("BUDDY_GITHUB_OAUTH_CLIENT_SECRET"))
+	config.githubAPICallbackURL = strings.TrimSpace(getenv("BUDDY_GITHUB_API_CALLBACK_URL"))
+	config.githubUICallbackURL = strings.TrimSpace(getenv("BUDDY_GITHUB_UI_CALLBACK_URL"))
+	if (config.githubOAuthClientID == "") != (config.githubOAuthSecret == "") {
+		return runtimeConfig{}, fmt.Errorf("GitHub OAuth client ID and client secret must be configured together")
+	}
+	if config.githubOAuthEnabled && (config.githubOAuthClientID == "" || config.githubOAuthSecret == "" || config.githubAPICallbackURL == "" || config.githubUICallbackURL == "") {
+		return runtimeConfig{}, fmt.Errorf("GitHub sign-in requires OAuth client ID, client secret, API callback URL, and UI callback URL")
+	}
+	if config.githubOAuthEnabled && !config.personalTenantAdmission.Enabled {
+		return runtimeConfig{}, fmt.Errorf("GitHub sign-in requires personal namespace provisioning to be enabled")
+	}
 	activeVersion, err := strconv.Atoi(getenv("BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION"))
 	if err != nil || activeVersion < 1 {
 		return runtimeConfig{}, fmt.Errorf("BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION must be a positive integer")
@@ -74,6 +105,55 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 		return runtimeConfig{}, fmt.Errorf("EGRESS_GATEWAY_HMAC_SECRET must contain at least 32 bytes")
 	}
 	return config, nil
+}
+
+func loadPersonalTenantAdmission(getenv func(string) string) (provisioning.AdmissionConfig, error) {
+	enabled, err := strconv.ParseBool(strings.TrimSpace(getenv("BUDDY_NAMESPACE_PROVISIONING_ENABLED")))
+	if err != nil && strings.TrimSpace(getenv("BUDDY_NAMESPACE_PROVISIONING_ENABLED")) != "" {
+		return provisioning.AdmissionConfig{}, fmt.Errorf("BUDDY_NAMESPACE_PROVISIONING_ENABLED must be a boolean")
+	}
+	readLimit := func(name string) (int, error) {
+		raw := strings.TrimSpace(getenv(name))
+		if raw == "" {
+			return 0, nil
+		}
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 {
+			return 0, fmt.Errorf("%s must be a non-negative integer", name)
+		}
+		return value, nil
+	}
+	tenantLimit, err := readLimit("BUDDY_PERSONAL_TENANT_LIMIT")
+	if err != nil {
+		return provisioning.AdmissionConfig{}, err
+	}
+	concurrentLimit, err := readLimit("BUDDY_PROVISIONING_CONCURRENCY")
+	if err != nil {
+		return provisioning.AdmissionConfig{}, err
+	}
+	policyVersion := strings.TrimSpace(getenv("BUDDY_TENANT_POLICY_VERSION"))
+	if policyVersion != "" && len(validation.IsValidLabelValue(policyVersion)) > 0 {
+		return provisioning.AdmissionConfig{}, fmt.Errorf("invalid tenant policy version")
+	}
+	var policy provisioning.TenantPolicy
+	policyRaw := strings.TrimSpace(getenv("BUDDY_TENANT_POLICY_TEMPLATE"))
+	if policyRaw != "" {
+		decoder := json.NewDecoder(strings.NewReader(policyRaw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&policy); err != nil {
+			return provisioning.AdmissionConfig{}, fmt.Errorf("BUDDY_TENANT_POLICY_TEMPLATE is invalid: %w", err)
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return provisioning.AdmissionConfig{}, fmt.Errorf("BUDDY_TENANT_POLICY_TEMPLATE must contain one JSON object")
+		}
+		if err := policy.Validate(); err != nil {
+			return provisioning.AdmissionConfig{}, fmt.Errorf("BUDDY_TENANT_POLICY_TEMPLATE is invalid: %w", err)
+		}
+	}
+	if enabled && (tenantLimit == 0 || concurrentLimit == 0 || policyVersion == "" || policyRaw == "") {
+		return provisioning.AdmissionConfig{}, fmt.Errorf("namespace provisioning requires tenant and concurrency limits, policy version, and a valid tenant policy template")
+	}
+	return provisioning.AdmissionConfig{Enabled: enabled, TenantLimit: tenantLimit, ConcurrentLimit: concurrentLimit, PolicyVersion: policyVersion, Policy: policy}, nil
 }
 
 func loadAuthTokenTTL(getenv func(string) string) (time.Duration, error) {
@@ -159,6 +239,7 @@ func main() {
 	sessionStore := sessions.NewStore(database.Pool)
 	providerCredentials := credentials.NewStore(database.Pool, keySet)
 	gitCredentials := credentials.NewGitStore(database.Pool, keySet)
+	userProvisioner := provisioning.NewStore(database.Pool)
 	brokerCapabilities := credentials.NewCapabilities(database.Pool)
 
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
@@ -177,6 +258,22 @@ func main() {
 		os.Exit(1)
 	}
 	log.Info("Kubernetes API client initialized")
+	publisher := provisioning.Publisher{
+		Store:           userProvisioner,
+		Client:          k8sClient,
+		ID:              os.Getenv("HOSTNAME"),
+		Limit:           runtimeCfg.personalTenantAdmission.TenantLimit,
+		SystemNamespace: os.Getenv("BUDDY_SYSTEM_NAMESPACE"),
+	}
+	if runtimeCfg.personalTenantAdmission.Enabled {
+		verifyCtx, cancelVerify := context.WithTimeout(context.Background(), 5*time.Second)
+		err := publisher.Check(verifyCtx)
+		cancelVerify()
+		if err != nil {
+			log.Error(err, "tenant admission prerequisites unavailable")
+			os.Exit(1)
+		}
+	}
 
 	clientset, err := kubernetes.NewForConfig(kubeConfig)
 	if err != nil {
@@ -229,38 +326,68 @@ func main() {
 	credentialHandlers := gateway.NewCredentialHandlers(providerCredentials, k8sClient, identityStore)
 	credentialHandlers.SetGitStore(gitCredentials)
 	gitCredentialHandler := gitbroker.NewHandler(clientset, k8sClient, gitCredentials, identityStore, gitbroker.Audience)
+	var trustedProxyCIDRs []string
+	if rawCIDRs := strings.TrimSpace(os.Getenv("BUDDY_TRUSTED_PROXY_CIDRS")); rawCIDRs != "" {
+		trustedProxyCIDRs = strings.Split(rawCIDRs, ",")
+		if _, err := gateway.ParseTrustedProxyCIDRs(trustedProxyCIDRs); err != nil {
+			log.Error(err, "invalid BUDDY_TRUSTED_PROXY_CIDRS")
+			os.Exit(1)
+		}
+	}
+	var githubOAuthHandlers *gateway.GitHubOAuthHandlers
+	if runtimeCfg.githubOAuthEnabled {
+		githubProvider, err := gateway.NewGitHubOAuthProvider(runtimeCfg.githubOAuthClientID, runtimeCfg.githubOAuthSecret, hmacSecret)
+		if err != nil {
+			log.Error(err, "unable to initialize GitHub sign-in")
+			os.Exit(1)
+		}
+		githubProvider.SetProxyConfig(os.Getenv("BUDDY_EGRESS_GATEWAY_ADDR"), os.Getenv("BUDDY_SYSTEM_NAMESPACE"))
+		githubOAuthHandlers, err = gateway.NewGitHubOAuthHandlers(userProvisioner, identityStore, keySet, githubProvider,
+			runtimeCfg.personalTenantAdmission, runtimeCfg.githubOAuthClientID, runtimeCfg.githubAPICallbackURL, runtimeCfg.githubUICallbackURL, authenticator,
+			trustedProxyCIDRs)
+		if err != nil {
+			log.Error(err, "unable to initialize GitHub sign-in")
+			os.Exit(1)
+		}
+	}
 	serverCfg := gateway.Config{
-		ListenAddr:          listenAddr,
-		DrainTimeout:        time.Duration(drainTimeoutSec) * time.Second,
-		WSAllowedOrigins:    runtimeCfg.wsAllowedOrigins,
-		PropagationDelay:    5 * time.Second,
-		Auth:                authenticator,
-		Client:              k8sClient,
-		KubeClient:          clientset,
-		RemoteExecutor:      remoteExec,
-		PortForwardDialer:   pfDialer,
-		CredentialStore:     credentialStore,
-		ProviderHandler:     providerHandler,
-		AnthropicHandler:    anthropicHandler,
-		BrokerState:         sandboxState,
-		IdentityStore:       identityStore,
-		SessionStore:        sessionStore,
-		Credentials:         credentialHandlers,
-		ProviderCredentials: providerCredentials,
-		GitCredentials:      gitCredentials,
-		GitBrokerHandler:    gitCredentialHandler,
-		BrokerCapabilities:  brokerCapabilities,
-		StorageReady:        database.Ready,
-		TaskStore:           database,
-		HarnessStore:        database,
-		CustomHarnesses:     gateway.LoadCustomHarnessConfigFromEnv(),
-		ImagePrePull:        gateway.LoadImagePrePullConfigFromEnv(),
+		ListenAddr:              listenAddr,
+		DrainTimeout:            time.Duration(drainTimeoutSec) * time.Second,
+		WSAllowedOrigins:        runtimeCfg.wsAllowedOrigins,
+		PropagationDelay:        5 * time.Second,
+		Auth:                    authenticator,
+		Client:                  k8sClient,
+		KubeClient:              clientset,
+		RemoteExecutor:          remoteExec,
+		PortForwardDialer:       pfDialer,
+		CredentialStore:         credentialStore,
+		ProviderHandler:         providerHandler,
+		AnthropicHandler:        anthropicHandler,
+		BrokerState:             sandboxState,
+		IdentityStore:           identityStore,
+		UserProvisioner:         userProvisioner,
+		PersonalTenantAdmission: runtimeCfg.personalTenantAdmission,
+		GitHubOAuthHandlers:     githubOAuthHandlers,
+		CLIVerificationURI:      os.Getenv("BUDDY_CLI_VERIFICATION_URI"),
+		TrustedProxyCIDRs:       trustedProxyCIDRs,
+		SessionStore:            sessionStore,
+		Credentials:             credentialHandlers,
+		ProviderCredentials:     providerCredentials,
+		GitCredentials:          gitCredentials,
+		GitBrokerHandler:        gitCredentialHandler,
+		BrokerCapabilities:      brokerCapabilities,
+		StorageReady:            database.Ready,
+		TaskStore:               database,
+		HarnessStore:            database,
+		CustomHarnesses:         gateway.LoadCustomHarnessConfigFromEnv(),
+		ImagePrePull:            gateway.LoadImagePrePullConfigFromEnv(),
 	}
 
 	srv := gateway.NewServer(serverCfg)
 
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go publisher.Run(stopCtx, runtimeCfg.personalTenantAdmission.Enabled)
 	go sandboxState.Run(stopCtx)
 	go controller.RunGitBindingSweeper(stopCtx, gitCredentials, k8sClient)
 

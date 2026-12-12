@@ -2,12 +2,15 @@ package sbx
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
@@ -118,5 +121,61 @@ func TestLoginCmdExecution(t *testing.T) {
 	}
 	if ctx.Token != "valid-token" {
 		t.Errorf("expected token 'valid-token', got %q", ctx.Token)
+	}
+}
+
+func TestLoginCmdUsesBrowserApprovedCLIAddress(t *testing.T) {
+	authorizationExpires := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
+	tokenExpires := time.Now().Add(90 * 24 * time.Hour).UTC().Truncate(time.Second)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/device/authorizations":
+			var req map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["clientLabel"] == "" {
+				http.Error(w, "missing label", http.StatusBadRequest)
+				return
+			}
+			_, _ = fmt.Fprintf(w,
+				`{"deviceCode":"device-secret","userCode":"ABCD-EFGH-JKLM",`+
+					`"verificationUri":%q,"expiresAt":%q,"interval":1}`,
+				"https://buddy.example/device?user_code=ABCD-EFGH-JKLM", authorizationExpires.Format(time.RFC3339))
+		case "/api/v1/auth/device/token":
+			payload := fmt.Sprintf(`{"status":"approved","token":"new-cli-token","tokenExpiresAt":%q}`,
+				tokenExpires.Format(time.RFC3339))
+			_, _ = w.Write([]byte(payload))
+		case "/api/v1/auth/whoami":
+			if r.Header.Get("Authorization") != "Bearer new-cli-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(apiv1.WhoAmIResponse{User: "developer", Namespace: "team-a"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	flagConfig = configPath
+	defer func() { flagConfig = "" }()
+	cmd := newLoginCmd()
+	var output strings.Builder
+	cmd.SetOut(&output)
+	cmd.SetArgs([]string{"--context", "device-test", server.URL})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("device login failed: %v", err)
+	}
+	loaded, err := loadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CurrentContext != "device-test" || loaded.ActiveContext().Token != "new-cli-token" {
+		t.Fatalf("device credential was not persisted: %+v", loaded)
+	}
+	printedCode := strings.Contains(output.String(), "ABCD-EFGH-JKLM")
+	printedExpiry := strings.Contains(output.String(), "CLI credential expires:")
+	if !printedCode || !printedExpiry {
+		t.Fatalf("device login omitted approval instructions or expiry: %s", output.String())
 	}
 }

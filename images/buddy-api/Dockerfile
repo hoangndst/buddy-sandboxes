@@ -5,6 +5,7 @@ RUN go mod download
 COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY config/tenancy/ config/tenancy/
 COPY pkg/ pkg/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /buddy-api ./cmd/buddy-api
 

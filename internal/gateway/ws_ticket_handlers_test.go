@@ -19,7 +19,7 @@ import (
 
 const sessionStreamTicketRequest = `{"purpose":"session-stream","targetId":"sandbox/session-1|lease=0|mode=rw|follow=1"}`
 
-func TestIssueWSTicketRequiresSessionAndValidTarget(t *testing.T) {
+func TestIssueWSTicketRequiresApprovedCredentialAndValidTarget(t *testing.T) {
 	issuer := &wsTicketIssuerStub{}
 	handler := NewWSTicketHandlers(issuer, &Server{})
 	apiRequest := httptest.NewRequest(http.MethodPost, "/api/v1/ws-tickets", strings.NewReader(sessionStreamTicketRequest))
@@ -31,6 +31,16 @@ func TestIssueWSTicketRequiresSessionAndValidTarget(t *testing.T) {
 	handler.Issue(apiResponse, apiRequest)
 	if apiResponse.Code != http.StatusForbidden {
 		t.Fatalf("API token ticket issuance returned %d, want 403", apiResponse.Code)
+	}
+	cliRequest := httptest.NewRequest(http.MethodPost, "/api/v1/ws-tickets", strings.NewReader(`{"purpose":"pty","targetId":""}`))
+	cliRequest.Header.Set("Content-Type", "application/json")
+	cliRequest = cliRequest.WithContext(WithPrincipal(cliRequest.Context(), identity.Principal{
+		ID: "user-1", Namespace: "tenant", TokenID: "cli-1", TokenKind: identity.TokenKindCLI,
+	}))
+	cliResponse := httptest.NewRecorder()
+	handler.Issue(cliResponse, cliRequest)
+	if cliResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid CLI ticket target returned %d, want 400", cliResponse.Code)
 	}
 
 	badTarget := `{"purpose":"session-stream","targetId":"not-a-valid-target"}`

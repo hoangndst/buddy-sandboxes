@@ -1,7 +1,7 @@
 ---
 title: "buddy-sbx create user"
 linkTitle: "user"
-description: "Create a new user with an assigned namespace"
+description: "Create a user with a generated personal namespace"
 slug: "buddy-sbx_create_user"
 ---
 
@@ -9,7 +9,7 @@ slug: "buddy-sbx_create_user"
 
 ## buddy-sbx create user
 
-Create a new user with an assigned namespace
+Create a user with a generated personal namespace
 
 ```
 buddy-sbx create user <display-name> [flags]
@@ -18,8 +18,9 @@ buddy-sbx create user <display-name> [flags]
 ### Options
 
 ```
-  -h, --help               help for user
-      --namespace string   Target Kubernetes namespace for user sandboxes
+  -h, --help                    help for user
+      --namespace string        Unsupported: Buddy assigns a personal namespace
+      --wait-timeout duration   Maximum time to wait for namespace readiness (default 2m0s)
 ```
 
 ### Options inherited from parent commands

@@ -39,8 +39,8 @@ func NewWSTicketHandlers(store wsTicketStore, server *Server) *WSTicketHandlers 
 //nolint:gocyclo // Ticket issuance checks credential, target, and operation before persistence.
 func (h *WSTicketHandlers) Issue(w http.ResponseWriter, r *http.Request) {
 	p, ok := PrincipalFromContext(r.Context())
-	if !ok || p.TokenKind != identity.TokenKindSession {
-		http.Error(w, "Session authentication required", http.StatusForbidden)
+	if !ok || (p.TokenKind != identity.TokenKindSession && p.TokenKind != identity.TokenKindCLI) {
+		http.Error(w, "Session or CLI authentication required", http.StatusForbidden)
 		return
 	}
 	var req struct {

@@ -1,0 +1,115 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: buddy-personal-tenants
+  namespace: buddy-sandboxes-system
+spec:
+  hard:
+    count/tenants.sandboxes.buddy.io: "20"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: buddy-tenant-settings
+  namespace: buddy-sandboxes-system
+data:
+  concurrency: "2"
+  policies: |
+    {"local-v1":{"resourceQuota":{"pods":"20","requests.cpu":"8","requests.memory":"16Gi","limits.cpu":"16","limits.memory":"32Gi","persistentvolumeclaims":"5","requests.storage":"50Gi"},"defaultRequests":{"cpu":"100m","memory":"256Mi"},"defaultLimits":{"cpu":"2","memory":"2Gi"}}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: buddy-tenant-publisher
+  namespace: buddy-sandboxes-system
+rules:
+- apiGroups: ["sandboxes.buddy.io"]
+  resources: ["tenants"]
+  verbs: ["get","create","list"]
+- apiGroups: [""]
+  resources: ["resourcequotas"]
+  resourceNames: ["buddy-personal-tenants"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: buddy-tenant-publisher
+  namespace: buddy-sandboxes-system
+subjects:
+- {kind: ServiceAccount, name: buddy-api, namespace: buddy-sandboxes-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: buddy-tenant-publisher}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: buddy-tenant-controller
+rules:
+- apiGroups: ["sandboxes.buddy.io"]
+  resources: ["tenants"]
+  verbs: ["get","list","watch","update"]
+- apiGroups: ["sandboxes.buddy.io"]
+  resources: ["tenants/finalizers"]
+  verbs: ["update"]
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get","create","update","delete"]
+- apiGroups: [""]
+  resources: ["resourcequotas","limitranges"]
+  verbs: ["get","create","update"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["get","create","update"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["rolebindings"]
+  verbs: ["get","create","update"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["clusterroles"]
+  resourceNames: ["buddy-api-sandbox-access"]
+  verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: buddy-tenant-controller
+subjects:
+- {kind: ServiceAccount, name: buddy-sandboxes-controller-manager, namespace: buddy-sandboxes-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: buddy-tenant-controller}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: buddy-tenant-status
+  namespace: buddy-sandboxes-system
+rules:
+- apiGroups: ["sandboxes.buddy.io"]
+  resources: ["tenants/status"]
+  verbs: ["update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: buddy-tenant-status
+  namespace: buddy-sandboxes-system
+subjects:
+- {kind: ServiceAccount, name: buddy-sandboxes-controller-manager, namespace: buddy-sandboxes-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: buddy-tenant-status}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: buddy-tenant-admission-reader
+rules:
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["validatingadmissionpolicies","validatingadmissionpolicybindings"]
+  resourceNames: ["tenant-creation.sandboxes.buddy.io","tenant-binding.sandboxes.buddy.io"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: buddy-tenant-admission-reader
+subjects:
+- {kind: ServiceAccount, name: buddy-sandboxes-controller-manager, namespace: buddy-sandboxes-system}
+- {kind: ServiceAccount, name: buddy-api, namespace: buddy-sandboxes-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: buddy-tenant-admission-reader}

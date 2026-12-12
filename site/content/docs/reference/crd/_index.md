@@ -24,6 +24,7 @@ Package v1alpha1 contains API Schema definitions for the sandboxes v1alpha1 API 
 - [Sandbox](#sandbox)
 - [SandboxLease](#sandboxlease)
 - [SandboxPool](#sandboxpool)
+- [Tenant](#tenant)
 - [Workspace](#workspace)
 
 
@@ -463,6 +464,64 @@ _Appears in:_
 | `Suspending` | SuspensionPhaseSuspending indicates the sandbox pod is terminating to preserve PVC state.<br /> |
 | `Suspended` | SuspensionPhaseSuspended indicates the sandbox is suspended and consuming zero compute.<br /> |
 | `Resuming` | SuspensionPhaseResuming indicates the sandbox pod is being recreated to resume execution.<br /> |
+
+
+### Tenant
+
+
+
+Tenant lives in the installation namespace. Its name is the assigned namespace.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| :--- | :--- | :--- | :--- |
+| `apiVersion` _string_ | `sandboxes.buddy.io/v1alpha1` | | |
+| `kind` _string_ | `Tenant` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[TenantSpec](#tenantspec)_ |  |  |  |
+| `status` _[TenantStatus](#tenantstatus)_ |  |  |  |
+
+
+### TenantSpec
+
+
+
+TenantSpec binds a tenant namespace to one admitted account or organization.
+
+
+
+_Appears in:_
+- [Tenant](#tenant)
+
+| Field | Description | Default | Validation |
+| :--- | :--- | :--- | :--- |
+| `kind` _string_ |  | personal | Enum: [personal org]<br /> |
+| `operationID` _string_ |  |  | Pattern: `^op_[a-z2-7]\{26\}$`<br /> |
+| `userID` _string_ |  |  | Pattern: `^usr_[a-z2-7]\{26\}$`<br /> |
+| `policyVersion` _string_ |  |  | Pattern: `^[a-zA-Z0-9]([-_.a-zA-Z0-9]\{0,61\}[a-zA-Z0-9])?$`<br /> |
+| `policyDigest` _string_ |  |  | Pattern: `^[0-9a-f]\{64\}$`<br /> |
+| `proof` _string_ |  |  | Pattern: `^[0-9a-f]\{64\}$`<br /> |
+
+
+### TenantStatus
+
+
+
+
+
+
+
+_Appears in:_
+- [Tenant](#tenant)
+
+| Field | Description | Default | Validation |
+| :--- | :--- | :--- | :--- |
+| `namespaceUID` _string_ |  |  |  |
+| `verifiedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#time-v1-meta)_ |  |  |  |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ |  |  |  |
 
 
 ### Workspace

@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/hoangndst/buddy-sandboxes/pkg/client"
 )
@@ -21,23 +21,25 @@ func newLoginCmd(opts ...*RootOptions) *cobra.Command {
 		flagTokenFile    string
 		flagLoginLocal   bool
 		flagLoginContext string
+		flagDeviceName   string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "login [flags] [endpoint]",
 		Short: "Authenticate with a Buddy Sandboxes gateway and configure local context",
-		Long: `Login authenticates against a Buddy Sandboxes API using an administrator-issued token,
+		Long: `Login authenticates with a browser-approved CLI credential or an administrator-issued token,
 verifies identity via GET /api/v1/auth/whoami, and saves the connection
 context to ~/.buddy/config.yaml.`,
-		Example: `  # Log in interactively with a prompted token
+		Example: `  # Log in with browser approval
   buddy-sbx login https://gateway.buddy.example.com
 
-  # Log in using a token passed via flag
+  # Log in using an administrator-issued token
   buddy-sbx login --token <admin-token> https://gateway.buddy.example.com
 
   # Log in using a token read from a local file
   buddy-sbx login --token-file /secrets/admin.token https://gateway.buddy.example.com`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var deviceExpiry time.Time
 			endpoint := ""
 			if len(args) > 0 {
 				endpoint = args[0]
@@ -79,17 +81,19 @@ context to ~/.buddy/config.yaml.`,
 			}
 
 			if token == "" {
-				if term.IsTerminal(int(os.Stdin.Fd())) {
-					fmt.Print("Enter token: ")
-					byteToken, err := term.ReadPassword(int(os.Stdin.Fd()))
-					fmt.Println()
-					if err != nil {
-						return fmt.Errorf("failed to read token: %w", err)
-					}
-					token = strings.TrimSpace(string(byteToken))
-				} else {
-					return fmt.Errorf("token is required (use --token, --token-file, --local, or run in an interactive terminal)")
+				deviceName := strings.TrimSpace(flagDeviceName)
+				if deviceName == "" {
+					deviceName, _ = os.Hostname()
 				}
+				if deviceName == "" {
+					deviceName = "Buddy CLI"
+				}
+				deviceToken, expiresAt, err := runDeviceLogin(cmd.Context(), endpoint, deviceName, cmd.OutOrStdout())
+				if err != nil {
+					return err
+				}
+				token = deviceToken
+				deviceExpiry = expiresAt
 			}
 
 			if token == "" {
@@ -140,7 +144,10 @@ context to ~/.buddy/config.yaml.`,
 				return fmt.Errorf("failed to save configuration: %w", err)
 			}
 
-			fmt.Printf("Successfully logged in as %s to %s\n", whoami.User, endpoint)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Successfully logged in as %s to %s\n", whoami.User, endpoint)
+			if !deviceExpiry.IsZero() {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CLI credential expires: %s\n", deviceExpiry.Local().Format(time.RFC1123))
+			}
 			return nil
 		},
 	}
@@ -150,6 +157,7 @@ context to ~/.buddy/config.yaml.`,
 	cmd.Flags().BoolVar(&flagLoginLocal, "local", false,
 		"Use the loopback gateway and ~/.buddy/api-token")
 	cmd.Flags().StringVar(&flagLoginContext, "context", "", "Context name to assign")
+	cmd.Flags().StringVar(&flagDeviceName, "device-name", "", "Name shown when approving this CLI login")
 
 	return cmd
 }

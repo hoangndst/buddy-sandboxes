@@ -29,7 +29,7 @@ const (
 	PrePullDaemonSetPrefix = "buddy-agent-prepull"
 
 	prePullComponentLabel = "image-prepuller"
-	prePullManagedByLabel = "buddy-api"
+	prePullManagedByLabel = buddyAPISubject
 	prePullSpecHashAnn    = "buddy.io/prepull-spec-hash"
 	prePullImageAnn       = "buddy.io/prepull-image"
 
@@ -51,7 +51,10 @@ func LoadImagePrePullConfigFromEnv() ImagePrePullConfig {
 	rawEnabled := strings.TrimSpace(os.Getenv("BUDDY_IMAGE_PREPULL_ENABLED"))
 	enabled := rawEnabled == "" || (!strings.EqualFold(rawEnabled, "false") && rawEnabled != "0")
 
-	ns := strings.TrimSpace(os.Getenv("BUDDY_SYSTEM_NAMESPACE"))
+	ns := strings.TrimSpace(os.Getenv("BUDDY_PREPULL_NAMESPACE"))
+	if ns == "" {
+		ns = strings.TrimSpace(os.Getenv("BUDDY_SYSTEM_NAMESPACE"))
+	}
 	if ns == "" {
 		ns = strings.TrimSpace(os.Getenv("POD_NAMESPACE"))
 	}

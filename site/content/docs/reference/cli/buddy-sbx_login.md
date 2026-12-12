@@ -13,7 +13,7 @@ Authenticate with a Buddy Sandboxes gateway and configure local context
 
 ### Synopsis
 
-Login authenticates against a Buddy Sandboxes API using an administrator-issued token,
+Login authenticates with a browser-approved CLI credential or an administrator-issued token,
 verifies identity via GET /api/v1/auth/whoami, and saves the connection
 context to ~/.buddy/config.yaml.
 
@@ -24,10 +24,10 @@ buddy-sbx login [flags] [endpoint]
 ### Examples
 
 ```
-  # Log in interactively with a prompted token
+  # Log in with browser approval
   buddy-sbx login https://gateway.buddy.example.com
 
-  # Log in using a token passed via flag
+  # Log in using an administrator-issued token
   buddy-sbx login --token <admin-token> https://gateway.buddy.example.com
 
   # Log in using a token read from a local file
@@ -37,11 +37,12 @@ buddy-sbx login [flags] [endpoint]
 ### Options
 
 ```
-      --context string      Context name to assign
-  -h, --help                help for login
-      --local               Use the loopback gateway and ~/.buddy/api-token
-      --token string        Authentication bearer token
-      --token-file string   Read the authentication bearer token from a private file
+      --context string       Context name to assign
+      --device-name string   Name shown when approving this CLI login
+  -h, --help                 help for login
+      --local                Use the loopback gateway and ~/.buddy/api-token
+      --token string         Authentication bearer token
+      --token-file string    Read the authentication bearer token from a private file
 ```
 
 ### Options inherited from parent commands

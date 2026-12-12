@@ -16,6 +16,7 @@ COPY cmd/ cmd/
 COPY api/ api/
 COPY pkg/ pkg/
 COPY internal/ internal/
+COPY config/tenancy/ config/tenancy/
 
 # Build
 # the GOARCH has not a default value to allow the binary be built according to the host where the command

@@ -19,6 +19,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 type memHarnessStore struct {
@@ -534,7 +535,23 @@ func TestTaskDispatcherCustomHarnessHardening(t *testing.T) {
 		t.Fatalf("CreateHarness: %v", err)
 	}
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	var capturedSbx *sandboxesv1alpha1.Sandbox
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if err := c.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+				if sbx, ok := obj.(*sandboxesv1alpha1.Sandbox); ok {
+					capturedSbx = sbx.DeepCopy()
+					failed := sbx.DeepCopy()
+					failed.Status.Phase = sandboxesv1alpha1.SandboxPhaseFailed
+					return c.Status().Update(ctx, failed)
+				}
+				return nil
+			},
+		}).Build()
 	dispatcher := NewTaskDispatcher(memStore, fakeClient, &mockStreamExecutor{}, "worker-hardened")
 	dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, &mockCapabilityLifecycle{})
 	dispatcher.SetHarnesses(hs)
@@ -543,20 +560,6 @@ func TestTaskDispatcherCustomHarnessHardening(t *testing.T) {
 		RegistryAllowlist: []string{"ghcr.io/buddy-org"},
 		RuntimeClassName:  "kata",
 	})
-
-	var capturedSbx *sandboxesv1alpha1.Sandbox
-	go func() {
-		for i := 0; i < 50; i++ {
-			time.Sleep(5 * time.Millisecond)
-			var sbx sandboxesv1alpha1.Sandbox
-			if err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "sbx-exec-custom-1"}, &sbx); err == nil {
-				capturedSbx = sbx.DeepCopy()
-				sbx.Status.Phase = sandboxesv1alpha1.SandboxPhaseFailed
-				_ = fakeClient.Status().Update(ctx, &sbx)
-				return
-			}
-		}
-	}()
 
 	task := &store.Task{ID: "task-custom-1", UserID: "usr_1", Namespace: "team-a", WorkspaceName: "ws-1", Prompt: "hi", IdempotencyKey: "idem-custom-1", MaxAttempts: 1}
 	if _, _, err := memStore.CreateTask(ctx, task, "exec-custom-1"); err != nil {

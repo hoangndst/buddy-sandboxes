@@ -72,7 +72,12 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='014_session_sandbox_uid')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='015_agent_legacy_owner_backfill')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='019_task_budgets')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='020_execution_response')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='020_execution_response')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='021_cli_credentials')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='022_cli_device_authorizations')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='023_personal_tenant_provisioning')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='024_tenant_policy_snapshot')
+ AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='025_tenant_binding')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}

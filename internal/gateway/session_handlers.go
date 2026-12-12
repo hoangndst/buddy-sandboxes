@@ -578,7 +578,7 @@ func (h *SessionHandlers) StreamSession(w http.ResponseWriter, r *http.Request, 
 
 	if h.server != nil {
 		streamID := generateRandomID("stream")
-		h.server.registerSession(streamID, wsConn, sessionCancel)
+		h.server.registerSession(streamID, requestTokenID(r), wsConn, sessionCancel)
 		defer h.server.deregisterSession(streamID)
 	}
 

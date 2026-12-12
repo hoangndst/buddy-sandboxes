@@ -7,6 +7,7 @@ resources:
 - bases/sandboxes.buddy.io_workspaces.yaml
 - bases/sandboxes.buddy.io_sandboxpools.yaml
 - bases/sandboxes.buddy.io_sandboxleases.yaml
+- bases/sandboxes.buddy.io_tenants.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:
