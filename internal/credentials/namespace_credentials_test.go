@@ -108,6 +108,12 @@ func verifySandboxCredentialIsolation(t *testing.T, providers *Store, memberID, 
 	if err := providers.SetSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1", "sk-personal-only", Options{Name: "personal-only"}); err != nil {
 		t.Fatalf("SetSandboxAudited: %v", err)
 	}
+	if err := providers.SetSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1", "sk-personal-unnamed"); err != nil {
+		t.Fatalf("SetSandboxAudited(unnamed): %v", err)
+	}
+	if err := providers.DeleteSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1"); err != nil {
+		t.Fatalf("DeleteSandboxAudited(unnamed): %v", err)
+	}
 	hasLeak, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "personal-only")
 	if err != nil {
 		t.Fatalf("HasForSandboxInNamespace leak check: %v", err)

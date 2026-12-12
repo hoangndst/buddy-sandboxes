@@ -187,8 +187,12 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	ns, _ := TenantNamespaceFromContext(r.Context())
+	ns, hasNS := TenantNamespaceFromContext(r.Context())
 	if ns == "" {
+		if hasNS && principal.Role != roleAdmin {
+			http.Error(w, "Forbidden: no active namespace", http.StatusForbidden)
+			return
+		}
 		ns = defaultTenantNamespace
 	}
 

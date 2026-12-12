@@ -317,4 +317,15 @@ func TestListTasksRejectsForeignNamespaceQuery(t *testing.T) {
 	if recSame.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK for active namespace query, got %d: %s", recSame.Code, recSame.Body.String())
 	}
+
+	// Non-admin with explicitly empty active namespace cannot create tasks in "default".
+	emptyCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr-1", Role: identity.RoleUser})
+	emptyCtx = WithTenantNamespace(emptyCtx, "")
+	reqCreate := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader([]byte(`{"agentId":"codex","prompt":"hi"}`))).WithContext(emptyCtx)
+	reqCreate.Header.Set("Idempotency-Key", "idem-empty-ns")
+	recCreate := httptest.NewRecorder()
+	th.CreateTaskHandler(recCreate, reqCreate)
+	if recCreate.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden when non-admin has empty active namespace, got %d: %s", recCreate.Code, recCreate.Body.String())
+	}
 }

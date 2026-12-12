@@ -142,7 +142,7 @@ func (s *Store) set(ctx context.Context, actorUserID, namespace, service, scope,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	targetKey := opt.Name
-	if targetKey == "" && scope != ScopeNamespace {
+	if targetKey == "" && scope != ScopeNamespace && strings.TrimSpace(namespace) == "" {
 		if err := upsertLegacyProviderCredential(ctx, tx, id, actorUserID, service, scope, sandboxName, ciphertext, version, opt); err != nil {
 			return err
 		}
