@@ -50,18 +50,29 @@ type githubIdentityProvider interface {
 	ExchangeCode(context.Context, string, string, string) (string, string, error)
 }
 
+type uiCallbackMatcher struct {
+	exact       string
+	scheme      string
+	port        string
+	path        string
+	labels      []string
+	labelPrefix string
+	labelSuffix string
+}
+
 type GitHubOAuthHandlers struct {
-	store          githubOAuthTransactionStore
-	identities     IdentityDataStore
-	keys           *credentials.KeySet
-	provider       githubIdentityProvider
-	admission      provisioning.AdmissionConfig
-	clientID       string
-	apiCallbackURL string
-	uiCallbackURL  *url.URL
-	verifier       PrincipalAuthenticator
-	loginCompleter githubLoginCompleter
-	trustedProxies []*net.IPNet
+	store              githubOAuthTransactionStore
+	identities         IdentityDataStore
+	keys               *credentials.KeySet
+	provider           githubIdentityProvider
+	admission          provisioning.AdmissionConfig
+	clientID           string
+	apiCallbackURL     string
+	uiCallbackURL      *url.URL
+	uiCallbackMatchers []uiCallbackMatcher
+	verifier           PrincipalAuthenticator
+	loginCompleter     githubLoginCompleter
+	trustedProxies     []*net.IPNet
 }
 
 func NewGitHubOAuthHandlers(store githubOAuthTransactionStore, identities IdentityDataStore, keys *credentials.KeySet, provider githubIdentityProvider, admission provisioning.AdmissionConfig, clientID, apiCallbackURL, uiCallbackURL string, auth Authenticator, trustedProxyCIDRs []string) (*GitHubOAuthHandlers, error) {
@@ -86,10 +97,108 @@ func NewGitHubOAuthHandlers(store githubOAuthTransactionStore, identities Identi
 
 func validOAuthCallback(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u == nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackVerificationHost(u.Hostname()))) {
+	if err != nil || u == nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Scheme != httpsScheme && !(u.Scheme == httpScheme && isLoopbackVerificationHost(u.Hostname()))) {
 		return nil, errors.New("callback must be an HTTPS URL, or loopback HTTP for development")
 	}
 	return u, nil
+}
+
+// ParseUICallbackAllowlist parses and validates comma-separated UI callback URL
+// patterns. Wildcard '*' is allowed at most once in the leftmost DNS label of
+// an HTTPS URL with a non-empty literal prefix or suffix.
+func ParseUICallbackAllowlist(patterns []string) ([]uiCallbackMatcher, error) {
+	matchers := make([]uiCallbackMatcher, 0, len(patterns))
+	for _, raw := range patterns {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.Contains(trimmed, "*") {
+			u, err := validOAuthCallback(trimmed)
+			if err != nil {
+				return nil, fmt.Errorf("invalid UI callback allowlist entry %q: %w", trimmed, err)
+			}
+			matchers = append(matchers, uiCallbackMatcher{exact: u.String()})
+			continue
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil || u == nil || u.Scheme != httpsScheme || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("wildcard UI callback allowlist entry %q must be an HTTPS URL without userinfo, query, or fragment", trimmed)
+		}
+		host := strings.ToLower(u.Hostname())
+		if strings.Count(u.Host, "*") != 1 || strings.Count(host, "*") != 1 {
+			return nil, fmt.Errorf("wildcard UI callback allowlist entry %q must contain exactly one '*' in the hostname", trimmed)
+		}
+		labels := strings.Split(host, ".")
+		if len(labels) < 3 || !strings.Contains(labels[0], "*") {
+			return nil, fmt.Errorf("wildcard UI callback allowlist entry %q must scope '*' to the leftmost DNS label", trimmed)
+		}
+		prefix, suffix, ok := strings.Cut(labels[0], "*")
+		if !ok || (len(prefix) < 3 && len(suffix) < 3) {
+			return nil, fmt.Errorf("wildcard UI callback allowlist entry %q must include at least 3 literal characters around '*'", trimmed)
+		}
+		matchers = append(matchers, uiCallbackMatcher{
+			scheme:      u.Scheme,
+			port:        u.Port(),
+			path:        u.Path,
+			labels:      labels,
+			labelPrefix: prefix,
+			labelSuffix: suffix,
+		})
+	}
+	return matchers, nil
+}
+
+// SetUICallbackAllowlist configures additional allowed UI callback URLs or scoped patterns.
+func (h *GitHubOAuthHandlers) SetUICallbackAllowlist(patterns []string) error {
+	matchers, err := ParseUICallbackAllowlist(patterns)
+	if err != nil {
+		return err
+	}
+	h.uiCallbackMatchers = matchers
+	return nil
+}
+
+func (h *GitHubOAuthHandlers) resolveUICallback(requested string) (string, error) {
+	trimmed := strings.TrimSpace(requested)
+	if trimmed == "" {
+		return h.uiCallbackURL.String(), nil
+	}
+	u, err := validOAuthCallback(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if u.String() == h.uiCallbackURL.String() {
+		return u.String(), nil
+	}
+	for _, m := range h.uiCallbackMatchers {
+		if m.matches(u) {
+			return u.String(), nil
+		}
+	}
+	return "", errors.New("GitHub UI callback URL is not allowlisted")
+}
+
+func (m uiCallbackMatcher) matches(u *url.URL) bool {
+	if m.exact != "" {
+		return u.String() == m.exact
+	}
+	if u.Scheme != m.scheme || u.Port() != m.port || u.Path != m.path {
+		return false
+	}
+	labels := strings.Split(strings.ToLower(u.Hostname()), ".")
+	if len(labels) != len(m.labels) {
+		return false
+	}
+	for i := 1; i < len(labels); i++ {
+		if labels[i] != m.labels[i] {
+			return false
+		}
+	}
+	first := labels[0]
+	return len(first) >= len(m.labelPrefix)+len(m.labelSuffix) &&
+		strings.HasPrefix(first, m.labelPrefix) &&
+		strings.HasSuffix(first, m.labelSuffix)
 }
 
 func (h *GitHubOAuthHandlers) Routes(r chi.Router, limiter *RateLimiter) {
@@ -108,12 +217,18 @@ func (h *GitHubOAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 		Intent           string `json:"intent"`
 		State            string `json:"state"`
 		HandoffChallenge string `json:"handoffChallenge"`
+		UICallback       string `json:"uiCallback"`
 	}
 	if !decodeIdentityRequest(w, r, &req) {
 		return
 	}
 	if (req.Intent != provisioning.OAuthIntentLogin && req.Intent != provisioning.OAuthIntentLink) || !validOAuthNonce(req.State) || !validPKCEChallenge(req.HandoffChallenge) {
 		http.Error(w, "Invalid GitHub authorization request", http.StatusBadRequest)
+		return
+	}
+	uiCallback, err := h.resolveUICallback(req.UICallback)
+	if err != nil {
+		http.Error(w, "Invalid GitHub UI callback URL", http.StatusBadRequest)
 		return
 	}
 	linkUserID := ""
@@ -148,7 +263,7 @@ func (h *GitHubOAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 	tx := provisioning.OAuthTransaction{
 		ID: "oauth_" + transactionID[:20], PKCEVerifierCiphertext: encryptedVerifier, PKCEKeyVersion: keyVersion,
 		HandoffChallenge: req.HandoffChallenge, Intent: req.Intent, LinkUserID: linkUserID,
-		UICallback: h.uiCallbackURL.String(), ExpiresAt: expiresAt,
+		UICallback: uiCallback, ExpiresAt: expiresAt,
 	}
 	if err := h.store.CreateOAuthTransaction(r.Context(), tx, req.State); err != nil {
 		http.Error(w, "Unable to start GitHub authorization", http.StatusServiceUnavailable)
@@ -173,7 +288,7 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
-	if state == "" || code == "" || len(code) > 4096 {
+	if !validOAuthNonce(state) {
 		h.redirectOAuthResult(w, r, "authorization_failed", state, "")
 		return
 	}
@@ -188,6 +303,10 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		} else {
 			http.Error(w, "GitHub sign-in is temporarily unavailable", http.StatusServiceUnavailable)
 		}
+		return
+	}
+	if code == "" || len(code) > 4096 || r.URL.Query().Get("error") != "" {
+		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
 	}
 	verifierBytes, err := h.keys.Decrypt(tx.PKCEKeyVersion, tx.PKCEVerifierCiphertext)
@@ -417,11 +536,13 @@ func (h *GitHubOAuthHandlers) allowRequest(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *GitHubOAuthHandlers) redirectOAuthResult(w http.ResponseWriter, r *http.Request, result, state, callback string, handoffCode ...string) {
-	if callback == "" {
-		callback = h.uiCallbackURL.String()
+	resolved, err := h.resolveUICallback(callback)
+	if err != nil {
+		http.Error(w, "GitHub authorization failed", http.StatusBadRequest)
+		return
 	}
-	u, err := url.Parse(callback)
-	if err != nil || u == nil || u.String() != h.uiCallbackURL.String() {
+	u, err := url.Parse(resolved)
+	if err != nil || u == nil {
 		http.Error(w, "GitHub authorization failed", http.StatusBadRequest)
 		return
 	}

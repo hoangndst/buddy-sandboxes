@@ -67,6 +67,19 @@ func TestLoadRuntimeConfigRequiresCompleteGitHubSignInSettings(t *testing.T) {
 	if _, err := loadRuntimeConfig(getenv); err != nil {
 		t.Fatalf("complete GitHub sign-in configuration rejected: %v", err)
 	}
+	values["BUDDY_GITHUB_UI_CALLBACK_ALLOWLIST"] = "https://bsbx.hoangndst.com/auth/github/callback,http://localhost:3000/auth/github/callback,https://buddy-sandboxes-*-hoangndsts-projects.vercel.app/auth/github/callback"
+	cfg, err := loadRuntimeConfig(getenv)
+	if err != nil {
+		t.Fatalf("valid GitHub UI callback allowlist rejected: %v", err)
+	}
+	if len(cfg.githubUICallbackAllowlist) != 3 {
+		t.Fatalf("unexpected allowlist length: %d", len(cfg.githubUICallbackAllowlist))
+	}
+	values["BUDDY_GITHUB_UI_CALLBACK_ALLOWLIST"] = "https://*.vercel.app/auth/github/callback"
+	if _, err := loadRuntimeConfig(getenv); err == nil {
+		t.Fatal("broad *.vercel.app wildcard accepted")
+	}
+	delete(values, "BUDDY_GITHUB_UI_CALLBACK_ALLOWLIST")
 	delete(values, "BUDDY_GITHUB_OAUTH_CLIENT_SECRET")
 	if _, err := loadRuntimeConfig(getenv); err == nil {
 		t.Fatal("incomplete GitHub OAuth credentials accepted")

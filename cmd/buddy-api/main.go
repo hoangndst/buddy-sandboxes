@@ -38,18 +38,19 @@ import (
 var scheme = runtime.NewScheme()
 
 type runtimeConfig struct {
-	databaseURL             string
-	encryptionKeys          string
-	activeKeyVersion        int
-	hmac                    []byte
-	authTokenTTL            time.Duration
-	wsAllowedOrigins        []string
-	personalTenantAdmission provisioning.AdmissionConfig
-	githubOAuthEnabled      bool
-	githubOAuthClientID     string
-	githubOAuthSecret       string
-	githubAPICallbackURL    string
-	githubUICallbackURL     string
+	databaseURL               string
+	encryptionKeys            string
+	activeKeyVersion          int
+	hmac                      []byte
+	authTokenTTL              time.Duration
+	wsAllowedOrigins          []string
+	personalTenantAdmission   provisioning.AdmissionConfig
+	githubOAuthEnabled        bool
+	githubOAuthClientID       string
+	githubOAuthSecret         string
+	githubAPICallbackURL      string
+	githubUICallbackURL       string
+	githubUICallbackAllowlist []string
 }
 
 func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
@@ -81,6 +82,13 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 	config.githubOAuthSecret = strings.TrimSpace(getenv("BUDDY_GITHUB_OAUTH_CLIENT_SECRET"))
 	config.githubAPICallbackURL = strings.TrimSpace(getenv("BUDDY_GITHUB_API_CALLBACK_URL"))
 	config.githubUICallbackURL = strings.TrimSpace(getenv("BUDDY_GITHUB_UI_CALLBACK_URL"))
+	if rawAllowlist := strings.TrimSpace(getenv("BUDDY_GITHUB_UI_CALLBACK_ALLOWLIST")); rawAllowlist != "" {
+		allowlist := strings.Split(rawAllowlist, ",")
+		if _, err := gateway.ParseUICallbackAllowlist(allowlist); err != nil {
+			return runtimeConfig{}, fmt.Errorf("invalid BUDDY_GITHUB_UI_CALLBACK_ALLOWLIST: %w", err)
+		}
+		config.githubUICallbackAllowlist = allowlist
+	}
 	if (config.githubOAuthClientID == "") != (config.githubOAuthSecret == "") {
 		return runtimeConfig{}, fmt.Errorf("GitHub OAuth client ID and client secret must be configured together")
 	}
@@ -347,6 +355,10 @@ func main() {
 			trustedProxyCIDRs)
 		if err != nil {
 			log.Error(err, "unable to initialize GitHub sign-in")
+			os.Exit(1)
+		}
+		if err := githubOAuthHandlers.SetUICallbackAllowlist(runtimeCfg.githubUICallbackAllowlist); err != nil {
+			log.Error(err, "unable to configure GitHub UI callback allowlist")
 			os.Exit(1)
 		}
 	}
