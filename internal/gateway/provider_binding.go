@@ -65,7 +65,7 @@ func BuildProviderBinding(
 	params ProviderBindingParams,
 	sbx *sandboxesv1alpha1.Sandbox,
 ) ([]byte, error) {
-	if params.Provider == "" {
+	if params.Provider == "" && params.CredentialID == "" {
 		return nil, nil
 	}
 	if providerCreds == nil || brokerCaps == nil {
@@ -75,7 +75,8 @@ func BuildProviderBinding(
 		}
 	}
 
-	if err := resolveProviderBindingCredential(ctx, providerCreds, &params); err != nil {
+	resolvedMeta, resolvedByID, err := resolveProviderBindingCredential(ctx, providerCreds, &params)
+	if err != nil {
 		return nil, err
 	}
 
@@ -91,24 +92,25 @@ func BuildProviderBinding(
 		HasForSandboxInNamespace(context.Context, string, string, string, string, string) (bool, error)
 		GetRecordForSandboxInNamespace(context.Context, string, string, string, string, string) (credentials.Record, error)
 	}
-	var exists bool
-	var err error
-	if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
-		exists, err = nsPolicy.HasForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
-	} else {
-		exists, err = providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
-	}
-	if err != nil {
-		return nil, &ProviderBindingError{
-			StatusCode: http.StatusServiceUnavailable,
-			Message:    "Provider credential store is unavailable",
-			Err:        err,
+	if !resolvedByID {
+		var exists bool
+		if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
+			exists, err = nsPolicy.HasForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
+		} else {
+			exists, err = providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
 		}
-	}
-	if !exists {
-		return nil, &ProviderBindingError{
-			StatusCode: http.StatusConflict,
-			Message:    "Provider credential is not configured; run buddy-sbx secret set first",
+		if err != nil {
+			return nil, &ProviderBindingError{
+				StatusCode: http.StatusServiceUnavailable,
+				Message:    "Provider credential store is unavailable",
+				Err:        err,
+			}
+		}
+		if !exists {
+			return nil, &ProviderBindingError{
+				StatusCode: http.StatusConflict,
+				Message:    "Provider credential is not configured; run buddy-sbx secret set first",
+			}
 		}
 	}
 
@@ -125,15 +127,19 @@ func BuildProviderBinding(
 	if providerService.SupportsDefaultModel {
 		effectiveModel := params.Model
 		if effectiveModel == "" {
-			var rec credentials.Record
-			var recErr error
-			if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
-				rec, recErr = nsPolicy.GetRecordForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
+			if resolvedByID {
+				effectiveModel = resolvedMeta.DefaultModel
 			} else {
-				rec, recErr = providerCreds.GetRecordForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
-			}
-			if recErr == nil && rec.DefaultModel != "" {
-				effectiveModel = rec.DefaultModel
+				var rec credentials.Record
+				var recErr error
+				if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
+					rec, recErr = nsPolicy.GetRecordForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
+				} else {
+					rec, recErr = providerCreds.GetRecordForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
+				}
+				if recErr == nil && rec.DefaultModel != "" {
+					effectiveModel = rec.DefaultModel
+				}
 			}
 		}
 		if effectiveModel != "" {
@@ -190,43 +196,43 @@ func BuildProviderBinding(
 	return hash, nil
 }
 
-func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) error {
+func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) (credentials.Metadata, bool, error) {
 	type idLookup interface {
 		GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
 	}
 	lookup, hasIDLookup := providerCreds.(idLookup)
 	if params.CredentialID == "" {
 		if params.CredentialKey == "" && hasIDLookup {
-			return &ProviderBindingError{
+			return credentials.Metadata{}, false, &ProviderBindingError{
 				StatusCode: http.StatusBadRequest,
 				Message:    "credentialId is required when provider is set",
 			}
 		}
-		return nil
+		return credentials.Metadata{}, false, nil
 	}
 	if !hasIDLookup {
-		return &ProviderBindingError{
+		return credentials.Metadata{}, false, &ProviderBindingError{
 			StatusCode: http.StatusServiceUnavailable,
 			Message:    "Provider credential store does not support credentialId lookup",
 		}
 	}
 	meta, err := lookup.GetByIDInNamespace(ctx, params.CredentialID, params.UserID, params.Namespace, params.SandboxName)
 	if err != nil {
-		return &ProviderBindingError{
+		return credentials.Metadata{}, false, &ProviderBindingError{
 			StatusCode: http.StatusConflict,
 			Message:    "Referenced provider credential was not found or is not accessible",
 			Err:        err,
 		}
 	}
 	if params.Provider != "" && params.Provider != meta.Service {
-		return &ProviderBindingError{
+		return credentials.Metadata{}, false, &ProviderBindingError{
 			StatusCode: http.StatusBadRequest,
 			Message:    fmt.Sprintf("Credential %q belongs to provider %q, not %q", params.CredentialID, meta.Service, params.Provider),
 		}
 	}
 	params.Provider = meta.Service
 	params.CredentialKey = meta.Name
-	return nil
+	return meta, true, nil
 }
 
 func resolveProviderCapabilityExpiresAt(now time.Time, params ProviderBindingParams) time.Time {

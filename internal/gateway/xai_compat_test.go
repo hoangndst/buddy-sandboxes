@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -183,6 +184,79 @@ func TestBuildProviderBindingThreadsCredentialKey(t *testing.T) {
 	}
 	if gotModel != "grok-3" {
 		t.Fatalf("OPENAI_MODEL = %q, want grok-3", gotModel)
+	}
+}
+
+type idAwareProviderRecordResolverStub struct {
+	namedProviderRecordResolverStub
+	byID map[string]credentials.Metadata
+}
+
+func (s *idAwareProviderRecordResolverStub) GetByIDInNamespace(_ context.Context, id, _, _, _ string) (credentials.Metadata, error) {
+	meta, ok := s.byID[id]
+	if !ok {
+		return credentials.Metadata{}, fmt.Errorf("not found")
+	}
+	return meta, nil
+}
+
+func TestBuildProviderBindingCredentialIDOnlyAndDefaultModel(t *testing.T) {
+	creds := &idAwareProviderRecordResolverStub{
+		namedProviderRecordResolverStub: namedProviderRecordResolverStub{
+			records: map[string]credentials.Record{
+				"openai/shared": {
+					Key:          "user-secret",
+					DefaultModel: "gpt-4o-mini",
+				},
+			},
+		},
+		byID: map[string]credentials.Metadata{
+			"cred-ns-1": {
+				ID:           "cred-ns-1",
+				Service:      credentials.ServiceOpenAI,
+				Name:         "shared",
+				Scope:        credentials.ScopeNamespace,
+				Namespace:    "default",
+				DefaultModel: "gpt-4.1",
+			},
+		},
+	}
+	caps := &recordingCapabilityLifecycleStub{}
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "work", Namespace: "default"},
+	}
+
+	hash, err := BuildProviderBinding(t.Context(), creds, caps, ProviderBindingParams{
+		UserID:       "usr-1",
+		Namespace:    "default",
+		SandboxName:  "work",
+		CreationID:   "cid-1",
+		CredentialID: "cred-ns-1",
+	}, sbx)
+	if err != nil {
+		t.Fatalf("BuildProviderBinding with credentialId only: %v", err)
+	}
+	if len(hash) == 0 || !sbx.Spec.Network.AllowAPIBroker {
+		t.Fatalf("expected capability hash and broker network enabled, got hash=%v allowBroker=%v", hash, sbx.Spec.Network.AllowAPIBroker)
+	}
+	var gotModel string
+	for _, env := range sbx.Spec.Env {
+		if env.Name == "OPENAI_MODEL" {
+			gotModel = env.Value
+		}
+	}
+	if gotModel != "gpt-4.1" {
+		t.Fatalf("OPENAI_MODEL = %q, want gpt-4.1 from selected credentialId", gotModel)
+	}
+
+	if _, err := BuildProviderBinding(t.Context(), creds, caps, ProviderBindingParams{
+		UserID:       "usr-1",
+		Namespace:    "default",
+		SandboxName:  "work",
+		CreationID:   "cid-2",
+		CredentialID: "missing-id",
+	}, &sandboxesv1alpha1.Sandbox{}); err == nil {
+		t.Fatal("expected error for unknown credentialId when provider is omitted")
 	}
 }
 

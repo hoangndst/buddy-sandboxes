@@ -232,3 +232,16 @@ func TestAgentLegacyOwnerBackfillMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialIDsMigrationBackfillsCapabilitiesBeforeRename(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/029_credential_ids.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	backfillIdx := strings.Index(content, "UPDATE broker_capabilities bc")
+	renameIdx := strings.Index(content, "UPDATE service_credentials")
+	if backfillIdx < 0 || renameIdx < 0 || backfillIdx > renameIdx {
+		t.Fatalf("029_credential_ids.sql must backfill broker_capabilities.credential_id before renaming service_credentials.target_key (backfillIdx=%d, renameIdx=%d)", backfillIdx, renameIdx)
+	}
+}
