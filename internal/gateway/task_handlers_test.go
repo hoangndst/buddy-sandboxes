@@ -1218,4 +1218,30 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when inherited credential was deleted, got %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// 7. Flexible harness (opencode with gpt-4.1) without any credentialId is rejected on task submission.
+	noCredAgentReq, _ := json.Marshal(apiv1.CreateAgentRequest{
+		Name:      "Flex No Cred",
+		HarnessID: "opencode",
+		ModelName: "gpt-4.1",
+		OwnerKind: "user",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(noCredAgentReq)).WithContext(ctx))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for flexible agent without default cred, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var noCredAgent apiv1.AgentResponse
+	_ = json.NewDecoder(rec.Body).Decode(&noCredAgent)
+	noCredTaskBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		AgentID: noCredAgent.ID,
+		Prompt:  "Should require credentialId",
+	})
+	noCredTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(noCredTaskBody)).WithContext(ctx)
+	noCredTaskReq.Header.Set("Idempotency-Key", "idemp-no-cred-flex")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, noCredTaskReq)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for flexible harness task without credentialId, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

@@ -565,7 +565,24 @@ func (h *Handlers) prepareAgentSandboxRequest(
 		return nil, "", status, errMsg
 	}
 
-	plan, err := agents.PlanInteractive(agents.AgentFromStore(agentRecord), harnessSpec, agents.InteractiveOptions{
+	if req.CredentialID == "" && agentRecord.CredentialID != nil && strings.TrimSpace(*agentRecord.CredentialID) != "" {
+		req.CredentialID = strings.TrimSpace(*agentRecord.CredentialID)
+	}
+	agentSpec := agents.AgentFromStore(agentRecord)
+	if req.CredentialID != "" && h.providerCredentials != nil {
+		type idLookup interface {
+			GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
+		}
+		if lookup, ok := any(h.providerCredentials).(idLookup); ok {
+			meta, credErr := lookup.GetByIDInNamespace(ctx, req.CredentialID, principal.ID, ns, req.Name)
+			if credErr != nil {
+				return nil, "", http.StatusConflict, "Referenced provider credential was not found or is not accessible"
+			}
+			agentSpec.Provider = meta.Service
+		}
+	}
+
+	plan, err := agents.PlanInteractive(agentSpec, harnessSpec, agents.InteractiveOptions{
 		ModelOverride: req.Model,
 	})
 	if err != nil {
@@ -574,9 +591,6 @@ func (h *Handlers) prepareAgentSandboxRequest(
 
 	if err := applyInteractivePlanToRequest(req, plan, h.customHarnesses); err != nil {
 		return nil, "", http.StatusBadRequest, err.Error()
-	}
-	if req.CredentialID == "" && agentRecord.CredentialID != nil && strings.TrimSpace(*agentRecord.CredentialID) != "" {
-		req.CredentialID = strings.TrimSpace(*agentRecord.CredentialID)
 	}
 	return &plan, agentRecord.ID, 0, ""
 }

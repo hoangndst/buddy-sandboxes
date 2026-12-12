@@ -220,7 +220,11 @@ func (h *TaskHandlers) validateTaskCredential(
 	if effectiveCredID == "" {
 		if h.credentials != nil {
 			spec := h.resolveHarnessSpec(r.Context(), harnessID)
-			if spec.Provider != "" {
+			provider, pErr := agents.ResolveHarnessProvider(spec, agents.AgentFromStore(agent))
+			if pErr != nil {
+				return nil, http.StatusBadRequest, pErr.Error()
+			}
+			if provider != "" {
 				return nil, http.StatusBadRequest, "credentialId is required for this agent"
 			}
 		}

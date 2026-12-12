@@ -559,22 +559,25 @@ const (
 	exitCodeConfig  = 78
 )
 
-func (d *TaskDispatcher) resolveTaskCredentialProvider(ctx context.Context, task *store.Task, credID string) string {
-	if credID == "" || d.providerCredentials == nil {
-		return ""
+func (d *TaskDispatcher) resolveTaskCredentialProvider(ctx context.Context, task *store.Task, credID string) (string, error) {
+	if credID == "" {
+		return "", nil
+	}
+	if d.providerCredentials == nil {
+		return "", fmt.Errorf("provider credential store is not configured on gateway")
 	}
 	type idLookup interface {
 		GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
 	}
 	lookup, ok := d.providerCredentials.(idLookup)
 	if !ok {
-		return ""
+		return "", fmt.Errorf("provider credential store does not support credentialId lookup")
 	}
 	meta, err := lookup.GetByIDInNamespace(ctx, credID, task.UserID, task.Namespace, "")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("referenced provider credential %q was not found or is not accessible: %w", credID, err)
 	}
-	return meta.Service
+	return meta.Service, nil
 }
 
 func resolveTaskHarnessID(profile *store.Agent, harness *agents.HarnessSpec) string {
@@ -895,9 +898,16 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	agent := agents.AgentFromStore(profile)
 	credID := resolveTaskCredentialID(task, profile)
-	if provider := d.resolveTaskCredentialProvider(ctx, task, credID); provider != "" {
-		agent.Provider = provider
+	provider, credErr := d.resolveTaskCredentialProvider(ctx, task, credID)
+	if credErr != nil {
+		exitCode := 1
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: credErr.Error(),
+		}, &NonRetryableExecutionError{Err: credErr}
 	}
+	agent.Provider = provider
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {

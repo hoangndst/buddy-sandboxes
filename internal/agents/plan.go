@@ -319,6 +319,11 @@ func ValidateHarnessProvider(spec HarnessSpec, provider string) error {
 	return err
 }
 
+// ResolveHarnessProvider resolves the effective provider for an agent on a harness.
+func ResolveHarnessProvider(spec HarnessSpec, agent *Agent) (string, error) {
+	return resolveHarnessProvider(spec, agent)
+}
+
 func resolveHarnessProvider(spec HarnessSpec, agent *Agent) (string, error) {
 	if spec.Provider != "" {
 		if !credentials.IsProviderService(spec.Provider) {
