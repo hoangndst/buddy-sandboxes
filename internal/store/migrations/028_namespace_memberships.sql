@@ -16,7 +16,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS tenant_memberships_one_owner_idx
     ON tenant_memberships(namespace) WHERE role = 'owner';
 
 INSERT INTO tenant_memberships (namespace, user_id, role)
-SELECT namespace, id, 'owner'
+SELECT DISTINCT ON (namespace) namespace, id, 'owner'
+FROM users
+WHERE namespace IS NOT NULL
+ORDER BY namespace, CASE WHEN role = 'user' THEN 0 ELSE 1 END, created_at ASC, id ASC
+ON CONFLICT (namespace, user_id) DO NOTHING;
+
+INSERT INTO tenant_memberships (namespace, user_id, role)
+SELECT namespace, id, 'admin'
 FROM users
 WHERE namespace IS NOT NULL
 ON CONFLICT (namespace, user_id) DO NOTHING;
