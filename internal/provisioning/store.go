@@ -405,15 +405,35 @@ func (s *Store) Fail(ctx context.Context, claim Claim, failureCode string, retry
 	} else if retryAt != nil {
 		return fmt.Errorf("terminal provisioning failure cannot include a retry time")
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE personal_tenant_operations SET status=$5,retry_at=$6,failure_code=$7,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin provisioning failure update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var userID, issuer, subject string
+	err = tx.QueryRow(ctx, `UPDATE personal_tenant_operations SET status=$5,retry_at=$6,failure_code=$7,
 		lease_owner=NULL,lease_id=NULL,lease_expires_at=NULL,updated_at=$8
-		WHERE id=$1 AND lease_owner=$2 AND lease_id=$3 AND lease_generation=$4 AND lease_expires_at>$8 AND status='pending'`,
-		claim.ID, claim.LeaseOwner, claim.LeaseID, claim.LeaseGeneration, status, retryAt, failureCode, s.now())
+		WHERE id=$1 AND lease_owner=$2 AND lease_id=$3 AND lease_generation=$4 AND lease_expires_at>$8 AND status='pending'
+		RETURNING user_id,COALESCE(issuer,''),COALESCE(subject,'')`,
+		claim.ID, claim.LeaseOwner, claim.LeaseID, claim.LeaseGeneration, status, retryAt, failureCode, s.now()).Scan(&userID, &issuer, &subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrClaimLost
+	}
 	if err != nil {
 		return fmt.Errorf("record provisioning failure: %w", err)
 	}
-	if tag.RowsAffected() != 1 {
-		return ErrClaimLost
+	if !retryable {
+		if _, err := tx.Exec(ctx, `DELETE FROM personal_tenant_slots WHERE user_id=$1 AND operation_id=$2`, userID, claim.ID); err != nil {
+			return fmt.Errorf("release failed tenant slot: %w", err)
+		}
+		if issuer != "" && subject != "" {
+			if _, err := tx.Exec(ctx, `DELETE FROM external_identities WHERE issuer=$1 AND subject=$2 AND operation_id=$3 AND status='pending'`, issuer, subject, claim.ID); err != nil {
+				return fmt.Errorf("release pending external identity: %w", err)
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit provisioning failure: %w", err)
 	}
 	return nil
 }

@@ -2,9 +2,13 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-// TenantSpec binds a personal namespace to one admitted account.
-// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="tenant reservations are immutable"
+// TenantSpec binds a tenant namespace to one admitted account or organization.
+// +kubebuilder:validation:XValidation:rule="self.operationID == oldSelf.operationID && self.userID == oldSelf.userID && self.kind == oldSelf.kind",message="tenant identity bindings are immutable"
 type TenantSpec struct {
+	// +kubebuilder:validation:Enum=personal;org
+	// +kubebuilder:default=personal
+	// +optional
+	Kind string `json:"kind,omitempty"`
 	// +kubebuilder:validation:Pattern="^op_[a-z2-7]{26}$"
 	OperationID string `json:"operationID"`
 	// +kubebuilder:validation:Pattern="^usr_[a-z2-7]{26}$"

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -38,12 +39,15 @@ type ExternalIdentity struct {
 }
 
 type BrowserHandoff struct {
-	ID            string
-	VerifierProof string
-	UserID        string
-	OperationID   string
-	Intent        string
-	ExpiresAt     time.Time
+	ID                string
+	VerifierProof     string
+	UserID            string
+	OperationID       string
+	Intent            string
+	LinkIssuer        string
+	LinkSubject       string
+	LinkProviderLogin string
+	ExpiresAt         time.Time
 }
 
 type LoginAttempt struct {
@@ -57,55 +61,18 @@ type LoginAttempt struct {
 }
 
 const (
-	GitHubOAuthSourceLimit = 120
-	GitHubOAuthGlobalLimit = 600
+	GitHubOAuthSourceLimit  = 120
+	GitHubOAuthGlobalLimit  = 600
+	githubOAuthGlobalBucket = "github:global"
 )
 
 func (s *Store) AllowGitHubOAuthRequest(ctx context.Context, source string) (bool, error) {
 	if source == "" {
 		return false, fmt.Errorf("GitHub OAuth request source is required")
 	}
-	now := s.now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin GitHub OAuth rate check: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `DELETE FROM cli_device_rate_limits WHERE window_started_at < ($1::timestamptz - interval '5 minutes')`, now); err != nil {
-		return false, fmt.Errorf("prune GitHub OAuth rate limits: %w", err)
-	}
 	sourceHash := sha256.Sum256([]byte(source))
-	sourceCount, err := incrementOAuthBucket(ctx, tx, fmt.Sprintf("github:source:%x", sourceHash), now)
-	if err != nil {
-		return false, err
-	}
-	if sourceCount > GitHubOAuthSourceLimit {
-		if err := tx.Commit(ctx); err != nil {
-			return false, fmt.Errorf("commit GitHub OAuth source limit: %w", err)
-		}
-		return false, nil
-	}
-	globalCount, err := incrementOAuthBucket(ctx, tx, "global", now)
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit GitHub OAuth rate check: %w", err)
-	}
-	return globalCount <= GitHubOAuthGlobalLimit, nil
-}
-
-func incrementOAuthBucket(ctx context.Context, tx pgx.Tx, key string, now time.Time) (int, error) {
-	var attempts int
-	err := tx.QueryRow(ctx, `INSERT INTO cli_device_rate_limits(bucket_key,window_started_at,attempts)
-		VALUES($1,$2,1) ON CONFLICT(bucket_key) DO UPDATE SET
-		attempts=CASE WHEN cli_device_rate_limits.window_started_at <= ($2::timestamptz - interval '1 minute') THEN 1 ELSE cli_device_rate_limits.attempts+1 END,
-		window_started_at=CASE WHEN cli_device_rate_limits.window_started_at <= ($2::timestamptz - interval '1 minute') THEN $2::timestamptz ELSE cli_device_rate_limits.window_started_at END
-		RETURNING attempts`, key, now).Scan(&attempts)
-	if err != nil {
-		return 0, fmt.Errorf("update GitHub OAuth rate bucket: %w", err)
-	}
-	return attempts, nil
+	sourceKey := fmt.Sprintf("github:source:%x", sourceHash)
+	return store.CheckAndIncrementRateLimit(ctx, s.pool, s.now(), sourceKey, githubOAuthGlobalBucket, GitHubOAuthSourceLimit, GitHubOAuthGlobalLimit)
 }
 
 func hashOAuthSecret(value string) [32]byte { return sha256.Sum256([]byte(value)) }
@@ -219,8 +186,9 @@ func (s *Store) CreateBrowserHandoff(ctx context.Context, handoff BrowserHandoff
 		return fmt.Errorf("invalid browser handoff")
 	}
 	codeHash := hashOAuthSecret(code)
-	_, err := s.pool.Exec(ctx, `INSERT INTO browser_handoffs(id,code_hash,verifier_challenge,user_id,operation_id,intent,expires_at)
-		VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7)`, handoff.ID, codeHash[:], handoff.VerifierProof, handoff.UserID, handoff.OperationID, handoff.Intent, handoff.ExpiresAt)
+	_, err := s.pool.Exec(ctx, `INSERT INTO browser_handoffs(id,code_hash,verifier_challenge,user_id,operation_id,intent,link_issuer,link_subject,link_provider_login,expires_at)
+		VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),$10)`,
+		handoff.ID, codeHash[:], handoff.VerifierProof, handoff.UserID, handoff.OperationID, handoff.Intent, handoff.LinkIssuer, handoff.LinkSubject, handoff.LinkProviderLogin, handoff.ExpiresAt)
 	if err != nil {
 		return fmt.Errorf("persist browser handoff: %w", err)
 	}
@@ -239,9 +207,9 @@ func (s *Store) ConsumeBrowserHandoff(ctx context.Context, code, verifier string
 	defer func() { _ = tx.Rollback(ctx) }()
 	now := s.now()
 	var result BrowserHandoff
-	err = tx.QueryRow(ctx, `SELECT id,verifier_challenge,COALESCE(user_id,''),COALESCE(operation_id,''),intent,expires_at
+	err = tx.QueryRow(ctx, `SELECT id,verifier_challenge,COALESCE(user_id,''),COALESCE(operation_id,''),intent,COALESCE(link_issuer,''),COALESCE(link_subject,''),COALESCE(link_provider_login,''),expires_at
 		FROM browser_handoffs WHERE code_hash=$1 AND consumed_at IS NULL AND expires_at>$2 FOR UPDATE`, hash[:], now).
-		Scan(&result.ID, &result.VerifierProof, &result.UserID, &result.OperationID, &result.Intent, &result.ExpiresAt)
+		Scan(&result.ID, &result.VerifierProof, &result.UserID, &result.OperationID, &result.Intent, &result.LinkIssuer, &result.LinkSubject, &result.LinkProviderLogin, &result.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BrowserHandoff{}, ErrBrowserHandoff
 	}

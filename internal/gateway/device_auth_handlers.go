@@ -46,14 +46,25 @@ func NewDeviceAuthHandlers(store deviceAuthorizationStore, verificationURL strin
 }
 
 func parseTrustedProxyCIDRs(cidrs []string) []*net.IPNet {
-	trusted := make([]*net.IPNet, 0, len(cidrs))
-	for _, cidr := range cidrs {
-		_, network, err := net.ParseCIDR(strings.TrimSpace(cidr))
-		if err == nil {
-			trusted = append(trusted, network)
-		}
-	}
+	trusted, _ := ParseTrustedProxyCIDRs(cidrs)
 	return trusted
+}
+
+// ParseTrustedProxyCIDRs parses non-empty CIDR strings and returns an error on any invalid entry.
+func ParseTrustedProxyCIDRs(cidrs []string) ([]*net.IPNet, error) {
+	trusted := make([]*net.IPNet, 0, len(cidrs))
+	for _, raw := range cidrs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		_, network, err := net.ParseCIDR(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		trusted = append(trusted, network)
+	}
+	return trusted, nil
 }
 
 func isLoopbackVerificationHost(host string) bool {

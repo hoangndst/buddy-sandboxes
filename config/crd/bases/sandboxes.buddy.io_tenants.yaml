@@ -42,8 +42,15 @@ spec:
           metadata:
             type: object
           spec:
-            description: TenantSpec binds a personal namespace to one admitted account.
+            description: TenantSpec binds a tenant namespace to one admitted account
+              or organization.
             properties:
+              kind:
+                default: personal
+                enum:
+                - personal
+                - org
+                type: string
               operationID:
                 pattern: ^op_[a-z2-7]{26}$
                 type: string
@@ -67,8 +74,9 @@ spec:
             - userID
             type: object
             x-kubernetes-validations:
-            - message: tenant reservations are immutable
-              rule: self == oldSelf
+            - message: tenant identity bindings are immutable
+              rule: self.operationID == oldSelf.operationID && self.userID == oldSelf.userID
+                && self.kind == oldSelf.kind
           status:
             properties:
               conditions:

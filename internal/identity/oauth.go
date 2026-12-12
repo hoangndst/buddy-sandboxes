@@ -33,7 +33,7 @@ func (s *Store) CompleteGitHubLoginAttempt(ctx context.Context, attemptID, capab
 		JOIN users u ON u.id=o.user_id
 		JOIN namespace_registry n ON n.name=o.namespace
 		WHERE a.id=$1 AND a.capability_hash=$2 AND a.expires_at>$3 AND a.consumed_at IS NULL
-		AND o.status='ready' AND u.disabled=false AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())
+		AND o.status='ready' AND u.disabled=false AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>$3)
 		FOR UPDATE OF a,u`, attemptID, capabilityHash, now).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IssuedToken{}, time.Time{}, ErrUnauthorized
@@ -42,7 +42,7 @@ func (s *Store) CompleteGitHubLoginAttempt(ctx context.Context, attemptID, capab
 		return IssuedToken{}, time.Time{}, fmt.Errorf("verify GitHub login attempt: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `WITH excess AS (
-			SELECT id FROM auth_tokens WHERE user_id=$1 AND kind='session' AND revoked_at IS NULL
+			SELECT id FROM auth_tokens WHERE user_id=$1 AND kind='session' AND revoked_at IS NULL AND expires_at>$3
 			ORDER BY created_at DESC,id DESC OFFSET $2 FOR UPDATE
 		)
 		UPDATE auth_tokens AS token SET revoked_at=$3 FROM excess WHERE token.id=excess.id`, userID, MaxSessionsPerUser-1, now); err != nil {

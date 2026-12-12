@@ -315,8 +315,8 @@ func NewServer(cfg Config) *Server {
 		r.Handle(gitbroker.RedeemPath, s.gitBrokerHandler)
 		r.Handle(gitbroker.CompletePath, s.gitBrokerHandler)
 	}
-	r.Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
-	r.Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
+	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
+	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
 	if s.githubOAuthHandlers != nil {
 		s.githubOAuthHandlers.Routes(r, s.rateLimiter)
 	} else {

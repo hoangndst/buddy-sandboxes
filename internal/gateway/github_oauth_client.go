@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,9 +23,12 @@ const (
 	githubOAuthRequestBudget = 30 * time.Second
 	githubOAuthResponseLimit = 1 << 20
 	githubOAuthProxyAddress  = "buddy-sandboxes-egress-gateway.buddy-sandboxes-system.svc.cluster.local:8080"
+	githubOAuthSystemNS      = "buddy-sandboxes-system"
 	githubOAuthHost          = "github.com"
 	githubAPIHost            = "api.github.com"
 )
+
+type githubEgressTokenKey struct{}
 
 var errGitHubOAuthResponse = errors.New("GitHub authorization response is invalid")
 
@@ -36,6 +40,7 @@ type GitHubOAuthProvider struct {
 	clientSecret          string
 	hmacSecret            []byte
 	proxyAddress          string
+	systemNamespace       string
 	client                *http.Client
 	proxyTransportFactory func(*url.URL, http.RoundTripper) http.RoundTripper
 	tokenURL              string
@@ -55,6 +60,14 @@ func NewGitHubOAuthProvider(clientID, clientSecret string, hmacSecret []byte) (*
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:    4,
 		IdleConnTimeout: 30 * time.Second,
+		GetProxyConnectHeader: func(ctx context.Context, _ *url.URL, _ string) (http.Header, error) {
+			token, _ := ctx.Value(githubEgressTokenKey{}).(string)
+			if token == "" {
+				return nil, nil
+			}
+			encoded := base64.StdEncoding.EncodeToString([]byte("buddy:" + token))
+			return http.Header{"Proxy-Authorization": {"Basic " + encoded}}, nil
+		},
 	}
 	// The token is injected per request below. A redirect can move the OAuth
 	// code or GitHub credential to an unapproved host, so redirects are rejected.
@@ -63,9 +76,22 @@ func NewGitHubOAuthProvider(clientID, clientSecret string, hmacSecret []byte) (*
 	}}
 	return &GitHubOAuthProvider{
 		clientID: clientID, clientSecret: clientSecret, hmacSecret: append([]byte(nil), hmacSecret...),
-		proxyAddress: githubOAuthProxyAddress, client: client,
+		proxyAddress: githubOAuthProxyAddress, systemNamespace: githubOAuthSystemNS, client: client,
 		tokenURL: "https://github.com/login/oauth/access_token", userURL: "https://api.github.com/user", now: time.Now,
 	}, nil
+}
+
+// SetProxyConfig overrides the default egress gateway address and namespace.
+func (p *GitHubOAuthProvider) SetProxyConfig(proxyAddress, systemNamespace string) {
+	if strings.TrimSpace(proxyAddress) != "" {
+		p.proxyAddress = strings.TrimSpace(proxyAddress)
+		if t, ok := p.client.Transport.(*http.Transport); ok && t != nil {
+			t.Proxy = http.ProxyURL(egressProxyURL(p.proxyAddress, ""))
+		}
+	}
+	if strings.TrimSpace(systemNamespace) != "" {
+		p.systemNamespace = strings.TrimSpace(systemNamespace)
+	}
 }
 
 // ExchangeCode consumes a GitHub authorization code and returns the immutable
@@ -137,32 +163,29 @@ func (p *GitHubOAuthProvider) doGitHubRequest(ctx context.Context, method, endpo
 	if len(bearer) > 0 {
 		req.Header.Set("Authorization", "Bearer "+bearer[0])
 	}
+	systemNS := p.systemNamespace
+	if systemNS == "" {
+		systemNS = githubOAuthSystemNS
+	}
 	token, err := egressgateway.GenerateToken(egressgateway.Claims{
-		Sub: "buddy-api", Ns: "buddy-sandboxes-system", Domains: []string{u.Host}, Exp: p.now().Add(2 * time.Minute).Unix(),
+		Sub: "buddy-api", Ns: systemNS, Domains: []string{u.Host}, Exp: p.now().Add(2 * time.Minute).Unix(),
 	}, p.hmacSecret)
 	if err != nil {
 		return fmt.Errorf("authorize GitHub egress: %w", err)
 	}
-	proxyURL := egressProxyURL(p.proxyAddress, token)
-	requestClient := *p.client
-	var requestTransport http.RoundTripper
+	var resp *http.Response
 	if p.proxyTransportFactory != nil {
-		requestTransport = p.proxyTransportFactory(proxyURL, p.client.Transport)
-	} else {
-		transport, ok := p.client.Transport.(*http.Transport)
-		if !ok || transport == nil {
+		proxyURL := egressProxyURL(p.proxyAddress, token)
+		requestTransport := p.proxyTransportFactory(proxyURL, p.client.Transport)
+		if requestTransport == nil {
 			return errors.New("GitHub OAuth transport is unavailable")
 		}
-		requestTransport = transport.Clone()
-		requestTransport.(*http.Transport).Proxy = http.ProxyURL(proxyURL)
-	}
-	if requestTransport == nil {
-		return errors.New("GitHub OAuth transport is unavailable")
-	}
-	requestClient.Transport = requestTransport
-	resp, err := requestClient.Do(req)
-	if transport, ok := requestTransport.(interface{ CloseIdleConnections() }); ok {
-		defer transport.CloseIdleConnections()
+		requestClient := *p.client
+		requestClient.Transport = requestTransport
+		resp, err = requestClient.Do(req)
+	} else {
+		req = req.WithContext(context.WithValue(req.Context(), githubEgressTokenKey{}, token))
+		resp, err = p.client.Do(req)
 	}
 	if err != nil {
 		return errors.New("GitHub authorization request failed")

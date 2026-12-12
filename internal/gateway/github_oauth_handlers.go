@@ -179,6 +179,10 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	tx, err := h.store.ConsumeOAuthTransaction(r.Context(), state)
 	if err != nil {
+		if h.uiCallbackURL != nil {
+			h.redirectOAuthResult(w, r, "authorization_failed", state, "")
+			return
+		}
 		if errors.Is(err, provisioning.ErrOAuthTransaction) {
 			http.Error(w, "GitHub authorization transaction is invalid or expired", http.StatusBadRequest)
 		} else {
@@ -223,6 +227,11 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		ID: "handoff_" + handoffID[:20], VerifierProof: tx.HandoffChallenge, UserID: userID,
 		OperationID: operationID, Intent: tx.Intent, ExpiresAt: time.Now().Add(githubHandoffLifetime),
 	}
+	if tx.Intent == provisioning.OAuthIntentLink {
+		handoff.LinkIssuer = githubOAuthIssuer
+		handoff.LinkSubject = subject
+		handoff.LinkProviderLogin = login
+	}
 	if err := h.store.CreateBrowserHandoff(r.Context(), handoff, handoffCode); err != nil {
 		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
@@ -232,25 +241,11 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 
 func (h *GitHubOAuthHandlers) resolveGitHubIdentity(r *http.Request, tx provisioning.OAuthTransaction, subject, login string) (string, string, error) {
 	if tx.Intent == provisioning.OAuthIntentLink {
-		if err := h.store.LinkExternalIdentity(r.Context(), githubOAuthIssuer, subject, tx.LinkUserID, login); err != nil {
-			return "", "", err
-		}
 		return tx.LinkUserID, "", nil
 	}
 	linked, err := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, subject)
 	if err == nil {
-		switch linked.Status {
-		case "active":
-			user, err := h.identities.GetUser(r.Context(), linked.UserID)
-			if err != nil || user.Disabled {
-				return "", "", errors.New("GitHub identity is unavailable")
-			}
-			return linked.UserID, "", nil
-		case provisioningPending:
-			return "", linked.OperationID, nil
-		default:
-			return "", "", errors.New("GitHub identity is unavailable")
-		}
+		return h.resolveLinkedIdentity(r.Context(), linked)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", "", err
@@ -263,14 +258,28 @@ func (h *GitHubOAuthHandlers) resolveGitHubIdentity(r *http.Request, tx provisio
 	operation, _, err := h.store.Reserve(r.Context(), request, h.admission)
 	if err != nil {
 		if errors.Is(err, provisioning.ErrIdempotency) {
-			linked, lookupErr := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, subject)
-			if lookupErr == nil && linked.Status == provisioningPending {
-				return "", linked.OperationID, nil
+			if linked, lookupErr := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, subject); lookupErr == nil {
+				return h.resolveLinkedIdentity(r.Context(), linked)
 			}
 		}
 		return "", "", err
 	}
 	return "", operation.ID, nil
+}
+
+func (h *GitHubOAuthHandlers) resolveLinkedIdentity(ctx context.Context, linked provisioning.ExternalIdentity) (string, string, error) {
+	switch linked.Status {
+	case "active":
+		user, err := h.identities.GetUser(ctx, linked.UserID)
+		if err != nil || user.Disabled {
+			return "", "", errors.New("GitHub identity is unavailable")
+		}
+		return linked.UserID, "", nil
+	case provisioningPending:
+		return "", linked.OperationID, nil
+	default:
+		return "", "", errors.New("GitHub identity is unavailable")
+	}
 }
 
 func (h *GitHubOAuthHandlers) ExchangeHandoff(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +303,14 @@ func (h *GitHubOAuthHandlers) ExchangeHandoff(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if handoff.Intent == provisioning.OAuthIntentLink {
+		if handoff.LinkIssuer == "" || handoff.LinkSubject == "" || handoff.UserID == "" {
+			http.Error(w, "GitHub identity link is invalid", http.StatusBadRequest)
+			return
+		}
+		if err := h.store.LinkExternalIdentity(r.Context(), handoff.LinkIssuer, handoff.LinkSubject, handoff.UserID, handoff.LinkProviderLogin); err != nil {
+			http.Error(w, "Unable to link GitHub identity", http.StatusConflict)
+			return
+		}
 		writeOAuthSecretJSON(w, http.StatusOK, map[string]any{"status": "linked"})
 		return
 	}

@@ -171,7 +171,7 @@ func (h *IdentityHandlers) UpdateStatus(w http.ResponseWriter, r *http.Request, 
 	}
 	err := h.store.SetDisabled(r.Context(), userID, req.Disabled)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		http.Error(w, "Unable to update user status", http.StatusConflict)
 		return
 	}
 	_ = h.store.Audit(r.Context(), actorID, "set_user_disabled", userID, true)
@@ -191,7 +191,7 @@ func (h *IdentityHandlers) UpdateRole(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	if err := h.store.SetRole(r.Context(), userID, req.Role); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		http.Error(w, "Unable to update user role", http.StatusConflict)
 		return
 	}
 	_ = h.store.Audit(r.Context(), actorID, "set_user_role", userID, true)

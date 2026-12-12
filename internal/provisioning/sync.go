@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/config/tenancy"
@@ -22,10 +23,18 @@ const SystemNamespace = "buddy-sandboxes-system"
 // Publisher delivers committed reservations and observes controller status.
 // Only the API accesses PostgreSQL. A lost create response is recovered by name.
 type Publisher struct {
-	Store  *Store
-	Client client.Client
-	ID     string
-	Limit  int
+	Store           *Store
+	Client          client.Client
+	ID              string
+	Limit           int
+	SystemNamespace string
+}
+
+func (p *Publisher) systemNamespace() string {
+	if strings.TrimSpace(p.SystemNamespace) != "" {
+		return strings.TrimSpace(p.SystemNamespace)
+	}
+	return SystemNamespace
 }
 
 func (p *Publisher) Check(ctx context.Context) error {
@@ -35,7 +44,7 @@ func (p *Publisher) Check(ctx context.Context) error {
 	if err := tenancy.Check(ctx, p.Client); err != nil {
 		return err
 	}
-	limit, err := tenantQuota(ctx, p.Client, SystemNamespace)
+	limit, err := tenantQuota(ctx, p.Client, p.systemNamespace())
 	if err != nil {
 		return err
 	}
@@ -52,7 +61,7 @@ func (p *Publisher) Check(ctx context.Context) error {
 	if !granted {
 		return errors.New("provisioning requires a restricted API database role")
 	}
-	return p.Client.List(ctx, &api.TenantList{}, client.InNamespace(SystemNamespace), client.Limit(1))
+	return p.Client.List(ctx, &api.TenantList{}, client.InNamespace(p.systemNamespace()), client.Limit(1))
 }
 
 // Run keeps readiness verification active while allowing
@@ -106,7 +115,7 @@ func (p *Publisher) publishNext(ctx context.Context) error {
 		return err
 	}
 	expected := api.TenantSpec{OperationID: c.ID, UserID: c.UserID, PolicyVersion: c.PolicyVersion, Proof: proof, PolicyDigest: c.Policy.digest()}
-	key := client.ObjectKey{Namespace: SystemNamespace, Name: c.Namespace}
+	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: c.Namespace}
 	var t api.Tenant
 	err = p.Client.Get(ctx, key, &t)
 	if apierrors.IsNotFound(err) {
@@ -189,7 +198,7 @@ func (p *Publisher) refresh(ctx context.Context) error {
 		return nil
 	}
 	var list api.TenantList
-	if err := p.Client.List(ctx, &list, client.InNamespace(SystemNamespace)); err != nil {
+	if err := p.Client.List(ctx, &list, client.InNamespace(p.systemNamespace())); err != nil {
 		return err
 	}
 	byName := map[string]*api.Tenant{}
@@ -205,7 +214,7 @@ func (p *Publisher) refresh(ctx context.Context) error {
 		}
 		_, err = p.Store.pool.Exec(ctx, `WITH changed AS (
  UPDATE namespace_registry SET ready=$2,verified_until=COALESCE($3,verified_until)
- WHERE name=$1 AND (ready<>$2 OR ($2 AND verified_until<$3))
+ WHERE name=$1 AND (ready<>$2 OR ($2 AND (verified_until IS NULL OR verified_until<$3)))
  AND EXISTS(SELECT 1 FROM personal_tenant_operations WHERE id=$4 AND updated_at=$5 FOR UPDATE) RETURNING name)
  UPDATE personal_tenant_operations SET status=CASE WHEN $2 THEN 'ready' ELSE 'repair_required' END,updated_at=now()
  WHERE id=$4 AND namespace IN (SELECT name FROM changed) AND status IN ('ready','repair_required')`, name, until != nil, until, id, o.updated)

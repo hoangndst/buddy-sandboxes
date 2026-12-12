@@ -144,6 +144,36 @@ func managedResourceProjection(object client.Object) any {
 	}
 }
 
+func applyManagedResourceState(actual, desired client.Object) error {
+	actual.SetLabels(copyStringMap(desired.GetLabels()))
+	actual.SetAnnotations(copyStringMap(desired.GetAnnotations()))
+	switch target := actual.(type) {
+	case *corev1.Namespace:
+		return nil
+	case *networkingv1.NetworkPolicy:
+		src := desired.(*networkingv1.NetworkPolicy)
+		target.Spec = src.Spec
+		return nil
+	case *corev1.ResourceQuota:
+		src := desired.(*corev1.ResourceQuota)
+		target.Spec = src.Spec
+		return nil
+	case *corev1.LimitRange:
+		src := desired.(*corev1.LimitRange)
+		target.Spec = src.Spec
+		return nil
+	case *rbacv1.RoleBinding:
+		src := desired.(*rbacv1.RoleBinding)
+		if target.RoleRef != src.RoleRef {
+			return fmt.Errorf("roleRef is immutable on RoleBinding %s", target.Name)
+		}
+		target.Subjects = append([]rbacv1.Subject(nil), src.Subjects...)
+		return nil
+	default:
+		return fmt.Errorf("unsupported namespace policy resource %T", actual)
+	}
+}
+
 func copyStringMap(source map[string]string) map[string]string {
 	copy := make(map[string]string, len(source))
 	for key, value := range source {

@@ -258,7 +258,13 @@ func main() {
 		os.Exit(1)
 	}
 	log.Info("Kubernetes API client initialized")
-	publisher := provisioning.Publisher{Store: userProvisioner, Client: k8sClient, ID: os.Getenv("HOSTNAME"), Limit: runtimeCfg.personalTenantAdmission.TenantLimit}
+	publisher := provisioning.Publisher{
+		Store:           userProvisioner,
+		Client:          k8sClient,
+		ID:              os.Getenv("HOSTNAME"),
+		Limit:           runtimeCfg.personalTenantAdmission.TenantLimit,
+		SystemNamespace: os.Getenv("BUDDY_SYSTEM_NAMESPACE"),
+	}
 	if runtimeCfg.personalTenantAdmission.Enabled {
 		verifyCtx, cancelVerify := context.WithTimeout(context.Background(), 5*time.Second)
 		err := publisher.Check(verifyCtx)
@@ -320,6 +326,14 @@ func main() {
 	credentialHandlers := gateway.NewCredentialHandlers(providerCredentials, k8sClient, identityStore)
 	credentialHandlers.SetGitStore(gitCredentials)
 	gitCredentialHandler := gitbroker.NewHandler(clientset, k8sClient, gitCredentials, identityStore, gitbroker.Audience)
+	var trustedProxyCIDRs []string
+	if rawCIDRs := strings.TrimSpace(os.Getenv("BUDDY_TRUSTED_PROXY_CIDRS")); rawCIDRs != "" {
+		trustedProxyCIDRs = strings.Split(rawCIDRs, ",")
+		if _, err := gateway.ParseTrustedProxyCIDRs(trustedProxyCIDRs); err != nil {
+			log.Error(err, "invalid BUDDY_TRUSTED_PROXY_CIDRS")
+			os.Exit(1)
+		}
+	}
 	var githubOAuthHandlers *gateway.GitHubOAuthHandlers
 	if runtimeCfg.githubOAuthEnabled {
 		githubProvider, err := gateway.NewGitHubOAuthProvider(runtimeCfg.githubOAuthClientID, runtimeCfg.githubOAuthSecret, hmacSecret)
@@ -327,9 +341,10 @@ func main() {
 			log.Error(err, "unable to initialize GitHub sign-in")
 			os.Exit(1)
 		}
+		githubProvider.SetProxyConfig(os.Getenv("BUDDY_EGRESS_GATEWAY_ADDR"), os.Getenv("BUDDY_SYSTEM_NAMESPACE"))
 		githubOAuthHandlers, err = gateway.NewGitHubOAuthHandlers(userProvisioner, identityStore, keySet, githubProvider,
 			runtimeCfg.personalTenantAdmission, runtimeCfg.githubOAuthClientID, runtimeCfg.githubAPICallbackURL, runtimeCfg.githubUICallbackURL, authenticator,
-			strings.Split(os.Getenv("BUDDY_TRUSTED_PROXY_CIDRS"), ","))
+			trustedProxyCIDRs)
 		if err != nil {
 			log.Error(err, "unable to initialize GitHub sign-in")
 			os.Exit(1)
@@ -354,7 +369,7 @@ func main() {
 		PersonalTenantAdmission: runtimeCfg.personalTenantAdmission,
 		GitHubOAuthHandlers:     githubOAuthHandlers,
 		CLIVerificationURI:      os.Getenv("BUDDY_CLI_VERIFICATION_URI"),
-		TrustedProxyCIDRs:       strings.Split(os.Getenv("BUDDY_TRUSTED_PROXY_CIDRS"), ","),
+		TrustedProxyCIDRs:       trustedProxyCIDRs,
 		SessionStore:            sessionStore,
 		Credentials:             credentialHandlers,
 		ProviderCredentials:     providerCredentials,

@@ -22,12 +22,14 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const (
 	namespaceLost                          = "NamespaceLost"
 	invalidReservation                     = "InvalidReservation"
 	ReadyCondition                         = "Ready"
+	tenantFinalizer                        = "buddy.io/tenant-cleanup"
 	verificationPeriod                     = 30 * time.Second
 	QuotaName                              = "buddy-personal-tenants"
 	TenantCount        corev1.ResourceName = "count/tenants.sandboxes.buddy.io"
@@ -71,7 +73,13 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !t.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.reconcileDelete(ctx, &t)
+	}
+	if !controllerutil.ContainsFinalizer(&t, tenantFinalizer) {
+		controllerutil.AddFinalizer(&t, tenantFinalizer)
+		if err := r.Update(ctx, &t); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	before := t.DeepCopy()
 	reason, err := r.ensure(ctx, &t)
@@ -143,10 +151,41 @@ func (r *TenantReconciler) ensure(ctx context.Context, t *api.Tenant) (string, e
 			t.Status.NamespaceUID = string(ns.UID)
 		}
 		if !equality.Semantic.DeepEqual(managedResourceProjection(actual), managedResourceProjection(desired)) {
-			return "PolicyDrift", nil
+			if updateErr := applyManagedResourceState(actual, desired); updateErr != nil {
+				return "PolicyDrift", updateErr
+			}
+			if updateErr := r.Update(ctx, actual); updateErr != nil {
+				return "PolicyDrift", updateErr
+			}
 		}
 	}
 	return "Verified", nil
+}
+
+func (r *TenantReconciler) reconcileDelete(ctx context.Context, t *api.Tenant) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(t, tenantFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	var ns corev1.Namespace
+	err := r.Get(ctx, client.ObjectKey{Name: t.Name}, &ns)
+	if err == nil {
+		if ns.GetAnnotations()[TenantUIDAnnotation] == string(t.UID) ||
+			(ns.GetLabels()[ManagedByLabel] == ManagedByValue && ns.GetAnnotations()[OperationAnnotation] == t.Spec.OperationID) {
+			if ns.DeletionTimestamp.IsZero() {
+				if delErr := r.Delete(ctx, &ns); delErr != nil && !apierrors.IsNotFound(delErr) {
+					return ctrl.Result{}, delErr
+				}
+			}
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	controllerutil.RemoveFinalizer(t, tenantFinalizer)
+	if err := r.Update(ctx, t); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
 }
 
 func tenantQuota(ctx context.Context, c client.Reader, namespace string) (int64, error) {

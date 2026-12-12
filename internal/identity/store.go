@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -226,8 +227,8 @@ func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, t
 	defer func() { _ = tx.Rollback(ctx) }()
 	var blocked bool
 	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
-		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
-		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
+		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>$2)))
+		FROM users WHERE id=$1 FOR UPDATE`, userID, now).Scan(&blocked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IssuedToken{}, time.Time{}, ErrUnauthorized
 		}
@@ -237,7 +238,7 @@ func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, t
 		return IssuedToken{}, time.Time{}, ErrUnauthorized
 	}
 	if _, err := tx.Exec(ctx, `WITH excess AS (
-			SELECT id FROM auth_tokens WHERE user_id=$1 AND kind='session' AND revoked_at IS NULL
+			SELECT id FROM auth_tokens WHERE user_id=$1 AND kind='session' AND revoked_at IS NULL AND expires_at>$3
 			ORDER BY created_at DESC,id DESC OFFSET $2 FOR UPDATE
 		)
 		UPDATE auth_tokens AS token SET revoked_at=$3 FROM excess WHERE token.id=excess.id`, userID, MaxSessionsPerUser-1, now); err != nil {
@@ -328,47 +329,8 @@ func (s *Store) AllowDeviceAuthorizationRequest(ctx context.Context, source stri
 	if strings.TrimSpace(source) == "" {
 		return false, fmt.Errorf("device authorization source is required")
 	}
-	now := s.now()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin CLI device rate check: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `DELETE FROM cli_device_rate_limits WHERE window_started_at < ($1::timestamptz - interval '5 minutes')`, now); err != nil {
-		return false, fmt.Errorf("prune CLI device rate limits: %w", err)
-	}
 	sourceKey := "source:" + fmt.Sprintf("%x", hashToken(source))
-	sourceCount, err := incrementDeviceRateBucket(ctx, tx, sourceKey, now)
-	if err != nil {
-		return false, err
-	}
-	if sourceCount > DeviceAuthorizationSourceLimit {
-		if err := tx.Commit(ctx); err != nil {
-			return false, fmt.Errorf("commit CLI device source rate check: %w", err)
-		}
-		return false, nil
-	}
-	globalCount, err := incrementDeviceRateBucket(ctx, tx, "global", now)
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit CLI device rate check: %w", err)
-	}
-	return globalCount <= DeviceAuthorizationGlobalLimit, nil
-}
-
-func incrementDeviceRateBucket(ctx context.Context, tx pgx.Tx, key string, now time.Time) (int, error) {
-	var attempts int
-	err := tx.QueryRow(ctx, `INSERT INTO cli_device_rate_limits(bucket_key,window_started_at,attempts)
-		VALUES($1,$2,1) ON CONFLICT(bucket_key) DO UPDATE SET
-		attempts=CASE WHEN cli_device_rate_limits.window_started_at <= ($2::timestamptz - interval '1 minute') THEN 1 ELSE cli_device_rate_limits.attempts+1 END,
-		window_started_at=CASE WHEN cli_device_rate_limits.window_started_at <= ($2::timestamptz - interval '1 minute') THEN $2::timestamptz ELSE cli_device_rate_limits.window_started_at END
-		RETURNING attempts`, key, now).Scan(&attempts)
-	if err != nil {
-		return 0, fmt.Errorf("update CLI device rate bucket: %w", err)
-	}
-	return attempts, nil
+	return store.CheckAndIncrementRateLimit(ctx, s.pool, s.now(), sourceKey, "device:global", DeviceAuthorizationSourceLimit, DeviceAuthorizationGlobalLimit)
 }
 
 func (s *Store) ApproveDeviceAuthorization(ctx context.Context, userCode, userID string) error {
