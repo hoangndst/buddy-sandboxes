@@ -91,14 +91,21 @@ type EffectiveWorkspace struct {
 	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
+// ExternalIdentitySummary describes a linked external identity provider for the caller.
+type ExternalIdentitySummary struct {
+	Provider string `json:"provider"`
+	Login    string `json:"login,omitempty"`
+}
+
 // WhoAmIResponse represents the authenticated caller identity and assigned namespace.
 type WhoAmIResponse struct {
-	ID        string   `json:"id,omitempty"`
-	User      string   `json:"user"`
-	Namespace string   `json:"namespace"`
-	Role      string   `json:"role,omitempty"`
-	Roles     []string `json:"roles,omitempty"`
-	AuthMode  string   `json:"authMode"`
+	ID                 string                    `json:"id,omitempty"`
+	User               string                    `json:"user"`
+	Namespace          string                    `json:"namespace"`
+	Role               string                    `json:"role,omitempty"`
+	Roles              []string                  `json:"roles,omitempty"`
+	AuthMode           string                    `json:"authMode"`
+	ExternalIdentities []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
 }
 
 // User represents a managed user identity.

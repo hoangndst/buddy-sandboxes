@@ -216,7 +216,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
 	defer cancel()
 	sub := buddyAPISubject
-	ns := "buddy-sandboxes-system"
+	ns := defaultPrePullNamespace
 	if session.key.sandbox != "" {
 		sub = session.key.sandbox
 		ns = session.key.namespace

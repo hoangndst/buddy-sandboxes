@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -56,7 +57,7 @@ func NewGitHubOAuthProvider(clientID, clientSecret string, hmacSecret []byte) (*
 		return nil, errors.New("egress gateway HMAC secret must contain at least 32 bytes")
 	}
 	transport := &http.Transport{
-		Proxy:           http.ProxyURL(egressProxyURL(githubOAuthProxyAddress, "")),
+		Proxy:           http.ProxyURL(&url.URL{Scheme: httpScheme, Host: githubOAuthProxyAddress}),
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:    4,
 		IdleConnTimeout: 30 * time.Second,
@@ -86,7 +87,7 @@ func (p *GitHubOAuthProvider) SetProxyConfig(proxyAddress, systemNamespace strin
 	if strings.TrimSpace(proxyAddress) != "" {
 		p.proxyAddress = strings.TrimSpace(proxyAddress)
 		if t, ok := p.client.Transport.(*http.Transport); ok && t != nil {
-			t.Proxy = http.ProxyURL(egressProxyURL(p.proxyAddress, ""))
+			t.Proxy = http.ProxyURL(&url.URL{Scheme: httpScheme, Host: p.proxyAddress})
 		}
 	}
 	if strings.TrimSpace(systemNamespace) != "" {
@@ -138,7 +139,20 @@ func parseGitHubAccessToken(data []byte) (string, error) {
 		Scope       string `json:"scope"`
 		Error       string `json:"error"`
 	}
-	if err := json.Unmarshal(data, &response); err != nil || response.AccessToken == "" || len(response.AccessToken) > 8192 || strings.IndexFunc(response.AccessToken, unicode.IsControl) >= 0 || response.Error != "" || strings.TrimSpace(response.Scope) != "" {
+	if err := json.Unmarshal(data, &response); err != nil {
+		slog.Error("github oauth token json invalid", "error", err)
+		return "", errGitHubOAuthResponse
+	}
+	if response.Error != "" {
+		slog.Error("github oauth token endpoint returned error", "github_error", response.Error)
+		return "", errGitHubOAuthResponse
+	}
+	if strings.TrimSpace(response.Scope) != "" {
+		slog.Error("github oauth token returned unexpected scope", "scope", response.Scope)
+		return "", errGitHubOAuthResponse
+	}
+	if response.AccessToken == "" || len(response.AccessToken) > 8192 || strings.IndexFunc(response.AccessToken, unicode.IsControl) >= 0 {
+		slog.Error("github oauth access token missing or invalid")
 		return "", errGitHubOAuthResponse
 	}
 	return response.AccessToken, nil
@@ -188,10 +202,12 @@ func (p *GitHubOAuthProvider) doGitHubRequest(ctx context.Context, method, endpo
 		resp, err = p.client.Do(req)
 	}
 	if err != nil {
+		slog.Error("github oauth http request failed", "host", u.Host, "proxy", p.proxyAddress, "error", err)
 		return errors.New("GitHub authorization request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Error("github oauth http status error", "host", u.Host, "status", resp.StatusCode)
 		return errGitHubOAuthResponse
 	}
 	limited := io.LimitReader(resp.Body, githubOAuthResponseLimit+1)

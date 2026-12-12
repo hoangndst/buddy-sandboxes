@@ -1136,6 +1136,38 @@ func TestWhoAmIHandler(t *testing.T) {
 	if resp.User != "developer" {
 		t.Errorf("expected user 'developer', got %q", resp.User)
 	}
+
+	// Authorized with principal and linked external identity
+	handlers.SetExternalIdentityReader(stubExternalIdentityReader{
+		items: []identity.ExternalIdentityRecord{{Provider: "github", Issuer: "https://github.com", Login: "octocat"}},
+	})
+	principalCtx := WithPrincipal(tenantCtx, identity.Principal{
+		ID:          "usr_123",
+		DisplayName: "octocat",
+		Namespace:   "my-tenant",
+		Role:        identity.RoleUser,
+	})
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/whoami", nil).WithContext(principalCtx)
+	rr = httptest.NewRecorder()
+	handlers.WhoAmIHandler(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rr.Code)
+	}
+	var linkedResp apiv1.WhoAmIResponse
+	if err := json.NewDecoder(rr.Body).Decode(&linkedResp); err != nil {
+		t.Fatalf("failed to decode WhoAmIResponse: %v", err)
+	}
+	if len(linkedResp.ExternalIdentities) != 1 || linkedResp.ExternalIdentities[0].Provider != "github" || linkedResp.ExternalIdentities[0].Login != "octocat" {
+		t.Fatalf("unexpected externalIdentities: %+v", linkedResp.ExternalIdentities)
+	}
+}
+
+type stubExternalIdentityReader struct {
+	items []identity.ExternalIdentityRecord
+}
+
+func (s stubExternalIdentityReader) ListExternalIdentities(context.Context, string) ([]identity.ExternalIdentityRecord, error) {
+	return s.items, nil
 }
 
 func TestUploadAndDownloadHandlers(t *testing.T) {

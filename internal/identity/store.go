@@ -682,6 +682,48 @@ func (s *Store) Audit(ctx context.Context, actorID, action, target string, succe
 	return nil
 }
 
+// ExternalIdentityRecord describes an active external identity linked to a Buddy user.
+type ExternalIdentityRecord struct {
+	Provider string
+	Issuer   string
+	Login    string
+}
+
+// ListExternalIdentities returns active external identities linked to a Buddy user.
+func (s *Store) ListExternalIdentities(ctx context.Context, userID string) ([]ExternalIdentityRecord, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT issuer, COALESCE(provider_login, '')
+		FROM external_identities
+		WHERE user_id = $1 AND status = 'active'
+		ORDER BY created_at ASC, issuer ASC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list external identities: %w", err)
+	}
+	defer rows.Close()
+	var items []ExternalIdentityRecord
+	for rows.Next() {
+		var issuer, login string
+		if err := rows.Scan(&issuer, &login); err != nil {
+			return nil, fmt.Errorf("scan external identity: %w", err)
+		}
+		provider := issuer
+		if issuer == "https://github.com" {
+			provider = "github"
+		}
+		items = append(items, ExternalIdentityRecord{
+			Provider: provider,
+			Issuer:   issuer,
+			Login:    login,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate external identities: %w", err)
+	}
+	return items, nil
+}
+
 func (s *Store) IssueToken(ctx context.Context, userID string) (IssuedToken, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

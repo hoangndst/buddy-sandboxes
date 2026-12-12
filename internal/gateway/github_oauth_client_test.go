@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"encoding/base64"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -121,7 +123,7 @@ func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing
 			if err != nil {
 				return nil, err
 			}
-			if claims.Sub != "buddy-api" || claims.Ns != "buddy-sandboxes-system" || len(claims.Domains) != 1 || claims.Domains[0] != req.URL.Host || claims.Exp != provider.now().Add(2*time.Minute).Unix() {
+			if claims.Sub != buddyAPISubject || claims.Ns != defaultPrePullNamespace || len(claims.Domains) != 1 || claims.Domains[0] != req.URL.Host || claims.Exp != provider.now().Add(2*time.Minute).Unix() {
 				t.Fatalf("unexpected egress claims: %+v for %s", claims, req.URL.Host)
 			}
 			var payload string
@@ -164,5 +166,46 @@ func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing
 	subject, login, err := provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
 	if err != nil || subject != "123456" || login != "octocat" || requestCount != 2 {
 		t.Fatalf("ExchangeCode() = (%q,%q), requests=%d, err=%v", subject, login, requestCount, err)
+	}
+}
+
+func TestGitHubOAuthProviderSendsProxyAuthorizationOnConnect(t *testing.T) {
+	hmacSecret := []byte("0123456789abcdef0123456789abcdef")
+	var gotProxyAuth string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotProxyAuth = r.Header.Get("Proxy-Authorization")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := NewGitHubOAuthProvider("client-id", "client-secret", hmacSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.SetProxyConfig(proxyURL.Host, defaultPrePullNamespace)
+
+	_, _, _ = provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
+
+	if !strings.HasPrefix(gotProxyAuth, "Basic ") {
+		t.Fatalf("expected Basic Proxy-Authorization header on CONNECT, got %q", gotProxyAuth)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(gotProxyAuth, "Basic "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, token, ok := strings.Cut(string(decoded), ":")
+	if !ok || user == "" || token == "" {
+		t.Fatalf("expected non-empty user:token in Proxy-Authorization, got %q", string(decoded))
+	}
+	claims, err := egressgateway.VerifyTokenWithSecrets(token, hmacSecret)
+	if err != nil {
+		t.Fatalf("expected valid egress token, got error: %v", err)
+	}
+	if claims.Ns != defaultPrePullNamespace || claims.Sub != buddyAPISubject {
+		t.Fatalf("unexpected claims: %+v", claims)
 	}
 }

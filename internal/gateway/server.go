@@ -203,6 +203,9 @@ func NewServer(cfg Config) *Server {
 		s.handlers.SetGitCredentials(cfg.GitCredentials)
 	}
 	if cfg.IdentityStore != nil {
+		if reader, ok := cfg.IdentityStore.(ExternalIdentityReader); ok {
+			s.handlers.SetExternalIdentityReader(reader)
+		}
 		s.identityHandlers = NewIdentityHandlers(cfg.IdentityStore)
 		s.identityHandlers.SetProvisioning(cfg.UserProvisioner, cfg.PersonalTenantAdmission)
 		s.authSessionHandlers = NewAuthSessionHandlers(cfg.IdentityStore)

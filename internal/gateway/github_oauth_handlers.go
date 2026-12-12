@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -306,11 +307,17 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code == "" || len(code) > 4096 || r.URL.Query().Get("error") != "" {
+		slog.Error("github oauth callback rejected",
+			"provider_error", r.URL.Query().Get("error"),
+			"has_code", code != "",
+			"code_len", len(code),
+		)
 		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
 	}
 	verifierBytes, err := h.keys.Decrypt(tx.PKCEKeyVersion, tx.PKCEVerifierCiphertext)
 	if err != nil {
+		slog.Error("github oauth pkce decrypt failed", "key_version", tx.PKCEKeyVersion, "error", err)
 		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
 	}
@@ -320,6 +327,7 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	subject, login, err := h.provider.ExchangeCode(r.Context(), code, h.apiCallbackURL, verifier)
 	if err != nil {
+		slog.Error("github oauth code exchange failed", "error", err)
 		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
 	}
@@ -329,6 +337,7 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, provisioning.ErrCapacity) {
 			status = "capacity_exhausted"
 		}
+		slog.Error("github oauth identity resolution failed", "status", status, "error", err)
 		h.redirectOAuthResult(w, r, status, state, tx.UICallback)
 		return
 	}
