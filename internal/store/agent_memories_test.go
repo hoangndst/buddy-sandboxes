@@ -83,7 +83,7 @@ func TestPostgresAgentMemoriesTenantIsolationAndScratchConcurrency(t *testing.T)
 
 	// Concurrent scratch executions in the same namespace must both be claimable.
 	const userID = "usr-scratch-conc"
-	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id, display_name, role) VALUES($1, 'Scratch', 'admin') ON CONFLICT (id) DO NOTHING", userID); err != nil {
+	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id, email, display_name, role) VALUES($1, $2, 'Scratch', 'admin') ON CONFLICT (id) DO NOTHING", userID, userID+"@example.com"); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	_, _, err = db.CreateTask(ctx, &Task{

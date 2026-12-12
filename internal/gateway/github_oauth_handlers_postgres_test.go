@@ -23,16 +23,20 @@ import (
 )
 
 type testGitHubIdentityProvider struct {
-	subject, login string
+	subject, login, email string
 }
 
 const testOAuthRemoteAddress = "192.0.2.14:41000"
 
-func (p testGitHubIdentityProvider) ExchangeCode(_ context.Context, code, callback, verifier string) (string, string, error) {
+func (p testGitHubIdentityProvider) ExchangeCode(_ context.Context, code, callback, verifier string) (GitHubAccount, error) {
 	if code != "github-one-time-code" || callback != "https://api.example.test/api/v1/auth/github/callback" || verifier == "" {
-		return "", "", fmt.Errorf("unexpected GitHub code exchange inputs")
+		return GitHubAccount{}, fmt.Errorf("unexpected GitHub code exchange inputs")
 	}
-	return p.subject, p.login, nil
+	email := p.email
+	if email == "" {
+		email = fmt.Sprintf("gh-%s@example.com", p.subject)
+	}
+	return GitHubAccount{Subject: p.subject, Login: p.login, Email: email, EmailVerified: true}, nil
 }
 
 //nolint:gocyclo // Exercise the full persisted OAuth, provisioning, and session lifecycle in one scenario.
@@ -146,7 +150,7 @@ func TestGitHubOAuthCompletesSignupAndIssuesSessionAfterProvisioningPostgres(t *
 		t.Fatal(err)
 	}
 	query := authorizationURL.Query()
-	if authorizationURL.Host != "github.com" || authorizationURL.Path != "/login/oauth/authorize" || query.Get("state") != state || query.Get("scope") != "" || query.Get("code_challenge_method") != "S256" {
+	if authorizationURL.Host != "github.com" || authorizationURL.Path != "/login/oauth/authorize" || query.Get("state") != state || query.Get("scope") != "user:email" || query.Get("code_challenge_method") != "S256" {
 		t.Fatalf("unexpected GitHub authorization URL: %s", authorizationURL.Redacted())
 	}
 

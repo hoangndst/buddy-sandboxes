@@ -148,7 +148,7 @@ func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing
 				if req.Header.Get("Authorization") != "" {
 					t.Fatal("client secret or code was sent as bearer authentication")
 				}
-				payload = `{"access_token":"gho_short_lived","scope":""}`
+				payload = `{"access_token":"gho_short_lived","scope":"user:email"}`
 			case 2:
 				if req.URL.String() != "https://api.github.com/user" || req.Method != http.MethodGet {
 					t.Fatalf("unexpected user lookup request: %s %s", req.Method, req.URL)
@@ -157,15 +157,23 @@ func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing
 					t.Fatalf("unexpected user lookup credential header")
 				}
 				payload = `{"id":123456,"login":"octocat"}`
+			case 3:
+				if req.URL.String() != "https://api.github.com/user/emails" || req.Method != http.MethodGet {
+					t.Fatalf("unexpected emails lookup request: %s %s", req.Method, req.URL)
+				}
+				if req.Header.Get("Authorization") != "Bearer gho_short_lived" {
+					t.Fatalf("unexpected emails lookup credential header")
+				}
+				payload = `[{"email":"unverified@example.com","primary":false,"verified":false},{"email":"OctoCat@Example.com","primary":true,"verified":true}]`
 			default:
 				t.Fatalf("unexpected GitHub request %d", requestCount)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload)), Request: req}, nil
 		})
 	}
-	subject, login, err := provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
-	if err != nil || subject != "123456" || login != "octocat" || requestCount != 2 {
-		t.Fatalf("ExchangeCode() = (%q,%q), requests=%d, err=%v", subject, login, requestCount, err)
+	account, err := provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
+	if err != nil || account.Subject != "123456" || account.Login != "octocat" || account.Email != "octocat@example.com" || !account.EmailVerified || requestCount != 3 {
+		t.Fatalf("ExchangeCode() = (%+v), requests=%d, err=%v", account, requestCount, err)
 	}
 }
 
@@ -188,7 +196,7 @@ func TestGitHubOAuthProviderSendsProxyAuthorizationOnConnect(t *testing.T) {
 	}
 	provider.SetProxyConfig(proxyURL.Host, defaultPrePullNamespace)
 
-	_, _, _ = provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
+	_, _ = provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
 
 	if !strings.HasPrefix(gotProxyAuth, "Basic ") {
 		t.Fatalf("expected Basic Proxy-Authorization header on CONNECT, got %q", gotProxyAuth)

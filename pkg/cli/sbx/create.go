@@ -283,25 +283,33 @@ Supported services:
 
 func newCreateUserCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
+	var email string
 	var namespace string
 	var waitTimeout time.Duration
 
 	cmd := &cobra.Command{
-		Use:   "user <display-name>",
+		Use:   "user [display-name]",
 		Short: "Create a user with a generated personal namespace",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("namespace") {
 				return fmt.Errorf("--namespace is not supported; Buddy assigns a personal namespace during provisioning")
 			}
+			if strings.TrimSpace(email) == "" {
+				return fmt.Errorf("--email is required")
+			}
 			if waitTimeout <= 0 {
 				return fmt.Errorf("--wait-timeout must be greater than 0")
+			}
+			displayName := ""
+			if len(args) > 0 {
+				displayName = strings.TrimSpace(args[0])
 			}
 			c, err := opt.GetClient()
 			if err != nil {
 				return err
 			}
-			operation, err := c.RequestUserProvisioning(cmd.Context(), uuid.NewString(), strings.TrimSpace(args[0]))
+			operation, err := c.RequestUserProvisioning(cmd.Context(), uuid.NewString(), strings.TrimSpace(email), displayName)
 			if err != nil {
 				return err
 			}
@@ -319,12 +327,17 @@ func newCreateUserCmd(opts ...*RootOptions) *cobra.Command {
 				return fmt.Errorf("user provisioning %s ended in %s (code: %s); inspect with buddy-sbx get provisioning %s",
 					result.ID, result.Status, result.FailureCode, result.ID)
 			}
+			label := result.Email
+			if result.DisplayName != "" {
+				label = fmt.Sprintf("%s <%s>", result.DisplayName, result.Email)
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created user %s (ID: %s, Namespace: %s, Status: %s)\n",
-				result.DisplayName, result.UserID, result.Namespace, provisioningStatusReady)
+				label, result.UserID, result.Namespace, provisioningStatusReady)
 			return err
 		},
 	}
 
+	cmd.Flags().StringVar(&email, "email", "", "User email address (required)")
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Unsupported: Buddy assigns a personal namespace")
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 2*time.Minute, "Maximum time to wait for namespace readiness")
 

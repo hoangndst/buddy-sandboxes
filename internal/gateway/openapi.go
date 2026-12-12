@@ -483,7 +483,8 @@ type ListUsersOutput struct {
 type CreateUserInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" doc:"Installation-wide idempotency key for this request"`
 	Body           struct {
-		DisplayName string `json:"displayName" doc:"User display name" minLength:"1" maxLength:"80"`
+		Email       string `json:"email" doc:"User email address" minLength:"3" maxLength:"254"`
+		DisplayName string `json:"displayName,omitempty" doc:"Optional user display name" maxLength:"80"`
 	}
 }
 

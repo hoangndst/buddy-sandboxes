@@ -48,7 +48,7 @@ type githubLoginCompleter interface {
 }
 
 type githubIdentityProvider interface {
-	ExchangeCode(context.Context, string, string, string) (string, string, error)
+	ExchangeCode(context.Context, string, string, string) (GitHubAccount, error)
 }
 
 type uiCallbackMatcher struct {
@@ -275,6 +275,7 @@ func (h *GitHubOAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 		"client_id":             {h.clientID},
 		"redirect_uri":          {h.apiCallbackURL},
 		"state":                 {req.State},
+		"scope":                 {"user:email"},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
 	}
@@ -325,17 +326,19 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	for i := range verifierBytes {
 		verifierBytes[i] = 0
 	}
-	subject, login, err := h.provider.ExchangeCode(r.Context(), code, h.apiCallbackURL, verifier)
+	account, err := h.provider.ExchangeCode(r.Context(), code, h.apiCallbackURL, verifier)
 	if err != nil {
 		slog.Error("github oauth code exchange failed", "error", err)
 		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
 	}
-	userID, operationID, err := h.resolveGitHubIdentity(r, tx, subject, login)
+	userID, operationID, err := h.resolveGitHubIdentity(r, tx, account)
 	if err != nil {
 		status := "authorization_failed"
 		if errors.Is(err, provisioning.ErrCapacity) {
 			status = "capacity_exhausted"
+		} else if errors.Is(err, provisioning.ErrEmailConflict) {
+			status = "email_conflict"
 		}
 		slog.Error("github oauth identity resolution failed", "status", status, "error", err)
 		h.redirectOAuthResult(w, r, status, state, tx.UICallback)
@@ -357,8 +360,8 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if tx.Intent == provisioning.OAuthIntentLink {
 		handoff.LinkIssuer = githubOAuthIssuer
-		handoff.LinkSubject = subject
-		handoff.LinkProviderLogin = login
+		handoff.LinkSubject = account.Subject
+		handoff.LinkProviderLogin = account.Login
 	}
 	if err := h.store.CreateBrowserHandoff(r.Context(), handoff, handoffCode); err != nil {
 		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
@@ -367,11 +370,11 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	h.redirectOAuthResult(w, r, "", state, tx.UICallback, handoffCode)
 }
 
-func (h *GitHubOAuthHandlers) resolveGitHubIdentity(r *http.Request, tx provisioning.OAuthTransaction, subject, login string) (string, string, error) {
+func (h *GitHubOAuthHandlers) resolveGitHubIdentity(r *http.Request, tx provisioning.OAuthTransaction, account GitHubAccount) (string, string, error) {
 	if tx.Intent == provisioning.OAuthIntentLink {
 		return tx.LinkUserID, "", nil
 	}
-	linked, err := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, subject)
+	linked, err := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, account.Subject)
 	if err == nil {
 		return h.resolveLinkedIdentity(r.Context(), linked)
 	}
@@ -379,14 +382,15 @@ func (h *GitHubOAuthHandlers) resolveGitHubIdentity(r *http.Request, tx provisio
 		return "", "", err
 	}
 	request := provisioning.ReservationRequest{
-		Source: provisioning.ReservationSourceGitHub, Action: "github_login", DisplayName: login,
-		Issuer: githubOAuthIssuer, Subject: subject, ProviderLogin: login,
+		Source: provisioning.ReservationSourceGitHub, Action: "github_login",
+		Email: account.Email, EmailVerified: account.EmailVerified, DisplayName: account.Login,
+		Issuer: githubOAuthIssuer, Subject: account.Subject, ProviderLogin: account.Login,
 		IdempotencyKey: tx.ID,
 	}
 	operation, _, err := h.store.Reserve(r.Context(), request, h.admission)
 	if err != nil {
 		if errors.Is(err, provisioning.ErrIdempotency) {
-			if linked, lookupErr := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, subject); lookupErr == nil {
+			if linked, lookupErr := h.store.GetExternalIdentity(r.Context(), githubOAuthIssuer, account.Subject); lookupErr == nil {
 				return h.resolveLinkedIdentity(r.Context(), linked)
 			}
 		}

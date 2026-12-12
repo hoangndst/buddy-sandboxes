@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 )
 
 const (
@@ -33,9 +34,16 @@ type githubEgressTokenKey struct{}
 
 var errGitHubOAuthResponse = errors.New("GitHub authorization response is invalid")
 
+type GitHubAccount struct {
+	Subject       string
+	Login         string
+	Email         string
+	EmailVerified bool
+}
+
 // GitHubOAuthProvider exchanges an authorization code for a GitHub identity.
-// The GitHub access token is used only for the /user request and is not returned
-// or persisted by this type.
+// The GitHub access token is used only for the /user and /user/emails requests
+// and is not returned or persisted by this type.
 type GitHubOAuthProvider struct {
 	clientID              string
 	clientSecret          string
@@ -46,6 +54,7 @@ type GitHubOAuthProvider struct {
 	proxyTransportFactory func(*url.URL, http.RoundTripper) http.RoundTripper
 	tokenURL              string
 	userURL               string
+	emailsURL             string
 	now                   func() time.Time
 }
 
@@ -78,7 +87,7 @@ func NewGitHubOAuthProvider(clientID, clientSecret string, hmacSecret []byte) (*
 	return &GitHubOAuthProvider{
 		clientID: clientID, clientSecret: clientSecret, hmacSecret: append([]byte(nil), hmacSecret...),
 		proxyAddress: githubOAuthProxyAddress, systemNamespace: githubOAuthSystemNS, client: client,
-		tokenURL: "https://github.com/login/oauth/access_token", userURL: "https://api.github.com/user", now: time.Now,
+		tokenURL: "https://github.com/login/oauth/access_token", userURL: "https://api.github.com/user", emailsURL: "https://api.github.com/user/emails", now: time.Now,
 	}, nil
 }
 
@@ -96,11 +105,10 @@ func (p *GitHubOAuthProvider) SetProxyConfig(proxyAddress, systemNamespace strin
 }
 
 // ExchangeCode consumes a GitHub authorization code and returns the immutable
-// numeric account ID and current login. The caller must use the numeric ID as
-// the identity subject and treat login only as display metadata.
-func (p *GitHubOAuthProvider) ExchangeCode(ctx context.Context, code, callbackURL, verifier string) (string, string, error) {
+// numeric account ID, current login, and primary verified email.
+func (p *GitHubOAuthProvider) ExchangeCode(ctx context.Context, code, callbackURL, verifier string) (GitHubAccount, error) {
 	if p == nil || p.client == nil || code == "" || callbackURL == "" || verifier == "" {
-		return "", "", errGitHubOAuthResponse
+		return GitHubAccount{}, errGitHubOAuthResponse
 	}
 	ctx, cancel := context.WithTimeout(ctx, githubOAuthRequestBudget)
 	defer cancel()
@@ -113,24 +121,74 @@ func (p *GitHubOAuthProvider) ExchangeCode(ctx context.Context, code, callbackUR
 	}
 	var tokenData json.RawMessage
 	if err := p.doGitHubRequest(ctx, http.MethodPost, p.tokenURL, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", "application/json", &tokenData); err != nil {
-		return "", "", err
+		return GitHubAccount{}, err
 	}
 	accessToken, err := parseGitHubAccessToken(tokenData)
 	if err != nil {
-		return "", "", err
+		return GitHubAccount{}, err
 	}
 	defer func() { accessToken = "" }()
 	var user struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
+		Email string `json:"email"`
 	}
 	if err := p.doGitHubRequest(ctx, http.MethodGet, p.userURL, nil, "", "application/vnd.github+json", &user, accessToken); err != nil {
-		return "", "", err
+		return GitHubAccount{}, err
 	}
 	if user.ID <= 0 || strings.TrimSpace(user.Login) == "" || len(user.Login) > 100 || strings.IndexFunc(user.Login, unicode.IsControl) >= 0 {
-		return "", "", errGitHubOAuthResponse
+		return GitHubAccount{}, errGitHubOAuthResponse
 	}
-	return strconv.FormatInt(user.ID, 10), user.Login, nil
+	emailsEndpoint := p.emailsURL
+	if emailsEndpoint == "" {
+		emailsEndpoint = "https://api.github.com/user/emails"
+	}
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if err := p.doGitHubRequest(ctx, http.MethodGet, emailsEndpoint, nil, "", "application/vnd.github+json", &emails, accessToken); err != nil {
+		return GitHubAccount{}, err
+	}
+	selectedEmail, verified := selectVerifiedGitHubEmail(emails)
+	if !verified || selectedEmail == "" {
+		slog.Error("github oauth account has no verified email")
+		return GitHubAccount{}, errGitHubOAuthResponse
+	}
+	return GitHubAccount{
+		Subject:       strconv.FormatInt(user.ID, 10),
+		Login:         user.Login,
+		Email:         selectedEmail,
+		EmailVerified: true,
+	}, nil
+}
+
+func selectVerifiedGitHubEmail(emails []struct {
+	Email    string `json:"email"`
+	Primary  bool   `json:"primary"`
+	Verified bool   `json:"verified"`
+}) (string, bool) {
+	fallback := ""
+	for _, entry := range emails {
+		if !entry.Verified {
+			continue
+		}
+		normalized, err := identity.NormalizeAndValidateEmail(entry.Email)
+		if err != nil {
+			continue
+		}
+		if entry.Primary {
+			return normalized, true
+		}
+		if fallback == "" {
+			fallback = normalized
+		}
+	}
+	if fallback != "" {
+		return fallback, true
+	}
+	return "", false
 }
 
 func parseGitHubAccessToken(data []byte) (string, error) {
@@ -147,7 +205,8 @@ func parseGitHubAccessToken(data []byte) (string, error) {
 		slog.Error("github oauth token endpoint returned error", "github_error", response.Error)
 		return "", errGitHubOAuthResponse
 	}
-	if strings.TrimSpace(response.Scope) != "" {
+	trimmedScope := strings.TrimSpace(response.Scope)
+	if trimmedScope != "" && trimmedScope != "user:email" {
 		slog.Error("github oauth token returned unexpected scope", "scope", response.Scope)
 		return "", errGitHubOAuthResponse
 	}

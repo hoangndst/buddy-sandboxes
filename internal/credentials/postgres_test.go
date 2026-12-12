@@ -28,7 +28,7 @@ func newCredentialTestDatabase(t *testing.T) (*store.Postgres, string, *KeySet) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,display_name,role) VALUES($1,'Credential test','admin')", userID); err != nil {
+	if _, err := db.Pool.Exec(ctx, "INSERT INTO users(id,email,display_name,role) VALUES($1,$2,'Credential test','admin')", userID, userID+"@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

@@ -90,13 +90,19 @@ func (h *IdentityHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 // CreateUser provisions a new tenant user.
 func (h *IdentityHandlers) CreateUser(w http.ResponseWriter, r *http.Request, actorID string) {
 	var req struct {
+		Email       string `json:"email"`
 		DisplayName string `json:"displayName"`
 	}
 	if !decodeIdentityRequest(w, r, &req) {
 		return
 	}
+	normalizedEmail, err := identity.NormalizeAndValidateEmail(req.Email)
+	if err != nil {
+		http.Error(w, "A valid email address is required", http.StatusBadRequest)
+		return
+	}
 	req.DisplayName = strings.TrimSpace(req.DisplayName)
-	if req.DisplayName == "" || len(req.DisplayName) > 80 {
+	if len(req.DisplayName) > 80 {
 		http.Error(w, "Invalid user request", http.StatusBadRequest)
 		return
 	}
@@ -110,13 +116,15 @@ func (h *IdentityHandlers) CreateUser(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	operation, replayed, err := h.userProvisioner.Reserve(r.Context(), provisioning.ReservationRequest{
-		ActorUserID: actorID, Source: "admin", Action: "create_user", DisplayName: req.DisplayName,
+		ActorUserID: actorID, Source: "admin", Action: "create_user", Email: normalizedEmail, DisplayName: req.DisplayName,
 		IdempotencyKey: idempotencyKey,
 	}, h.provisioningConfig)
 	if err != nil {
 		switch {
 		case errors.Is(err, provisioning.ErrDisabled):
 			http.Error(w, "Personal namespace provisioning is unavailable", http.StatusServiceUnavailable)
+		case errors.Is(err, provisioning.ErrEmailConflict):
+			http.Error(w, "An account with this email already exists", http.StatusConflict)
 		case errors.Is(err, provisioning.ErrCapacity):
 			w.Header().Set("Retry-After", "60")
 			http.Error(w, "Personal namespace capacity is exhausted", http.StatusTooManyRequests)

@@ -110,7 +110,7 @@ func TestAdminUsersCommands(t *testing.T) {
 	defer teardown()
 
 	execAdminTestCmd(t, newGetCmd(), []string{"users"}, "usr_alice", "Alice")
-	execAdminTestCmd(t, newCreateUserCmd(), []string{"Bob"}, "Created user Bob", "usr_bob", "buddy-bob")
+	execAdminTestCmd(t, newCreateUserCmd(), []string{"--email", "bob@example.com", "Bob"}, "Created user Bob", "usr_bob", "buddy-bob")
 	legacyCreate := newCreateUserCmd()
 	legacyCreate.SetArgs([]string{"Bob", "--namespace", "ns-bob"})
 	if err := legacyCreate.Execute(); err == nil || !strings.Contains(err.Error(), "--namespace is not supported") {

@@ -581,11 +581,15 @@ func (c *Client) ListUsers(ctx context.Context) ([]apiv1.User, error) {
 
 // RequestUserProvisioning asks Buddy to create a user with a generated personal namespace.
 func (c *Client) RequestUserProvisioning(
-	ctx context.Context, idempotencyKey, displayName string,
+	ctx context.Context, idempotencyKey, email, displayName string,
 ) (*apiv1.ProvisioningOperation, error) {
-	body, err := json.Marshal(map[string]string{
-		"displayName": displayName,
-	})
+	payload := map[string]string{
+		"email": email,
+	}
+	if strings.TrimSpace(displayName) != "" {
+		payload["displayName"] = strings.TrimSpace(displayName)
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode user provisioning request: %w", err)
 	}
