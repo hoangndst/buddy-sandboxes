@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	admission "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 
 	api "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
@@ -99,5 +100,46 @@ func TestTenantReconciliation(t *testing.T) {
 	reconcile()
 	if verifiedUntil(obj) != nil || obj.Status.Conditions[0].Reason != namespaceLost {
 		t.Fatal(obj.Status)
+	}
+}
+
+func TestTenantControllerRBACAllowsFinalizerUpdates(t *testing.T) {
+	f, err := os.Open("../../config/tenancy/resources.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	dec := yaml.NewYAMLOrJSONDecoder(f, 4096)
+	var controllerRole *rbacv1.ClusterRole
+	for {
+		var role rbacv1.ClusterRole
+		err := dec.Decode(&role)
+		if err != nil {
+			break
+		}
+		if role.Kind == "ClusterRole" && role.Name == "buddy-tenant-controller" {
+			controllerRole = &role
+			break
+		}
+	}
+	if controllerRole == nil {
+		t.Fatal("buddy-tenant-controller ClusterRole not found")
+	}
+	hasTenantUpdate := false
+	hasFinalizerUpdate := false
+	for _, rule := range controllerRole.Rules {
+		for _, res := range rule.Resources {
+			for _, verb := range rule.Verbs {
+				if res == "tenants" && verb == "update" {
+					hasTenantUpdate = true
+				}
+				if res == "tenants/finalizers" && verb == "update" {
+					hasFinalizerUpdate = true
+				}
+			}
+		}
+	}
+	if !hasTenantUpdate || !hasFinalizerUpdate {
+		t.Fatalf("missing tenant update permissions: tenants=%v tenants/finalizers=%v", hasTenantUpdate, hasFinalizerUpdate)
 	}
 }

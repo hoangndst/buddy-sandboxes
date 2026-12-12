@@ -423,7 +423,15 @@ func (s *Store) Fail(ctx context.Context, claim Claim, failureCode string, retry
 		return fmt.Errorf("record provisioning failure: %w", err)
 	}
 	if !retryable {
-		if _, err := tx.Exec(ctx, `DELETE FROM personal_tenant_slots WHERE user_id=$1 AND operation_id=$2`, userID, claim.ID); err != nil {
+		var hasReleaseFn bool
+		if err := tx.QueryRow(ctx, `SELECT to_regprocedure('public.buddy_release_failed_tenant_slot(text)') IS NOT NULL`).Scan(&hasReleaseFn); err != nil {
+			return fmt.Errorf("check failed tenant slot helper: %w", err)
+		}
+		if hasReleaseFn {
+			if _, err := tx.Exec(ctx, `SELECT public.buddy_release_failed_tenant_slot($1)`, claim.ID); err != nil {
+				return fmt.Errorf("release failed tenant slot: %w", err)
+			}
+		} else if _, err := tx.Exec(ctx, `DELETE FROM personal_tenant_slots WHERE user_id=$1 AND operation_id=$2`, userID, claim.ID); err != nil {
 			return fmt.Errorf("release failed tenant slot: %w", err)
 		}
 		if issuer != "" && subject != "" {

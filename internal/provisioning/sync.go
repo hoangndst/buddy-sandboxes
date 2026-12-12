@@ -53,6 +53,7 @@ func (p *Publisher) Check(ctx context.Context) error {
 	}
 	var granted bool
 	err = p.Store.pool.QueryRow(ctx, `SELECT has_function_privilege(current_user,'public.buddy_tenant_proof(text,text)','EXECUTE')
+ AND has_function_privilege(current_user,'public.buddy_release_failed_tenant_slot(text)','EXECUTE')
  AND NOT has_schema_privilege(current_user,'tenant_private','USAGE')
  AND NOT has_table_privilege(current_user,'schema_migrations','UPDATE')`).Scan(&granted)
 	if err != nil {

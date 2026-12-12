@@ -182,3 +182,56 @@ func TestCompleteActivatesUserAndNamespaceAtomicallyPostgres(t *testing.T) {
 		t.Fatalf("activated user exists=%v err=%v", userExists, err)
 	}
 }
+
+func TestFailReleasesSlotAndPendingIdentityPostgres(t *testing.T) {
+	s, actorID := provisioningTestStore(t)
+	config := AdmissionConfig{Enabled: true, TenantLimit: 1, ConcurrentLimit: 1, PolicyVersion: "v1", Policy: testTenantPolicy()}
+	subject := fmt.Sprintf("sub_%d", time.Now().UnixNano())
+	reserved, _, err := s.Reserve(t.Context(), ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         ReservationSourceGitHub,
+		Action:         "github_login",
+		DisplayName:    "Failed User",
+		Issuer:         "https://github.com",
+		Subject:        subject,
+		ProviderLogin:  "failed-user",
+		IdempotencyKey: actorID + "-fail-request",
+	}, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.Claim(t.Context(), "worker-fail")
+	if err != nil || claim == nil {
+		t.Fatalf("claim=%+v err=%v", claim, err)
+	}
+	if err := s.Fail(t.Context(), *claim, "namespace_lost", nil, false); err != nil {
+		t.Fatalf("fail operation: %v", err)
+	}
+	got, err := s.GetOperation(t.Context(), reserved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "conflict" || got.FailureCode != "namespace_lost" {
+		t.Fatalf("failed operation=%+v, want conflict/namespace_lost", got)
+	}
+	var slotExists, identityExists bool
+	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM personal_tenant_slots WHERE operation_id=$1)`, reserved.ID).Scan(&slotExists); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)`, "https://github.com", subject).Scan(&identityExists); err != nil {
+		t.Fatal(err)
+	}
+	if slotExists || identityExists {
+		t.Fatalf("slotExists=%v identityExists=%v, want both false", slotExists, identityExists)
+	}
+	next, replayed, err := s.Reserve(t.Context(), ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         "admin",
+		Action:         "create_user",
+		DisplayName:    "Replacement User",
+		IdempotencyKey: actorID + "-replacement-request",
+	}, config)
+	if err != nil || replayed || next.ID == reserved.ID {
+		t.Fatalf("replacement reservation=%+v replayed=%v err=%v", next, replayed, err)
+	}
+}

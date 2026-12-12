@@ -23,6 +23,16 @@ RETURNS text LANGUAGE sql SECURITY DEFINER STABLE SET search_path = pg_catalog, 
       AND o.id ~ '^op_[a-z2-7]{26}$' AND o.user_id ~ '^usr_[a-z2-7]{26}$'
 $$;
 REVOKE ALL ON FUNCTION public.buddy_tenant_proof(text,text) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION public.buddy_release_failed_tenant_slot(operation text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM public.personal_tenant_slots s
+    USING public.personal_tenant_operations o
+    WHERE s.operation_id = o.id
+      AND s.user_id = o.user_id
+      AND o.id = operation
+      AND o.status = 'conflict'
+$$;
+REVOKE ALL ON FUNCTION public.buddy_release_failed_tenant_slot(text) FROM PUBLIC;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='buddy_runtime') THEN
@@ -46,5 +56,5 @@ REVOKE INSERT,UPDATE,DELETE ON public.schema_migrations,public.personal_tenant_s
 GRANT INSERT ON public.personal_tenant_slots,public.personal_tenant_operations,public.provisioning_idempotency TO buddy_runtime;
 GRANT UPDATE(status,stage,attempts,retry_at,lease_owner,lease_id,lease_generation,lease_expires_at,
     failure_code,updated_at,tenant_uid,namespace_uid) ON public.personal_tenant_operations TO buddy_runtime;
-GRANT EXECUTE ON FUNCTION public.buddy_tenant_proof(text,text) TO buddy_runtime;
+GRANT EXECUTE ON FUNCTION public.buddy_tenant_proof(text,text), public.buddy_release_failed_tenant_slot(text) TO buddy_runtime;
 COMMIT;
