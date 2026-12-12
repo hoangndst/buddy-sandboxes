@@ -77,6 +77,11 @@ func (s *Store) SetAudited(ctx context.Context, userID, service, scope, sandboxN
 	return s.set(ctx, userID, "", service, scope, sandboxName, value, true, opts...)
 }
 
+// SetSandboxAudited stores a sandbox-scoped provider credential bound to namespace and records an audit event.
+func (s *Store) SetSandboxAudited(ctx context.Context, userID, namespace, service, sandboxName, value string, opts ...Options) error {
+	return s.set(ctx, userID, namespace, service, ScopeSandbox, sandboxName, value, true, opts...)
+}
+
 // SetNamespaceAudited stores a namespace-scoped provider credential and records an audit event under actorUserID.
 func (s *Store) SetNamespaceAudited(ctx context.Context, actorUserID, namespace, service, value string, opts ...Options) error {
 	return s.set(ctx, actorUserID, namespace, service, ScopeNamespace, "", value, true, opts...)
@@ -188,12 +193,12 @@ func upsertServiceCredentialTx(
 		_, err := tx.Exec(ctx, query, id, actorUserID, service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
 		return err
 	case ScopeSandbox:
-		query := `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
-			VALUES($1,$2,$3,'sandbox',$4,$5,$6,$7,jsonb_strip_nulls(jsonb_build_object('baseUrl',$8::text,'defaultModel',$9::text,'authType',$10::text,'requestsPerMinute',$11::int,'maxConcurrent',$12::int,'tokensPerMinute',$13::bigint)))
-			ON CONFLICT(user_id,service,target_key,sandbox_name) WHERE scope='sandbox'
+		query := `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,$2,NULLIF($14,''),$3,'sandbox',$4,$5,$6,$7,jsonb_strip_nulls(jsonb_build_object('baseUrl',$8::text,'defaultModel',$9::text,'authType',$10::text,'requestsPerMinute',$11::int,'maxConcurrent',$12::int,'tokensPerMinute',$13::bigint)))
+			ON CONFLICT(user_id,COALESCE(namespace,''),service,target_key,sandbox_name) WHERE scope='sandbox'
 			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
 				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
-		_, err := tx.Exec(ctx, query, id, actorUserID, service, sandboxName, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		_, err := tx.Exec(ctx, query, id, actorUserID, service, sandboxName, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm, strings.TrimSpace(namespace))
 		return err
 	case ScopeNamespace:
 		query := `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
@@ -248,7 +253,7 @@ func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, userID, name
 	err := s.pool.QueryRow(ctx, `SELECT ciphertext,key_version,options->>'baseUrl',options->>'defaultModel',options->>'authType',
 		(options->>'requestsPerMinute')::int,(options->>'maxConcurrent')::int,(options->>'tokensPerMinute')::bigint FROM service_credentials
 		WHERE service=$2 AND target_key=$3 AND (
-			(user_id=$1 AND ((scope='sandbox' AND sandbox_name=$4) OR scope='user'))
+			(user_id=$1 AND ((scope='sandbox' AND sandbox_name=$4 AND ($5='' OR namespace=$5 OR namespace IS NULL)) OR scope='user'))
 			OR ($5 <> '' AND scope='namespace' AND namespace=$5)
 		)
 		ORDER BY CASE WHEN scope='sandbox' THEN 0 WHEN scope='user' THEN 1 ELSE 2 END LIMIT 1`, userID, service, targetKey, sandboxName, strings.TrimSpace(namespace)).Scan(&ciphertext, &version, &baseURL, &defaultModel, &authType, &rpm, &maxConcurrent, &tpm)
@@ -310,7 +315,7 @@ func (s *Store) HasForSandboxInNamespace(ctx context.Context, userID, namespace,
 	var exists bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM service_credentials
 		WHERE service=$2 AND target_key=$3 AND (
-			(user_id=$1 AND ((scope='sandbox' AND sandbox_name=$4) OR scope='user'))
+			(user_id=$1 AND ((scope='sandbox' AND sandbox_name=$4 AND ($5='' OR namespace=$5 OR namespace IS NULL)) OR scope='user'))
 			OR ($5 <> '' AND scope='namespace' AND namespace=$5)
 		))`, userID, service, targetKey, sandboxName, strings.TrimSpace(namespace)).Scan(&exists)
 	if err != nil {
@@ -361,6 +366,15 @@ func (s *Store) DeleteAudited(ctx context.Context, userID, service, scope, sandb
 	return s.delete(ctx, userID, "", service, scope, sandboxName, key, true)
 }
 
+// DeleteSandboxAudited removes a sandbox-scoped provider credential in namespace and records an audit event.
+func (s *Store) DeleteSandboxAudited(ctx context.Context, userID, namespace, service, sandboxName string, targetKey ...string) error {
+	var key string
+	if len(targetKey) > 0 {
+		key = targetKey[0]
+	}
+	return s.delete(ctx, userID, namespace, service, ScopeSandbox, sandboxName, key, true)
+}
+
 // DeleteNamespaceAudited removes a namespace-scoped provider credential and records the audit event under actorUserID.
 func (s *Store) DeleteNamespaceAudited(ctx context.Context, actorUserID, namespace, service string, targetKey ...string) error {
 	var key string
@@ -392,7 +406,11 @@ func (s *Store) delete(ctx context.Context, actorUserID, namespace, service, sco
 			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='user'`, actorUserID, service)
 		}
 	case ScopeSandbox:
-		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4`, actorUserID, service, targetKey, sandboxName)
+		if strings.TrimSpace(namespace) != "" {
+			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4 AND namespace=$5`, actorUserID, service, targetKey, sandboxName, strings.TrimSpace(namespace))
+		} else {
+			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4`, actorUserID, service, targetKey, sandboxName)
+		}
 		if err == nil && targetKey == "" {
 			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='sandbox' AND sandbox_name=$3`, actorUserID, service, sandboxName)
 		}

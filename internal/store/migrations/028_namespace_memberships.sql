@@ -51,6 +51,7 @@ ALTER TABLE service_credentials
 ALTER TABLE service_credentials
     DROP CONSTRAINT IF EXISTS service_credentials_scope_check,
     DROP CONSTRAINT IF EXISTS service_credentials_check,
+    DROP CONSTRAINT IF EXISTS service_credentials_scope_target_check,
     ADD CONSTRAINT service_credentials_scope_check CHECK (scope IN ('user', 'sandbox', 'namespace')),
     ADD CONSTRAINT service_credentials_scope_target_check CHECK (
         (scope = 'user' AND user_id IS NOT NULL AND sandbox_name IS NULL)
@@ -61,9 +62,21 @@ ALTER TABLE service_credentials
 CREATE UNIQUE INDEX IF NOT EXISTS service_credentials_namespace_target_idx
     ON service_credentials(namespace, service, target_key) WHERE scope = 'namespace';
 
+UPDATE service_credentials sc
+SET namespace = u.namespace
+FROM users u
+WHERE sc.scope = 'sandbox' AND sc.namespace IS NULL AND sc.user_id = u.id;
+
+DROP INDEX IF EXISTS service_credentials_sandbox_target_idx;
+CREATE UNIQUE INDEX IF NOT EXISTS service_credentials_sandbox_target_idx
+    ON service_credentials(user_id, COALESCE(namespace, ''), service, target_key, sandbox_name) WHERE scope = 'sandbox';
+
 ALTER TABLE git_sandbox_bindings
     ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT 'user';
 
 ALTER TABLE git_sandbox_bindings
     DROP CONSTRAINT IF EXISTS git_sandbox_bindings_scope_check,
     ADD CONSTRAINT git_sandbox_bindings_scope_check CHECK (scope IN ('user', 'sandbox', 'namespace'));
+
+ALTER TABLE ws_tickets
+    ADD COLUMN IF NOT EXISTS namespace text;

@@ -123,6 +123,11 @@ func (s *GitStore) SetAudited(ctx context.Context, userID, repository, scope, sa
 	return s.set(ctx, userID, "", repository, scope, sandboxName, token, true)
 }
 
+// SetSandboxAudited stores a sandbox-scoped GitHub credential bound to namespace and records an audit event.
+func (s *GitStore) SetSandboxAudited(ctx context.Context, userID, namespace, repository, sandboxName, token string) error {
+	return s.set(ctx, userID, namespace, repository, ScopeSandbox, sandboxName, token, true)
+}
+
 // SetNamespaceAudited stores a namespace-scoped GitHub credential and records an audit event under actorUserID.
 func (s *GitStore) SetNamespaceAudited(ctx context.Context, actorUserID, namespace, repository, token string) error {
 	return s.set(ctx, actorUserID, namespace, repository, ScopeNamespace, "", token, true)
@@ -159,11 +164,11 @@ func (s *GitStore) set(ctx context.Context, actorUserID, namespace, repository, 
 			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,updated_at=now()`,
 			id, actorUserID, targetKey, ciphertext, version)
 	case ScopeSandbox:
-		_, err = tx.Exec(ctx, `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,expires_at)
-			VALUES($1,$2,'github','sandbox',$3,$4,$5,$6,now()+interval '24 hours')
-			ON CONFLICT(user_id,service,target_key,sandbox_name) WHERE scope='sandbox'
+		_, err = tx.Exec(ctx, `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,expires_at)
+			VALUES($1,$2,NULLIF($7,''),'github','sandbox',$3,$4,$5,$6,now()+interval '24 hours')
+			ON CONFLICT(user_id,COALESCE(namespace,''),service,target_key,sandbox_name) WHERE scope='sandbox'
 			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,expires_at=EXCLUDED.expires_at,updated_at=now()`,
-			id, actorUserID, sandboxName, targetKey, ciphertext, version)
+			id, actorUserID, sandboxName, targetKey, ciphertext, version, strings.TrimSpace(namespace))
 	case ScopeNamespace:
 		_, err = tx.Exec(ctx, `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version)
 			VALUES($1,NULL,$2,'github','namespace',NULL,$3,$4,$5)
@@ -220,6 +225,11 @@ func (s *GitStore) DeleteAudited(ctx context.Context, userID, repository, scope,
 	return s.delete(ctx, userID, "", repository, scope, sandboxName, true)
 }
 
+// DeleteSandboxAudited removes a sandbox-scoped GitHub credential in namespace and records an audit event.
+func (s *GitStore) DeleteSandboxAudited(ctx context.Context, userID, namespace, repository, sandboxName string) error {
+	return s.delete(ctx, userID, namespace, repository, ScopeSandbox, sandboxName, true)
+}
+
 // DeleteNamespaceAudited removes a namespace-scoped GitHub credential and records the audit event under actorUserID.
 func (s *GitStore) DeleteNamespaceAudited(ctx context.Context, actorUserID, namespace, repository string) error {
 	return s.delete(ctx, actorUserID, namespace, repository, ScopeNamespace, "", true)
@@ -243,7 +253,11 @@ func (s *GitStore) delete(ctx context.Context, actorUserID, namespace, repositor
 	case ScopeUser:
 		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service='github' AND target_key=$2 AND scope='user'`, actorUserID, repo.host+"/"+repo.path)
 	case ScopeSandbox:
-		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service='github' AND target_key=$2 AND scope='sandbox' AND sandbox_name=$3`, actorUserID, repo.host+"/"+repo.path, sandboxName)
+		if strings.TrimSpace(namespace) != "" {
+			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service='github' AND target_key=$2 AND scope='sandbox' AND sandbox_name=$3 AND namespace=$4`, actorUserID, repo.host+"/"+repo.path, sandboxName, strings.TrimSpace(namespace))
+		} else {
+			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service='github' AND target_key=$2 AND scope='sandbox' AND sandbox_name=$3`, actorUserID, repo.host+"/"+repo.path, sandboxName)
+		}
 	case ScopeNamespace:
 		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE namespace=$1 AND service='github' AND target_key=$2 AND scope='namespace'`, strings.TrimSpace(namespace), repo.host+"/"+repo.path)
 	}
@@ -283,7 +297,7 @@ func (s *GitStore) PrepareBinding(ctx context.Context, userID, namespace, sandbo
 	var selectedScope string
 	err = tx.QueryRow(ctx, `SELECT id, scope FROM service_credentials WHERE service='github' AND target_key=$2
 		AND (scope IN ('user', 'namespace') OR expires_at>now())
-		AND ((user_id=$1 AND (scope='user' OR (scope='sandbox' AND sandbox_name=$3)))
+		AND ((user_id=$1 AND (scope='user' OR (scope='sandbox' AND sandbox_name=$3 AND ($4='' OR namespace=$4 OR namespace IS NULL))))
 			OR ($4 <> '' AND scope='namespace' AND namespace=$4))
 		ORDER BY CASE WHEN scope='sandbox' THEN 0 WHEN scope='user' THEN 1 ELSE 2 END LIMIT 1 FOR KEY SHARE`,
 		userID, repo.host+"/"+repo.path, sandboxName, strings.TrimSpace(namespace)).Scan(&binding.CredentialID, &selectedScope)

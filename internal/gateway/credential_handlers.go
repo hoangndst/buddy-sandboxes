@@ -32,6 +32,8 @@ type namespaceProviderCredentialStore interface {
 	ListInNamespace(context.Context, string, string) ([]credentials.Metadata, error)
 	SetNamespaceAudited(context.Context, string, string, string, string, ...credentials.Options) error
 	DeleteNamespaceAudited(context.Context, string, string, string, ...string) error
+	SetSandboxAudited(context.Context, string, string, string, string, string, ...credentials.Options) error
+	DeleteSandboxAudited(context.Context, string, string, string, string, ...string) error
 }
 
 type credentialAuditStore interface {
@@ -48,6 +50,8 @@ type namespaceGitCredentialStore interface {
 	ListInNamespace(context.Context, string, string) ([]credentials.GitMetadata, error)
 	SetNamespaceAudited(context.Context, string, string, string, string) error
 	DeleteNamespaceAudited(context.Context, string, string, string) error
+	SetSandboxAudited(context.Context, string, string, string, string, string) error
+	DeleteSandboxAudited(context.Context, string, string, string, string) error
 }
 
 type CredentialHandlers struct {
@@ -113,6 +117,52 @@ func (h *CredentialHandlers) ListCredentialsHandler(w http.ResponseWriter, r *ht
 	h.listCredentials(w, r, principal)
 }
 
+func parseProviderCredentialScope(
+	r *http.Request,
+	principal identity.Principal,
+	descriptor credentials.ServiceDescriptor,
+	allowName bool,
+) (activeNS, scope, sandboxName, credName string, status int, msg string) {
+	query := r.URL.Query()
+	sandboxName = query.Get(queryParamSandbox)
+	scopeParam := query.Get(queryParamScope)
+	credName = query.Get("name")
+	if sandboxName != "" && !descriptor.SupportsSandboxScope {
+		return "", "", "", "", http.StatusBadRequest, "Credential service does not support sandbox scope"
+	}
+	for key := range query {
+		if key != queryParamSandbox && key != queryParamScope && (!allowName || key != "name") {
+			return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
+		}
+	}
+	if sandboxName != "" {
+		if scopeParam != "" && scopeParam != credentials.ScopeSandbox {
+			return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
+		}
+		if err := validateSandboxName(sandboxName); err != nil {
+			return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
+		}
+	} else if scopeParam != "" && scopeParam != credentials.ScopeUser && scopeParam != credentials.ScopeNamespace {
+		return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
+	}
+	if allowName {
+		if err := credentials.ValidateCredentialName(credName); err != nil {
+			return "", "", "", "", http.StatusBadRequest, "Invalid credential name"
+		}
+	}
+	activeNS = activeNamespaceOrPrincipal(r, principal)
+	scope = credentials.ScopeUser
+	if sandboxName != "" {
+		scope = credentials.ScopeSandbox
+	} else if scopeParam == credentials.ScopeNamespace {
+		if activeNS == "" || !canManageActiveNamespace(r.Context(), principal) {
+			return "", "", "", "", http.StatusForbidden, "Forbidden: namespace admin or owner required"
+		}
+		scope = credentials.ScopeNamespace
+	}
+	return activeNS, scope, sandboxName, credName, 0, ""
+}
+
 func (h *CredentialHandlers) SetCredentialHandler(w http.ResponseWriter, r *http.Request) {
 	principal, ok := PrincipalFromContext(r.Context())
 	if !ok || principal.ID == "" {
@@ -128,46 +178,16 @@ func (h *CredentialHandlers) SetCredentialHandler(w http.ResponseWriter, r *http
 		http.NotFound(w, r)
 		return
 	}
-	query := r.URL.Query()
-	sandboxName := query.Get(queryParamSandbox)
-	scopeParam := query.Get(queryParamScope)
-	if sandboxName != "" && !descriptor.SupportsSandboxScope {
-		http.Error(w, "Credential service does not support sandbox scope", http.StatusBadRequest)
+	activeNS, scope, sandboxName, _, status, msg := parseProviderCredentialScope(r, principal, descriptor, false)
+	if status != 0 {
+		http.Error(w, msg, status)
 		return
 	}
-	for key := range query {
-		if key != queryParamSandbox && key != queryParamScope {
-			http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-			return
-		}
-	}
-	if sandboxName != "" {
-		if scopeParam != "" && scopeParam != credentials.ScopeSandbox {
-			http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-			return
-		}
-		if err := validateSandboxName(sandboxName); err != nil {
-			http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-			return
-		}
-	} else if scopeParam != "" && scopeParam != credentials.ScopeUser && scopeParam != credentials.ScopeNamespace {
-		http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-		return
-	}
-	activeNS := activeNamespaceOrPrincipal(r, principal)
-	scope := credentials.ScopeUser
-	if sandboxName != "" {
-		scope = credentials.ScopeSandbox
+	if scope == credentials.ScopeSandbox {
 		if err := h.requireOwnedSandbox(r, activeNS, sandboxName); err != nil {
 			http.Error(w, "Sandbox not found", http.StatusNotFound)
 			return
 		}
-	} else if scopeParam == credentials.ScopeNamespace {
-		if activeNS == "" || !canManageActiveNamespace(r.Context(), principal) {
-			http.Error(w, "Forbidden: namespace admin or owner required", http.StatusForbidden)
-			return
-		}
-		scope = credentials.ScopeNamespace
 	}
 	var request apiv1.SetCredentialRequest
 	if !decodeIdentityRequest(w, r, &request) {
@@ -183,14 +203,21 @@ func (h *CredentialHandlers) SetCredentialHandler(w http.ResponseWriter, r *http
 		TokensPerMinute:   request.TokensPerMinute,
 	}
 	var err error
-	if scope == credentials.ScopeNamespace {
+	switch scope {
+	case credentials.ScopeNamespace:
 		nsStore, ok := h.store.(namespaceProviderCredentialStore)
 		if !ok {
 			http.Error(w, "Namespace credentials are unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		err = nsStore.SetNamespaceAudited(r.Context(), principal.ID, activeNS, service, request.Value, opts)
-	} else {
+	case credentials.ScopeSandbox:
+		if nsStore, ok := h.store.(namespaceProviderCredentialStore); ok {
+			err = nsStore.SetSandboxAudited(r.Context(), principal.ID, activeNS, service, sandboxName, request.Value, opts)
+		} else {
+			err = h.store.SetAudited(r.Context(), principal.ID, service, scope, sandboxName, request.Value, opts)
+		}
+	default:
 		err = h.store.SetAudited(r.Context(), principal.ID, service, scope, sandboxName, request.Value, opts)
 	}
 	if err != nil {
@@ -221,61 +248,31 @@ func (h *CredentialHandlers) DeleteCredentialHandler(w http.ResponseWriter, r *h
 		http.NotFound(w, r)
 		return
 	}
-	query := r.URL.Query()
-	sandboxName := query.Get(queryParamSandbox)
-	scopeParam := query.Get(queryParamScope)
-	credName := query.Get("name")
-	if sandboxName != "" && !descriptor.SupportsSandboxScope {
-		http.Error(w, "Credential service does not support sandbox scope", http.StatusBadRequest)
+	activeNS, scope, sandboxName, credName, status, msg := parseProviderCredentialScope(r, principal, descriptor, true)
+	if status != 0 {
+		http.Error(w, msg, status)
 		return
-	}
-	for key := range query {
-		if key != queryParamSandbox && key != "name" && key != queryParamScope {
-			http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-			return
-		}
-	}
-	if sandboxName != "" {
-		if scopeParam != "" && scopeParam != credentials.ScopeSandbox {
-			http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-			return
-		}
-		if err := validateSandboxName(sandboxName); err != nil {
-			http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-			return
-		}
-	} else if scopeParam != "" && scopeParam != credentials.ScopeUser && scopeParam != credentials.ScopeNamespace {
-		http.Error(w, errInvalidCredentialScope, http.StatusBadRequest)
-		return
-	}
-	if err := credentials.ValidateCredentialName(credName); err != nil {
-		http.Error(w, "Invalid credential name", http.StatusBadRequest)
-		return
-	}
-	activeNS := activeNamespaceOrPrincipal(r, principal)
-	scope := credentials.ScopeUser
-	if sandboxName != "" {
-		scope = credentials.ScopeSandbox
-	} else if scopeParam == credentials.ScopeNamespace {
-		if activeNS == "" || !canManageActiveNamespace(r.Context(), principal) {
-			http.Error(w, "Forbidden: namespace admin or owner required", http.StatusForbidden)
-			return
-		}
-		scope = credentials.ScopeNamespace
 	}
 	if r.ContentLength > 0 {
 		http.Error(w, "Remove request must not have a body", http.StatusBadRequest)
 		return
 	}
 	var err error
-	if scope == credentials.ScopeNamespace {
+	switch scope {
+	case credentials.ScopeNamespace:
 		nsStore, ok := h.store.(namespaceProviderCredentialStore)
 		if !ok {
 			http.Error(w, "Namespace credentials are unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		err = nsStore.DeleteNamespaceAudited(r.Context(), principal.ID, activeNS, service, credName)
-	} else {
+	case credentials.ScopeSandbox:
+		if nsStore, ok := h.store.(namespaceProviderCredentialStore); ok {
+			err = nsStore.DeleteSandboxAudited(r.Context(), principal.ID, activeNS, service, sandboxName, credName)
+		} else {
+			err = h.store.DeleteAudited(r.Context(), principal.ID, service, scope, sandboxName, credName)
+		}
+	default:
 		err = h.store.DeleteAudited(r.Context(), principal.ID, service, scope, sandboxName, credName)
 	}
 	if err != nil {
@@ -422,14 +419,21 @@ func (h *CredentialHandlers) serveGitCredentials(w http.ResponseWriter, r *http.
 			return
 		}
 		var err error
-		if scope == credentials.ScopeNamespace {
+		switch scope {
+		case credentials.ScopeNamespace:
 			nsGit, ok := h.git.(namespaceGitCredentialStore)
 			if !ok {
 				http.Error(w, "Namespace Git credentials are unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			err = nsGit.SetNamespaceAudited(r.Context(), principal.ID, activeNS, repository, request.Value)
-		} else {
+		case credentials.ScopeSandbox:
+			if nsGit, ok := h.git.(namespaceGitCredentialStore); ok {
+				err = nsGit.SetSandboxAudited(r.Context(), principal.ID, activeNS, repository, sandboxName, request.Value)
+			} else {
+				err = h.git.SetAudited(r.Context(), principal.ID, repository, scope, sandboxName, request.Value)
+			}
+		default:
 			err = h.git.SetAudited(r.Context(), principal.ID, repository, scope, sandboxName, request.Value)
 		}
 		if err != nil {
@@ -449,14 +453,21 @@ func (h *CredentialHandlers) serveGitCredentials(w http.ResponseWriter, r *http.
 			return
 		}
 		var err error
-		if scope == credentials.ScopeNamespace {
+		switch scope {
+		case credentials.ScopeNamespace:
 			nsGit, ok := h.git.(namespaceGitCredentialStore)
 			if !ok {
 				http.Error(w, "Namespace Git credentials are unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			err = nsGit.DeleteNamespaceAudited(r.Context(), principal.ID, activeNS, repository)
-		} else {
+		case credentials.ScopeSandbox:
+			if nsGit, ok := h.git.(namespaceGitCredentialStore); ok {
+				err = nsGit.DeleteSandboxAudited(r.Context(), principal.ID, activeNS, repository, sandboxName)
+			} else {
+				err = h.git.DeleteAudited(r.Context(), principal.ID, repository, scope, sandboxName)
+			}
+		default:
 			err = h.git.DeleteAudited(r.Context(), principal.ID, repository, scope, sandboxName)
 		}
 		if err != nil {
@@ -484,7 +495,7 @@ func (h *CredentialHandlers) recordFailedCredentialAttempt(ctx context.Context, 
 }
 
 func activeNamespaceOrPrincipal(r *http.Request, principal identity.Principal) string {
-	if ns, ok := TenantNamespaceFromContext(r.Context()); ok && strings.TrimSpace(ns) != "" {
+	if ns, ok := TenantNamespaceFromContext(r.Context()); ok {
 		return strings.TrimSpace(ns)
 	}
 	return strings.TrimSpace(principal.Namespace)

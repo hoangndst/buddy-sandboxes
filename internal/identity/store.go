@@ -549,6 +549,10 @@ type WSTicket struct {
 }
 
 func (s *Store) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (WSTicket, error) {
+	return s.IssueWSTicketInNamespace(ctx, userID, tokenID, "", purpose, target)
+}
+
+func (s *Store) IssueWSTicketInNamespace(ctx context.Context, userID, tokenID, namespace, purpose, target string) (WSTicket, error) {
 	now := s.now()
 	if _, err := s.pool.Exec(ctx, `DELETE FROM ws_tickets WHERE expires_at < $1`, now.Add(-time.Hour)); err != nil {
 		return WSTicket{}, fmt.Errorf("prune expired websocket tickets: %w", err)
@@ -561,8 +565,8 @@ func (s *Store) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, tar
 	if err != nil {
 		return WSTicket{}, err
 	}
-	tag, err := s.pool.Exec(ctx, `INSERT INTO ws_tickets(id,ticket_hash,user_id,token_id,purpose,target_id,expires_at,created_at)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind IN ('session','cli') AND t.revoked_at IS NULL AND t.expires_at>$8 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$8) AND u.disabled=false AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now()))))`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now)
+	tag, err := s.pool.Exec(ctx, `INSERT INTO ws_tickets(id,ticket_hash,user_id,token_id,namespace,purpose,target_id,expires_at,created_at)
+		SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind IN ('session','cli') AND t.revoked_at IS NULL AND t.expires_at>$8 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$8) AND u.disabled=false AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now()))))`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now, strings.TrimSpace(namespace))
 	if err != nil {
 		return WSTicket{}, fmt.Errorf("persist websocket ticket: %w", err)
 	}
@@ -577,8 +581,8 @@ func (s *Store) RedeemWSTicket(ctx context.Context, value, purpose, target strin
 	hash := hashToken(value)
 	var principal Principal
 	err := s.pool.QueryRow(ctx, `WITH redeemed AS (
-		UPDATE ws_tickets SET used_at=$4 WHERE ticket_hash=$1 AND used_at IS NULL AND expires_at>$4 AND purpose=$2 AND target_id=$3 RETURNING user_id,token_id
-	) SELECT u.id,u.display_name,COALESCE(u.namespace,''),u.role,t.id,t.kind
+		UPDATE ws_tickets SET used_at=$4 WHERE ticket_hash=$1 AND used_at IS NULL AND expires_at>$4 AND purpose=$2 AND target_id=$3 RETURNING user_id,token_id,COALESCE(namespace,'') AS namespace
+	) SELECT u.id,u.display_name,COALESCE(NULLIF(x.namespace,''),u.namespace,''),u.role,t.id,t.kind
 	FROM redeemed x JOIN users u ON u.id=x.user_id JOIN auth_tokens t ON t.id=x.token_id
 	WHERE t.user_id=x.user_id AND t.revoked_at IS NULL AND t.expires_at>$4
 	AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$4) AND u.disabled=false

@@ -84,11 +84,35 @@ func TestNamespaceScopedCredentialsSurviveMemberRemovalPostgres(t *testing.T) {
 		t.Fatalf("namespace credential should survive creator deletion: has=%v err=%v", hasAfter, err)
 	}
 
+	verifySandboxCredentialIsolation(t, providers, memberID, ns)
+
 	// Owner/admin can delete namespace-scoped credentials.
 	if err := providers.DeleteNamespaceAudited(ctx, memberID, ns, ServiceOpenAI, "shared-openai"); err != nil {
 		t.Fatalf("DeleteNamespaceAudited: %v", err)
 	}
 	if err := gitCreds.DeleteNamespaceAudited(ctx, memberID, ns, "https://github.com/acme/repo.git"); err != nil {
 		t.Fatalf("GitStore.DeleteNamespaceAudited: %v", err)
+	}
+}
+
+func verifySandboxCredentialIsolation(t *testing.T, providers *Store, memberID, ns string) {
+	t.Helper()
+	ctx := t.Context()
+	nsOther := ns + "-other"
+	if _, err := providers.pool.Exec(ctx, `INSERT INTO namespace_registry(name, ready) VALUES($1, true) ON CONFLICT(name) DO NOTHING`, nsOther); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = providers.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name=$1`, nsOther)
+	})
+	if err := providers.SetSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1", "sk-personal-only", Options{Name: "personal-only"}); err != nil {
+		t.Fatalf("SetSandboxAudited: %v", err)
+	}
+	hasLeak, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "personal-only")
+	if err != nil {
+		t.Fatalf("HasForSandboxInNamespace leak check: %v", err)
+	}
+	if hasLeak {
+		t.Fatal("sandbox-scoped credential from another namespace leaked into shared namespace")
 	}
 }

@@ -18,6 +18,10 @@ type wsTicketStore interface {
 	IssueWSTicket(ctx context.Context, userID, tokenID, purpose, target string) (identity.WSTicket, error)
 }
 
+type wsTicketNamespaceStore interface {
+	IssueWSTicketInNamespace(ctx context.Context, userID, tokenID, namespace, purpose, target string) (identity.WSTicket, error)
+}
+
 type wsTicketSessionStore interface {
 	GetSession(ctx context.Context, id string) (*sessions.Session, error)
 }
@@ -77,12 +81,16 @@ func (h *WSTicketHandlers) Issue(w http.ResponseWriter, r *http.Request) {
 		}
 		targetSandbox = bits[0]
 	}
-	if (req.Purpose != identity.WSPurposePTY && req.Purpose != identity.WSPurposePortForward && req.Purpose != identity.WSPurposeSessionStream) || !validNamespace(p.Namespace) || !validNamespace(targetSandbox) {
+	activeNS := p.Namespace
+	if ns, hasNS := TenantNamespaceFromContext(r.Context()); hasNS {
+		activeNS = strings.TrimSpace(ns)
+	}
+	if (req.Purpose != identity.WSPurposePTY && req.Purpose != identity.WSPurposePortForward && req.Purpose != identity.WSPurposeSessionStream) || !validNamespace(activeNS) || !validNamespace(targetSandbox) {
 		http.Error(w, "Invalid ticket request", http.StatusBadRequest)
 		return
 	}
 	var sandbox sandboxesv1alpha1.Sandbox
-	if err := h.server.client.Get(r.Context(), types.NamespacedName{Namespace: p.Namespace, Name: targetSandbox}, &sandbox); err != nil {
+	if err := h.server.client.Get(r.Context(), types.NamespacedName{Namespace: activeNS, Name: targetSandbox}, &sandbox); err != nil {
 		if apierrors.IsNotFound(err) {
 			http.NotFound(w, r)
 		} else {
@@ -102,12 +110,18 @@ func (h *WSTicketHandlers) Issue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sess, err := h.sessionStore.GetSession(r.Context(), bits[1])
-		if err != nil || sess == nil || sess.Namespace != p.Namespace || sess.SandboxName != bits[0] || sess.SandboxUID != string(sandbox.UID) {
+		if err != nil || sess == nil || sess.Namespace != activeNS || sess.SandboxName != bits[0] || sess.SandboxUID != string(sandbox.UID) {
 			http.NotFound(w, r)
 			return
 		}
 	}
-	ticket, err := h.store.IssueWSTicket(r.Context(), p.ID, p.TokenID, req.Purpose, req.TargetID)
+	var ticket identity.WSTicket
+	var err error
+	if nsStore, ok := h.store.(wsTicketNamespaceStore); ok {
+		ticket, err = nsStore.IssueWSTicketInNamespace(r.Context(), p.ID, p.TokenID, activeNS, req.Purpose, req.TargetID)
+	} else {
+		ticket, err = h.store.IssueWSTicket(r.Context(), p.ID, p.TokenID, req.Purpose, req.TargetID)
+	}
 	if err != nil {
 		if errors.Is(err, identity.ErrUnauthorized) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
