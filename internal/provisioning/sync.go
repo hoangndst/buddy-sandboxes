@@ -115,7 +115,7 @@ func (p *Publisher) publishNext(ctx context.Context) error {
 	if err = p.Store.pool.QueryRow(ctx, "SELECT public.buddy_tenant_proof($1,$2)", c.ID, string(snapshot)).Scan(&proof); err != nil {
 		return err
 	}
-	expected := api.TenantSpec{OperationID: c.ID, UserID: c.UserID, PolicyVersion: c.PolicyVersion, Proof: proof, PolicyDigest: c.Policy.digest()}
+	expected := api.TenantSpec{Kind: "personal", OperationID: c.ID, UserID: c.UserID, PolicyVersion: c.PolicyVersion, Proof: proof, PolicyDigest: c.Policy.digest()}
 	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: c.Namespace}
 	var t api.Tenant
 	err = p.Client.Get(ctx, key, &t)
