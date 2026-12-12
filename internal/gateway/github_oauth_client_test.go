@@ -100,6 +100,7 @@ func TestGitHubOAuthCallbacksRequireFixedSafeOrigin(t *testing.T) {
 	}
 }
 
+//nolint:gocyclo // Verifies token exchange, /user, and /user/emails across mocked round trips.
 func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing.T) {
 	secret := []byte(strings.Repeat("h", 32))
 	provider, err := NewGitHubOAuthProvider("client-id", "client-secret", secret)

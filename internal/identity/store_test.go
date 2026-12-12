@@ -306,8 +306,8 @@ func TestCompleteGitHubLoginAttemptConsumesCapabilityAndIssuesSessionAtomicallyP
 		t.Fatal(err)
 	}
 	operationID := fmt.Sprintf("op_auth_%d", time.Now().UnixNano())
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO personal_tenant_operations(id,user_id,namespace,display_name,source,action,idempotency_key_hash,payload_hash,policy_version,status)
-		VALUES($1,$2,$3,'GitHub Test','admin','create_user',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'),'v1','ready')`, operationID, userID, namespace); err != nil {
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO personal_tenant_operations(id,user_id,email,namespace,display_name,source,action,idempotency_key_hash,payload_hash,policy_version,status)
+		VALUES($1,$2,$3,$4,'GitHub Test','admin','create_user',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'),'v1','ready')`, operationID, userID, strings.ToLower(userID)+"@example.com", namespace); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(t.Context(), `INSERT INTO login_attempts(id,capability_hash,operation_id,expires_at)
