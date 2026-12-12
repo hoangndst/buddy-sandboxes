@@ -38,19 +38,19 @@ import (
 var scheme = runtime.NewScheme()
 
 type runtimeConfig struct {
-	databaseURL             string
-	encryptionKeys          string
-	activeKeyVersion        int
-	hmac                    []byte
-	authTokenTTL            time.Duration
-	wsAllowedOrigins        []string
-	personalTenantAdmission provisioning.AdmissionConfig
-	githubOAuthEnabled      bool
-	githubOAuthClientID     string
-	githubOAuthSecret       string
-	githubAPICallbackURL       string
-	githubUICallbackURL        string
-	githubUICallbackAllowlist  []string
+	databaseURL               string
+	encryptionKeys            string
+	activeKeyVersion          int
+	hmac                      []byte
+	authTokenTTL              time.Duration
+	wsAllowedOrigins          []string
+	personalTenantAdmission   provisioning.AdmissionConfig
+	githubOAuthEnabled        bool
+	githubOAuthClientID       string
+	githubOAuthSecret         string
+	githubAPICallbackURL      string
+	githubUICallbackURL       string
+	githubUICallbackAllowlist []string
 }
 
 func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {

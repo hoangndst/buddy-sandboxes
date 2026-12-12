@@ -97,7 +97,7 @@ func NewGitHubOAuthHandlers(store githubOAuthTransactionStore, identities Identi
 
 func validOAuthCallback(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u == nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackVerificationHost(u.Hostname()))) {
+	if err != nil || u == nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || (u.Scheme != httpsScheme && !(u.Scheme == httpScheme && isLoopbackVerificationHost(u.Hostname()))) {
 		return nil, errors.New("callback must be an HTTPS URL, or loopback HTTP for development")
 	}
 	return u, nil
@@ -122,7 +122,7 @@ func ParseUICallbackAllowlist(patterns []string) ([]uiCallbackMatcher, error) {
 			continue
 		}
 		u, err := url.Parse(trimmed)
-		if err != nil || u == nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u == nil || u.Scheme != httpsScheme || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return nil, fmt.Errorf("wildcard UI callback allowlist entry %q must be an HTTPS URL without userinfo, query, or fragment", trimmed)
 		}
 		host := strings.ToLower(u.Hostname())
@@ -288,7 +288,7 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
-	if state == "" || code == "" || len(code) > 4096 {
+	if !validOAuthNonce(state) {
 		h.redirectOAuthResult(w, r, "authorization_failed", state, "")
 		return
 	}
@@ -303,6 +303,10 @@ func (h *GitHubOAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		} else {
 			http.Error(w, "GitHub sign-in is temporarily unavailable", http.StatusServiceUnavailable)
 		}
+		return
+	}
+	if code == "" || len(code) > 4096 || r.URL.Query().Get("error") != "" {
+		h.redirectOAuthResult(w, r, "authorization_failed", state, tx.UICallback)
 		return
 	}
 	verifierBytes, err := h.keys.Decrypt(tx.PKCEKeyVersion, tx.PKCEVerifierCiphertext)
