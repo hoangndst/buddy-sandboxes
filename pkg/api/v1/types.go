@@ -19,7 +19,7 @@ type CreateSandboxRequest struct {
 	CreationID              string                `json:"creationID,omitempty"`
 	Agent                   string                `json:"agent,omitempty"`
 	Provider                string                `json:"provider,omitempty"`
-	CredentialKey           string                `json:"credentialKey,omitempty"`
+	CredentialID            string                `json:"credentialId,omitempty"`
 	Model                   string                `json:"model,omitempty"`
 	Image                   string                `json:"image,omitempty"`
 	Command                 []string              `json:"command,omitempty"`
@@ -147,6 +147,7 @@ type IssuedTokenResponse struct {
 
 // CredentialMetadata describes a stored provider key without revealing its value.
 type CredentialMetadata struct {
+	ID                string    `json:"id"`
 	Service           string    `json:"service"`
 	Name              string    `json:"name,omitempty"`
 	Scope             string    `json:"scope"`
@@ -315,6 +316,7 @@ type CreateTaskRequest struct {
 	Namespace      string   `json:"namespace,omitempty"`
 	WorkspaceName  string   `json:"workspaceName,omitempty"`
 	AgentID        string   `json:"agentId"`
+	CredentialID   *string  `json:"credentialId,omitempty"`
 	Prompt         string   `json:"prompt"`
 	TargetBranch   *string  `json:"targetBranch,omitempty"`
 	MaxAttempts    *int     `json:"maxAttempts,omitempty"`
@@ -330,6 +332,7 @@ type TaskResponse struct {
 	UserID            string     `json:"userId"`
 	Namespace         string     `json:"namespace"`
 	AgentID           *string    `json:"agentId,omitempty"`
+	CredentialID      *string    `json:"credentialId,omitempty"`
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
@@ -358,33 +361,34 @@ type ListTasksResponse struct {
 
 // ExecutionResponse represents the API response for an execution attempt.
 type ExecutionResponse struct {
-	ID                 string         `json:"id"`
-	TaskID             string         `json:"taskId"`
-	Namespace          string         `json:"namespace"`
-	WorkspaceName      string         `json:"workspaceName"`
-	AttemptNumber      int            `json:"attemptNumber"`
-	WorkerID           *string        `json:"workerId,omitempty"`
-	LeaseName          *string        `json:"leaseName,omitempty"`
-	SandboxName        *string        `json:"sandboxName,omitempty"`
-	Status             ExecutionState `json:"status"`
-	ExitCode           *int           `json:"exitCode,omitempty"`
-	VerificationPassed *bool          `json:"verificationPassed,omitempty"`
-	VerificationOutput *string        `json:"verificationOutput,omitempty"`
-	TamperDetected     bool           `json:"tamperDetected,omitempty"`
-	DiffStat           *string        `json:"diffStat,omitempty"`
-	Diff               *string        `json:"diff,omitempty"`
-	ErrorMessage       *string        `json:"errorMessage,omitempty"`
-	LogBuffer          *string        `json:"logBuffer,omitempty"`
-	Response           *string        `json:"response,omitempty"`
-	UsedInputTokens    int64          `json:"usedInputTokens"`
-	UsedOutputTokens   int64          `json:"usedOutputTokens"`
-	UsedCachedTokens   int64          `json:"usedCachedTokens"`
-	UsedTurns          int            `json:"usedTurns"`
-	UsedCostCents      float64        `json:"usedCostCents"`
-	StartedAt          *time.Time     `json:"startedAt,omitempty"`
-	LastHeartbeatAt    *time.Time     `json:"lastHeartbeatAt,omitempty"`
-	CompletedAt        *time.Time     `json:"completedAt,omitempty"`
-	CreatedAt          time.Time      `json:"createdAt"`
+	ID                   string         `json:"id"`
+	TaskID               string         `json:"taskId"`
+	Namespace            string         `json:"namespace"`
+	WorkspaceName        string         `json:"workspaceName"`
+	AttemptNumber        int            `json:"attemptNumber"`
+	WorkerID             *string        `json:"workerId,omitempty"`
+	LeaseName            *string        `json:"leaseName,omitempty"`
+	SandboxName          *string        `json:"sandboxName,omitempty"`
+	ResolvedCredentialID *string        `json:"resolvedCredentialId,omitempty"`
+	Status               ExecutionState `json:"status"`
+	ExitCode             *int           `json:"exitCode,omitempty"`
+	VerificationPassed   *bool          `json:"verificationPassed,omitempty"`
+	VerificationOutput   *string        `json:"verificationOutput,omitempty"`
+	TamperDetected       bool           `json:"tamperDetected,omitempty"`
+	DiffStat             *string        `json:"diffStat,omitempty"`
+	Diff                 *string        `json:"diff,omitempty"`
+	ErrorMessage         *string        `json:"errorMessage,omitempty"`
+	LogBuffer            *string        `json:"logBuffer,omitempty"`
+	Response             *string        `json:"response,omitempty"`
+	UsedInputTokens      int64          `json:"usedInputTokens"`
+	UsedOutputTokens     int64          `json:"usedOutputTokens"`
+	UsedCachedTokens     int64          `json:"usedCachedTokens"`
+	UsedTurns            int            `json:"usedTurns"`
+	UsedCostCents        float64        `json:"usedCostCents"`
+	StartedAt            *time.Time     `json:"startedAt,omitempty"`
+	LastHeartbeatAt      *time.Time     `json:"lastHeartbeatAt,omitempty"`
+	CompletedAt          *time.Time     `json:"completedAt,omitempty"`
+	CreatedAt            time.Time      `json:"createdAt"`
 }
 
 // ListExecutionsResponse represents a list of executions.
@@ -400,6 +404,7 @@ type AgentResponse struct {
 	HarnessID                  string    `json:"harnessId"`
 	OwnerKind                  string    `json:"ownerKind"`
 	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
+	CredentialID               *string   `json:"credentialId,omitempty"`
 	Enabled                    bool      `json:"enabled"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`
@@ -413,19 +418,20 @@ type AgentResponse struct {
 
 // CreateAgentRequest defines the payload to create an agent.
 type CreateAgentRequest struct {
-	ID                         string `json:"id,omitempty"`
-	Name                       string `json:"name"`
-	Description                string `json:"description,omitempty"`
-	HarnessID                  string `json:"harnessId"`
-	OwnerKind                  string `json:"ownerKind,omitempty"`
-	OwnerNamespace             string `json:"ownerNamespace,omitempty"`
-	Enabled                    *bool  `json:"enabled,omitempty"`
-	ModelName                  string `json:"modelName"`
-	SystemPrompt               string `json:"systemPrompt,omitempty"`
-	VerificationCommand        string `json:"verificationCommand,omitempty"`
-	MaxSteps                   *int   `json:"maxSteps,omitempty"`
-	TimeoutSeconds             *int   `json:"timeoutSeconds,omitempty"`
-	VerificationTimeoutSeconds *int   `json:"verificationTimeoutSeconds,omitempty"`
+	ID                         string  `json:"id,omitempty"`
+	Name                       string  `json:"name"`
+	Description                string  `json:"description,omitempty"`
+	HarnessID                  string  `json:"harnessId"`
+	OwnerKind                  string  `json:"ownerKind,omitempty"`
+	OwnerNamespace             string  `json:"ownerNamespace,omitempty"`
+	CredentialID               *string `json:"credentialId,omitempty"`
+	Enabled                    *bool   `json:"enabled,omitempty"`
+	ModelName                  string  `json:"modelName"`
+	SystemPrompt               string  `json:"systemPrompt,omitempty"`
+	VerificationCommand        string  `json:"verificationCommand,omitempty"`
+	MaxSteps                   *int    `json:"maxSteps,omitempty"`
+	TimeoutSeconds             *int    `json:"timeoutSeconds,omitempty"`
+	VerificationTimeoutSeconds *int    `json:"verificationTimeoutSeconds,omitempty"`
 }
 
 // UpdateAgentRequest defines the payload to patch an existing agent.
@@ -433,6 +439,7 @@ type UpdateAgentRequest struct {
 	Name                       *string `json:"name,omitempty"`
 	Description                *string `json:"description,omitempty"`
 	HarnessID                  *string `json:"harnessId,omitempty"`
+	CredentialID               *string `json:"credentialId,omitempty"`
 	ModelName                  *string `json:"modelName,omitempty"`
 	SystemPrompt               *string `json:"systemPrompt,omitempty"`
 	VerificationCommand        *string `json:"verificationCommand,omitempty"`

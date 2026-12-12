@@ -146,6 +146,12 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		verifyTimeout = *req.VerificationTimeoutSeconds
 	}
 
+	var credID *string
+	if req.CredentialID != nil && strings.TrimSpace(*req.CredentialID) != "" {
+		trimmed := strings.TrimSpace(*req.CredentialID)
+		credID = &trimmed
+	}
+
 	agent := &store.Agent{
 		ID:                         agentID,
 		Name:                       req.Name,
@@ -154,6 +160,7 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		HarnessID:                  &harnessID,
 		OwnerKind:                  ownerKind,
 		OwnerNamespace:             ownerNamespace,
+		CredentialID:               credID,
 		Enabled:                    enabled,
 		ModelName:                  req.ModelName,
 		SystemPrompt:               req.SystemPrompt,
@@ -260,6 +267,7 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 	patch := store.AgentUpdate{
 		Name:                       req.Name,
 		Description:                req.Description,
+		CredentialID:               req.CredentialID,
 		ModelName:                  req.ModelName,
 		SystemPrompt:               req.SystemPrompt,
 		VerificationCommand:        req.VerificationCommand,
@@ -347,6 +355,7 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		HarnessID:                  harnessID,
 		OwnerKind:                  a.OwnerKind,
 		OwnerNamespace:             a.OwnerNamespace,
+		CredentialID:               a.CredentialID,
 		Enabled:                    a.Enabled,
 		ModelName:                  a.ModelName,
 		SystemPrompt:               a.SystemPrompt,

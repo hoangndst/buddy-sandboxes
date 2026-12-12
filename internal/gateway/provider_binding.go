@@ -41,6 +41,7 @@ type ProviderBindingParams struct {
 	SandboxName             string
 	CreationID              string
 	Provider                string
+	CredentialID            string
 	CredentialKey           string
 	Model                   string
 	TaskID                  string
@@ -72,6 +73,10 @@ func BuildProviderBinding(
 			StatusCode: http.StatusServiceUnavailable,
 			Message:    "Provider credential store is unavailable",
 		}
+	}
+
+	if err := resolveProviderBindingCredential(ctx, providerCreds, &params); err != nil {
+		return nil, err
 	}
 
 	providerService, providerSupported := credentials.LookupService(params.Provider)
@@ -150,7 +155,16 @@ func BuildProviderBinding(
 		token string
 		hash  []byte
 	)
-	if (params.TaskID != "" || params.ExecutionID != "") && brokerCaps != nil {
+	if params.CredentialID != "" && brokerCaps != nil {
+		type credentialIDCapabilityIssuer interface {
+			IssuePendingWithCredentialID(context.Context, string, string, string, string, string, string, string, time.Time, []string, string, string) (string, []byte, error)
+		}
+		if issuer, ok := brokerCaps.(credentialIDCapabilityIssuer); ok {
+			token, hash, err = issuer.IssuePendingWithCredentialID(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialID, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
+		} else {
+			token, hash, err = brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
+		}
+	} else if (params.TaskID != "" || params.ExecutionID != "") && brokerCaps != nil {
 		if issuer, ok := brokerCaps.(taskAwareCapabilityIssuer); ok {
 			token, hash, err = issuer.IssuePendingWithTask(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
 		} else {
@@ -174,6 +188,45 @@ func BuildProviderBinding(
 	sbx.Spec.Network.AllowAPIBroker = true
 
 	return hash, nil
+}
+
+func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) error {
+	type idLookup interface {
+		GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
+	}
+	lookup, hasIDLookup := providerCreds.(idLookup)
+	if params.CredentialID == "" {
+		if params.CredentialKey == "" && hasIDLookup {
+			return &ProviderBindingError{
+				StatusCode: http.StatusBadRequest,
+				Message:    "credentialId is required when provider is set",
+			}
+		}
+		return nil
+	}
+	if !hasIDLookup {
+		return &ProviderBindingError{
+			StatusCode: http.StatusServiceUnavailable,
+			Message:    "Provider credential store does not support credentialId lookup",
+		}
+	}
+	meta, err := lookup.GetByIDInNamespace(ctx, params.CredentialID, params.UserID, params.Namespace, params.SandboxName)
+	if err != nil {
+		return &ProviderBindingError{
+			StatusCode: http.StatusConflict,
+			Message:    "Referenced provider credential was not found or is not accessible",
+			Err:        err,
+		}
+	}
+	if params.Provider != "" && params.Provider != meta.Service {
+		return &ProviderBindingError{
+			StatusCode: http.StatusBadRequest,
+			Message:    fmt.Sprintf("Credential %q belongs to provider %q, not %q", params.CredentialID, meta.Service, params.Provider),
+		}
+	}
+	params.Provider = meta.Service
+	params.CredentialKey = meta.Name
+	return nil
 }
 
 func resolveProviderCapabilityExpiresAt(now time.Time, params ProviderBindingParams) time.Time {

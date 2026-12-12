@@ -265,11 +265,18 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 	taskID := generateID("task")
 	execID := generateID("exec")
 
+	var credID *string
+	if req.CredentialID != nil && strings.TrimSpace(*req.CredentialID) != "" {
+		trimmed := strings.TrimSpace(*req.CredentialID)
+		credID = &trimmed
+	}
+
 	task := &store.Task{
 		ID:                taskID,
 		UserID:            principal.ID,
 		Namespace:         ns,
 		AgentID:           &trimmedAgentID,
+		CredentialID:      credID,
 		WorkspaceName:     req.WorkspaceName,
 		Prompt:            req.Prompt,
 		TargetBranch:      req.TargetBranch,
@@ -521,6 +528,7 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		UserID:            t.UserID,
 		Namespace:         t.Namespace,
 		AgentID:           t.AgentID,
+		CredentialID:      t.CredentialID,
 		WorkspaceName:     t.WorkspaceName,
 		Prompt:            t.Prompt,
 		TargetBranch:      t.TargetBranch,
@@ -545,32 +553,33 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 
 func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 	return apiv1.ExecutionResponse{
-		ID:                 e.ID,
-		TaskID:             e.TaskID,
-		Namespace:          e.Namespace,
-		WorkspaceName:      e.WorkspaceName,
-		AttemptNumber:      e.AttemptNumber,
-		WorkerID:           e.WorkerID,
-		LeaseName:          e.LeaseName,
-		SandboxName:        e.SandboxName,
-		Status:             apiv1.ExecutionState(e.Status),
-		ExitCode:           e.ExitCode,
-		VerificationPassed: e.VerificationPassed,
-		VerificationOutput: e.VerificationOutput,
-		TamperDetected:     e.TamperDetected,
-		DiffStat:           e.DiffStat,
-		Diff:               e.Diff,
-		ErrorMessage:       e.ErrorMessage,
-		LogBuffer:          e.LogBuffer,
-		Response:           e.Response,
-		UsedInputTokens:    e.UsedInputTokens,
-		UsedOutputTokens:   e.UsedOutputTokens,
-		UsedCachedTokens:   e.UsedCachedTokens,
-		UsedTurns:          e.UsedTurns,
-		UsedCostCents:      float64(e.UsedCostMicrocents) / float64(MicrocentsPerCent),
-		StartedAt:          e.StartedAt,
-		LastHeartbeatAt:    e.LastHeartbeatAt,
-		CompletedAt:        e.CompletedAt,
-		CreatedAt:          e.CreatedAt,
+		ID:                   e.ID,
+		TaskID:               e.TaskID,
+		Namespace:            e.Namespace,
+		WorkspaceName:        e.WorkspaceName,
+		AttemptNumber:        e.AttemptNumber,
+		WorkerID:             e.WorkerID,
+		LeaseName:            e.LeaseName,
+		SandboxName:          e.SandboxName,
+		ResolvedCredentialID: e.ResolvedCredentialID,
+		Status:               apiv1.ExecutionState(e.Status),
+		ExitCode:             e.ExitCode,
+		VerificationPassed:   e.VerificationPassed,
+		VerificationOutput:   e.VerificationOutput,
+		TamperDetected:       e.TamperDetected,
+		DiffStat:             e.DiffStat,
+		Diff:                 e.Diff,
+		ErrorMessage:         e.ErrorMessage,
+		LogBuffer:            e.LogBuffer,
+		Response:             e.Response,
+		UsedInputTokens:      e.UsedInputTokens,
+		UsedOutputTokens:     e.UsedOutputTokens,
+		UsedCachedTokens:     e.UsedCachedTokens,
+		UsedTurns:            e.UsedTurns,
+		UsedCostCents:        float64(e.UsedCostMicrocents) / float64(MicrocentsPerCent),
+		StartedAt:            e.StartedAt,
+		LastHeartbeatAt:      e.LastHeartbeatAt,
+		CompletedAt:          e.CompletedAt,
+		CreatedAt:            e.CreatedAt,
 	}
 }

@@ -138,8 +138,8 @@ func TestRunCommandSupportsModelFlag(t *testing.T) {
 	if flag.Shorthand != "m" {
 		t.Fatalf("expected -m shorthand on --model flag, got %q", flag.Shorthand)
 	}
-	if cmd.Flags().Lookup("credential-key") == nil {
-		t.Fatal("expected --credential-key flag on run command")
+	if cmd.Flags().Lookup("credential-id") == nil {
+		t.Fatal("expected --credential-id flag on run command")
 	}
 }
 

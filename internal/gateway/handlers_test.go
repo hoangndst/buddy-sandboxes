@@ -1870,18 +1870,20 @@ func TestCreateSandboxWithAnthropicAgent(t *testing.T) {
 	harnessStore := newMemHarnessStore()
 
 	claudeHarness := "claude-code"
+	claudeCredID := "cred_ant_1"
 	_ = agentStore.CreateAgent(context.Background(), &store.Agent{
 		ID:             "agent-claude-1",
 		Name:           "my-claude",
 		HarnessID:      &claudeHarness,
 		OwnerKind:      agents.OwnerKindUser,
 		OwnerNamespace: "test-tenant",
+		CredentialID:   &claudeCredID,
 		ModelName:      "claude-sonnet-4-5",
 		Enabled:        true,
 	})
 	creds := &namedProviderRecordResolverStub{
 		records: map[string]credentials.Record{
-			"anthropic/": {Key: "ant-secret"},
+			"anthropic/primary": {Key: "ant-secret"},
 		},
 	}
 	caps := &recordingCapabilityLifecycleStub{}

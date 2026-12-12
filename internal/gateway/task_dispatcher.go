@@ -559,6 +559,16 @@ const (
 	exitCodeConfig  = 78
 )
 
+func resolveTaskCredentialID(task *store.Task, profile *store.Agent) string {
+	if task != nil && task.CredentialID != nil && strings.TrimSpace(*task.CredentialID) != "" {
+		return strings.TrimSpace(*task.CredentialID)
+	}
+	if profile != nil && profile.CredentialID != nil && strings.TrimSpace(*profile.CredentialID) != "" {
+		return strings.TrimSpace(*profile.CredentialID)
+	}
+	return ""
+}
+
 func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	ctx context.Context,
 	task *store.Task,
@@ -594,16 +604,19 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	}
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
 
+	credID := resolveTaskCredentialID(task, profile)
+
 	hash, err := BuildProviderBinding(ctx, d.providerCredentials, d.brokerCapabilities, ProviderBindingParams{
-		UserID:      task.UserID,
-		Namespace:   task.Namespace,
-		SandboxName: sbxName,
-		CreationID:  creationID,
-		Provider:    provider,
-		Model:       model,
-		ExpiresAt:   expiresAt,
-		TaskID:      task.ID,
-		ExecutionID: exec.ID,
+		UserID:       task.UserID,
+		Namespace:    task.Namespace,
+		SandboxName:  sbxName,
+		CreationID:   creationID,
+		Provider:     provider,
+		CredentialID: credID,
+		Model:        model,
+		ExpiresAt:    expiresAt,
+		TaskID:       task.ID,
+		ExecutionID:  exec.ID,
 	}, sbx)
 	if err != nil {
 		var pErr *ProviderBindingError
@@ -876,13 +889,15 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	if harness != nil && harness.ID != "" {
 		harnessID = harness.ID
 	}
+	credID := resolveTaskCredentialID(task, profile)
 	snap := store.ExecutionSnapshot{
-		AgentID:   profile.ID,
-		HarnessID: harnessID,
-		Image:     plan.Image,
-		Model:     agent.Model,
-		Workspace: task.WorkspaceName,
-		BaseRef:   baseRef,
+		AgentID:      profile.ID,
+		HarnessID:    harnessID,
+		Image:        plan.Image,
+		Model:        agent.Model,
+		CredentialID: credID,
+		Workspace:    task.WorkspaceName,
+		BaseRef:      baseRef,
 	}
 	if err := d.store.RecordExecutionSnapshot(ctx, exec.ID, snap); err != nil && !errors.Is(err, store.ErrNotFound) {
 		exitCode := 1

@@ -114,7 +114,7 @@ func sessionAuthRouteAllowed(method, path string) bool {
 
 func sessionManagementRouteAllowed(method, path string) bool {
 	switch {
-	case method == http.MethodGet && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
+	case (method == http.MethodGet || method == http.MethodDelete) && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
 		return true
 	case routeInGroup(path, "/api/v1/admin/users"):
 		return sessionAdminUserRouteAllowed(method, path)

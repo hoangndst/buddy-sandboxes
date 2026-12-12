@@ -33,7 +33,7 @@ func newRunCmd(opts ...*RootOptions) *cobra.Command {
 		flagPorts                 []string
 		flagDuration              time.Duration
 		flagProviderTTL           time.Duration
-		flagCredentialKey         string
+		flagCredentialID          string
 		flagCPU                   string
 		flagMemory                string
 		flagEntrypoint            string
@@ -135,13 +135,8 @@ Detached runs start an idle container unless task arguments are provided after -
 			if flagProviderTTL > 0 && !isAgent {
 				return fmt.Errorf("--provider-ttl is only supported with --agent")
 			}
-			if flagCredentialKey != "" {
-				if !isAgent {
-					return fmt.Errorf("--credential-key is only supported with --agent")
-				}
-				if err := credentials.ValidateCredentialName(flagCredentialKey); err != nil {
-					return err
-				}
+			if flagCredentialID != "" && !isAgent {
+				return fmt.Errorf("--credential-id is only supported with --agent")
 			}
 			if flagClone != "" && flagGitURL != "" {
 				return fmt.Errorf("--clone and --git-url cannot be used together")
@@ -216,8 +211,8 @@ Detached runs start an idle container unless task arguments are provided after -
 			if flagModel != "" {
 				createReq.Model = flagModel
 			}
-			if flagCredentialKey != "" {
-				createReq.CredentialKey = flagCredentialKey
+			if flagCredentialID != "" {
+				createReq.CredentialID = flagCredentialID
 			}
 			if flagProviderTTL > 0 {
 				sec := int64(flagProviderTTL / time.Second)
@@ -321,8 +316,8 @@ Detached runs start an idle container unless task arguments are provided after -
 	cmd.Flags().DurationVar(&flagDuration, "duration", 0, "Execution deadline (e.g. 30m, 1h)")
 	cmd.Flags().DurationVar(&flagProviderTTL, "provider-ttl", 0,
 		"Provider capability token lifetime (e.g. 4h, 24h; defaults to sandbox lifetime up to 7d/30d)")
-	cmd.Flags().StringVar(&flagCredentialKey, "credential-key", "",
-		"Named provider credential key to bind (e.g. xai)")
+	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "",
+		"Provider credential ID to bind")
 	cmd.Flags().BoolVar(
 		&flagShareProcessNamespace,
 		"share-process-namespace",

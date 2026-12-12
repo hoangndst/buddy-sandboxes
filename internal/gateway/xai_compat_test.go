@@ -110,6 +110,17 @@ func (s *namedProviderRecordResolverStub) GetRecordForSandbox(_ context.Context,
 	return rec, nil
 }
 
+func (s *namedProviderRecordResolverStub) GetByIDInNamespace(_ context.Context, id, _, _, _ string) (credentials.Metadata, error) {
+	switch id {
+	case "cred_xai_1":
+		return credentials.Metadata{ID: id, Service: credentials.ServiceOpenAI, Name: "xai"}, nil
+	case "cred_ant_1":
+		return credentials.Metadata{ID: id, Service: credentials.ServiceAnthropic, Name: "primary"}, nil
+	default:
+		return credentials.Metadata{}, http.ErrAbortHandler
+	}
+}
+
 type recordingCapabilityLifecycleStub struct {
 	issuedCredentialKey string
 }
@@ -382,7 +393,7 @@ func TestCreateSandboxHandlerThreadsCredentialKey(t *testing.T) {
 	h := NewHandlers(k8sClient, nil, nil)
 	h.SetProviderServices(creds, caps)
 
-	body := `{"name":"xai-box","creationID":"MDEyMzQ1Njc4OWFiY2RlZg","provider":"openai","credentialKey":"xai","image":"alpine:latest"}`
+	body := `{"name":"xai-box","creationID":"MDEyMzQ1Njc4OWFiY2RlZg","provider":"openai","credentialId":"cred_xai_1","image":"alpine:latest"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(WithTenantNamespace(WithPrincipal(req.Context(), identity.Principal{
@@ -397,8 +408,8 @@ func TestCreateSandboxHandlerThreadsCredentialKey(t *testing.T) {
 		t.Fatalf("issuedCredentialKey = %q, want xai", caps.issuedCredentialKey)
 	}
 
-	// Reject credentialKey without provider
-	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(`{"name":"bad-box","credentialKey":"xai","image":"alpine:latest"}`))
+	// Reject provider without credentialId
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(`{"name":"bad-box","provider":"openai","image":"alpine:latest"}`))
 	badReq.Header.Set("Content-Type", "application/json")
 	badReq = badReq.WithContext(WithTenantNamespace(WithPrincipal(badReq.Context(), identity.Principal{
 		ID: "usr-1", Namespace: "default", Role: identity.RoleUser,

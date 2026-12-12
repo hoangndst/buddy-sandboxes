@@ -104,6 +104,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "credentialId": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -283,6 +286,9 @@
       "CreateAgentRequest": {
         "additionalProperties": false,
         "properties": {
+          "credentialId": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -392,7 +398,7 @@
           "creationID": {
             "type": "string"
           },
-          "credentialKey": {
+          "credentialId": {
             "type": "string"
           },
           "env": {
@@ -496,6 +502,9 @@
           "agentId": {
             "type": "string"
           },
+          "credentialId": {
+            "type": "string"
+          },
           "maxAttempts": {
             "format": "int64",
             "type": "integer"
@@ -572,6 +581,9 @@
           "defaultModel": {
             "type": "string"
           },
+          "id": {
+            "type": "string"
+          },
           "maxConcurrent": {
             "format": "int64",
             "type": "integer"
@@ -608,6 +620,7 @@
           }
         },
         "required": [
+          "id",
           "service",
           "scope",
           "updatedAt"
@@ -747,6 +760,9 @@
             "type": "string"
           },
           "namespace": {
+            "type": "string"
+          },
+          "resolvedCredentialId": {
             "type": "string"
           },
           "response": {
@@ -2058,6 +2074,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "credentialId": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -2243,6 +2262,9 @@
       "UpdateAgentRequest": {
         "additionalProperties": false,
         "properties": {
+          "credentialId": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -3962,6 +3984,42 @@
       }
     },
     "/api/v1/credentials": {
+      "delete": {
+        "description": "Removes a configured provider or git credential by its credential ID.",
+        "operationId": "deleteCredentialByID",
+        "parameters": [
+          {
+            "description": "Credential ID",
+            "explode": false,
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "description": "Credential ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete credential by ID",
+        "tags": [
+          "Credentials"
+        ]
+      },
       "get": {
         "description": "Lists model provider API credentials configured for the caller.",
         "operationId": "listCredentials",
