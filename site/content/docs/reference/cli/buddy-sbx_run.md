@@ -85,9 +85,10 @@ buddy-sbx run [--agent <name> | --image <image> | <image>] [local-path] [flags] 
 ### Options inherited from parent commands
 
 ```
-      --config string     Path to config file (default: ~/.buddy/config.yaml)
-      --endpoint string   Buddy Gateway endpoint URL (overrides context)
-      --token string      Authentication token (overrides context)
+      --config string      Path to config file (default: ~/.buddy/config.yaml)
+      --endpoint string    Buddy Gateway endpoint URL (overrides context)
+      --namespace string   Active namespace for workspace-scoped requests
+      --token string       Authentication token (overrides context)
 ```
 
 ### SEE ALSO

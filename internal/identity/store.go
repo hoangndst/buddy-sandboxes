@@ -610,13 +610,24 @@ func (s *Store) CreateUser(ctx context.Context, email, displayName, namespace st
 	if err != nil {
 		return User{}, err
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return User{}, fmt.Errorf("begin create user: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	var user User
-	err = s.pool.QueryRow(ctx, `INSERT INTO users(id, email, display_name, role, namespace)
+	err = tx.QueryRow(ctx, `INSERT INTO users(id, email, display_name, role, namespace)
 		SELECT $1,$2,$3,'user',$4 WHERE EXISTS(SELECT 1 FROM namespace_registry WHERE name=$4 AND ready=true AND (verified_until IS NULL OR verified_until>now()))
 		RETURNING id, email, display_name, namespace, role, disabled, created_at`,
 		id, normalizedEmail, strings.TrimSpace(displayName), namespace).Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
 	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner') ON CONFLICT(namespace, user_id) DO NOTHING`, namespace, user.ID); err != nil {
+		return User{}, fmt.Errorf("create owner membership: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, fmt.Errorf("commit create user: %w", err)
 	}
 	return user, nil
 }
@@ -869,6 +880,11 @@ func (s *Store) BootstrapAdmin(ctx context.Context, bootstrapToken, displayName,
 		RETURNING id,email,display_name,COALESCE(namespace,''),role,disabled,created_at`, id, adminEmail, displayName, namespace).
 		Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
 		return User{}, IssuedToken{}, fmt.Errorf("create first administrator: %w", err)
+	}
+	if namespace != "" {
+		if _, err := tx.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner') ON CONFLICT(namespace, user_id) DO NOTHING`, namespace, user.ID); err != nil {
+			return User{}, IssuedToken{}, fmt.Errorf("create bootstrap owner membership: %w", err)
+		}
 	}
 	issued, tokenHash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {

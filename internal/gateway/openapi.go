@@ -1465,6 +1465,180 @@ func RegisterOpenAPIOperations(api huma.API) {
 	}, func(ctx context.Context, input *DeleteGitCredentialInput) (*DeleteGitCredentialOutput, error) {
 		return &DeleteGitCredentialOutput{Status: http.StatusNoContent}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listNamespaces",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces",
+		Summary:     "List namespaces",
+		Description: "Lists namespaces the authenticated user belongs to.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct{}) (*struct {
+		Body apiv1.ListNamespacesResponse
+	}, error) {
+		return &struct {
+			Body apiv1.ListNamespacesResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "updateNamespace",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/namespaces/{namespace}",
+		Summary:     "Update namespace display name",
+		Description: "Updates the display name of a namespace.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		Body      apiv1.UpdateNamespaceRequest
+	}) (*struct {
+		Body apiv1.NamespaceSummary
+	}, error) {
+		return &struct {
+			Body apiv1.NamespaceSummary
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listNamespaceMembers",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/{namespace}/members",
+		Summary:     "List namespace members",
+		Description: "Lists members of a namespace.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+	}) (*struct {
+		Body apiv1.ListNamespaceMembersResponse
+	}, error) {
+		return &struct {
+			Body apiv1.ListNamespaceMembersResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "updateNamespaceMemberRole",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/namespaces/{namespace}/members/{userId}",
+		Summary:     "Update namespace member role",
+		Description: "Promotes, demotes, or transfers ownership of a namespace member.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		UserID    string `path:"userId"`
+		Body      apiv1.UpdateNamespaceMemberRoleRequest
+	}) (*struct {
+		Body apiv1.NamespaceMember
+	}, error) {
+		return &struct {
+			Body apiv1.NamespaceMember
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "removeNamespaceMember",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/namespaces/{namespace}/members/{userId}",
+		Summary:       "Remove namespace member",
+		Description:   "Removes a member from a namespace.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		UserID    string `path:"userId"`
+	}) (*struct {
+		Status int
+	}, error) {
+		return &struct{ Status int }{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listNamespaceInvitations",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/{namespace}/invitations",
+		Summary:     "List namespace invitations",
+		Description: "Lists invitations for a namespace.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+	}) (*struct {
+		Body apiv1.ListNamespaceInvitationsResponse
+	}, error) {
+		return &struct {
+			Body apiv1.ListNamespaceInvitationsResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createNamespaceInvitation",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/namespaces/{namespace}/invitations",
+		Summary:       "Create namespace invitation",
+		Description:   "Creates a single-use invitation for an email address to join a namespace.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		Body      apiv1.CreateNamespaceInvitationRequest
+	}) (*struct {
+		Body apiv1.CreateNamespaceInvitationResponse
+	}, error) {
+		return &struct {
+			Body apiv1.CreateNamespaceInvitationResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "revokeNamespaceInvitation",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/namespaces/{namespace}/invitations/{invitationId}",
+		Summary:       "Revoke namespace invitation",
+		Description:   "Revokes a pending namespace invitation.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace    string `path:"namespace"`
+		InvitationID string `path:"invitationId"`
+	}) (*struct {
+		Status int
+	}, error) {
+		return &struct{ Status int }{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "verifyNamespaceInvitation",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/invitations/verify",
+		Summary:     "Verify namespace invitation token",
+		Description: "Returns non-sensitive context for a pending invitation token.",
+		Tags:        []string{"Namespaces"},
+		Security:    []map[string][]string{},
+	}, func(ctx context.Context, input *struct {
+		Token string `query:"token"`
+	}) (*struct {
+		Body apiv1.VerifyNamespaceInvitationResponse
+	}, error) {
+		return &struct {
+			Body apiv1.VerifyNamespaceInvitationResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "acceptNamespaceInvitation",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/invitations/accept",
+		Summary:     "Accept namespace invitation",
+		Description: "Accepts a pending namespace invitation matching the authenticated user's email.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Body apiv1.AcceptNamespaceInvitationRequest
+	}) (*struct {
+		Body apiv1.NamespaceMembershipResponse
+	}, error) {
+		return &struct {
+			Body apiv1.NamespaceMembershipResponse
+		}{}, nil
+	})
 }
 
 // GenerateOpenAPISpec exports the complete OpenAPI 3.1 specification as formatted JSON.

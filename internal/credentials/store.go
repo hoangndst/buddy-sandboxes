@@ -19,6 +19,7 @@ import (
 const (
 	ScopeUser        = "user"
 	ScopeSandbox     = "sandbox"
+	ScopeNamespace   = "namespace"
 	MaxCredentialLen = 8 << 10
 )
 
@@ -26,6 +27,7 @@ type Metadata struct {
 	Service           string    `json:"service"`
 	Name              string    `json:"name,omitempty"`
 	Scope             string    `json:"scope"`
+	Namespace         string    `json:"namespace,omitempty"`
 	SandboxName       string    `json:"sandboxName,omitempty"`
 	BaseURL           string    `json:"baseUrl,omitempty"`
 	DefaultModel      string    `json:"defaultModel,omitempty"`
@@ -67,12 +69,17 @@ func NewStore(pool *pgxpool.Pool, keys *KeySet) *Store {
 }
 
 func (s *Store) Set(ctx context.Context, userID, service, scope, sandboxName, value string, opts ...Options) error {
-	return s.set(ctx, userID, service, scope, sandboxName, value, false, opts...)
+	return s.set(ctx, userID, "", service, scope, sandboxName, value, false, opts...)
 }
 
 // SetAudited stores a provider credential and its successful audit event atomically.
 func (s *Store) SetAudited(ctx context.Context, userID, service, scope, sandboxName, value string, opts ...Options) error {
-	return s.set(ctx, userID, service, scope, sandboxName, value, true, opts...)
+	return s.set(ctx, userID, "", service, scope, sandboxName, value, true, opts...)
+}
+
+// SetNamespaceAudited stores a namespace-scoped provider credential and records an audit event under actorUserID.
+func (s *Store) SetNamespaceAudited(ctx context.Context, actorUserID, namespace, service, value string, opts ...Options) error {
+	return s.set(ctx, actorUserID, namespace, service, ScopeNamespace, "", value, true, opts...)
 }
 
 func validateProviderOptions(descriptor ServiceDescriptor, opt Options) error {
@@ -96,13 +103,16 @@ func validateProviderOptions(descriptor ServiceDescriptor, opt Options) error {
 	return nil
 }
 
-func (s *Store) set(ctx context.Context, userID, service, scope, sandboxName, value string, audited bool, opts ...Options) error {
+func (s *Store) set(ctx context.Context, actorUserID, namespace, service, scope, sandboxName, value string, audited bool, opts ...Options) error {
 	if err := validateKey(value); err != nil {
 		return err
 	}
 	descriptor, registered := LookupService(service)
-	if !registered || descriptor.Kind != ServiceKindProvider || (scope != ScopeUser && scope != ScopeSandbox) ||
-		(scope == ScopeUser && sandboxName != "") || (scope == ScopeSandbox && sandboxName == "") ||
+	if !registered || descriptor.Kind != ServiceKindProvider ||
+		(scope != ScopeUser && scope != ScopeSandbox && scope != ScopeNamespace) ||
+		(scope == ScopeUser && sandboxName != "") ||
+		(scope == ScopeSandbox && sandboxName == "") ||
+		(scope == ScopeNamespace && (strings.TrimSpace(namespace) == "" || sandboxName != "")) ||
 		len(value) > MaxCredentialLen {
 		return fmt.Errorf("invalid provider credential")
 	}
@@ -127,28 +137,12 @@ func (s *Store) set(ctx context.Context, userID, service, scope, sandboxName, va
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	targetKey := opt.Name
-	if targetKey == "" {
-		if err := upsertLegacyProviderCredential(ctx, tx, id, userID, service, scope, sandboxName, ciphertext, version, opt); err != nil {
+	if targetKey == "" && scope != ScopeNamespace {
+		if err := upsertLegacyProviderCredential(ctx, tx, id, actorUserID, service, scope, sandboxName, ciphertext, version, opt); err != nil {
 			return err
 		}
 	}
-	var query string
-	if scope == ScopeUser {
-		query = `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
-			VALUES($1,$2,$3,'user',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
-			ON CONFLICT(user_id,service,target_key) WHERE scope='user'
-			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
-				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
-		_, err = tx.Exec(ctx, query, id, userID, service, targetKey, ciphertext, version, nullIfEmpty(opt.BaseURL), nullIfEmpty(opt.DefaultModel), nullIfEmpty(opt.AuthType), nullIfZeroInt(opt.RequestsPerMinute), nullIfZeroInt(opt.MaxConcurrent), nullIfZeroInt64(opt.TokensPerMinute))
-	} else {
-		query = `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
-			VALUES($1,$2,$3,'sandbox',$4,$5,$6,$7,jsonb_strip_nulls(jsonb_build_object('baseUrl',$8::text,'defaultModel',$9::text,'authType',$10::text,'requestsPerMinute',$11::int,'maxConcurrent',$12::int,'tokensPerMinute',$13::bigint)))
-			ON CONFLICT(user_id,service,target_key,sandbox_name) WHERE scope='sandbox'
-			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
-				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
-		_, err = tx.Exec(ctx, query, id, userID, service, sandboxName, targetKey, ciphertext, version, nullIfEmpty(opt.BaseURL), nullIfEmpty(opt.DefaultModel), nullIfEmpty(opt.AuthType), nullIfZeroInt(opt.RequestsPerMinute), nullIfZeroInt(opt.MaxConcurrent), nullIfZeroInt64(opt.TokensPerMinute))
-	}
-	if err != nil {
+	if err := upsertServiceCredentialTx(ctx, tx, id, actorUserID, namespace, service, scope, sandboxName, targetKey, ciphertext, version, opt); err != nil {
 		return fmt.Errorf("store provider credential: %w", err)
 	}
 	if audited {
@@ -159,7 +153,7 @@ func (s *Store) set(ctx context.Context, userID, service, scope, sandboxName, va
 		if sandboxName != "" {
 			target += "/" + sandboxName
 		}
-		if err := writeCredentialAudit(ctx, tx, userID, "set_service_credential", target); err != nil {
+		if err := writeCredentialAudit(ctx, tx, actorUserID, "set_service_credential", target); err != nil {
 			return err
 		}
 	}
@@ -167,6 +161,51 @@ func (s *Store) set(ctx context.Context, userID, service, scope, sandboxName, va
 		return fmt.Errorf("commit provider credential")
 	}
 	return nil
+}
+
+func upsertServiceCredentialTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	id, actorUserID, namespace, service, scope, sandboxName, targetKey string,
+	ciphertext []byte,
+	version int,
+	opt Options,
+) error {
+	bURL := nullIfEmpty(opt.BaseURL)
+	defModel := nullIfEmpty(opt.DefaultModel)
+	aType := nullIfEmpty(opt.AuthType)
+	rpm := nullIfZeroInt(opt.RequestsPerMinute)
+	conc := nullIfZeroInt(opt.MaxConcurrent)
+	tpm := nullIfZeroInt64(opt.TokensPerMinute)
+
+	switch scope {
+	case ScopeUser:
+		query := `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,$2,$3,'user',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
+			ON CONFLICT(user_id,service,target_key) WHERE scope='user'
+			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
+				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
+		_, err := tx.Exec(ctx, query, id, actorUserID, service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		return err
+	case ScopeSandbox:
+		query := `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,$2,$3,'sandbox',$4,$5,$6,$7,jsonb_strip_nulls(jsonb_build_object('baseUrl',$8::text,'defaultModel',$9::text,'authType',$10::text,'requestsPerMinute',$11::int,'maxConcurrent',$12::int,'tokensPerMinute',$13::bigint)))
+			ON CONFLICT(user_id,service,target_key,sandbox_name) WHERE scope='sandbox'
+			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
+				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
+		_, err := tx.Exec(ctx, query, id, actorUserID, service, sandboxName, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		return err
+	case ScopeNamespace:
+		query := `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,NULL,$2,$3,'namespace',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
+			ON CONFLICT(namespace,service,target_key) WHERE scope='namespace'
+			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
+				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
+		_, err := tx.Exec(ctx, query, id, namespace, service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		return err
+	default:
+		return fmt.Errorf("invalid scope %q", scope)
+	}
 }
 
 func upsertLegacyProviderCredential(ctx context.Context, tx pgx.Tx, id, userID, service, scope, sandboxName string, ciphertext []byte, version int, opt Options) error {
@@ -197,6 +236,10 @@ func upsertLegacyProviderCredential(ctx context.Context, tx pgx.Tx, id, userID, 
 }
 
 func (s *Store) GetRecordForSandbox(ctx context.Context, userID, service, sandboxName, targetKey string) (Record, error) {
+	return s.GetRecordForSandboxInNamespace(ctx, userID, "", service, sandboxName, targetKey)
+}
+
+func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, userID, namespace, service, sandboxName, targetKey string) (Record, error) {
 	var ciphertext []byte
 	var version int
 	var baseURL, defaultModel, authType *string
@@ -204,8 +247,11 @@ func (s *Store) GetRecordForSandbox(ctx context.Context, userID, service, sandbo
 	var tpm *int64
 	err := s.pool.QueryRow(ctx, `SELECT ciphertext,key_version,options->>'baseUrl',options->>'defaultModel',options->>'authType',
 		(options->>'requestsPerMinute')::int,(options->>'maxConcurrent')::int,(options->>'tokensPerMinute')::bigint FROM service_credentials
-		WHERE user_id=$1 AND service=$2 AND target_key=$3 AND ((scope='sandbox' AND sandbox_name=$4) OR scope='user')
-		ORDER BY CASE WHEN scope='sandbox' THEN 0 ELSE 1 END LIMIT 1`, userID, service, targetKey, sandboxName).Scan(&ciphertext, &version, &baseURL, &defaultModel, &authType, &rpm, &maxConcurrent, &tpm)
+		WHERE service=$2 AND target_key=$3 AND (
+			(user_id=$1 AND ((scope='sandbox' AND sandbox_name=$4) OR scope='user'))
+			OR ($5 <> '' AND scope='namespace' AND namespace=$5)
+		)
+		ORDER BY CASE WHEN scope='sandbox' THEN 0 WHEN scope='user' THEN 1 ELSE 2 END LIMIT 1`, userID, service, targetKey, sandboxName, strings.TrimSpace(namespace)).Scan(&ciphertext, &version, &baseURL, &defaultModel, &authType, &rpm, &maxConcurrent, &tpm)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return Record{}, fmt.Errorf("provider credential is not configured")
@@ -257,9 +303,16 @@ func (s *Store) GetForSandbox(ctx context.Context, userID, service, sandboxName,
 }
 
 func (s *Store) HasForSandbox(ctx context.Context, userID, service, sandboxName, targetKey string) (bool, error) {
+	return s.HasForSandboxInNamespace(ctx, userID, "", service, sandboxName, targetKey)
+}
+
+func (s *Store) HasForSandboxInNamespace(ctx context.Context, userID, namespace, service, sandboxName, targetKey string) (bool, error) {
 	var exists bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM service_credentials
-		WHERE user_id=$1 AND service=$2 AND target_key=$3 AND ((scope='sandbox' AND sandbox_name=$4) OR scope='user'))`, userID, service, targetKey, sandboxName).Scan(&exists)
+		WHERE service=$2 AND target_key=$3 AND (
+			(user_id=$1 AND ((scope='sandbox' AND sandbox_name=$4) OR scope='user'))
+			OR ($5 <> '' AND scope='namespace' AND namespace=$5)
+		))`, userID, service, targetKey, sandboxName, strings.TrimSpace(namespace)).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("check provider credential")
 	}
@@ -267,8 +320,12 @@ func (s *Store) HasForSandbox(ctx context.Context, userID, service, sandboxName,
 }
 
 func (s *Store) List(ctx context.Context, userID string) ([]Metadata, error) {
-	rows, err := s.pool.Query(ctx, `SELECT service,target_key,scope,COALESCE(sandbox_name,''),COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),COALESCE((options->>'requestsPerMinute')::int,0),COALESCE((options->>'maxConcurrent')::int,0),COALESCE((options->>'tokensPerMinute')::bigint,0),updated_at
-		FROM service_credentials WHERE user_id=$1 AND service <> $2 ORDER BY service,target_key,scope,sandbox_name`, userID, ServiceGitHub)
+	return s.ListInNamespace(ctx, userID, "")
+}
+
+func (s *Store) ListInNamespace(ctx context.Context, userID, namespace string) ([]Metadata, error) {
+	rows, err := s.pool.Query(ctx, `SELECT service,target_key,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),COALESCE((options->>'requestsPerMinute')::int,0),COALESCE((options->>'maxConcurrent')::int,0),COALESCE((options->>'tokensPerMinute')::bigint,0),updated_at
+		FROM service_credentials WHERE (user_id=$1 OR ($2 <> '' AND scope='namespace' AND namespace=$2)) AND service <> $3 ORDER BY service,target_key,scope,sandbox_name`, userID, strings.TrimSpace(namespace), ServiceGitHub)
 	if err != nil {
 		return nil, fmt.Errorf("list provider credentials")
 	}
@@ -276,7 +333,7 @@ func (s *Store) List(ctx context.Context, userID string) ([]Metadata, error) {
 	items := make([]Metadata, 0)
 	for rows.Next() {
 		var item Metadata
-		if err := rows.Scan(&item.Service, &item.Name, &item.Scope, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("read provider credential metadata: %w", err)
 		}
 		items = append(items, item)
@@ -292,7 +349,7 @@ func (s *Store) Delete(ctx context.Context, userID, service, scope, sandboxName 
 	if len(targetKey) > 0 {
 		key = targetKey[0]
 	}
-	return s.delete(ctx, userID, service, scope, sandboxName, key, false)
+	return s.delete(ctx, userID, "", service, scope, sandboxName, key, false)
 }
 
 // DeleteAudited removes a provider credential and records the successful operation atomically.
@@ -301,12 +358,23 @@ func (s *Store) DeleteAudited(ctx context.Context, userID, service, scope, sandb
 	if len(targetKey) > 0 {
 		key = targetKey[0]
 	}
-	return s.delete(ctx, userID, service, scope, sandboxName, key, true)
+	return s.delete(ctx, userID, "", service, scope, sandboxName, key, true)
 }
 
-func (s *Store) delete(ctx context.Context, userID, service, scope, sandboxName, targetKey string, audited bool) error {
-	if !validService(service) || (scope != ScopeUser && scope != ScopeSandbox) ||
-		(scope == ScopeUser && sandboxName != "") || (scope == ScopeSandbox && sandboxName == "") {
+// DeleteNamespaceAudited removes a namespace-scoped provider credential and records the audit event under actorUserID.
+func (s *Store) DeleteNamespaceAudited(ctx context.Context, actorUserID, namespace, service string, targetKey ...string) error {
+	var key string
+	if len(targetKey) > 0 {
+		key = targetKey[0]
+	}
+	return s.delete(ctx, actorUserID, namespace, service, ScopeNamespace, "", key, true)
+}
+
+func (s *Store) delete(ctx context.Context, actorUserID, namespace, service, scope, sandboxName, targetKey string, audited bool) error {
+	if !validService(service) || (scope != ScopeUser && scope != ScopeSandbox && scope != ScopeNamespace) ||
+		(scope == ScopeUser && sandboxName != "") ||
+		(scope == ScopeSandbox && sandboxName == "") ||
+		(scope == ScopeNamespace && (strings.TrimSpace(namespace) == "" || sandboxName != "")) {
 		return fmt.Errorf("invalid provider credential scope")
 	}
 	if err := ValidateCredentialName(targetKey); err != nil {
@@ -317,16 +385,19 @@ func (s *Store) delete(ctx context.Context, userID, service, scope, sandboxName,
 		return fmt.Errorf("begin provider credential removal")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if scope == ScopeUser {
-		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='user'`, userID, service, targetKey)
+	switch scope {
+	case ScopeUser:
+		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='user'`, actorUserID, service, targetKey)
 		if err == nil && targetKey == "" {
-			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='user'`, userID, service)
+			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='user'`, actorUserID, service)
 		}
-	} else {
-		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4`, userID, service, targetKey, sandboxName)
+	case ScopeSandbox:
+		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4`, actorUserID, service, targetKey, sandboxName)
 		if err == nil && targetKey == "" {
-			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='sandbox' AND sandbox_name=$3`, userID, service, sandboxName)
+			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='sandbox' AND sandbox_name=$3`, actorUserID, service, sandboxName)
 		}
+	case ScopeNamespace:
+		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE namespace=$1 AND service=$2 AND target_key=$3 AND scope='namespace'`, strings.TrimSpace(namespace), service, targetKey)
 	}
 	if err != nil {
 		return fmt.Errorf("remove provider credential")
@@ -339,7 +410,7 @@ func (s *Store) delete(ctx context.Context, userID, service, scope, sandboxName,
 		if sandboxName != "" {
 			target += "/" + sandboxName
 		}
-		if err := writeCredentialAudit(ctx, tx, userID, "remove_service_credential", target); err != nil {
+		if err := writeCredentialAudit(ctx, tx, actorUserID, "remove_service_credential", target); err != nil {
 			return err
 		}
 	}

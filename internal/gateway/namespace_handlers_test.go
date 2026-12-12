@@ -1,0 +1,299 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+)
+
+type memNamespaceStore struct {
+	memberships map[string]identity.NamespaceMembership
+	namespaces  map[string][]identity.NamespaceSummary
+	members     map[string][]identity.NamespaceMember
+	invitations map[string]identity.NamespaceInvitation
+	previews    map[string]identity.NamespaceInvitationPreview
+}
+
+func newMemNamespaceStore() *memNamespaceStore {
+	return &memNamespaceStore{
+		memberships: make(map[string]identity.NamespaceMembership),
+		namespaces:  make(map[string][]identity.NamespaceSummary),
+		members:     make(map[string][]identity.NamespaceMember),
+		invitations: make(map[string]identity.NamespaceInvitation),
+		previews:    make(map[string]identity.NamespaceInvitationPreview),
+	}
+}
+
+func membershipKey(ns, userID string) string { return ns + "|" + userID }
+
+func (m *memNamespaceStore) GetNamespaceMembership(_ context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
+	item, ok := m.memberships[membershipKey(namespace, userID)]
+	if !ok {
+		return identity.NamespaceMembership{}, identity.ErrMembershipNotFound
+	}
+	return item, nil
+}
+
+func (m *memNamespaceStore) ListUserNamespaces(_ context.Context, userID string) ([]identity.NamespaceSummary, error) {
+	return m.namespaces[userID], nil
+}
+
+func (m *memNamespaceStore) UpdateNamespaceDisplayName(_ context.Context, namespace, displayName, actorID string) (identity.NamespaceSummary, error) {
+	mem, ok := m.memberships[membershipKey(namespace, actorID)]
+	if !ok {
+		return identity.NamespaceSummary{}, identity.ErrMembershipNotFound
+	}
+	if !identity.CanManageNamespaceResources(mem.Role) {
+		return identity.NamespaceSummary{}, identity.ErrForbiddenNamespaceAction
+	}
+	return identity.NamespaceSummary{Name: namespace, DisplayName: displayName, Role: mem.Role}, nil
+}
+
+func (m *memNamespaceStore) ListNamespaceMembers(_ context.Context, namespace string) ([]identity.NamespaceMember, error) {
+	return m.members[namespace], nil
+}
+
+func (m *memNamespaceStore) UpdateNamespaceMemberRole(_ context.Context, namespace, targetUserID, nextRole, actorID string) (identity.NamespaceMember, error) {
+	actor, ok := m.memberships[membershipKey(namespace, actorID)]
+	if !ok {
+		return identity.NamespaceMember{}, identity.ErrMembershipNotFound
+	}
+	if actor.Role != identity.NamespaceRoleOwner {
+		return identity.NamespaceMember{}, identity.ErrForbiddenNamespaceAction
+	}
+	return identity.NamespaceMember{UserID: targetUserID, Role: nextRole}, nil
+}
+
+func (m *memNamespaceStore) RemoveNamespaceMember(_ context.Context, namespace, targetUserID, actorID string) error {
+	actor, ok := m.memberships[membershipKey(namespace, actorID)]
+	if !ok {
+		return identity.ErrMembershipNotFound
+	}
+	target, ok := m.memberships[membershipKey(namespace, targetUserID)]
+	if !ok {
+		return identity.ErrMembershipNotFound
+	}
+	if !identity.CanRemoveNamespaceMember(actor.Role, target.Role, targetUserID == actorID) {
+		return identity.ErrForbiddenNamespaceAction
+	}
+	delete(m.memberships, membershipKey(namespace, targetUserID))
+	return nil
+}
+
+func (m *memNamespaceStore) CreateNamespaceInvitation(_ context.Context, namespace, invitedEmail, role, invitedBy string, ttl time.Duration) (identity.NamespaceInvitation, string, error) {
+	actor, ok := m.memberships[membershipKey(namespace, invitedBy)]
+	if !ok {
+		return identity.NamespaceInvitation{}, "", identity.ErrMembershipNotFound
+	}
+	if !identity.CanInviteNamespaceRole(actor.Role, role) {
+		return identity.NamespaceInvitation{}, "", identity.ErrForbiddenNamespaceAction
+	}
+	inv := identity.NamespaceInvitation{
+		ID:           "inv_test_1",
+		Namespace:    namespace,
+		InvitedEmail: invitedEmail,
+		Role:         role,
+		InvitedBy:    invitedBy,
+		ExpiresAt:    time.Now().Add(ttl),
+		CreatedAt:    time.Now(),
+	}
+	m.invitations[inv.ID] = inv
+	return inv, "raw-token-1", nil
+}
+
+func (m *memNamespaceStore) ListNamespaceInvitations(_ context.Context, namespace string) ([]identity.NamespaceInvitation, error) {
+	var out []identity.NamespaceInvitation
+	for _, inv := range m.invitations {
+		if inv.Namespace == namespace {
+			out = append(out, inv)
+		}
+	}
+	return out, nil
+}
+
+func (m *memNamespaceStore) RevokeNamespaceInvitation(_ context.Context, namespace, invitationID, actorID string) error {
+	actor, ok := m.memberships[membershipKey(namespace, actorID)]
+	if !ok {
+		return identity.ErrMembershipNotFound
+	}
+	if !identity.CanManageNamespaceResources(actor.Role) {
+		return identity.ErrForbiddenNamespaceAction
+	}
+	if _, ok := m.invitations[invitationID]; !ok {
+		return identity.ErrInvitationNotFound
+	}
+	delete(m.invitations, invitationID)
+	return nil
+}
+
+func (m *memNamespaceStore) VerifyNamespaceInvitation(_ context.Context, rawToken string) (identity.NamespaceInvitationPreview, error) {
+	p, ok := m.previews[rawToken]
+	if !ok {
+		return identity.NamespaceInvitationPreview{}, identity.ErrInvitationNotFound
+	}
+	return p, nil
+}
+
+func (m *memNamespaceStore) AcceptNamespaceInvitation(_ context.Context, rawToken string, principal identity.Principal) (identity.NamespaceMembership, error) {
+	p, ok := m.previews[rawToken]
+	if !ok {
+		return identity.NamespaceMembership{}, identity.ErrInvitationNotFound
+	}
+	if p.InvitedEmail != principal.Email {
+		return identity.NamespaceMembership{}, identity.ErrInvitationEmailMismatch
+	}
+	mem := identity.NamespaceMembership{Namespace: p.Namespace, UserID: principal.ID, Role: p.Role, CreatedAt: time.Now()}
+	m.memberships[membershipKey(p.Namespace, principal.ID)] = mem
+	return mem, nil
+}
+
+type membershipResolverAuth struct {
+	principal identity.Principal
+	store     *memNamespaceStore
+}
+
+func (a membershipResolverAuth) Authenticate(r *http.Request) (string, error) {
+	p, err := a.AuthenticatePrincipal(r)
+	return p.Namespace, err
+}
+
+func (a membershipResolverAuth) AuthenticatePrincipal(_ *http.Request) (identity.Principal, error) {
+	return a.principal, nil
+}
+
+func (a membershipResolverAuth) ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
+	return a.store.GetNamespaceMembership(ctx, namespace, userID)
+}
+
+func TestAuthMiddlewareXBuddyNamespaceSwitching(t *testing.T) {
+	store := newMemNamespaceStore()
+	store.memberships[membershipKey("ns-home", "usr-1")] = identity.NamespaceMembership{Namespace: "ns-home", UserID: "usr-1", Role: identity.NamespaceRoleOwner}
+	store.memberships[membershipKey("ns-shared", "usr-1")] = identity.NamespaceMembership{Namespace: "ns-shared", UserID: "usr-1", Role: identity.NamespaceRoleMember}
+
+	auth := membershipResolverAuth{
+		principal: identity.Principal{ID: "usr-1", Email: "u1@example.com", Namespace: "ns-home", Role: identity.RoleUser},
+		store:     store,
+	}
+
+	var gotNS, gotRole string
+	handler := AuthMiddleware(auth, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotNS, _ = TenantNamespaceFromContext(r.Context())
+		gotRole, _ = NamespaceRoleFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Default namespace without header.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotNS != "ns-home" || gotRole != identity.NamespaceRoleOwner {
+		t.Fatalf("default ns: code=%d ns=%q role=%q", rec.Code, gotNS, gotRole)
+	}
+
+	// Switch to shared namespace via X-Buddy-Namespace.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes", nil)
+	req.Header.Set(HeaderBuddyNamespace, "ns-shared")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotNS != "ns-shared" || gotRole != identity.NamespaceRoleMember {
+		t.Fatalf("switched ns: code=%d ns=%q role=%q", rec.Code, gotNS, gotRole)
+	}
+
+	// Non-member namespace returns 403 Forbidden.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes", nil)
+	req.Header.Set(HeaderBuddyNamespace, "ns-other")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-member namespace, got %d", rec.Code)
+	}
+}
+
+func TestNamespaceHandlersAndSessionRoutePolicy(t *testing.T) {
+	store := newMemNamespaceStore()
+	store.memberships[membershipKey("ns-1", "usr-owner")] = identity.NamespaceMembership{Namespace: "ns-1", UserID: "usr-owner", Role: identity.NamespaceRoleOwner}
+	store.memberships[membershipKey("ns-1", "usr-member")] = identity.NamespaceMembership{Namespace: "ns-1", UserID: "usr-member", Role: identity.NamespaceRoleMember}
+	store.previews["tok-valid"] = identity.NamespaceInvitationPreview{
+		Namespace:    "ns-1",
+		InvitedEmail: "bob@example.com",
+		Role:         identity.NamespaceRoleMember,
+		ExpiresAt:    time.Now().Add(time.Hour),
+	}
+
+	nh := NewNamespaceHandlers(store)
+	r := chi.NewRouter()
+	r.Get("/api/v1/invitations/verify", nh.VerifyInvitation)
+	r.Route("/api/v1/namespaces/{namespace}", func(ns chi.Router) {
+		ns.Patch("/", nh.UpdateNamespace)
+		ns.Post("/invitations", nh.CreateInvitation)
+	})
+	r.Post("/api/v1/invitations/accept", nh.AcceptInvitation)
+
+	// Member cannot rename namespace -> 403.
+	body, _ := json.Marshal(apiv1.UpdateNamespaceRequest{DisplayName: "Team"})
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/namespaces/ns-1", bytes.NewReader(body))
+	req = req.WithContext(WithPrincipal(req.Context(), identity.Principal{ID: "usr-member", Role: identity.RoleUser}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member namespace rename, got %d", rec.Code)
+	}
+
+	// Owner can invite -> 201.
+	invBody, _ := json.Marshal(apiv1.CreateNamespaceInvitationRequest{Email: "bob@example.com", Role: identity.NamespaceRoleMember})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/namespaces/ns-1/invitations", bytes.NewReader(invBody))
+	req = req.WithContext(WithPrincipal(req.Context(), identity.Principal{ID: "usr-owner", Role: identity.RoleUser}))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for owner invite, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// SessionRoutePolicy allows session tokens on /api/v1/namespaces and /api/v1/invitations/accept.
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodGet, "/api/v1/namespaces", true},
+		{http.MethodPatch, "/api/v1/namespaces/ns-1", true},
+		{http.MethodGet, "/api/v1/namespaces/ns-1/members", true},
+		{http.MethodPost, "/api/v1/namespaces/ns-1/invitations", true},
+		{http.MethodDelete, "/api/v1/namespaces/ns-1/invitations/inv_1", true},
+		{http.MethodPost, "/api/v1/invitations/accept", true},
+	} {
+		if got := sessionRouteAllowed(tc.method, tc.path); got != tc.want {
+			t.Errorf("sessionRouteAllowed(%s, %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestListTasksRejectsForeignNamespaceQuery(t *testing.T) {
+	th := NewTaskHandlers(nil, newMemTaskStore(), nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks?namespace=ns-other", nil)
+	ctx := WithPrincipal(req.Context(), identity.Principal{ID: "usr-1", Namespace: "ns-home", Role: identity.RoleUser})
+	ctx = WithTenantNamespace(ctx, "ns-home")
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	th.ListTasksHandler(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for foreign namespace query, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Same namespace or empty query succeeds.
+	reqSame := httptest.NewRequest(http.MethodGet, "/api/v1/tasks?namespace=ns-home", nil).WithContext(ctx)
+	recSame := httptest.NewRecorder()
+	th.ListTasksHandler(recSame, reqSame)
+	if recSame.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for active namespace query, got %d: %s", recSame.Code, recSame.Body.String())
+	}
+}

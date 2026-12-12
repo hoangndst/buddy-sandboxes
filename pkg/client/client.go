@@ -21,6 +21,7 @@ import (
 type Config struct {
 	Endpoint   string
 	Token      string
+	Namespace  string
 	HTTPClient *http.Client
 	WSDialer   *websocket.Dialer
 }
@@ -29,6 +30,7 @@ type Config struct {
 type Client struct {
 	endpoint     string
 	token        string
+	namespace    string
 	httpClient   *http.Client
 	streamClient *http.Client
 	wsDialer     *websocket.Dialer
@@ -76,6 +78,7 @@ func NewClient(cfg Config) (*Client, error) {
 	return &Client{
 		endpoint:     endpoint,
 		token:        cfg.Token,
+		namespace:    strings.TrimSpace(cfg.Namespace),
 		httpClient:   httpClient,
 		streamClient: streamClient,
 		wsDialer:     wsDialer,
@@ -482,6 +485,9 @@ func (c *Client) upload(ctx context.Context, id, destPath, mode, archiveName str
 	if c.token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	if c.namespace != "" {
+		httpReq.Header.Set("X-Buddy-Namespace", c.namespace)
+	}
 
 	resp, err := c.streamClient.Do(httpReq)
 	if err != nil {
@@ -521,6 +527,9 @@ func (c *Client) download(ctx context.Context, id, srcPath string, workspaceRoot
 	}
 	if c.token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.namespace != "" {
+		httpReq.Header.Set("X-Buddy-Namespace", c.namespace)
 	}
 
 	resp, err := c.streamClient.Do(httpReq)
@@ -787,6 +796,147 @@ func (c *Client) setHeaders(r *http.Request) {
 	if c.token != "" {
 		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	if c.namespace != "" {
+		r.Header.Set("X-Buddy-Namespace", c.namespace)
+	}
+}
+
+func (c *Client) wsHeaders() http.Header {
+	headers := http.Header{}
+	if c.token != "" {
+		headers.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.namespace != "" {
+		headers.Set("X-Buddy-Namespace", c.namespace)
+	}
+	return headers
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		body, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("failed to marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(body)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bodyReader)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s %s failed with status %d: %s", method, path, resp.StatusCode, string(respBody))
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return fmt.Errorf("failed to decode response: %w", err)
+		}
+	}
+	return nil
+}
+
+// ListNamespaces lists namespaces the authenticated user belongs to.
+func (c *Client) ListNamespaces(ctx context.Context) ([]apiv1.NamespaceSummary, error) {
+	var out apiv1.ListNamespacesResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/namespaces", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// UpdateNamespaceDisplayName updates a namespace display name.
+func (c *Client) UpdateNamespaceDisplayName(
+	ctx context.Context,
+	namespace, displayName string,
+) (*apiv1.NamespaceSummary, error) {
+	var out apiv1.NamespaceSummary
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace)
+	req := apiv1.UpdateNamespaceRequest{DisplayName: displayName}
+	if err := c.doJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListNamespaceMembers lists members of a namespace.
+func (c *Client) ListNamespaceMembers(ctx context.Context, namespace string) ([]apiv1.NamespaceMember, error) {
+	var out apiv1.ListNamespaceMembersResponse
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/members"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// UpdateNamespaceMemberRole updates a namespace member's role.
+func (c *Client) UpdateNamespaceMemberRole(
+	ctx context.Context,
+	namespace, userID, role string,
+) (*apiv1.NamespaceMember, error) {
+	var out apiv1.NamespaceMember
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/members/" + url.PathEscape(userID)
+	req := apiv1.UpdateNamespaceMemberRoleRequest{Role: role}
+	if err := c.doJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveNamespaceMember removes a member from a namespace.
+func (c *Client) RemoveNamespaceMember(ctx context.Context, namespace, userID string) error {
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/members/" + url.PathEscape(userID)
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// CreateNamespaceInvitation creates an invitation for an email address to join a namespace.
+func (c *Client) CreateNamespaceInvitation(
+	ctx context.Context,
+	namespace, email, role string,
+) (*apiv1.CreateNamespaceInvitationResponse, error) {
+	var out apiv1.CreateNamespaceInvitationResponse
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/invitations"
+	req := apiv1.CreateNamespaceInvitationRequest{Email: email, Role: role}
+	if err := c.doJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListNamespaceInvitations lists invitations for a namespace.
+func (c *Client) ListNamespaceInvitations(ctx context.Context, namespace string) ([]apiv1.NamespaceInvitation, error) {
+	var out apiv1.ListNamespaceInvitationsResponse
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/invitations"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// RevokeNamespaceInvitation revokes a pending namespace invitation.
+func (c *Client) RevokeNamespaceInvitation(ctx context.Context, namespace, invitationID string) error {
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/invitations/" + url.PathEscape(invitationID)
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// AcceptNamespaceInvitation accepts a namespace invitation token.
+func (c *Client) AcceptNamespaceInvitation(
+	ctx context.Context,
+	token string,
+) (*apiv1.NamespaceMembershipResponse, error) {
+	var out apiv1.NamespaceMembershipResponse
+	req := apiv1.AcceptNamespaceInvitationRequest{Token: token}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/invitations/accept", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // WSURL returns the WebSocket URL corresponding to an HTTP endpoint path.

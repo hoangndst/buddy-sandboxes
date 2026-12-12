@@ -22,6 +22,7 @@ var (
 type RootOptions struct {
 	Endpoint   string
 	Token      string
+	Namespace  string
 	ConfigFile string
 	Config     *CLIConfig
 }
@@ -51,8 +52,9 @@ func (o *RootOptions) GetClient() (*client.Client, error) {
 		endpoint = defaultEndpoint
 	}
 	c, err := client.NewClient(client.Config{
-		Endpoint: endpoint,
-		Token:    token,
+		Endpoint:  endpoint,
+		Token:     token,
+		Namespace: o.Namespace,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
@@ -114,6 +116,7 @@ and managing containerized agent environments in Kubernetes.`,
 	flags := cmd.PersistentFlags()
 	flags.StringVar(&opts.Endpoint, "endpoint", opts.Endpoint, "Buddy Gateway endpoint URL (overrides context)")
 	flags.StringVar(&opts.Token, "token", opts.Token, "Authentication token (overrides context)")
+	flags.StringVar(&opts.Namespace, "namespace", opts.Namespace, "Active namespace for workspace-scoped requests")
 	flags.StringVar(&opts.ConfigFile, "config", opts.ConfigFile, "Path to config file (default: ~/.buddy/config.yaml)")
 
 	cmd.AddCommand(newGetCmd(opts))
@@ -131,6 +134,7 @@ and managing containerized agent environments in Kubernetes.`,
 	cmd.AddCommand(newResumeCmd(opts))
 	cmd.AddCommand(newConfigCmd(opts))
 	cmd.AddCommand(newLoginCmd(opts))
+	cmd.AddCommand(newNamespaceCmd(opts))
 
 	return cmd
 }

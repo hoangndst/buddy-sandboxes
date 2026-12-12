@@ -155,9 +155,20 @@ func (s *CredentialSessionStore) authenticateCapability(
 			http.Error(w, "Provider service is unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		type namespaceProviderRecordResolver interface {
+			GetRecordForSandboxInNamespace(context.Context, string, string, string, string, string) (credentials.Record, error)
+		}
 		var providerKey string
 		var providerRec credentials.Record
-		if rr, ok := providerCredentials.(providerRecordResolver); ok {
+		if nsRR, ok := providerCredentials.(namespaceProviderRecordResolver); ok {
+			var err error
+			providerRec, err = nsRR.GetRecordForSandboxInNamespace(r.Context(), capability.UserID, capability.Namespace, capability.Service, capability.SandboxName, capability.CredentialKey)
+			if err != nil {
+				http.Error(w, "Provider credential is unavailable", http.StatusUnauthorized)
+				return
+			}
+			providerKey = providerRec.Key
+		} else if rr, ok := providerCredentials.(providerRecordResolver); ok {
 			var err error
 			providerRec, err = rr.GetRecordForSandbox(r.Context(), capability.UserID, capability.Service, capability.SandboxName, capability.CredentialKey)
 			if err != nil {

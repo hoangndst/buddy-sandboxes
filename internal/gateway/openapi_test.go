@@ -493,6 +493,9 @@ func TestOpenAPIRouteCoverageContract(t *testing.T) {
 	replacer := strings.NewReplacer(
 		"{name}", "sbx-test",
 		"{id}", "usr_0123456789abcdef",
+		"{namespace}", "default",
+		"{userId}", "usr_0123456789abcdef",
+		"{invitationId}", "inv_test_1",
 		"{sessionID}", "sess-test",
 		"{service}", "openai",
 		"{tokenID}", "tok_0123456789abcdef",
