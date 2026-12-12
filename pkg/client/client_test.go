@@ -647,3 +647,21 @@ func TestAdminUserSandboxesErrors(t *testing.T) {
 		t.Fatal("expected error for 404 response, got nil")
 	}
 }
+
+func TestClientWSHeadersIncludesNamespace(t *testing.T) {
+	c, err := NewClient(Config{
+		Endpoint:  "http://127.0.0.1:8080",
+		Token:     "tok-1",
+		Namespace: "buddy-shared",
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	headers := c.wsHeaders()
+	if got := headers.Get("Authorization"); got != "Bearer tok-1" {
+		t.Fatalf("Authorization = %q, want %q", got, "Bearer tok-1")
+	}
+	if got := headers.Get("X-Buddy-Namespace"); got != "buddy-shared" {
+		t.Fatalf("X-Buddy-Namespace = %q, want %q", got, "buddy-shared")
+	}
+}

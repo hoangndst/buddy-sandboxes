@@ -331,15 +331,21 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 
+	requestedNS := strings.TrimSpace(q.Get("namespace"))
+	if principal.Role != roleAdmin {
+		if requestedNS != "" && requestedNS != ns {
+			http.Error(w, "Forbidden: cannot list tasks in another namespace", http.StatusForbidden)
+			return
+		}
+		requestedNS = ns
+	}
+
 	filter := store.TaskFilter{
-		Namespace:     q.Get("namespace"),
+		Namespace:     requestedNS,
 		WorkspaceName: q.Get("workspace"),
 		Status:        q.Get("status"),
 		Limit:         limit,
 		Offset:        offset,
-	}
-	if filter.Namespace == "" && ns != "" {
-		filter.Namespace = ns
 	}
 	if filter.Namespace == "" && principal.Role != roleAdmin {
 		filter.UserID = principal.ID

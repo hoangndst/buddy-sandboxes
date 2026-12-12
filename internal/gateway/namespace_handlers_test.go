@@ -275,3 +275,25 @@ func TestNamespaceHandlersAndSessionRoutePolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestListTasksRejectsForeignNamespaceQuery(t *testing.T) {
+	th := NewTaskHandlers(nil, newMemTaskStore(), nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks?namespace=ns-other", nil)
+	ctx := WithPrincipal(req.Context(), identity.Principal{ID: "usr-1", Namespace: "ns-home", Role: identity.RoleUser})
+	ctx = WithTenantNamespace(ctx, "ns-home")
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	th.ListTasksHandler(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for foreign namespace query, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Same namespace or empty query succeeds.
+	reqSame := httptest.NewRequest(http.MethodGet, "/api/v1/tasks?namespace=ns-home", nil).WithContext(ctx)
+	recSame := httptest.NewRecorder()
+	th.ListTasksHandler(recSame, reqSame)
+	if recSame.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for active namespace query, got %d: %s", recSame.Code, recSame.Body.String())
+	}
+}

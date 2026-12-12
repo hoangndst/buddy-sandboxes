@@ -801,6 +801,17 @@ func (c *Client) setHeaders(r *http.Request) {
 	}
 }
 
+func (c *Client) wsHeaders() http.Header {
+	headers := http.Header{}
+	if c.token != "" {
+		headers.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.namespace != "" {
+		headers.Set("X-Buddy-Namespace", c.namespace)
+	}
+	return headers
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
