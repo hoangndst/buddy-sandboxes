@@ -171,6 +171,26 @@ func (s *Store) GetNamespaceMembership(ctx context.Context, namespace, userID st
 	return membership, nil
 }
 
+// ResolveActiveNamespaceMembership returns the user's membership only if the namespace is ready and un-expired.
+func (s *Store) ResolveActiveNamespaceMembership(ctx context.Context, namespace, userID string) (NamespaceMembership, error) {
+	var membership NamespaceMembership
+	err := s.pool.QueryRow(ctx, `SELECT m.namespace, m.user_id, m.role, m.created_at
+		FROM tenant_memberships m
+		JOIN namespace_registry n ON n.name = m.namespace
+		WHERE m.namespace = $1 AND m.user_id = $2
+		  AND n.ready = true
+		  AND (n.verified_until IS NULL OR n.verified_until > $3)`,
+		strings.TrimSpace(namespace), strings.TrimSpace(userID), s.now()).
+		Scan(&membership.Namespace, &membership.UserID, &membership.Role, &membership.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NamespaceMembership{}, ErrMembershipNotFound
+	}
+	if err != nil {
+		return NamespaceMembership{}, fmt.Errorf("resolve active namespace membership: %w", err)
+	}
+	return membership, nil
+}
+
 func (s *Store) ListUserNamespaces(ctx context.Context, userID string) ([]NamespaceSummary, error) {
 	rows, err := s.pool.Query(ctx, `SELECT m.namespace, COALESCE(nr.display_name, ''), m.role, (COALESCE(u.namespace, '') = m.namespace) AS is_default
 		FROM tenant_memberships m

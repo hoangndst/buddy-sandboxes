@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	pkgstore "github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
@@ -214,6 +216,25 @@ func TestAuthMiddlewareXBuddyNamespaceSwitching(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for non-member namespace, got %d", rec.Code)
+	}
+
+	// Removed default-namespace member gets cleared principal.Namespace so agent visibility fails closed.
+	delete(store.memberships, membershipKey("ns-home", "usr-1"))
+	var clearedPrincipal identity.Principal
+	var clearedNS string
+	removedHandler := AuthMiddleware(auth, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clearedPrincipal, _ = PrincipalFromContext(r.Context())
+		clearedNS, _ = TenantNamespaceFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	rec = httptest.NewRecorder()
+	removedHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || clearedNS != "" || clearedPrincipal.Namespace != "" {
+		t.Fatalf("expected cleared namespace on removed member, got code=%d ns=%q principal.ns=%q", rec.Code, clearedNS, clearedPrincipal.Namespace)
+	}
+	if agents.CanViewAgent(clearedPrincipal, clearedNS, &pkgstore.Agent{OwnerKind: agents.OwnerKindNamespace, OwnerNamespace: "ns-home"}) {
+		t.Fatal("removed member must not retain view access to former default namespace agents")
 	}
 }
 

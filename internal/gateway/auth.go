@@ -45,7 +45,7 @@ func NewDatabaseTokenAuthenticator(store *identity.Store) *DatabaseTokenAuthenti
 }
 
 func (a *DatabaseTokenAuthenticator) ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
-	return a.store.GetNamespaceMembership(ctx, namespace, userID)
+	return a.store.ResolveActiveNamespaceMembership(ctx, namespace, userID)
 }
 
 func (a *DatabaseTokenAuthenticator) Authenticate(r *http.Request) (string, error) {
@@ -250,6 +250,9 @@ func AuthMiddleware(auth Authenticator, next http.Handler) http.Handler {
 			if status != 0 {
 				http.Error(w, msg, status)
 				return
+			}
+			if activeNS == "" && principal.Namespace != "" {
+				principal.Namespace = ""
 			}
 			ctx = WithPrincipal(ctx, principal)
 			ctx = WithTenantNamespace(ctx, activeNS)

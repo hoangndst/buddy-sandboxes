@@ -147,4 +147,20 @@ func verifyRoleTransferAndRemoval(t *testing.T, store *Store, nsOwner string, al
 	if err := store.RemoveNamespaceMember(ctx, nsOwner, alice.ID, bob.ID); err != nil {
 		t.Fatalf("RemoveNamespaceMember: %v", err)
 	}
+
+	if _, err := store.ResolveActiveNamespaceMembership(ctx, nsOwner, bob.ID); err != nil {
+		t.Fatalf("ResolveActiveNamespaceMembership(ready): %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE namespace_registry SET ready = false WHERE name = $1`, nsOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ResolveActiveNamespaceMembership(ctx, nsOwner, bob.ID); !errors.Is(err, ErrMembershipNotFound) {
+		t.Fatalf("expected ErrMembershipNotFound for unready namespace, got %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE namespace_registry SET ready = true, verified_until = now() - interval '1 minute' WHERE name = $1`, nsOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ResolveActiveNamespaceMembership(ctx, nsOwner, bob.ID); !errors.Is(err, ErrMembershipNotFound) {
+		t.Fatalf("expected ErrMembershipNotFound for expired namespace, got %v", err)
+	}
 }
