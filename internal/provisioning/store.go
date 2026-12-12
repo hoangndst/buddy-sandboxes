@@ -157,7 +157,8 @@ func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config Admi
 		return Operation{}, false, fmt.Errorf("read provisioning idempotency record: %w", err)
 	}
 	var emailTaken bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE lower(email)=$1)`, normalizedEmail).Scan(&emailTaken); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE lower(email)=$1)
+		OR EXISTS(SELECT 1 FROM personal_tenant_operations WHERE lower(email)=$1 AND status IN ('pending','retry_backoff','ready','repair_required'))`, normalizedEmail).Scan(&emailTaken); err != nil {
 		return Operation{}, false, fmt.Errorf("check user email uniqueness: %w", err)
 	}
 	if emailTaken {

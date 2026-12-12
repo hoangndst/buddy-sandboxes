@@ -101,6 +101,10 @@ func TestReserveEnforcesAtomicIdempotencyAndCapacityPostgres(t *testing.T) {
 	}
 	second := request
 	second.IdempotencyKey = actorID + "-another-request-key"
+	if _, _, err := s.Reserve(t.Context(), second, config); !errors.Is(err, ErrEmailConflict) {
+		t.Fatalf("duplicate in-flight email error=%v, want ErrEmailConflict", err)
+	}
+	second.Email = "another-user@example.com"
 	if _, _, err := s.Reserve(t.Context(), second, config); !errors.Is(err, ErrCapacity) {
 		t.Fatalf("over-capacity request error=%v, want capacity error", err)
 	}
