@@ -17,7 +17,7 @@ Without a user identity and shared credential store, the dashboard cannot reliab
 * Give each caller a stable user identity and role.
 * Assign each regular user one Kubernetes namespace on the server. Do not let regular users select or override it through CLI configuration or API request data.
 * Let administrators create and disable users, issue and revoke Buddy login tokens, and manage resources across user namespaces through explicit admin routes.
-* Support one-time first-admin bootstrap without public self-registration.
+* Support one-time first-admin bootstrap and preserve administrator-issued token login. GitHub self-registration is specified in [GitHub Sign-In and Personal Namespace Provisioning](github_sso_personal_namespaces.md).
 * Support Codex with an OpenAI API key and Claude Code with an Anthropic API key.
 * Store provider credentials by user and scope. User-wide credentials are available to that user's sandboxes. A sandbox-specific API key overrides the user's user-wide key for that sandbox.
 * Keep provider values out of Pods, sandbox resources, API responses, logs, and error messages. Use fixed provider broker routes.
@@ -28,7 +28,7 @@ Without a user identity and shared credential store, the dashboard cannot reliab
 ## Non-Goals
 
 * Dashboard UI in this milestone. The dashboard will use these API endpoints in a later milestone.
-* Password-based accounts, public registration, organization federation, OIDC login, teams, and multi-namespace user membership.
+* Password-based accounts, Google sign-in, organization federation, teams, and multi-namespace user membership.
 * Agy or provider adapters beyond the named Codex and Claude Code integrations.
 * Generic custom host/header injection, HTTPS interception, registry credentials, or unsupported third-party service identifiers.
 * Allowing an administrator API to retrieve plaintext user provider credentials.
@@ -45,8 +45,8 @@ Without a user identity and shared credential store, the dashboard cannot reliab
 ### User onboarding
 
 * **Given:** An administrator is authenticated.
-* **When:** They create a user, assign a Kubernetes namespace, and issue a token.
-* **Then:** The token is shown once, only its hash is persisted, and the user can configure `buddy-sbx` with the API endpoint and token.
+* **When:** They request a user and issue a token after provisioning completes.
+* **Then:** Buddy assigns a generated personal namespace, reports readiness, and shows an administrator-issued token once. Only its hash is persisted, and the user can configure `buddy-sbx` with the API endpoint and token.
 
 ### Provider credential setup
 
@@ -74,13 +74,13 @@ Authentication middleware resolves a request to a principal containing a stable 
 
 Regular users have one assigned namespace. Administrators have no implicit Sandbox namespace; they use explicit admin routes naming the target user ID. The API resolves that user ID to its assigned namespace. The API service account gets a reusable namespaced-resource `ClusterRole`, bound by `RoleBinding` only in enabled tenant namespaces. Cluster operators provision namespaces and bindings out of band; the API cannot create namespaces, RoleBindings, or ClusterRoleBindings. Do not bind the API service account to this ClusterRole cluster-wide. The ClusterRole excludes namespace/RBAC administration, Kubernetes Secrets, and cluster-scoped resources.
 
-`buddy-api namespace enable --namespace <name>` is an operator-only command run with operator kubeconfig and database access. It verifies the namespace, applies the API service account RoleBinding to the shared minimal ClusterRole, and registers the namespace as enabled in PostgreSQL. The command is idempotent. User creation may assign only an enabled namespace that is not assigned to another user. `default` is enabled by the local gateway overlay. The broker runs one Sandbox list/watch cache per enabled namespace; a stale or unhealthy cache denies broker requests only in its namespace.
+`buddy-api namespace enable --namespace <name>` is an operator-only command run with operator kubeconfig and database access. It verifies the namespace, applies the API service account RoleBinding to the shared minimal ClusterRole, and registers the namespace as enabled in PostgreSQL. The command is idempotent, but does not establish ownership or make a namespace eligible for a new user. New ordinary users receive a generated personal namespace through the provisioning flow described in [GitHub Sign-In and Personal Namespace Provisioning](github_sso_personal_namespaces.md). Existing namespace assignments remain unchanged. `default` is enabled by the local gateway overlay. The broker runs one Sandbox list/watch cache per enabled namespace; a stale or unhealthy cache denies broker requests only in its namespace.
 
-Buddy login tokens are random opaque bearer tokens. The API stores a one-way hash with token metadata, displays the value only when issued, and supports expiry and revocation. The first administrator is created with a one-time bootstrap secret that is disabled after use. There is no public self-registration.
+Buddy login tokens are random opaque bearer tokens. The API stores a one-way hash with token metadata, displays the value only when issued, and supports expiry and revocation. The first administrator is created with a one-time bootstrap secret that is disabled after use. GitHub self-registration, when enabled, follows the readiness-gated provisioning flow in [GitHub Sign-In and Personal Namespace Provisioning](github_sso_personal_namespaces.md).
 
 The operator runs `buddy-api bootstrap-admin --namespace <enabled-namespace> --bootstrap-token-file <path>` once. PostgreSQL stores only a hash of the one-time bootstrap token. A transaction locks the singleton bootstrap row, creates the first admin and login token, and consumes the bootstrap record. Concurrent or repeated bootstrap attempts fail without issuing another admin token. `buddy-api recover-admin-token --user-id <id>` is a break-glass local command: it revokes that admin's prior tokens, issues one replacement, records an audit event, and prints the token once. There is no HTTP bootstrap or recovery route. CLI API tokens expire after 90 days by default. `BUDDY_AUTH_TOKEN_TTL` configures the lifetime of newly issued tokens, up to 365 days; existing token expiries do not change. The API prevents disabling or demoting the last active admin.
 
-Browser sessions use separate opaque `bbs_` credentials in the same token table. An API token can create a session; a session cannot create another session. Sessions expire after 12 hours without activity and have a seven-day absolute limit. The browser-facing backend-for-frontend keeps the session credential server-side and exposes only its own secure, HttpOnly cookie. The API does not issue browser cookies. Users can list their token metadata and revoke an individual token without affecting other credentials.
+Browser sessions use separate opaque `bbs_` credentials in the same token table. An API token can create a session; a session cannot create another session. Sessions expire after 12 hours without activity and have a seven-day absolute limit. The browser-facing backend-for-frontend keeps the session credential server-side and exposes only its own secure, HttpOnly cookie. The API does not issue browser cookies. Users can list token metadata. A browser session can revoke its own session or a user-approved CLI credential, but cannot revoke administrator-issued API credentials. Administrators manage API credentials through the admin routes.
 
 Browser WebSocket connections use 30-second, single-use `wst_` tickets obtained by the backend-for-frontend. Tickets are stored as hashes and bound to the operation and target. The API rechecks target access at issuance and redemption, and redemption revalidates the parent token and enabled user. CLI WebSockets continue to authenticate with Bearer tokens. WebSocket Origins must match the request origin or `BUDDY_WS_ALLOWED_ORIGINS`. The list accepts exact HTTP(S) origins and host patterns with one `*` in the hostname. Keep patterns limited to domains controlled by the deployment; for example, allow a project's Vercel preview hostnames without allowing every `vercel.app` site. Deployments that terminate TLS before the API must allowlist the external HTTPS origin.
 
@@ -90,7 +90,8 @@ The HTTP contract is:
 | --- | --- | --- |
 | `GET /api/v1/auth/whoami` | Any active user | Return stable user ID, display name, role, and informational assigned namespace. |
 | `GET /api/v1/admin/users` | Admin | List user metadata without tokens or provider values. |
-| `POST /api/v1/admin/users` | Admin | Accept `{displayName, namespace}`; assign a stable user ID and regular-user role. |
+| `POST /api/v1/admin/users` | Admin | Accept `{displayName}` with an `Idempotency-Key`; reserve a stable user ID and provision a personal namespace before activation. |
+| `GET /api/v1/admin/provisioning/{operationID}` | Admin | Return the state of an ordinary user's namespace provisioning operation. |
 | `PATCH /api/v1/admin/users/{userID}` | Admin | Enable or disable a user; last-active-admin protection applies. |
 | `PATCH /api/v1/admin/users/{userID}/role` | Admin | Promote or demote a user with explicit last-active-admin protection. |
 | `POST /api/v1/admin/users/{userID}/tokens` | Admin | Issue a 90-day token and return its plaintext once. |

@@ -378,6 +378,87 @@ type CreateAuthSessionInput struct{}
 type CreateAuthSessionOutput struct{ Body map[string]any }
 type RevokeCurrentAuthSessionInput struct{}
 type RevokeCurrentAuthSessionOutput struct{ Status int }
+type StartDeviceAuthorizationInput struct {
+	Body struct {
+		ClientLabel string `json:"clientLabel"`
+	}
+}
+type StartDeviceAuthorizationOutput struct {
+	Body struct {
+		DeviceCode      string    `json:"deviceCode"`
+		UserCode        string    `json:"userCode"`
+		VerificationURI string    `json:"verificationUri"`
+		ExpiresAt       time.Time `json:"expiresAt"`
+		Interval        int       `json:"interval"`
+	}
+}
+type PollDeviceAuthorizationInput struct {
+	Body struct {
+		DeviceCode string `json:"deviceCode"`
+	}
+}
+type PollDeviceAuthorizationOutput struct {
+	Body struct {
+		Status         string    `json:"status"`
+		Token          string    `json:"token,omitempty"`
+		ExpiresAt      time.Time `json:"expiresAt"`
+		TokenExpiresAt time.Time `json:"tokenExpiresAt,omitempty"`
+		Interval       int       `json:"interval"`
+	}
+}
+type StartGitHubOAuthInput struct {
+	Body struct {
+		Intent           string `json:"intent" enum:"login,link"`
+		State            string `json:"state" minLength:"32" maxLength:"200"`
+		HandoffChallenge string `json:"handoffChallenge" minLength:"43" maxLength:"43"`
+	}
+}
+type StartGitHubOAuthOutput struct {
+	Body struct {
+		TransactionID    string    `json:"transactionId"`
+		AuthorizationURL string    `json:"authorizationUrl"`
+		ExpiresAt        time.Time `json:"expiresAt"`
+	}
+}
+type GitHubOAuthCallbackInput struct {
+	Code  string `query:"code"`
+	State string `query:"state"`
+}
+type GitHubOAuthCallbackOutput struct {
+	Status   int
+	Location string `header:"Location"`
+}
+type ExchangeBrowserHandoffInput struct {
+	Body struct {
+		Code     string `json:"code"`
+		Verifier string `json:"verifier"`
+	}
+}
+type ExchangeBrowserHandoffOutput struct{ Body map[string]any }
+type GitHubLoginAttemptInput struct {
+	AttemptID string `path:"attemptID"`
+}
+type GitHubLoginAttemptOutput struct{ Body map[string]any }
+type CompleteGitHubLoginAttemptOutput struct{ Body map[string]any }
+type DeviceAuthorizationActionInput struct {
+	Body struct {
+		UserCode string `json:"userCode"`
+	}
+}
+type InspectDeviceAuthorizationOutput struct {
+	Body struct {
+		ClientLabel                 string         `json:"clientLabel"`
+		ClientLabelVerified         bool           `json:"clientLabelVerified"`
+		RequestedAt                 time.Time      `json:"requestedAt"`
+		ExpiresAt                   time.Time      `json:"expiresAt"`
+		CredentialKind              string         `json:"credentialKind"`
+		CredentialLifetimeSeconds   int            `json:"credentialLifetimeSeconds"`
+		Permissions                 []string       `json:"permissions"`
+		Account                     map[string]any `json:"account"`
+		ProviderCredentialsIncluded bool           `json:"providerCredentialsIncluded"`
+	}
+}
+type DeviceAuthorizationActionOutput struct{ Status int }
 type IssueWSTicketInput struct {
 	Body struct {
 		Purpose  string `json:"purpose"`
@@ -400,14 +481,22 @@ type ListUsersOutput struct {
 }
 
 type CreateUserInput struct {
-	Body struct {
+	IdempotencyKey string `header:"Idempotency-Key" doc:"Installation-wide idempotency key for this request"`
+	Body           struct {
 		DisplayName string `json:"displayName" doc:"User display name" minLength:"1" maxLength:"80"`
-		Namespace   string `json:"namespace" doc:"Tenant Kubernetes namespace to allocate"`
 	}
 }
 
 type CreateUserOutput struct {
-	Body apiv1.User
+	Body apiv1.ProvisioningOperation
+}
+
+type GetProvisioningInput struct {
+	OperationID string `path:"operationID" doc:"Provisioning operation identifier"`
+}
+
+type GetProvisioningOutput struct {
+	Body apiv1.ProvisioningOperation
 }
 
 type UpdateUserStatusInput struct {
@@ -1102,7 +1191,7 @@ func RegisterOpenAPIOperations(api huma.API) {
 		return &WhoAmIOutput{}, nil
 	})
 
-	huma.Register(api, huma.Operation{OperationID: "listOwnTokens", Method: http.MethodGet, Path: "/api/v1/auth/tokens", Summary: "List own API tokens", DefaultStatus: http.StatusOK, Tags: []string{"Identity"}}, func(ctx context.Context, input *OwnTokensInput) (*OwnTokensOutput, error) {
+	huma.Register(api, huma.Operation{OperationID: "listOwnTokens", Method: http.MethodGet, Path: "/api/v1/auth/tokens", Summary: "List own credentials", DefaultStatus: http.StatusOK, Tags: []string{"Identity"}}, func(ctx context.Context, input *OwnTokensInput) (*OwnTokensOutput, error) {
 		return &OwnTokensOutput{}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "revokeOwnToken", Method: http.MethodDelete, Path: "/api/v1/auth/tokens/{tokenID}", Summary: "Revoke own API token", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *RevokeOwnTokenInput) (*RevokeOwnTokenOutput, error) {
@@ -1113,6 +1202,36 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 	huma.Register(api, huma.Operation{OperationID: "revokeCurrentAuthSession", Method: http.MethodDelete, Path: "/api/v1/auth/sessions/current", Summary: "Revoke current browser session", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *RevokeCurrentAuthSessionInput) (*RevokeCurrentAuthSessionOutput, error) {
 		return &RevokeCurrentAuthSessionOutput{Status: http.StatusNoContent}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "startDeviceAuthorization", Method: http.MethodPost, Path: "/api/v1/auth/device/authorizations", Summary: "Start CLI device authorization", DefaultStatus: http.StatusCreated, Security: []map[string][]string{}, Tags: []string{"Identity"}}, func(ctx context.Context, input *StartDeviceAuthorizationInput) (*StartDeviceAuthorizationOutput, error) {
+		return &StartDeviceAuthorizationOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "pollDeviceAuthorization", Method: http.MethodPost, Path: "/api/v1/auth/device/token", Summary: "Poll CLI device authorization", DefaultStatus: http.StatusOK, Security: []map[string][]string{}, Tags: []string{"Identity"}}, func(ctx context.Context, input *PollDeviceAuthorizationInput) (*PollDeviceAuthorizationOutput, error) {
+		return &PollDeviceAuthorizationOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "startGitHubOAuth", Method: http.MethodPost, Path: "/api/v1/auth/github/transactions", Summary: "Start GitHub sign-in or account linking", Description: "Starts a state-bound GitHub OAuth transaction. Login is public; linking requires an authenticated browser session. The authorization request asks for no repository scopes.", DefaultStatus: http.StatusCreated, Security: []map[string][]string{}, Tags: []string{"Identity"}}, func(ctx context.Context, input *StartGitHubOAuthInput) (*StartGitHubOAuthOutput, error) {
+		return &StartGitHubOAuthOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "completeGitHubOAuth", Method: http.MethodGet, Path: "/api/v1/auth/github/callback", Summary: "Complete GitHub authorization", Description: "Consumes the one-time GitHub code and state, then redirects only to the configured UI callback with a one-time handoff code.", DefaultStatus: http.StatusSeeOther, Security: []map[string][]string{}, Tags: []string{"Identity"}}, func(ctx context.Context, input *GitHubOAuthCallbackInput) (*GitHubOAuthCallbackOutput, error) {
+		return &GitHubOAuthCallbackOutput{Status: http.StatusSeeOther}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "exchangeBrowserHandoff", Method: http.MethodPost, Path: "/api/v1/auth/handoffs/exchange", Summary: "Exchange a browser handoff", Description: "Consumes a one-time handoff using the BFF's PKCE verifier. Returns a Buddy session for an active user or a scoped readiness capability while a new namespace is provisioning.", DefaultStatus: http.StatusOK, Security: []map[string][]string{}, Tags: []string{"Identity"}}, func(ctx context.Context, input *ExchangeBrowserHandoffInput) (*ExchangeBrowserHandoffOutput, error) {
+		return &ExchangeBrowserHandoffOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "getGitHubLoginAttempt", Method: http.MethodGet, Path: "/api/v1/auth/login-attempts/{attemptID}", Summary: "Check GitHub login readiness", Description: "The bearer is scoped to this login attempt and cannot access ordinary Buddy API routes.", DefaultStatus: http.StatusOK, Tags: []string{"Identity"}}, func(ctx context.Context, input *GitHubLoginAttemptInput) (*GitHubLoginAttemptOutput, error) {
+		return &GitHubLoginAttemptOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "completeGitHubLoginAttempt", Method: http.MethodPost, Path: "/api/v1/auth/login-attempts/{attemptID}/complete", Summary: "Complete GitHub login", Description: "Consumes a ready login attempt and issues one Buddy browser session.", DefaultStatus: http.StatusOK, Tags: []string{"Identity"}}, func(ctx context.Context, input *GitHubLoginAttemptInput) (*CompleteGitHubLoginAttemptOutput, error) {
+		return &CompleteGitHubLoginAttemptOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "inspectDeviceAuthorization", Method: http.MethodPost, Path: "/api/v1/auth/device/authorizations/inspect", Summary: "Inspect a CLI authorization request", DefaultStatus: http.StatusOK, Tags: []string{"Identity"}}, func(ctx context.Context, input *DeviceAuthorizationActionInput) (*InspectDeviceAuthorizationOutput, error) {
+		return &InspectDeviceAuthorizationOutput{}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "approveDeviceAuthorization", Method: http.MethodPost, Path: "/api/v1/auth/device/authorizations/approve", Summary: "Approve a CLI authorization request", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *DeviceAuthorizationActionInput) (*DeviceAuthorizationActionOutput, error) {
+		return &DeviceAuthorizationActionOutput{Status: http.StatusNoContent}, nil
+	})
+	huma.Register(api, huma.Operation{OperationID: "denyDeviceAuthorization", Method: http.MethodPost, Path: "/api/v1/auth/device/authorizations/deny", Summary: "Deny a CLI authorization request", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *DeviceAuthorizationActionInput) (*DeviceAuthorizationActionOutput, error) {
+		return &DeviceAuthorizationActionOutput{Status: http.StatusNoContent}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "issueWSTicket", Method: http.MethodPost, Path: "/api/v1/ws-tickets", Summary: "Issue a one-time WebSocket ticket", DefaultStatus: http.StatusCreated, Tags: []string{"Identity"}}, func(ctx context.Context, input *IssueWSTicketInput) (*IssueWSTicketOutput, error) {
 		return &IssueWSTicketOutput{}, nil
@@ -1134,12 +1253,24 @@ func RegisterOpenAPIOperations(api huma.API) {
 		OperationID:   "createUser",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/admin/users",
-		Summary:       "Create tenant user (Admin)",
-		Description:   "Provisions a new tenant user and assigns an isolated Kubernetes namespace.",
-		DefaultStatus: http.StatusCreated,
+		Summary:       "Request tenant user provisioning (Admin)",
+		Description:   "Reserves a personal namespace and returns an operation to track readiness.",
+		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"Admin"},
 	}, func(ctx context.Context, input *CreateUserInput) (*CreateUserOutput, error) {
 		return &CreateUserOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getProvisioningStatus",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/admin/provisioning/{operationID}",
+		Summary:       "Get user provisioning status (Admin)",
+		Description:   "Returns the current state and safe failure code for a personal namespace operation.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(ctx context.Context, input *GetProvisioningInput) (*GetProvisioningOutput, error) {
+		return &GetProvisioningOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{

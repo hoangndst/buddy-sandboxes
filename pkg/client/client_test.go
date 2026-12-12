@@ -478,6 +478,7 @@ func TestClientWSDialerTLSInheritance(t *testing.T) {
 	}
 }
 
+//nolint:gocyclo // Keep the HTTP contract tests together for the admin client surface.
 func TestAdminClientMethods(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -492,10 +493,23 @@ func TestAdminClientMethods(t *testing.T) {
 		case path == "/api/v1/admin/users" && r.Method == http.MethodPost:
 			var req map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			if r.Header.Get("Idempotency-Key") != "request-key-1234567890" {
+				t.Errorf("missing idempotency header: %q", r.Header.Get("Idempotency-Key"))
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(apiv1.User{
-				ID: "usr_bob", DisplayName: req["displayName"], Namespace: req["namespace"], Role: "user",
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(apiv1.ProvisioningOperation{
+				ID:          "op_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+				UserID:      "usr_bob",
+				DisplayName: req["displayName"],
+				Namespace:   "buddy-bob",
+				Status:      "pending",
+			})
+		case path == "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa" && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(apiv1.ProvisioningOperation{
+				ID: "op_aaaaaaaaaaaaaaaaaaaaaaaaaa", UserID: "usr_bob", DisplayName: "Bob",
+				Namespace: "buddy-bob", Status: "ready",
 			})
 		case path == "/api/v1/admin/users/usr_bob" && r.Method == http.MethodPatch:
 			w.WriteHeader(http.StatusNoContent)
@@ -528,12 +542,16 @@ func TestAdminClientMethods(t *testing.T) {
 		t.Fatalf("unexpected users: %+v", users)
 	}
 
-	newUser, err := c.CreateUser(context.Background(), "Bob", "ns-bob")
+	newUser, err := c.RequestUserProvisioning(context.Background(), "request-key-1234567890", "Bob")
 	if err != nil {
-		t.Fatalf("CreateUser failed: %v", err)
+		t.Fatalf("RequestUserProvisioning failed: %v", err)
 	}
-	if newUser.ID != "usr_bob" || newUser.DisplayName != "Bob" {
+	if newUser.UserID != "usr_bob" || newUser.DisplayName != "Bob" || newUser.Status != "pending" {
 		t.Fatalf("unexpected created user: %+v", newUser)
+	}
+	status, err := c.GetProvisioning(context.Background(), newUser.ID)
+	if err != nil || status.Status != "ready" {
+		t.Fatalf("GetProvisioning status=%+v err=%v", status, err)
 	}
 
 	if err := c.SetUserDisabled(context.Background(), "usr_bob", true); err != nil {

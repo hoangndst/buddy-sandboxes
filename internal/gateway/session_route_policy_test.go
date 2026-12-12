@@ -51,6 +51,7 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 		{http.MethodDelete, "/api/v1/git-credentials", true},
 		{http.MethodGet, "/api/v1/admin/users", true},
 		{http.MethodPost, "/api/v1/admin/users", true},
+		{http.MethodGet, "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa", true},
 		{http.MethodPatch, "/api/v1/admin/users/user_1234567890123456/role", true},
 		{http.MethodDelete, "/api/v1/admin/users/user_1234567890123456/sandboxes/demo", true},
 		{http.MethodPost, "/api/v1/agents", true},
@@ -77,10 +78,11 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 
 func TestSessionRoutePolicyCoversRegisteredRoutes(t *testing.T) {
 	server := NewServer(Config{
-		Auth:          NewStaticTokenAuthenticator(map[string]string{"api-token": "default"}),
-		IdentityStore: newMemIdentityStore(),
-		TaskStore:     newMemTaskStore(),
-		Credentials:   http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		Auth:                NewStaticTokenAuthenticator(map[string]string{"api-token": "default"}),
+		IdentityStore:       newMemIdentityStore(),
+		GitHubOAuthHandlers: &GitHubOAuthHandlers{},
+		TaskStore:           newMemTaskStore(),
+		Credentials:         http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 	})
 	registered := 0
 	err := chi.Walk(server.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
@@ -201,7 +203,7 @@ func TestCanonicalRequestPath(t *testing.T) {
 }
 
 func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t *testing.T) {
-	store := &routePolicyStore{tokens: []identity.TokenRecord{{ID: "sess_1", Kind: identity.TokenKindSession}, {ID: "api_1", Kind: identity.TokenKindAPI}}}
+	store := &routePolicyStore{tokens: []identity.TokenRecord{{ID: "sess_1", Kind: identity.TokenKindSession}, {ID: "cli_1", Kind: identity.TokenKindCLI}, {ID: "api_1", Kind: identity.TokenKindAPI}}}
 	called := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { called++; w.WriteHeader(http.StatusNoContent) })
 	policy := SessionRoutePolicy(store, next)
@@ -248,6 +250,9 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/api_1"); w.Code != http.StatusForbidden {
 		t.Fatalf("session revoking API token status = %d, want 403", w.Code)
 	}
+	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/cli_1"); w.Code != http.StatusNoContent {
+		t.Fatalf("session revoking CLI token status = %d, want 204", w.Code)
+	}
 	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/sess_1"); w.Code != http.StatusNoContent {
 		t.Fatalf("session revoking session token status = %d, want 204", w.Code)
 	}
@@ -257,11 +262,14 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	if w := request(identity.TokenKindAPI, http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusNoContent {
 		t.Fatalf("API admin request status = %d, want 204", w.Code)
 	}
-	if called != 11 {
-		t.Fatalf("downstream calls = %d, want 11", called)
+	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa"); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin session provisioning status = %d, want 403", w.Code)
 	}
-	if len(store.audits) != 2 {
-		t.Fatalf("denial audit events = %d, want 2", len(store.audits))
+	if called != 12 {
+		t.Fatalf("downstream calls = %d, want 12", called)
+	}
+	if len(store.audits) != 3 {
+		t.Fatalf("denial audit events = %d, want 3", len(store.audits))
 	}
 	for _, event := range store.audits {
 		if event.action != "auth.session.route_denied" || event.succeeded || event.actorID != "user" {

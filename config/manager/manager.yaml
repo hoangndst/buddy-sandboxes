@@ -66,6 +66,15 @@ spec:
         image: controller:latest
         name: manager
         env:
+        - name: BUDDY_TENANT_KEY
+          valueFrom:
+            secretKeyRef: {name: buddy-tenant-proof, key: key, optional: true}
+        - name: BUDDY_TENANT_POLICIES
+          valueFrom:
+            configMapKeyRef: {name: buddy-tenant-settings, key: policies, optional: true}
+        - name: BUDDY_TENANT_CONCURRENCY
+          valueFrom:
+            configMapKeyRef: {name: buddy-tenant-settings, key: concurrency, optional: true}
         - name: EGRESS_GATEWAY_HMAC_SECRET
           valueFrom:
             secretKeyRef:

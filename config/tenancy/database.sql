@@ -1,0 +1,50 @@
+-- Run as the migration owner after applying the schema. Never run as the API role.
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
+CREATE SCHEMA IF NOT EXISTS tenant_private;
+REVOKE ALL ON SCHEMA tenant_private FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS tenant_private.signing_key (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    secret bytea NOT NULL DEFAULT public.gen_random_bytes(32)
+);
+INSERT INTO tenant_private.signing_key(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE FUNCTION public.buddy_tenant_proof(operation text, snapshot text)
+RETURNS text LANGUAGE sql SECURITY DEFINER STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT encode(public.hmac(convert_to('buddy-tenant-v1|buddy-sandboxes-system|' ||
+        o.namespace || '|' || o.id || '|' || o.user_id || '|' || o.policy_version || '|' || encode(sha256(convert_to(snapshot,'UTF8')),'hex'),'UTF8'),
+        k.secret,'sha256'),'hex')
+    FROM public.personal_tenant_operations o
+    JOIN public.personal_tenant_slots s ON s.operation_id=o.id AND s.user_id=o.user_id
+    CROSS JOIN tenant_private.signing_key k
+    WHERE snapshot::jsonb=o.policy_template AND o.id=operation AND o.status IN ('pending','retry_backoff','ready','repair_required')
+      AND o.policy_version ~ '^[a-zA-Z0-9][-_.a-zA-Z0-9]{0,62}$'
+      AND o.namespace ~ '^buddy-[a-z2-7]{26}$'
+      AND o.id ~ '^op_[a-z2-7]{26}$' AND o.user_id ~ '^usr_[a-z2-7]{26}$'
+$$;
+REVOKE ALL ON FUNCTION public.buddy_tenant_proof(text,text) FROM PUBLIC;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='buddy_runtime') THEN
+        CREATE ROLE buddy_runtime NOLOGIN;
+    END IF;
+END $$;
+GRANT USAGE ON SCHEMA public TO buddy_runtime;
+GRANT SELECT ON public.schema_migrations, public.personal_tenant_slots, public.personal_tenant_operations,
+    public.provisioning_idempotency TO buddy_runtime;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.provider_credentials, public.users, public.auth_tokens,
+    public.namespace_registry, public.broker_capabilities, public.service_credentials, public.ws_tickets,
+    public.git_sandbox_bindings, public.executions, public.git_clone_claims, public.agent_memories,
+    public.harnesses, public.sandbox_sessions, public.cli_device_rate_limits, public.tasks,
+    public.cli_device_authorizations, public.agents, public.external_identities,
+    public.github_oauth_transactions, public.browser_handoffs, public.login_attempts TO buddy_runtime;
+GRANT SELECT,UPDATE ON public.personal_tenant_capacity TO buddy_runtime;
+GRANT SELECT,INSERT ON public.audit_events TO buddy_runtime;
+GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO buddy_runtime;
+REVOKE INSERT,UPDATE,DELETE ON public.schema_migrations,public.personal_tenant_slots,
+    public.personal_tenant_operations,public.provisioning_idempotency FROM buddy_runtime;
+GRANT INSERT ON public.personal_tenant_slots,public.personal_tenant_operations,public.provisioning_idempotency TO buddy_runtime;
+GRANT UPDATE(status,stage,attempts,retry_at,lease_owner,lease_id,lease_generation,lease_expires_at,
+    failure_code,updated_at,tenant_uid,namespace_uid) ON public.personal_tenant_operations TO buddy_runtime;
+GRANT EXECUTE ON FUNCTION public.buddy_tenant_proof(text,text) TO buddy_runtime;
+COMMIT;

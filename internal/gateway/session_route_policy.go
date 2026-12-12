@@ -47,7 +47,7 @@ func SessionRoutePolicy(store IdentityDataStore, next http.Handler) http.Handler
 				}
 				ownedSession := false
 				for _, token := range tokens {
-					if token.ID == tokenID && token.Kind == identity.TokenKindSession {
+					if token.ID == tokenID && (token.Kind == identity.TokenKindSession || token.Kind == identity.TokenKindCLI) {
 						ownedSession = true
 						break
 					}
@@ -103,6 +103,8 @@ func sessionAuthRouteAllowed(method, path string) bool {
 		return true
 	case method == http.MethodDelete && path == "/api/v1/auth/sessions/current":
 		return true
+	case method == http.MethodPost && (path == "/api/v1/auth/device/authorizations/inspect" || path == "/api/v1/auth/device/authorizations/approve" || path == "/api/v1/auth/device/authorizations/deny"):
+		return true
 	case method == http.MethodPost && path == "/api/v1/ws-tickets":
 		return true
 	default:
@@ -116,6 +118,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return true
 	case routeInGroup(path, "/api/v1/admin/users"):
 		return sessionAdminUserRouteAllowed(method, path)
+	case routeInGroup(path, "/api/v1/admin/provisioning"):
+		return sessionAdminProvisioningRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/harnesses"):
 		return sessionAdminHarnessRouteAllowed(method, path)
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
@@ -141,7 +145,13 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 
 func sessionRouteRequiresAdmin(path string) bool {
 	return routeInGroup(path, "/api/v1/admin/users") ||
+		routeInGroup(path, "/api/v1/admin/provisioning") ||
 		routeInGroup(path, "/api/v1/admin/harnesses")
+}
+
+func sessionAdminProvisioningRouteAllowed(method, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return method == http.MethodGet && len(parts) == 5 && operationIDPattern.MatchString(parts[4])
 }
 
 func sessionAdminHarnessRouteAllowed(method, path string) bool {
@@ -185,7 +195,7 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/harnesses"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true

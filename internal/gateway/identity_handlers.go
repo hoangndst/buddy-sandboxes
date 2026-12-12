@@ -10,18 +10,27 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 )
 
 const maxIdentityRequestBytes = 8 << 10
 
 var userIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+var operationIDPattern = regexp.MustCompile(`^op_[a-z2-7]{26}$`)
 
 type IdentityHandlers struct {
-	store IdentityDataStore
+	store              IdentityDataStore
+	userProvisioner    provisioning.UserProvisioner
+	provisioningConfig provisioning.AdmissionConfig
 }
 
 func NewIdentityHandlers(store IdentityDataStore) *IdentityHandlers {
 	return &IdentityHandlers{store: store}
+}
+
+func (h *IdentityHandlers) SetProvisioning(provisioner provisioning.UserProvisioner, config provisioning.AdmissionConfig) {
+	h.userProvisioner = provisioner
+	h.provisioningConfig = config
 }
 
 func (h *IdentityHandlers) AdminUsersHandler(w http.ResponseWriter, r *http.Request) {
@@ -82,31 +91,74 @@ func (h *IdentityHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 func (h *IdentityHandlers) CreateUser(w http.ResponseWriter, r *http.Request, actorID string) {
 	var req struct {
 		DisplayName string `json:"displayName"`
-		Namespace   string `json:"namespace"`
 	}
 	if !decodeIdentityRequest(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.DisplayName) == "" || len(req.DisplayName) > 80 || !validNamespace(req.Namespace) {
+	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	if req.DisplayName == "" || len(req.DisplayName) > 80 {
 		http.Error(w, "Invalid user request", http.StatusBadRequest)
 		return
 	}
-	enabled, err := h.store.NamespaceEnabled(r.Context(), req.Namespace)
+	if h.userProvisioner == nil {
+		http.Error(w, "Personal namespace provisioning is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(idempotencyKey) < 16 || len(idempotencyKey) > 200 {
+		http.Error(w, "A valid Idempotency-Key header is required", http.StatusBadRequest)
+		return
+	}
+	operation, replayed, err := h.userProvisioner.Reserve(r.Context(), provisioning.ReservationRequest{
+		ActorUserID: actorID, Source: "admin", Action: "create_user", DisplayName: req.DisplayName,
+		IdempotencyKey: idempotencyKey,
+	}, h.provisioningConfig)
 	if err != nil {
-		http.Error(w, "Unable to validate namespace", http.StatusInternalServerError)
+		switch {
+		case errors.Is(err, provisioning.ErrDisabled):
+			http.Error(w, "Personal namespace provisioning is unavailable", http.StatusServiceUnavailable)
+		case errors.Is(err, provisioning.ErrCapacity):
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "Personal namespace capacity is exhausted", http.StatusTooManyRequests)
+		case errors.Is(err, provisioning.ErrIdempotency):
+			http.Error(w, "Idempotency key conflicts with another request", http.StatusConflict)
+		default:
+			http.Error(w, "Unable to request personal namespace provisioning", http.StatusInternalServerError)
+		}
 		return
 	}
-	if !enabled {
-		http.Error(w, "Namespace is not enabled", http.StatusConflict)
+	if replayed {
+		writeJSON(w, http.StatusOK, operation)
 		return
 	}
-	user, err := h.store.CreateUser(r.Context(), strings.TrimSpace(req.DisplayName), req.Namespace)
+	writeJSON(w, http.StatusAccepted, operation)
+}
+
+func (h *IdentityHandlers) ProvisioningStatus(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.Role != identity.RoleAdmin {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if h.userProvisioner == nil {
+		http.Error(w, "Personal namespace provisioning is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	operationID := chi.URLParam(r, "operationID")
+	if !operationIDPattern.MatchString(operationID) {
+		http.NotFound(w, r)
+		return
+	}
+	operation, err := h.userProvisioner.GetOperation(r.Context(), operationID)
+	if errors.Is(err, provisioning.ErrOperation) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
-		http.Error(w, "Unable to create user", http.StatusConflict)
+		http.Error(w, "Unable to read provisioning status", http.StatusInternalServerError)
 		return
 	}
-	_ = h.store.Audit(r.Context(), actorID, "create_user", user.ID, true)
-	writeJSON(w, http.StatusCreated, user)
+	writeJSON(w, http.StatusOK, operation)
 }
 
 // UpdateStatus sets disabled status for a user.
@@ -202,7 +254,12 @@ func (h *IdentityHandlers) RevokeOwnToken(w http.ResponseWriter, r *http.Request
 	}
 	kind := ""
 	if principal.TokenKind == identity.TokenKindSession {
-		kind = identity.TokenKindSession
+		kind = "session-owner"
+	} else if principal.TokenKind == identity.TokenKindCLI {
+		kind = principal.TokenKind
+	} else {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
 	}
 	revoked, err := h.store.RevokeOwnedToken(r.Context(), principal.ID, tokenID, kind)
 	if err != nil {

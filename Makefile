@@ -242,7 +242,12 @@ gateway-deploy: ## Build and deploy buddy-api plus local PostgreSQL to the activ
 	$(CONTAINER_TOOL) build -f images/git-init/Dockerfile -t buddy-git-init:local .
 	kind load docker-image buddy-api:local --name dell-cluster
 	kind load docker-image buddy-git-init:local --name dell-cluster
-	$(KUBECTL) apply -k config/local-gateway
+	@settings="$$($(KUBECTL) get configmap buddy-tenant-settings -n buddy-sandboxes-system --ignore-not-found -o name)" || exit 1; \
+	if [ -n "$$settings" ]; then \
+		$(KUBECTL) apply -f config/tenancy/admission.yaml && $(KUBECTL) apply -k config/tenancy; \
+	else \
+		$(KUBECTL) apply -k config/local-gateway; \
+	fi
 	$(KUBECTL) rollout status statefulset/buddy-postgres -n buddy-sandboxes-system --timeout=180s
 	$(MAKE) gateway-migrate
 	$(KUBECTL) rollout restart deployment/buddy-api -n buddy-sandboxes-system

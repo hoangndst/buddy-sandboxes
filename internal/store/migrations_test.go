@@ -28,6 +28,69 @@ func TestCustomProviderEndpointsMigrationAddsColumns(t *testing.T) {
 	}
 }
 
+func TestCLICredentialsMigrationAddsDistinctCredentialKind(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/021_cli_credentials.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	for _, required := range []string{"'api','session','cli'", "client_label", "auth_tokens_cli_active_idx"} {
+		if !strings.Contains(content, required) {
+			t.Errorf("CLI credentials migration missing %q", required)
+		}
+	}
+}
+
+func TestCLIDeviceAuthorizationMigrationStoresHashedOneTimeCodes(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/022_cli_device_authorizations.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	for _, required := range []string{"cli_device_authorizations", "device_secret_hash", "user_code_hash", "consumed_at", "'pending','approved','denied','consumed'", "cli_device_rate_limits"} {
+		if !strings.Contains(content, required) {
+			t.Errorf("CLI device authorization migration missing %q", required)
+		}
+	}
+}
+
+func TestPersonalTenantProvisioningMigrationDefinesAdmissionAndOwnershipState(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/023_personal_tenant_provisioning.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	for _, required := range []string{
+		"personal_tenant_capacity",
+		"tenant_limit integer NOT NULL DEFAULT 0",
+		"concurrent_limit integer NOT NULL DEFAULT 0",
+		"personal_tenant_operations",
+		"lease_generation bigint NOT NULL DEFAULT 0",
+		"external_identities",
+		"PRIMARY KEY (issuer, subject)",
+		"provisioning_idempotency",
+		"github_oauth_transactions",
+		"pkce_verifier_ciphertext",
+		"browser_handoffs",
+		"login_attempts",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("personal tenant migration missing %q", required)
+		}
+	}
+}
+
+func TestTenantPolicySnapshotMigrationPersistsOperationPolicy(t *testing.T) {
+	sql, err := migrationFiles.ReadFile("migrations/024_tenant_policy_snapshot.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(sql)
+	if !strings.Contains(content, "personal_tenant_operations") || !strings.Contains(content, "policy_template jsonb NOT NULL") {
+		t.Fatalf("tenant policy migration must snapshot the policy with every operation: %s", content)
+	}
+}
+
 func TestServiceCredentialsMigrationPreservesProviderRecords(t *testing.T) {
 	sql, err := migrationFiles.ReadFile("migrations/003_service_credentials.sql")
 	if err != nil {

@@ -111,6 +111,21 @@ type User struct {
 	Created     time.Time `json:"created"`
 }
 
+// ProvisioningOperation describes an asynchronous personal namespace request.
+type ProvisioningOperation struct {
+	ID          string     `json:"id"`
+	UserID      string     `json:"userId"`
+	Namespace   string     `json:"namespace"`
+	DisplayName string     `json:"displayName"`
+	Source      string     `json:"source"`
+	Status      string     `json:"status"`
+	Stage       string     `json:"stage"`
+	FailureCode string     `json:"failureCode,omitempty"`
+	RetryAt     *time.Time `json:"retryAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+}
+
 // IssuedTokenResponse is returned when a new login token is issued.
 type IssuedTokenResponse struct {
 	ID        string    `json:"id"`

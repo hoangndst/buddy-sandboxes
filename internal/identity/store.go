@@ -5,28 +5,55 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const LoginTokenLifetime = 90 * 24 * time.Hour
+const CLITokenLifetime = 90 * 24 * time.Hour
 const SessionPrefix = "bbs_"
 const SessionIdleTTL = 12 * time.Hour
 const SessionMaxTTL = 7 * 24 * time.Hour
 const MaxSessionsPerUser = 20
 const TokenKindAPI = "api"
 const TokenKindSession = "session"
+const TokenKindCLI = "cli"
 const WSPurposePTY = "pty"
 const WSPurposePortForward = "port-forward"
 const WSPurposeSessionStream = "session-stream"
 
 var ErrUnauthorized = errors.New("unauthorized")
+var ErrDeviceAuthorization = errors.New("device authorization is invalid or expired")
+
+const DeviceAuthorizationLifetime = 10 * time.Minute
+const DeviceAuthorizationGlobalLimit = 600
+const DeviceAuthorizationSourceLimit = 120
+const DeviceUserCodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+const deviceAuthorizationPending = "pending"
+
+type DeviceAuthorization struct {
+	ID         string
+	DeviceCode string
+	UserCode   string
+	ExpiresAt  time.Time
+	Interval   time.Duration
+}
+
+type DevicePollResult struct {
+	Status    string
+	Token     *IssuedToken
+	ExpiresAt time.Time
+	Interval  time.Duration
+}
 
 type Role string
 
@@ -59,6 +86,7 @@ type IssuedToken struct {
 type TokenRecord struct {
 	ID                string     `json:"id"`
 	Kind              string     `json:"kind"`
+	ClientLabel       string     `json:"clientLabel,omitempty"`
 	CreatedAt         time.Time  `json:"createdAt"`
 	ExpiresAt         time.Time  `json:"expiresAt"`
 	AbsoluteExpiresAt *time.Time `json:"absoluteExpiresAt"`
@@ -92,7 +120,8 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Principal, erro
 	err := s.pool.QueryRow(ctx, `SELECT u.id, u.display_name, COALESCE(u.namespace, ''), u.role, t.id, t.kind
 		FROM auth_tokens t JOIN users u ON u.id=t.user_id
 		WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at > $2
-		AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at > $2) AND u.disabled=false`, hash, now).
+		AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at > $2) AND u.disabled=false
+		AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))`, hash, now).
 		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
@@ -104,8 +133,67 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Principal, erro
 		if touchErr := s.TouchSession(ctx, principal.TokenID, now); touchErr != nil {
 			slog.Error("failed to update session activity", "token_id", principal.TokenID, "error", touchErr)
 		}
+	} else if principal.TokenKind == TokenKindCLI {
+		if touchErr := s.TouchCLIToken(ctx, principal.TokenID, now); touchErr != nil {
+			slog.Error("failed to update CLI credential activity", "token_id", principal.TokenID, "error", touchErr)
+		}
 	}
 	return principal, nil
+}
+
+// TokenActive reports whether a previously authenticated token is still valid.
+// It is used to terminate long-lived streams after revocation or account disablement.
+func (s *Store) TokenActive(ctx context.Context, tokenID string) (bool, error) {
+	states, err := s.TokenStates(ctx, []string{tokenID})
+	if err != nil {
+		return false, err
+	}
+	return states[tokenID], nil
+}
+
+// TokenStates checks the validity of multiple credentials with one database query.
+func (s *Store) TokenStates(ctx context.Context, tokenIDs []string) (map[string]bool, error) {
+	states := make(map[string]bool, len(tokenIDs))
+	if len(tokenIDs) == 0 {
+		return states, nil
+	}
+	for _, tokenID := range tokenIDs {
+		states[tokenID] = false
+	}
+	rows, err := s.pool.Query(ctx, `SELECT t.id,
+		(t.revoked_at IS NULL AND t.expires_at>$2
+		 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$2)
+		 AND u.disabled=false
+		 AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now()))))
+		FROM auth_tokens t JOIN users u ON u.id=t.user_id
+		WHERE t.id=ANY($1::text[])`, tokenIDs, s.now())
+	if err != nil {
+		return nil, fmt.Errorf("check Buddy token statuses: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tokenID string
+		var active bool
+		if err := rows.Scan(&tokenID, &active); err != nil {
+			return nil, fmt.Errorf("read Buddy token status: %w", err)
+		}
+		states[tokenID] = active
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read Buddy token statuses: %w", err)
+	}
+	return states, nil
+}
+
+// TouchCLIToken records CLI credential use without extending its fixed expiry.
+func (s *Store) TouchCLIToken(ctx context.Context, tokenID string, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET last_used_at=$2
+		WHERE id=$1 AND kind='cli' AND revoked_at IS NULL AND expires_at>$2
+		AND (last_used_at IS NULL OR last_used_at < $2 - interval '1 minute')`, tokenID, now)
+	if err != nil {
+		return fmt.Errorf("touch CLI credential: %w", err)
+	}
+	return nil
 }
 
 // TouchSession extends the idle expiry, capped by the session's absolute expiry.
@@ -136,14 +224,16 @@ func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, t
 		return IssuedToken{}, time.Time{}, fmt.Errorf("begin session issuance: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var disabled bool
-	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&disabled); err != nil {
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
+		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
+		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IssuedToken{}, time.Time{}, ErrUnauthorized
 		}
 		return IssuedToken{}, time.Time{}, fmt.Errorf("find user for session issuance: %w", err)
 	}
-	if disabled {
+	if blocked {
 		return IssuedToken{}, time.Time{}, ErrUnauthorized
 	}
 	if _, err := tx.Exec(ctx, `WITH excess AS (
@@ -163,8 +253,303 @@ func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, t
 	return issued, absoluteExpiry, nil
 }
 
+// IssueCLIToken creates a user-approved CLI credential with a bounded lifetime.
+func (s *Store) IssueCLIToken(ctx context.Context, userID, clientLabel string, lifetime time.Duration) (IssuedToken, error) {
+	if lifetime <= 0 || lifetime > 365*24*time.Hour {
+		return IssuedToken{}, fmt.Errorf("CLI token lifetime is invalid")
+	}
+	if len(clientLabel) > 120 {
+		return IssuedToken{}, fmt.Errorf("CLI client label is too long")
+	}
+	now := s.now()
+	issued, hash, err := newToken(now, lifetime)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return IssuedToken{}, fmt.Errorf("begin CLI token issuance: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
+		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
+		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return IssuedToken{}, ErrUnauthorized
+		}
+		return IssuedToken{}, fmt.Errorf("find user for CLI token issuance: %w", err)
+	}
+	if blocked {
+		return IssuedToken{}, ErrUnauthorized
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO auth_tokens(id,user_id,token_hash,kind,client_label,expires_at)
+		VALUES($1,$2,$3,'cli',$4,$5)`, issued.ID, userID, hash, clientLabel, issued.ExpiresAt); err != nil {
+		return IssuedToken{}, fmt.Errorf("persist CLI token: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IssuedToken{}, fmt.Errorf("commit CLI token: %w", err)
+	}
+	return issued, nil
+}
+
+func (s *Store) CreateDeviceAuthorization(ctx context.Context, clientLabel string) (DeviceAuthorization, error) {
+	clientLabel = strings.TrimSpace(clientLabel)
+	if clientLabel == "" || len(clientLabel) > 120 || strings.IndexFunc(clientLabel, unicode.IsControl) >= 0 {
+		return DeviceAuthorization{}, fmt.Errorf("invalid CLI client label")
+	}
+	now := s.now()
+	if _, err := s.pool.Exec(ctx, `DELETE FROM cli_device_authorizations WHERE expires_at < ($1::timestamptz - interval '1 day') OR consumed_at < ($1::timestamptz - interval '1 day')`, now); err != nil {
+		return DeviceAuthorization{}, fmt.Errorf("prune expired CLI device authorizations: %w", err)
+	}
+	secret, secretHash, err := newPrefixedToken("bdv_", now, DeviceAuthorizationLifetime)
+	if err != nil {
+		return DeviceAuthorization{}, err
+	}
+	id, err := randomID()
+	if err != nil {
+		return DeviceAuthorization{}, err
+	}
+	userCode, err := newDeviceUserCode()
+	if err != nil {
+		return DeviceAuthorization{}, err
+	}
+	expiresAt := now.Add(DeviceAuthorizationLifetime)
+	if _, err := s.pool.Exec(ctx, `INSERT INTO cli_device_authorizations
+		(id,device_secret_hash,user_code_hash,client_label,state,expires_at)
+		VALUES($1,$2,$3,$4,'pending',$5)`, id, secretHash, hashDeviceCode(normalizeDeviceCode(userCode)), clientLabel, expiresAt); err != nil {
+		return DeviceAuthorization{}, fmt.Errorf("create CLI device authorization: %w", err)
+	}
+	return DeviceAuthorization{ID: id, DeviceCode: secret.Value, UserCode: userCode, ExpiresAt: expiresAt, Interval: 5 * time.Second}, nil
+}
+
+// AllowDeviceAuthorizationRequest applies shared per-source and installation limits.
+func (s *Store) AllowDeviceAuthorizationRequest(ctx context.Context, source string) (bool, error) {
+	if strings.TrimSpace(source) == "" {
+		return false, fmt.Errorf("device authorization source is required")
+	}
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin CLI device rate check: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM cli_device_rate_limits WHERE window_started_at < ($1::timestamptz - interval '5 minutes')`, now); err != nil {
+		return false, fmt.Errorf("prune CLI device rate limits: %w", err)
+	}
+	sourceKey := "source:" + fmt.Sprintf("%x", hashToken(source))
+	sourceCount, err := incrementDeviceRateBucket(ctx, tx, sourceKey, now)
+	if err != nil {
+		return false, err
+	}
+	if sourceCount > DeviceAuthorizationSourceLimit {
+		if err := tx.Commit(ctx); err != nil {
+			return false, fmt.Errorf("commit CLI device source rate check: %w", err)
+		}
+		return false, nil
+	}
+	globalCount, err := incrementDeviceRateBucket(ctx, tx, "global", now)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit CLI device rate check: %w", err)
+	}
+	return globalCount <= DeviceAuthorizationGlobalLimit, nil
+}
+
+func incrementDeviceRateBucket(ctx context.Context, tx pgx.Tx, key string, now time.Time) (int, error) {
+	var attempts int
+	err := tx.QueryRow(ctx, `INSERT INTO cli_device_rate_limits(bucket_key,window_started_at,attempts)
+		VALUES($1,$2,1) ON CONFLICT(bucket_key) DO UPDATE SET
+		attempts=CASE WHEN cli_device_rate_limits.window_started_at <= ($2::timestamptz - interval '1 minute') THEN 1 ELSE cli_device_rate_limits.attempts+1 END,
+		window_started_at=CASE WHEN cli_device_rate_limits.window_started_at <= ($2::timestamptz - interval '1 minute') THEN $2::timestamptz ELSE cli_device_rate_limits.window_started_at END
+		RETURNING attempts`, key, now).Scan(&attempts)
+	if err != nil {
+		return 0, fmt.Errorf("update CLI device rate bucket: %w", err)
+	}
+	return attempts, nil
+}
+
+func (s *Store) ApproveDeviceAuthorization(ctx context.Context, userCode, userID string) error {
+	now := s.now()
+	code := normalizeDeviceCode(userCode)
+	if !validDeviceUserCode(code) {
+		return ErrDeviceAuthorization
+	}
+	codeHash := hashDeviceCode(code)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin CLI device approval: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE cli_device_authorizations SET state='approved',approved_user_id=$2
+		WHERE user_code_hash=$1 AND state='pending' AND expires_at>$3`, codeHash, userID, now)
+	if err != nil {
+		return fmt.Errorf("approve CLI device authorization: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrDeviceAuthorization
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) InspectDeviceAuthorization(ctx context.Context, userCode string) (string, time.Time, time.Time, error) {
+	code := normalizeDeviceCode(userCode)
+	if !validDeviceUserCode(code) {
+		return "", time.Time{}, time.Time{}, ErrDeviceAuthorization
+	}
+	var label string
+	var createdAt, expiresAt time.Time
+	err := s.pool.QueryRow(ctx, `SELECT client_label,created_at,expires_at FROM cli_device_authorizations
+		WHERE user_code_hash=$1 AND state='pending' AND expires_at>$2`,
+		hashDeviceCode(code), s.now()).Scan(&label, &createdAt, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, time.Time{}, ErrDeviceAuthorization
+	}
+	if err != nil {
+		return "", time.Time{}, time.Time{}, fmt.Errorf("inspect CLI device authorization: %w", err)
+	}
+	return label, createdAt, expiresAt, nil
+}
+
+func (s *Store) DenyDeviceAuthorization(ctx context.Context, userCode string) error {
+	code := normalizeDeviceCode(userCode)
+	if !validDeviceUserCode(code) {
+		return ErrDeviceAuthorization
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE cli_device_authorizations SET state='denied'
+		WHERE user_code_hash=$1 AND state='pending' AND expires_at>$2`,
+		hashDeviceCode(code), s.now())
+	if err != nil {
+		return fmt.Errorf("deny CLI device authorization: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrDeviceAuthorization
+	}
+	return nil
+}
+
+func (s *Store) PollDeviceAuthorization(ctx context.Context, deviceCode string) (DevicePollResult, error) {
+	if deviceCode == "" {
+		return DevicePollResult{}, ErrUnauthorized
+	}
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return DevicePollResult{}, fmt.Errorf("begin CLI device poll: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var id, state, userID, label string
+	var expiresAt time.Time
+	var interval int
+	var lastPolled sql.NullTime
+	err = tx.QueryRow(ctx, `SELECT id,state,COALESCE(approved_user_id,''),client_label,expires_at,poll_interval_seconds,last_polled_at
+		FROM cli_device_authorizations WHERE device_secret_hash=$1 FOR UPDATE`, hashToken(deviceCode)).
+		Scan(&id, &state, &userID, &label, &expiresAt, &interval, &lastPolled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DevicePollResult{}, ErrUnauthorized
+	}
+	if err != nil {
+		return DevicePollResult{}, fmt.Errorf("read CLI device authorization: %w", err)
+	}
+	if !expiresAt.After(now) || state == "consumed" {
+		return DevicePollResult{Status: "expired", ExpiresAt: expiresAt}, nil
+	}
+	if state == "denied" {
+		return DevicePollResult{Status: "denied", ExpiresAt: expiresAt}, nil
+	}
+	if state == deviceAuthorizationPending {
+		status := deviceAuthorizationPending
+		if lastPolled.Valid && now.Sub(lastPolled.Time) < time.Duration(interval)*time.Second {
+			interval = min(interval+5, 60)
+			status = "slow_down"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE cli_device_authorizations SET last_polled_at=$2,poll_interval_seconds=$3 WHERE id=$1`, id, now, interval); err != nil {
+			return DevicePollResult{}, fmt.Errorf("update CLI device poll: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return DevicePollResult{}, fmt.Errorf("commit CLI device poll: %w", err)
+		}
+		return DevicePollResult{Status: status, ExpiresAt: expiresAt, Interval: time.Duration(interval) * time.Second}, nil
+	}
+	if state != "approved" || userID == "" {
+		return DevicePollResult{}, ErrUnauthorized
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
+		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
+		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
+		return DevicePollResult{}, fmt.Errorf("check user for CLI credential issuance: %w", err)
+	}
+	if blocked {
+		if _, err := tx.Exec(ctx, `UPDATE cli_device_authorizations SET state='denied',approved_user_id=NULL WHERE id=$1`, id); err != nil {
+			return DevicePollResult{}, fmt.Errorf("deny CLI authorization for disabled user: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return DevicePollResult{}, fmt.Errorf("commit CLI authorization denial: %w", err)
+		}
+		return DevicePollResult{Status: "denied", ExpiresAt: expiresAt}, nil
+	}
+	issued, tokenHash, err := newToken(now, CLITokenLifetime)
+	if err != nil {
+		return DevicePollResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO auth_tokens(id,user_id,token_hash,kind,client_label,expires_at)
+		VALUES($1,$2,$3,'cli',$4,$5)`, issued.ID, userID, tokenHash, label, issued.ExpiresAt); err != nil {
+		return DevicePollResult{}, fmt.Errorf("issue approved CLI credential: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE cli_device_authorizations SET state='consumed',consumed_at=$2 WHERE id=$1 AND state='approved'`, id, now); err != nil {
+		return DevicePollResult{}, fmt.Errorf("consume CLI device authorization: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return DevicePollResult{}, fmt.Errorf("commit CLI credential issuance: %w", err)
+	}
+	return DevicePollResult{Status: "approved", Token: &issued, ExpiresAt: issued.ExpiresAt}, nil
+}
+
+func newDeviceUserCode() (string, error) {
+	raw := make([]byte, 11)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generate CLI user code: %w", err)
+	}
+	var code strings.Builder
+	checksum := 0
+	for i, value := range raw {
+		if i == 4 || i == 8 {
+			code.WriteByte('-')
+		}
+		index := int(value) & 31
+		checksum += index
+		code.WriteByte(DeviceUserCodeAlphabet[index])
+	}
+	code.WriteByte(DeviceUserCodeAlphabet[checksum&31])
+	return code.String(), nil
+}
+
+func normalizeDeviceCode(code string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
+}
+
+func validDeviceUserCode(code string) bool {
+	if len(code) != 12 {
+		return false
+	}
+	checksum := 0
+	for _, char := range code[:11] {
+		index := strings.IndexRune(DeviceUserCodeAlphabet, char)
+		if index < 0 {
+			return false
+		}
+		checksum += index
+	}
+	return strings.IndexRune(DeviceUserCodeAlphabet, rune(code[11])) == (checksum & 31)
+}
+
+func hashDeviceCode(code string) []byte { return hashToken(code) }
+
 func (s *Store) ListTokens(ctx context.Context, userID string, includeRevoked bool) ([]TokenRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id,kind,created_at,expires_at,absolute_expires_at,last_used_at
+	rows, err := s.pool.Query(ctx, `SELECT id,kind,client_label,created_at,expires_at,absolute_expires_at,last_used_at
 		FROM auth_tokens WHERE user_id=$1 AND ($2 OR revoked_at IS NULL) ORDER BY created_at DESC,id`, userID, includeRevoked)
 	if err != nil {
 		return nil, fmt.Errorf("list Buddy tokens: %w", err)
@@ -173,7 +558,7 @@ func (s *Store) ListTokens(ctx context.Context, userID string, includeRevoked bo
 	items := make([]TokenRecord, 0)
 	for rows.Next() {
 		var item TokenRecord
-		if err := rows.Scan(&item.ID, &item.Kind, &item.CreatedAt, &item.ExpiresAt, &item.AbsoluteExpiresAt, &item.LastUsedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &item.ClientLabel, &item.CreatedAt, &item.ExpiresAt, &item.AbsoluteExpiresAt, &item.LastUsedAt); err != nil {
 			return nil, fmt.Errorf("scan Buddy token: %w", err)
 		}
 		items = append(items, item)
@@ -182,9 +567,13 @@ func (s *Store) ListTokens(ctx context.Context, userID string, includeRevoked bo
 }
 
 func (s *Store) RevokeOwnedToken(ctx context.Context, userID, tokenID, kind string) (bool, error) {
+	if kind != TokenKindSession && kind != TokenKindCLI && kind != "session-owner" {
+		return false, nil
+	}
 	now := s.now()
 	tag, err := s.pool.Exec(ctx, `UPDATE auth_tokens SET revoked_at=$4
-		WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND ($3 = '' OR kind=$3)`, userID, tokenID, kind, now)
+		WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND
+		(kind=$3 OR ($3='session-owner' AND kind IN ('session','cli')))`, userID, tokenID, kind, now)
 	if err != nil {
 		return false, fmt.Errorf("revoke owned Buddy token: %w", err)
 	}
@@ -210,7 +599,7 @@ func (s *Store) IssueWSTicket(ctx context.Context, userID, tokenID, purpose, tar
 		return WSTicket{}, err
 	}
 	tag, err := s.pool.Exec(ctx, `INSERT INTO ws_tickets(id,ticket_hash,user_id,token_id,purpose,target_id,expires_at,created_at)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind='session' AND t.revoked_at IS NULL AND t.expires_at>$8 AND t.absolute_expires_at>$8 AND u.disabled=false)`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind IN ('session','cli') AND t.revoked_at IS NULL AND t.expires_at>$8 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$8) AND u.disabled=false AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now()))))`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now)
 	if err != nil {
 		return WSTicket{}, fmt.Errorf("persist websocket ticket: %w", err)
 	}
@@ -229,7 +618,8 @@ func (s *Store) RedeemWSTicket(ctx context.Context, value, purpose, target strin
 	) SELECT u.id,u.display_name,COALESCE(u.namespace,''),u.role,t.id,t.kind
 	FROM redeemed x JOIN users u ON u.id=x.user_id JOIN auth_tokens t ON t.id=x.token_id
 	WHERE t.user_id=x.user_id AND t.revoked_at IS NULL AND t.expires_at>$4
-	AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$4) AND u.disabled=false`, hash, purpose, target, now).
+	AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$4) AND u.disabled=false
+	AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))`, hash, purpose, target, now).
 		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
@@ -255,7 +645,8 @@ func (s *Store) CreateUser(ctx context.Context, displayName, namespace string) (
 	}
 	var user User
 	err = s.pool.QueryRow(ctx, `INSERT INTO users(id, display_name, role, namespace)
-		VALUES($1,$2,'user',$3) RETURNING id, display_name, namespace, role, disabled, created_at`,
+		SELECT $1,$2,'user',$3 WHERE EXISTS(SELECT 1 FROM namespace_registry WHERE name=$3 AND ready=true AND (verified_until IS NULL OR verified_until>now()))
+		RETURNING id, display_name, namespace, role, disabled, created_at`,
 		id, displayName, namespace).Scan(&user.ID, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
 	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
@@ -295,14 +686,14 @@ func (s *Store) GetUser(ctx context.Context, userID string) (User, error) {
 
 func (s *Store) NamespaceEnabled(ctx context.Context, namespace string) (bool, error) {
 	var enabled bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM namespace_registry WHERE name=$1)`, namespace).Scan(&enabled); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM namespace_registry WHERE name=$1 AND ready=true AND (verified_until IS NULL OR verified_until>now()))`, namespace).Scan(&enabled); err != nil {
 		return false, fmt.Errorf("check namespace registration")
 	}
 	return enabled, nil
 }
 
 func (s *Store) ListEnabledNamespaces(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT name FROM namespace_registry ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `SELECT name FROM namespace_registry WHERE ready=true AND (verified_until IS NULL OR verified_until>now()) ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("list enabled namespaces")
 	}
@@ -335,12 +726,14 @@ func (s *Store) IssueToken(ctx context.Context, userID string) (IssuedToken, err
 		return IssuedToken{}, fmt.Errorf("begin token issuance: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var disabled bool
-	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&disabled); err != nil {
+	var blocked bool
+	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
+		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
+		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
 		return IssuedToken{}, fmt.Errorf("find user for token issuance: %w", err)
 	}
-	if disabled {
-		return IssuedToken{}, fmt.Errorf("cannot issue a token for a disabled user")
+	if blocked {
+		return IssuedToken{}, fmt.Errorf("cannot issue a token for a disabled or unready user")
 	}
 	issued, hash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {

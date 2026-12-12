@@ -23,6 +23,7 @@ Supported resource types:
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
   - agents     (aliases: agent)
+  - provisioning (administrator user operation)
 
 ```
 buddy-sbx get <resource> [name] [flags]
@@ -57,6 +58,9 @@ buddy-sbx get <resource> [name] [flags]
 
   # Get a specific task
   buddy-sbx get task task_01jfa3
+
+  # Check a personal namespace operation
+  buddy-sbx get provisioning op_01jfa3
 
   # List executions for a task
   buddy-sbx get executions --task task_01jfa3

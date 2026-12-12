@@ -41,7 +41,7 @@ Supported resource types:
   buddy-sbx create secret github --repo https://github.com/org/repo.git
 
   # Create a platform user with a dedicated namespace
-  buddy-sbx create user "Alice Smith" --namespace ns-alice
+  buddy-sbx create user "Alice Smith"
 
   # Issue an authentication token for a user
   buddy-sbx create token usr_alice
@@ -68,5 +68,5 @@ Supported resource types:
 * [buddy-sbx create secret](../buddy-sbx_create_secret/)	 - Store a credential for a supported service
 * [buddy-sbx create task](../buddy-sbx_create_task/)	 - Create and dispatch an autonomous agent task
 * [buddy-sbx create token](../buddy-sbx_create_token/)	 - Issue a new login token for a user
-* [buddy-sbx create user](../buddy-sbx_create_user/)	 - Create a new user with an assigned namespace
+* [buddy-sbx create user](../buddy-sbx_create_user/)	 - Create a user with a generated personal namespace
 

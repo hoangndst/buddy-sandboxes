@@ -186,6 +186,14 @@ func PrincipalFromContext(ctx context.Context) (identity.Principal, bool) {
 	return principal, ok
 }
 
+func requestTokenID(r *http.Request) string {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	return principal.TokenID
+}
+
 // AuthMiddleware wraps an http.Handler with token-to-namespace authentication.
 func AuthMiddleware(auth Authenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

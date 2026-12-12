@@ -1,0 +1,80 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-creation.sandboxes.buddy.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      scope: '*'
+      operations: ["CREATE"]
+      resources: ["namespaces", "resourcequotas", "limitranges"]
+  matchConditions:
+  - name: tenant-manager
+    expression: "request.userInfo.username == 'system:serviceaccount:buddy-sandboxes-system:buddy-sandboxes-controller-manager'"
+  validations:
+  - expression: >-
+      (request.resource.resource == 'namespaces' ? object.metadata.name : request.namespace).matches('^buddy-[a-z2-7]{26}$')
+      && object.metadata.labels['buddy.io/managed-by'] == 'buddy-tenant-controller'
+      && object.metadata.annotations['buddy.io/tenant-uid'] != ''
+      && !has(object.metadata.ownerReferences)
+    message: Only managed personal namespace resources may be created
+  - expression: >-
+      (request.resource.resource != 'resourcequotas' || object.metadata.name == 'buddy-tenant-capacity') &&
+      (request.resource.resource != 'limitranges' || object.metadata.name == 'buddy-tenant-defaults')
+    message: Only managed quota and limit names are permitted
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-creation.sandboxes.buddy.io
+spec:
+  policyName: tenant-creation.sandboxes.buddy.io
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-binding.sandboxes.buddy.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+    - apiGroups: ["rbac.authorization.k8s.io"]
+      apiVersions: ["v1"]
+      scope: '*'
+      operations: ["CREATE"]
+      resources: ["rolebindings"]
+  matchConditions:
+  - name: tenant-manager
+    expression: "request.userInfo.username == 'system:serviceaccount:buddy-sandboxes-system:buddy-sandboxes-controller-manager'"
+  validations:
+  - expression: >-
+      (request.resource.resource == 'namespaces' ? object.metadata.name : request.namespace).matches('^buddy-[a-z2-7]{26}$')
+      && object.metadata.labels['buddy.io/managed-by'] == 'buddy-tenant-controller'
+      && object.metadata.annotations['buddy.io/tenant-uid'] != ''
+      && !has(object.metadata.ownerReferences)
+    message: Only managed personal namespace resources may be created
+  - expression: >-
+      request.resource.resource != 'rolebindings' ||
+      (object.metadata.name == 'buddy-api-sandbox-access' &&
+       object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'buddy-api-sandbox-access' &&
+       size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
+       object.subjects[0].namespace == 'buddy-sandboxes-system' && object.subjects[0].name == 'buddy-api')
+    message: Only the tenant API binding is permitted
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-binding.sandboxes.buddy.io
+spec:
+  policyName: tenant-binding.sandboxes.buddy.io
+  validationActions: [Deny]

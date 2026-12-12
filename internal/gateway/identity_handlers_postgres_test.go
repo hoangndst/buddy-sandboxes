@@ -104,7 +104,8 @@ func TestOwnTokenListAndRevocationPostgres(t *testing.T) {
 		return resp
 	}
 	actorA := identity.Principal{ID: userA, TokenKind: identity.TokenKindAPI}
-	if response := revoke(actorA, apiB.ID); response.Code != http.StatusNotFound {
+	ownerSession := identity.Principal{ID: userA, TokenKind: identity.TokenKindSession}
+	if response := revoke(ownerSession, apiB.ID); response.Code != http.StatusNotFound {
 		t.Fatalf("user A revoking user B token status=%d, want 404", response.Code)
 	}
 	if _, err := s.Authenticate(t.Context(), apiB.Value); err != nil {
@@ -122,11 +123,11 @@ func TestOwnTokenListAndRevocationPostgres(t *testing.T) {
 	if _, err := s.Authenticate(t.Context(), sessionA.Value); !errors.Is(err, identity.ErrUnauthorized) {
 		t.Fatalf("revoked session error=%v, want unauthorized", err)
 	}
-	if response := revoke(actorA, apiA.ID); response.Code != http.StatusNoContent {
-		t.Fatalf("API token revocation status=%d, want 204", response.Code)
+	if response := revoke(actorA, apiA.ID); response.Code != http.StatusForbidden {
+		t.Fatalf("API credential owner revocation status=%d, want 403", response.Code)
 	}
-	if _, err := s.Authenticate(t.Context(), apiA.Value); !errors.Is(err, identity.ErrUnauthorized) {
-		t.Fatalf("revoked API token error=%v, want unauthorized", err)
+	if _, err := s.Authenticate(t.Context(), apiA.Value); err != nil {
+		t.Fatalf("API token stopped working after rejected owner revoke: %v", err)
 	}
 	if _, err := s.Authenticate(t.Context(), otherA.Value); err != nil {
 		t.Fatalf("other user A token stopped working: %v", err)

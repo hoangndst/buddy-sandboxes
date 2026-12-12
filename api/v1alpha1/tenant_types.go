@@ -1,0 +1,48 @@
+package v1alpha1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+// TenantSpec binds a personal namespace to one admitted account.
+// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="tenant reservations are immutable"
+type TenantSpec struct {
+	// +kubebuilder:validation:Pattern="^op_[a-z2-7]{26}$"
+	OperationID string `json:"operationID"`
+	// +kubebuilder:validation:Pattern="^usr_[a-z2-7]{26}$"
+	UserID string `json:"userID"`
+	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9]([-_.a-zA-Z0-9]{0,61}[a-zA-Z0-9])?$"
+	PolicyVersion string `json:"policyVersion"`
+	// +kubebuilder:validation:Pattern="^[0-9a-f]{64}$"
+	PolicyDigest string `json:"policyDigest"`
+	// +kubebuilder:validation:Pattern="^[0-9a-f]{64}$"
+	Proof string `json:"proof"`
+}
+
+type TenantStatus struct {
+	NamespaceUID string       `json:"namespaceUID,omitempty"`
+	VerifiedAt   *metav1.Time `json:"verifiedAt,omitempty"`
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^buddy-[a-z2-7]{26}$')",message="expected a generated personal namespace name"
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
+
+// Tenant lives in the installation namespace. Its name is the assigned namespace.
+type Tenant struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              TenantSpec   `json:"spec"`
+	Status            TenantStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+type TenantList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Tenant `json:"items"`
+}
+
+func init() { SchemeBuilder.Register(&Tenant{}, &TenantList{}) }

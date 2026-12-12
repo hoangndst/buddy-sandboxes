@@ -504,15 +504,10 @@
             "maxLength": 80,
             "minLength": 1,
             "type": "string"
-          },
-          "namespace": {
-            "description": "Tenant Kubernetes namespace to allocate",
-            "type": "string"
           }
         },
         "required": [
-          "displayName",
-          "namespace"
+          "displayName"
         ],
         "type": "object"
       },
@@ -599,6 +594,18 @@
         ],
         "type": "object"
       },
+      "DeviceAuthorizationActionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "userCode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "userCode"
+        ],
+        "type": "object"
+      },
       "EffectiveWorkspace": {
         "additionalProperties": false,
         "properties": {
@@ -627,6 +634,22 @@
         "required": [
           "name",
           "value"
+        ],
+        "type": "object"
+      },
+      "ExchangeBrowserHandoffInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "verifier": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "verifier"
         ],
         "type": "object"
       },
@@ -801,6 +824,60 @@
         },
         "required": [
           "url"
+        ],
+        "type": "object"
+      },
+      "InspectDeviceAuthorizationOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "clientLabel": {
+            "type": "string"
+          },
+          "clientLabelVerified": {
+            "type": "boolean"
+          },
+          "credentialKind": {
+            "type": "string"
+          },
+          "credentialLifetimeSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "providerCredentialsIncluded": {
+            "type": "boolean"
+          },
+          "requestedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clientLabel",
+          "clientLabelVerified",
+          "requestedAt",
+          "expiresAt",
+          "credentialKind",
+          "credentialLifetimeSeconds",
+          "permissions",
+          "account",
+          "providerCredentialsIncluded"
         ],
         "type": "object"
       },
@@ -1187,6 +1264,100 @@
         ],
         "type": "object"
       },
+      "PollDeviceAuthorizationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deviceCode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceCode"
+        ],
+        "type": "object"
+      },
+      "PollDeviceAuthorizationOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "interval": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "tokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "expiresAt",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "ProvisioningOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "failureCode": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "retryAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "userId",
+          "namespace",
+          "displayName",
+          "source",
+          "status",
+          "stage",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "ReadFileResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1532,6 +1703,97 @@
         ],
         "type": "object"
       },
+      "StartDeviceAuthorizationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "clientLabel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "clientLabel"
+        ],
+        "type": "object"
+      },
+      "StartDeviceAuthorizationOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deviceCode": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "interval": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "userCode": {
+            "type": "string"
+          },
+          "verificationUri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceCode",
+          "userCode",
+          "verificationUri",
+          "expiresAt",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "StartGitHubOAuthInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "handoffChallenge": {
+            "maxLength": 43,
+            "minLength": 43,
+            "type": "string"
+          },
+          "intent": {
+            "enum": [
+              "login",
+              "link"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "maxLength": 200,
+            "minLength": 32,
+            "type": "string"
+          }
+        },
+        "required": [
+          "intent",
+          "state",
+          "handoffChallenge"
+        ],
+        "type": "object"
+      },
+      "StartGitHubOAuthOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "authorizationUrl": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "transactionId",
+          "authorizationUrl",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "TaskResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1651,6 +1913,9 @@
               "string",
               "null"
             ]
+          },
+          "clientLabel": {
+            "type": "string"
           },
           "createdAt": {
             "format": "date-time",
@@ -2152,6 +2417,51 @@
         ]
       }
     },
+    "/api/v1/admin/provisioning/{operationID}": {
+      "get": {
+        "description": "Returns the current state and safe failure code for a personal namespace operation.",
+        "operationId": "getProvisioningStatus",
+        "parameters": [
+          {
+            "description": "Provisioning operation identifier",
+            "in": "path",
+            "name": "operationID",
+            "required": true,
+            "schema": {
+              "description": "Provisioning operation identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvisioningOperation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get user provisioning status (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "description": "Lists all registered users and assigned tenant namespaces across the cluster.",
@@ -2185,8 +2495,19 @@
         ]
       },
       "post": {
-        "description": "Provisions a new tenant user and assigns an isolated Kubernetes namespace.",
+        "description": "Reserves a personal namespace and returns an operation to track readiness.",
         "operationId": "createUser",
+        "parameters": [
+          {
+            "description": "Installation-wide idempotency key for this request",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Installation-wide idempotency key for this request",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2198,15 +2519,15 @@
           "required": true
         },
         "responses": {
-          "201": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/User"
+                  "$ref": "#/components/schemas/ProvisioningOperation"
                 }
               }
             },
-            "description": "Created"
+            "description": "Accepted"
           },
           "default": {
             "content": {
@@ -2220,7 +2541,7 @@
             "description": "Error response"
           }
         },
-        "summary": "Create tenant user (Admin)",
+        "summary": "Request tenant user provisioning (Admin)",
         "tags": [
           "Admin"
         ]
@@ -2719,6 +3040,433 @@
         ]
       }
     },
+    "/api/v1/auth/device/authorizations": {
+      "post": {
+        "operationId": "startDeviceAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDeviceAuthorizationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartDeviceAuthorizationOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [],
+        "summary": "Start CLI device authorization",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/device/authorizations/approve": {
+      "post": {
+        "operationId": "approveDeviceAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthorizationActionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Approve a CLI authorization request",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/device/authorizations/deny": {
+      "post": {
+        "operationId": "denyDeviceAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthorizationActionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Deny a CLI authorization request",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/device/authorizations/inspect": {
+      "post": {
+        "operationId": "inspectDeviceAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAuthorizationActionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectDeviceAuthorizationOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Inspect a CLI authorization request",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/device/token": {
+      "post": {
+        "operationId": "pollDeviceAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollDeviceAuthorizationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PollDeviceAuthorizationOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [],
+        "summary": "Poll CLI device authorization",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/github/callback": {
+      "get": {
+        "description": "Consumes the one-time GitHub code and state, then redirects only to the configured UI callback with a one-time handoff code.",
+        "operationId": "completeGitHubOAuth",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "See Other",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [],
+        "summary": "Complete GitHub authorization",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/github/transactions": {
+      "post": {
+        "description": "Starts a state-bound GitHub OAuth transaction. Login is public; linking requires an authenticated browser session. The authorization request asks for no repository scopes.",
+        "operationId": "startGitHubOAuth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartGitHubOAuthInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartGitHubOAuthOutputBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [],
+        "summary": "Start GitHub sign-in or account linking",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/handoffs/exchange": {
+      "post": {
+        "description": "Consumes a one-time handoff using the BFF's PKCE verifier. Returns a Buddy session for an active user or a scoped readiness capability while a new namespace is provisioning.",
+        "operationId": "exchangeBrowserHandoff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExchangeBrowserHandoffInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [],
+        "summary": "Exchange a browser handoff",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/login-attempts/{attemptID}": {
+      "get": {
+        "description": "The bearer is scoped to this login attempt and cannot access ordinary Buddy API routes.",
+        "operationId": "getGitHubLoginAttempt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attemptID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Check GitHub login readiness",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
+    "/api/v1/auth/login-attempts/{attemptID}/complete": {
+      "post": {
+        "description": "Consumes a ready login attempt and issues one Buddy browser session.",
+        "operationId": "completeGitHubLoginAttempt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attemptID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Complete GitHub login",
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
     "/api/v1/auth/sessions": {
       "post": {
         "operationId": "createAuthSession",
@@ -2819,7 +3567,7 @@
             "description": "Error response"
           }
         },
-        "summary": "List own API tokens",
+        "summary": "List own credentials",
         "tags": [
           "Identity"
         ]

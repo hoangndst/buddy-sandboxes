@@ -4,11 +4,19 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+)
+
+const (
+	provisioningStatusReady          = "ready"
+	provisioningStatusConflict       = "conflict"
+	provisioningStatusRepairRequired = "repair_required"
+	provisioningStatusCancelled      = "cancelled"
 )
 
 func newCreateCmd(opts ...*RootOptions) *cobra.Command {
@@ -40,7 +48,7 @@ Supported resource types:
   buddy-sbx create secret github --repo https://github.com/org/repo.git
 
   # Create a platform user with a dedicated namespace
-  buddy-sbx create user "Alice Smith" --namespace ns-alice
+  buddy-sbx create user "Alice Smith"
 
   # Issue an authentication token for a user
   buddy-sbx create token usr_alice`,
@@ -276,33 +284,86 @@ Supported services:
 func newCreateUserCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var namespace string
+	var waitTimeout time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "user <display-name>",
-		Short: "Create a new user with an assigned namespace",
+		Short: "Create a user with a generated personal namespace",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(namespace) == "" {
-				return fmt.Errorf("--namespace is required")
+			if cmd.Flags().Changed("namespace") {
+				return fmt.Errorf("--namespace is not supported; Buddy assigns a personal namespace during provisioning")
+			}
+			if waitTimeout <= 0 {
+				return fmt.Errorf("--wait-timeout must be greater than 0")
 			}
 			c, err := opt.GetClient()
 			if err != nil {
 				return err
 			}
-			user, err := c.CreateUser(context.Background(), args[0], namespace)
+			operation, err := c.RequestUserProvisioning(cmd.Context(), uuid.NewString(), strings.TrimSpace(args[0]))
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created user %s (ID: %s, Namespace: %s, Role: %s)\n",
-				user.DisplayName, user.ID, user.Namespace, user.Role)
+			result, ready, err := waitForUserProvisioning(cmd.Context(), c, operation, waitTimeout)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(),
+					"Provisioning operation %s remains %s. Check with: buddy-sbx get provisioning %s\n",
+					result.ID, result.Status, result.ID)
+				return err
+			}
+			if result.Status != provisioningStatusReady {
+				return fmt.Errorf("user provisioning %s ended in %s (code: %s); inspect with buddy-sbx get provisioning %s",
+					result.ID, result.Status, result.FailureCode, result.ID)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created user %s (ID: %s, Namespace: %s, Status: %s)\n",
+				result.DisplayName, result.UserID, result.Namespace, provisioningStatusReady)
 			return err
 		},
 	}
 
-	cmd.Flags().StringVar(&namespace, "namespace", "", "Target Kubernetes namespace for user sandboxes")
-	_ = cmd.MarkFlagRequired("namespace")
+	cmd.Flags().StringVar(&namespace, "namespace", "", "Unsupported: Buddy assigns a personal namespace")
+	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 2*time.Minute, "Maximum time to wait for namespace readiness")
 
 	return cmd
+}
+
+func waitForUserProvisioning(ctx context.Context, c interface {
+	GetProvisioning(context.Context, string) (*apiv1.ProvisioningOperation, error)
+}, initial *apiv1.ProvisioningOperation, timeout time.Duration) (*apiv1.ProvisioningOperation, bool, error) {
+	if isTerminalProvisioningStatus(initial.Status) {
+		return initial, true, nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	current := initial
+	for {
+		select {
+		case <-ctx.Done():
+			return current, false, ctx.Err()
+		case <-timer.C:
+			return current, false, nil
+		case <-ticker.C:
+			updated, err := c.GetProvisioning(ctx, initial.ID)
+			if err != nil {
+				return current, false, err
+			}
+			current = updated
+			if isTerminalProvisioningStatus(current.Status) {
+				return current, true, nil
+			}
+		}
+	}
+}
+
+func isTerminalProvisioningStatus(status string) bool {
+	return status == provisioningStatusReady || status == provisioningStatusConflict ||
+		status == provisioningStatusRepairRequired || status == provisioningStatusCancelled
 }
 
 func newCreateTokenCmd(opts ...*RootOptions) *cobra.Command {

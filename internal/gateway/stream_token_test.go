@@ -1,0 +1,111 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type tokenStatesFunc func(context.Context, []string) (map[string]bool, error)
+
+func (f tokenStatesFunc) TokenStates(ctx context.Context, tokenIDs []string) (map[string]bool, error) {
+	return f(ctx, tokenIDs)
+}
+
+func TestCheckSessionTokensBatchesAndClosesInvalidCredentials(t *testing.T) {
+	serverConnections := make(chan *websocket.Conn, 3)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConnections <- conn
+	}))
+	defer httpServer.Close()
+
+	server := &Server{sessions: make(map[string]*activeSession)}
+	clients := make([]*websocket.Conn, 0, 3)
+	cancelled := make([]chan struct{}, 0, 3)
+	for i, tokenID := range []string{"active-token", "revoked-token", "revoked-token"} {
+		client, _, err := websocket.DefaultDialer.Dial("ws"+httpServer.URL[len("http"):], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, client)
+		serverConn := <-serverConnections
+		canceled := make(chan struct{})
+		cancelled = append(cancelled, canceled)
+		server.registerSession(string(rune('a'+i)), tokenID, serverConn, func() { close(canceled) })
+	}
+	t.Cleanup(func() {
+		for _, conn := range clients {
+			_ = conn.Close()
+		}
+		server.sessionsMu.Lock()
+		for _, session := range server.sessions {
+			_ = session.conn.Close()
+		}
+		server.sessionsMu.Unlock()
+	})
+
+	var checked []string
+	checker := tokenStatesFunc(func(_ context.Context, tokenIDs []string) (map[string]bool, error) {
+		checked = append([]string(nil), tokenIDs...)
+		return map[string]bool{"active-token": true, "revoked-token": false}, nil
+	})
+	server.checkSessionTokens(context.Background(), checker)
+	if len(checked) != 2 || !reflect.DeepEqual(map[string]bool{checked[0]: true, checked[1]: true}, map[string]bool{"active-token": true, "revoked-token": true}) {
+		t.Fatalf("token checks were not batched by distinct token ID: %v", checked)
+	}
+	select {
+	case <-cancelled[0]:
+		t.Fatal("active credential stream was canceled")
+	default:
+	}
+	for _, idx := range []int{1, 2} {
+		select {
+		case <-cancelled[idx]:
+		case <-time.After(time.Second):
+			t.Fatalf("revoked credential stream %d was not canceled", idx)
+		}
+		_ = clients[idx].SetReadDeadline(time.Now().Add(time.Second))
+		if _, _, err := clients[idx].ReadMessage(); err == nil {
+			t.Fatalf("revoked credential stream %d remained open", idx)
+		}
+	}
+}
+
+func TestCheckSessionTokensFailsClosedOnDatabaseError(t *testing.T) {
+	serverConnections := make(chan *websocket.Conn, 1)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConnections <- conn
+	}))
+	defer httpServer.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+httpServer.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	serverConn := <-serverConnections
+	defer func() { _ = serverConn.Close() }()
+	server := &Server{sessions: map[string]*activeSession{}}
+	canceled := make(chan struct{})
+	server.registerSession("stream", "credential", serverConn, func() { close(canceled) })
+	server.checkSessionTokens(context.Background(), tokenStatesFunc(func(context.Context, []string) (map[string]bool, error) {
+		return nil, context.DeadlineExceeded
+	}))
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("database error did not close the stream")
+	}
+}

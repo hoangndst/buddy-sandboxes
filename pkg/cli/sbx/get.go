@@ -38,7 +38,8 @@ Supported resource types:
   - users      (aliases: user)
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
-  - agents     (aliases: agent)`,
+  - agents     (aliases: agent)
+  - provisioning (administrator user operation)`,
 		Example: `  # List all sandboxes
   buddy-sbx get sandboxes
 
@@ -65,6 +66,9 @@ Supported resource types:
 
   # Get a specific task
   buddy-sbx get task task_01jfa3
+
+  # Check a personal namespace operation
+  buddy-sbx get provisioning op_01jfa3
 
   # List executions for a task
   buddy-sbx get executions --task task_01jfa3
@@ -112,6 +116,21 @@ Supported resource types:
 					return fmt.Errorf("session resource requires --sandbox or <sandbox-id>")
 				}
 				return runGetSessions(cmd, c, sbxID, sessID, flagOutput)
+			case "provisioning":
+				if resourceName == "" {
+					return fmt.Errorf("provisioning operation ID is required")
+				}
+				operation, err := c.GetProvisioning(cmd.Context(), resourceName)
+				if err != nil {
+					return err
+				}
+				if flagOutput == "json" {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(operation)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(),
+					"OPERATION ID  USER ID  NAMESPACE  STATUS  STAGE  FAILURE CODE\n%s  %s  %s  %s  %s  %s\n",
+					operation.ID, operation.UserID, operation.Namespace, operation.Status, operation.Stage, operation.FailureCode)
+				return err
 			case resourceSecrets, resourceSecret:
 				return runGetSecrets(cmd, c, resourceName, flagOutput)
 			case resourceUsers, resourceUser:
@@ -124,7 +143,7 @@ Supported resource types:
 				return runGetAgents(cmd, c, resourceName, flagOutput)
 			default:
 				return fmt.Errorf("unknown resource type %q; "+
-					"choose from: sandboxes (sbx), sessions (sess), secrets, users, tasks, executions, agents", args[0])
+					"choose from: sandboxes (sbx), sessions (sess), secrets, users, tasks, executions, agents, provisioning", args[0])
 			}
 		},
 	}

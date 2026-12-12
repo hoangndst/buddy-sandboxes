@@ -1,0 +1,168 @@
+package gateway
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
+)
+
+type githubOAuthRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f githubOAuthRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestNewGitHubOAuthProviderRequiresCredentialsAndSigningKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, clientID, secret string
+		key                    []byte
+	}{
+		{name: "missing client ID", secret: "secret", key: []byte(strings.Repeat("k", 32))},
+		{name: "missing client secret", clientID: "client", key: []byte(strings.Repeat("k", 32))},
+		{name: "short signing key", clientID: "client", secret: "secret", key: []byte("short")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewGitHubOAuthProvider(tc.clientID, tc.secret, tc.key); err == nil {
+				t.Fatal("NewGitHubOAuthProvider() accepted incomplete configuration")
+			}
+		})
+	}
+}
+
+func TestGitHubOAuthEndpointAllowlist(t *testing.T) {
+	p, err := NewGitHubOAuthProvider("client", "secret", []byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{
+		"http://github.com/login/oauth/access_token",
+		"https://github.com.attacker.invalid/login/oauth/access_token",
+		"https://attacker.invalid/",
+		"https://user@github.com/login/oauth/access_token",
+		"https://github.com/login/oauth/access_token?redirect=https://attacker.invalid",
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			err := p.doGitHubRequest(t.Context(), "GET", endpoint, nil, "", "application/json", &map[string]any{})
+			if err == nil {
+				t.Fatalf("doGitHubRequest(%q) accepted unapproved endpoint", endpoint)
+			}
+		})
+	}
+}
+
+func TestGitHubOAuthRejectsPreviouslyGrantedPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "no scopes", body: `{"access_token":"gho_test","scope":""}`, want: "gho_test"},
+		{name: "repository scope", body: `{"access_token":"gho_test","scope":"repo"}`},
+		{name: "multiple scopes", body: `{"access_token":"gho_test","scope":"read:user,repo"}`},
+		{name: "provider error", body: `{"error":"bad_verification_code"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseGitHubAccessToken([]byte(tc.body))
+			if tc.want == "" && err == nil {
+				t.Fatalf("parseGitHubAccessToken() = %q, accepted unsafe response", got)
+			}
+			if tc.want != "" && (err != nil || got != tc.want) {
+				t.Fatalf("parseGitHubAccessToken() = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestGitHubOAuthCallbacksRequireFixedSafeOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{url: "https://api.buddy.example/auth/github/callback", valid: true},
+		{url: "http://localhost:8080/auth/github/callback", valid: true},
+		{url: "http://127.0.0.1:8080/auth/github/callback", valid: true},
+		{url: "http://api.buddy.example/auth/github/callback"},
+		{url: "https://user@api.buddy.example/auth/github/callback"},
+		{url: "https://api.buddy.example/auth/github/callback?next=https://attacker.invalid"},
+		{url: "https://api.buddy.example/auth/github/callback#fragment"},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			_, err := validOAuthCallback(tc.url)
+			if (err == nil) != tc.valid {
+				t.Fatalf("validOAuthCallback(%q) error=%v, valid=%v", tc.url, err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestGitHubOAuthExchangeUsesBoundedEgressAndDiscardsProviderToken(t *testing.T) {
+	secret := []byte(strings.Repeat("h", 32))
+	provider, err := NewGitHubOAuthProvider("client-id", "client-secret", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.proxyAddress = "egress.test:8080"
+	provider.now = func() time.Time { return time.Unix(1_900_000_000, 0) }
+	requestCount := 0
+	provider.proxyTransportFactory = func(proxy *url.URL, _ http.RoundTripper) http.RoundTripper {
+		if proxy.Host != "egress.test:8080" || proxy.User.Username() != buddyAPISubject {
+			t.Fatalf("unexpected egress proxy URL: %s", proxy.Redacted())
+		}
+		token, ok := proxy.User.Password()
+		if !ok {
+			t.Fatal("egress proxy token is missing")
+		}
+		return githubOAuthRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requestCount++
+			claims, err := egressgateway.VerifyToken(token, secret)
+			if err != nil {
+				return nil, err
+			}
+			if claims.Sub != "buddy-api" || claims.Ns != "buddy-sandboxes-system" || len(claims.Domains) != 1 || claims.Domains[0] != req.URL.Host || claims.Exp != provider.now().Add(2*time.Minute).Unix() {
+				t.Fatalf("unexpected egress claims: %+v for %s", claims, req.URL.Host)
+			}
+			var payload string
+			switch requestCount {
+			case 1:
+				if req.URL.String() != "https://github.com/login/oauth/access_token" || req.Method != http.MethodPost {
+					t.Fatalf("unexpected code exchange request: %s %s", req.Method, req.URL)
+				}
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				form, err := url.ParseQuery(string(body))
+				if err != nil {
+					return nil, err
+				}
+				for key, want := range map[string]string{"client_id": "client-id", "client_secret": "client-secret", "code": "one-time-code", "redirect_uri": "https://api.buddy.example/callback", "code_verifier": "pkce-verifier"} {
+					if form.Get(key) != want {
+						t.Fatalf("token exchange field %s=%q want %q", key, form.Get(key), want)
+					}
+				}
+				if req.Header.Get("Authorization") != "" {
+					t.Fatal("client secret or code was sent as bearer authentication")
+				}
+				payload = `{"access_token":"gho_short_lived","scope":""}`
+			case 2:
+				if req.URL.String() != "https://api.github.com/user" || req.Method != http.MethodGet {
+					t.Fatalf("unexpected user lookup request: %s %s", req.Method, req.URL)
+				}
+				if req.Header.Get("Authorization") != "Bearer gho_short_lived" {
+					t.Fatalf("unexpected user lookup credential header")
+				}
+				payload = `{"id":123456,"login":"octocat"}`
+			default:
+				t.Fatalf("unexpected GitHub request %d", requestCount)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload)), Request: req}, nil
+		})
+	}
+	subject, login, err := provider.ExchangeCode(t.Context(), "one-time-code", "https://api.buddy.example/callback", "pkce-verifier")
+	if err != nil || subject != "123456" || login != "octocat" || requestCount != 2 {
+		t.Fatalf("ExchangeCode() = (%q,%q), requests=%d, err=%v", subject, login, requestCount, err)
+	}
+}

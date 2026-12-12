@@ -30,10 +30,22 @@ func setupAdminTestServer(t *testing.T) func() {
 		case path == adminUsersEndpoint && r.Method == http.MethodPost:
 			var req map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			if r.Header.Get("Idempotency-Key") == "" {
+				t.Error("user provisioning request omitted Idempotency-Key")
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(apiv1.User{
-				ID: "usr_bob", DisplayName: req["displayName"], Namespace: req["namespace"], Role: "user", Created: time.Now(),
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(apiv1.ProvisioningOperation{
+				ID:          "op_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+				UserID:      "usr_bob",
+				DisplayName: req["displayName"],
+				Namespace:   "buddy-bob",
+				Status:      "ready",
+			})
+		case path == "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa" && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(apiv1.ProvisioningOperation{
+				ID: "op_aaaaaaaaaaaaaaaaaaaaaaaaaa", UserID: "usr_bob", DisplayName: "Bob", Namespace: "buddy-bob", Status: "ready",
 			})
 		case path == "/api/v1/admin/users/usr_alice" && r.Method == http.MethodPatch:
 			w.WriteHeader(http.StatusNoContent)
@@ -98,7 +110,12 @@ func TestAdminUsersCommands(t *testing.T) {
 	defer teardown()
 
 	execAdminTestCmd(t, newGetCmd(), []string{"users"}, "usr_alice", "Alice")
-	execAdminTestCmd(t, newCreateUserCmd(), []string{"Bob", "--namespace", "ns-bob"}, "Created user Bob", "usr_bob")
+	execAdminTestCmd(t, newCreateUserCmd(), []string{"Bob"}, "Created user Bob", "usr_bob", "buddy-bob")
+	legacyCreate := newCreateUserCmd()
+	legacyCreate.SetArgs([]string{"Bob", "--namespace", "ns-bob"})
+	if err := legacyCreate.Execute(); err == nil || !strings.Contains(err.Error(), "--namespace is not supported") {
+		t.Fatal("create user accepted an explicit namespace")
+	}
 	execAdminTestCmd(t, newSetUserCmd(), []string{"usr_alice", "--disable"}, "Disabled user usr_alice")
 	execAdminTestCmd(t, newSetUserCmd(), []string{"usr_alice", "--enable"}, "Enabled user usr_alice")
 	execAdminTestCmd(t, newSetRoleCmd(),
