@@ -276,7 +276,8 @@ Supported services:
 		},
 	}
 
-	cmd.Flags().StringVar(&options.name, "name", "", "Optional named credential key (e.g. xai)")
+	cmd.Flags().StringVar(&options.name, "name", "",
+		"Credential name (required for provider credentials, e.g. primary, xai)")
 	cmd.Flags().StringVar(&options.sandbox, "sandbox", "", "Limit the key to one of your sandboxes")
 	cmd.Flags().StringVar(&options.repository, "repo", "", "GitHub HTTPS repository URL for GitHub credentials")
 	cmd.Flags().StringVar(&options.baseURL, "url", "", "Custom provider base URL")

@@ -161,16 +161,19 @@ func BuildProviderBinding(
 		token string
 		hash  []byte
 	)
-	if params.CredentialID != "" && brokerCaps != nil {
+	if params.CredentialID != "" {
 		type credentialIDCapabilityIssuer interface {
 			IssuePendingWithCredentialID(context.Context, string, string, string, string, string, string, string, time.Time, []string, string, string) (string, []byte, error)
 		}
-		if issuer, ok := brokerCaps.(credentialIDCapabilityIssuer); ok {
-			token, hash, err = issuer.IssuePendingWithCredentialID(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialID, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
-		} else {
-			token, hash, err = brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
+		issuer, ok := brokerCaps.(credentialIDCapabilityIssuer)
+		if !ok {
+			return nil, &ProviderBindingError{
+				StatusCode: http.StatusServiceUnavailable,
+				Message:    "Broker capability store does not support credentialId binding",
+			}
 		}
-	} else if (params.TaskID != "" || params.ExecutionID != "") && brokerCaps != nil {
+		token, hash, err = issuer.IssuePendingWithCredentialID(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialID, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
+	} else if params.TaskID != "" || params.ExecutionID != "" {
 		if issuer, ok := brokerCaps.(taskAwareCapabilityIssuer); ok {
 			token, hash, err = issuer.IssuePendingWithTask(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
 		} else {

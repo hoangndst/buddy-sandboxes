@@ -123,12 +123,19 @@ func (s *namedProviderRecordResolverStub) GetByIDInNamespace(_ context.Context, 
 }
 
 type recordingCapabilityLifecycleStub struct {
+	issuedCredentialID  string
 	issuedCredentialKey string
 }
 
 func (s *recordingCapabilityLifecycleStub) IssuePending(_ context.Context, _, _, _, _, _, credentialKey string, _ time.Time, _ []string) (string, []byte, error) {
 	s.issuedCredentialKey = credentialKey
 	return "cap-token-" + credentialKey, []byte("hash-" + credentialKey), nil
+}
+
+func (s *recordingCapabilityLifecycleStub) IssuePendingWithCredentialID(_ context.Context, _, _, _, _, _, credentialID, credentialKey string, _ time.Time, _ []string, _, _ string) (string, []byte, error) {
+	s.issuedCredentialID = credentialID
+	s.issuedCredentialKey = credentialKey
+	return "cap-token-" + credentialID, []byte("hash-" + credentialID), nil
 }
 
 func (s *recordingCapabilityLifecycleStub) Activate(context.Context, []byte, string) error {
@@ -238,6 +245,9 @@ func TestBuildProviderBindingCredentialIDOnlyAndDefaultModel(t *testing.T) {
 	}
 	if len(hash) == 0 || !sbx.Spec.Network.AllowAPIBroker {
 		t.Fatalf("expected capability hash and broker network enabled, got hash=%v allowBroker=%v", hash, sbx.Spec.Network.AllowAPIBroker)
+	}
+	if caps.issuedCredentialID != "cred-ns-1" {
+		t.Fatalf("issuedCredentialID = %q, want cred-ns-1", caps.issuedCredentialID)
 	}
 	var gotModel string
 	for _, env := range sbx.Spec.Env {

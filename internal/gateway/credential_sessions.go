@@ -163,7 +163,12 @@ func (s *CredentialSessionStore) authenticateCapability(
 		}
 		var providerKey string
 		var providerRec credentials.Record
-		if idRR, ok := providerCredentials.(idProviderRecordResolver); ok && capability.CredentialID != "" {
+		if capability.CredentialID != "" {
+			idRR, ok := providerCredentials.(idProviderRecordResolver)
+			if !ok {
+				http.Error(w, "Provider credential store does not support credentialId lookup", http.StatusServiceUnavailable)
+				return
+			}
 			var err error
 			providerRec, _, err = idRR.GetRecordByIDInNamespace(r.Context(), capability.CredentialID, capability.UserID, capability.Namespace, capability.SandboxName)
 			if err != nil {

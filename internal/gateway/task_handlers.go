@@ -148,7 +148,7 @@ func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Pri
 		if errors.Is(err, store.ErrNotFound) {
 			return "", http.StatusBadRequest, fmt.Sprintf("Agent %q not found", trimmedAgentID)
 		}
-		return "", http.StatusInternalServerError, "Internal server error"
+		return "", http.StatusInternalServerError, msgInternalServerError
 	}
 	if !agents.CanViewAgent(principal, ns, agent) {
 		return "", http.StatusForbidden, fmt.Sprintf("Forbidden: cannot use agent %q", trimmedAgentID)
@@ -166,7 +166,7 @@ func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Pri
 			if errors.Is(hErr, store.ErrNotFound) {
 				return "", http.StatusBadRequest, fmt.Sprintf("Harness %q not found", harnessID)
 			}
-			return "", http.StatusInternalServerError, "Internal server error"
+			return "", http.StatusInternalServerError, msgInternalServerError
 		}
 		if !harness.Enabled {
 			return "", http.StatusBadRequest, fmt.Sprintf("Harness %q is disabled", harness.ID)
@@ -179,6 +179,30 @@ func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Pri
 		}
 	}
 	return trimmedAgentID, 0, ""
+}
+
+func (h *TaskHandlers) validateTaskCredential(
+	r *http.Request,
+	principal identity.Principal,
+	ns, agentID string,
+	rawCredID *string,
+) (*string, int, string) {
+	if rawCredID == nil || strings.TrimSpace(*rawCredID) == "" {
+		return nil, 0, ""
+	}
+	trimmed := strings.TrimSpace(*rawCredID)
+	agent, err := h.store.GetAgent(r.Context(), agentID)
+	if err != nil {
+		return nil, http.StatusInternalServerError, msgInternalServerError
+	}
+	harnessID := agents.CanonicalHarnessID(agent.HarnessType)
+	if agent.HarnessID != nil && strings.TrimSpace(*agent.HarnessID) != "" {
+		harnessID = strings.TrimSpace(*agent.HarnessID)
+	}
+	if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ns, harnessID, trimmed, false); status != 0 {
+		return nil, status, errMsg
+	}
+	return &trimmed, 0, ""
 }
 
 func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request) {
@@ -265,10 +289,10 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 	taskID := generateID("task")
 	execID := generateID("exec")
 
-	var credID *string
-	if req.CredentialID != nil && strings.TrimSpace(*req.CredentialID) != "" {
-		trimmed := strings.TrimSpace(*req.CredentialID)
-		credID = &trimmed
+	credID, status, errMsg := h.validateTaskCredential(r, principal, ns, trimmedAgentID, req.CredentialID)
+	if status != 0 {
+		http.Error(w, errMsg, status)
+		return
 	}
 
 	task := &store.Task{

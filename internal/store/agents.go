@@ -149,7 +149,7 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 				return fmt.Errorf("%w: agent %q already exists", ErrConflict, agent.ID)
 			}
 			if pgErr.Code == "23503" {
-				return fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, harnessID)
+				return mapAgentForeignKeyError(pgErr, harnessID)
 			}
 		}
 		return fmt.Errorf("insert agent: %w", err)
@@ -275,6 +275,13 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 	return out, nil
 }
 
+func mapAgentForeignKeyError(pgErr *pgconn.PgError, harnessID string) error {
+	if strings.Contains(pgErr.ConstraintName, "credential") {
+		return fmt.Errorf("%w: invalid credentialId", ErrInvalidInput)
+	}
+	return fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, harnessID)
+}
+
 func applyAgentNumericPatch(out *agentPatchValues, patch AgentUpdate) error {
 	if patch.MaxSteps != nil {
 		if *patch.MaxSteps <= 0 {
@@ -348,7 +355,7 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, vals.harnessID)
+			return nil, mapAgentForeignKeyError(pgErr, vals.harnessID)
 		}
 		return nil, fmt.Errorf("update agent: %w", err)
 	}

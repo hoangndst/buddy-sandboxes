@@ -16,6 +16,28 @@ SET credential_id = (
 )
 WHERE bc.credential_id IS NULL;
 
+ALTER TABLE tasks
+    ADD COLUMN IF NOT EXISTS credential_id text;
+
+UPDATE tasks t
+SET credential_id = (
+    SELECT sc.id
+    FROM agents a
+    JOIN harnesses h ON h.id = a.harness_id
+    JOIN service_credentials sc ON sc.service = h.provider
+    WHERE a.id = t.agent_id
+      AND h.provider <> ''
+      AND sc.target_key = ''
+      AND (
+          (sc.user_id = t.user_id AND sc.scope = 'user')
+          OR (COALESCE(t.namespace, '') <> '' AND sc.scope = 'namespace' AND sc.namespace = t.namespace)
+      )
+    ORDER BY CASE WHEN sc.scope = 'user' THEN 0 ELSE 1 END
+    LIMIT 1
+)
+WHERE t.credential_id IS NULL
+  AND t.status IN ('pending', 'queued', 'running');
+
 UPDATE service_credentials
 SET target_key = 'default-' || substr(id, 1, 12)
 WHERE target_key = '';
@@ -30,9 +52,6 @@ ALTER TABLE service_credentials
 
 ALTER TABLE agents
     ADD COLUMN IF NOT EXISTS credential_id text REFERENCES service_credentials(id) ON DELETE SET NULL;
-
-ALTER TABLE tasks
-    ADD COLUMN IF NOT EXISTS credential_id text;
 
 ALTER TABLE executions
     ADD COLUMN IF NOT EXISTS resolved_credential_id text;

@@ -46,7 +46,10 @@ buddy-sbx delete <resource> <name...> [flags]
   buddy-sbx delete sess my-box/sess-9b9ad3488cc2
 
   # Delete a stored credential secret
-  buddy-sbx delete secret openai
+  buddy-sbx delete secret openai --name primary
+
+  # Delete a stored credential by ID
+  buddy-sbx delete secret --credential-id cred-123
 
   # Delete a user token
   buddy-sbx delete token tok_abc --user usr_alice
@@ -58,11 +61,12 @@ buddy-sbx delete <resource> <name...> [flags]
 ### Options
 
 ```
-  -h, --help             help for delete
-      --name string      Named credential key (for secrets)
-      --repo string      Repository URL for Git credentials
-  -s, --sandbox string   Target sandbox for child resources (sessions, secrets)
-  -u, --user string      Target user ID (for token revocation or admin sandbox deletion)
+      --credential-id string   Credential ID to delete (for secrets)
+  -h, --help                   help for delete
+      --name string            Named credential key (for secrets)
+      --repo string            Repository URL for Git credentials
+  -s, --sandbox string         Target sandbox for child resources (sessions, secrets)
+  -u, --user string            Target user ID (for token revocation or admin sandbox deletion)
 ```
 
 ### Options inherited from parent commands

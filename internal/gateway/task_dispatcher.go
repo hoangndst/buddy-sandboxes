@@ -579,7 +579,8 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	sbxName string,
 ) ([]byte, error) {
 	provider := plan.Provider
-	if provider == "" {
+	credID := resolveTaskCredentialID(task, profile)
+	if provider == "" && credID == "" {
 		return nil, nil
 	}
 	model := ""
@@ -603,8 +604,6 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 		sbx.Annotations = make(map[string]string)
 	}
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
-
-	credID := resolveTaskCredentialID(task, profile)
 
 	hash, err := BuildProviderBinding(ctx, d.providerCredentials, d.brokerCapabilities, ProviderBindingParams{
 		UserID:       task.UserID,
