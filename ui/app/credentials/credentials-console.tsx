@@ -14,6 +14,91 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "@/components/ui/toast";
 
 type Credential = { service: string; name?: string; scope: string; sandboxName?: string; repository?: string; baseUrl?: string; defaultModel?: string; authType?: string; requestsPerMinute?: number; tokensPerMinute?: number; maxConcurrent?: number; updatedAt: string };
+type Sandbox = { name: string };
+type CredentialErrors = Partial<Record<"name" | "value" | "baseUrl" | "defaultModel" | "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent" | "sandbox" | "repository" | "gitValue", string>>;
+
+const MAX_CREDENTIAL_BYTES = 8192;
+const ACCOUNT_SCOPE = "__account__";
+const BLOCKED_HOST_SUFFIXES = [".cluster.local", ".svc", ".internal", ".local", ".onion", ".test", ".example", ".invalid"];
+
+function utf8Length(value: string) {
+  return new TextEncoder().encode(value).length;
+}
+
+function validateSecret(value: string, git = false) {
+  if (!value) return "Enter a credential value.";
+  if (utf8Length(value) > MAX_CREDENTIAL_BYTES) return "Use 8,192 bytes or fewer.";
+  if (/\p{Cc}/u.test(value)) return "Control characters are not allowed.";
+  if (value.trim() !== value) return "Remove leading or trailing whitespace.";
+  if (git && /\p{White_Space}/u.test(value)) return "Whitespace is not allowed in a Git credential.";
+  return "";
+}
+
+function validateBaseUrl(value: string) {
+  const raw = value.trim();
+  if (!raw) return "";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "Enter a valid absolute URL.";
+  }
+
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const isIPv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname);
+  const isIPv6 = hostname.includes(":");
+  const isIP = isIPv4 || isIPv6;
+  const isLoopback = hostname === "localhost" || /^127\./.test(hostname) || hostname === "::1";
+  const localHttp = url.protocol === "http:" && (hostname === "localhost" || hostname === "127.0.0.1");
+
+  if (url.protocol !== "https:" && !localHttp) return "Use HTTPS. HTTP is allowed only for localhost or 127.0.0.1.";
+  if (!hostname) return "The URL must include a host.";
+  if (isIP && !isLoopback) return "Use a hostname instead of a public IP address.";
+  if (url.port && url.port !== "443" && !isLoopback) return "Use the standard HTTPS port 443.";
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) return "This hostname cannot be used as a provider endpoint.";
+  if (!isIP && hostname !== "localhost" && (!hostname.includes(".") || hostname.endsWith(".") || hostname.length > 253 || hostname.split(".").some((label) => label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)))) {
+    return "Use a fully qualified hostname.";
+  }
+  return "";
+}
+
+function validateModel(value: string) {
+  const model = value.trim();
+  if (!model) return "";
+  if (model.length > 128 || !/^[a-zA-Z0-9_.:/-]+$/.test(model) || model.startsWith("-") || model.startsWith("/") || model.endsWith("/") || model.includes("..")) {
+    return "Use up to 128 letters, numbers, _, -, ., :, or /. Do not start with - or /, end with /, or include ..";
+  }
+  return "";
+}
+
+function validateRepository(value: string) {
+  const raw = value;
+  if (!raw) return "Enter a GitHub repository URL.";
+  if (raw.trim() !== raw) return "Remove leading or trailing whitespace.";
+  const prefix = "https://github.com/";
+  if (!raw.startsWith(prefix)) return "Use https://github.com/owner/repository.";
+  const path = raw.slice(prefix.length);
+  const parts = path.split("/");
+  if (parts.length !== 2 || parts.some((part) => !part || part === "." || part === "..") || /[%\\\x00-\x20\x7f?#]/.test(path)) {
+    return "Enter exactly one owner and repository path, without query or fragment.";
+  }
+  try {
+    const url = new URL(raw);
+    if (url.host !== "github.com" || url.username || url.password || url.port || url.search || url.hash || url.pathname.includes("//") || url.pathname.endsWith("/")) {
+      return "Use a canonical HTTPS GitHub repository URL without credentials, port, query, or fragment.";
+    }
+  } catch {
+    return "Enter a valid GitHub repository URL.";
+  }
+  return "";
+}
+
+function validateLimit(value: string) {
+  if (!value) return "";
+  if (!/^\d+$/.test(value)) return "Enter a whole number greater than or equal to 0.";
+  if (!Number.isSafeInteger(Number(value))) return "Enter a smaller whole number.";
+  return "";
+}
 
 export function CredentialsConsole() {
   const [items, setItems] = useState<Credential[]>([]);
@@ -33,6 +118,11 @@ export function CredentialsConsole() {
   const [busy, setBusy] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
+  const [providerErrors, setProviderErrors] = useState<CredentialErrors>({});
+  const [gitErrors, setGitErrors] = useState<CredentialErrors>({});
+  const [sandboxes, setSandboxes] = useState<Sandbox[]>([]);
+  const [sandboxLoading, setSandboxLoading] = useState(true);
+  const [sandboxLoadError, setSandboxLoadError] = useState(false);
 
   const refresh = useCallback(async () => {
     const response = await fetch("/api/gateway/credentials", { cache: "no-store" });
@@ -50,25 +140,91 @@ export function CredentialsConsole() {
     return () => { current = false; };
   }, []);
 
+  useEffect(() => {
+    let current = true;
+    fetch("/api/gateway/sandboxes", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Could not load sandboxes");
+      return response.json() as Promise<{ items?: Sandbox[] }>;
+    }).then((data) => {
+      if (current) setSandboxes(data.items ?? []);
+    }).catch(() => {
+      if (current) setSandboxLoadError(true);
+    }).finally(() => {
+      if (current) setSandboxLoading(false);
+    });
+    return () => { current = false; };
+  }, []);
+
+  function clearProviderError(key: keyof CredentialErrors) {
+    setProviderErrors((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function clearGitError(key: keyof CredentialErrors) {
+    setGitErrors((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function saveProvider(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    const nextErrors: CredentialErrors = {};
+    if (name && (name.trim() !== name || name.length > 63 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name) || name.includes(".."))) {
+      nextErrors.name = "Use up to 63 letters, numbers, ., _, or -. Begin with a letter or number and avoid ..";
+    }
+    const valueError = validateSecret(value);
+    if (valueError) nextErrors.value = valueError;
+    if (service === "openai") {
+      const baseUrlError = validateBaseUrl(baseUrl);
+      if (baseUrlError) nextErrors.baseUrl = baseUrlError;
+      const modelError = validateModel(defaultModel);
+      if (modelError) nextErrors.defaultModel = modelError;
+    }
+    const rpmError = validateLimit(requestsPerMinute);
+    const tpmError = validateLimit(tokensPerMinute);
+    const concurrentError = validateLimit(maxConcurrent);
+    if (rpmError) nextErrors.requestsPerMinute = rpmError;
+    if (tpmError) nextErrors.tokensPerMinute = tpmError;
+    if (concurrentError) nextErrors.maxConcurrent = concurrentError;
+    if (sandbox && !sandboxes.some((item) => item.name === sandbox)) nextErrors.sandbox = "Choose a sandbox in your namespace.";
+    setProviderErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+
+    setBusy(true);
     try {
       const query = sandbox.trim() ? `?sandbox=${encodeURIComponent(sandbox.trim())}` : "";
-      const response = await fetch(`/api/gateway/credentials/${encodeURIComponent(service.trim())}${query}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(name.trim() ? { name: name.trim() } : {}), value, ...(baseUrl ? { baseUrl } : {}), ...(defaultModel ? { defaultModel } : {}), ...(authType ? { authType } : {}), ...(requestsPerMinute ? { requestsPerMinute: Number(requestsPerMinute) } : {}), ...(tokensPerMinute ? { tokensPerMinute: Number(tokensPerMinute) } : {}), ...(maxConcurrent ? { maxConcurrent: Number(maxConcurrent) } : {}) }) });
+      const response = await fetch(`/api/gateway/credentials/${encodeURIComponent(service)}${query}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(name ? { name } : {}), value, ...(service === "openai" && baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}), ...(service === "openai" && defaultModel.trim() ? { defaultModel: defaultModel.trim() } : {}), ...(authType.trim() ? { authType: authType.trim() } : {}), ...(requestsPerMinute ? { requestsPerMinute: Number(requestsPerMinute) } : {}), ...(tokensPerMinute ? { tokensPerMinute: Number(tokensPerMinute) } : {}), ...(maxConcurrent ? { maxConcurrent: Number(maxConcurrent) } : {}) }) });
       if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
-      setName(""); setValue(""); setProviderOpen(false); await refresh(); toast.add({ title: "Provider credential saved", type: "success" });
+      setName(""); setValue(""); setBaseUrl(""); setDefaultModel(""); setAuthType(""); setRequestsPerMinute(""); setTokensPerMinute(""); setMaxConcurrent(""); setSandbox(""); setProviderErrors({}); setProviderOpen(false); await refresh(); toast.add({ title: "Provider credential saved", type: "success" });
     } catch (cause) { toast.add({ title: "Could not save credential", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
 
   async function saveGit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    const nextErrors: CredentialErrors = {};
+    const repositoryError = validateRepository(repository);
+    const valueError = validateSecret(gitValue, true);
+    if (repositoryError) nextErrors.repository = repositoryError;
+    if (valueError) nextErrors.gitValue = valueError;
+    if (gitSandbox && !sandboxes.some((item) => item.name === gitSandbox)) nextErrors.sandbox = "Choose a sandbox in your namespace.";
+    setGitErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+
+    setBusy(true);
     try {
       const query = new URLSearchParams({ repository: repository.trim() });
       if (gitSandbox.trim()) query.set("sandbox", gitSandbox.trim());
       const response = await fetch(`/api/gateway/git-credentials?${query}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: gitValue }) });
       if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
-      setGitValue(""); setRepository(""); setGitSandbox(""); setGitOpen(false); await refresh(); toast.add({ title: "Git credential saved", type: "success" });
+      setGitValue(""); setRepository(""); setGitSandbox(""); setGitErrors({}); setGitOpen(false); await refresh(); toast.add({ title: "Git credential saved", type: "success" });
     } catch (cause) { toast.add({ title: "Could not save Git credential", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -90,20 +246,20 @@ export function CredentialsConsole() {
   }
 
   return <div className="grid gap-6">
-    <Dialog open={providerOpen} onOpenChange={setProviderOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Provider credentials</DialogTitle><DialogDescription>Add a named model provider credential. The secret is never returned by the API.</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={saveProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
+    <Dialog open={providerOpen} onOpenChange={(open) => { setProviderOpen(open); if (!open) setProviderErrors({}); }}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Provider credentials</DialogTitle><DialogDescription>Add a named model provider credential. The secret is never returned by the API.</DialogDescription></DialogHeader><form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={saveProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="provider-service">Provider service</FieldLabel><Select value={service} onValueChange={(next) => { if (next) setService(next); }}><SelectTrigger id="provider-service" className="w-full"><SelectValue>{service === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem></SelectGroup></SelectContent></Select></Field>
-      <Field><FieldLabel htmlFor="provider-name">Credential name</FieldLabel><Input id="provider-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={63} placeholder="xai"/></Field>
-      <Field><FieldLabel htmlFor="provider-value">Credential value</FieldLabel><Input id="provider-value" type="password" autoComplete="new-password" value={value} onChange={(event) => setValue(event.target.value)} required/></Field>
-      <div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="provider-base-url">Base URL (optional)</FieldLabel><Input id="provider-base-url" type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)}/></Field>
-      <Field><FieldLabel htmlFor="provider-model">Default model (optional)</FieldLabel><Input id="provider-model" value={defaultModel} onChange={(event) => setDefaultModel(event.target.value)}/></Field>
-      <Field><FieldLabel htmlFor="provider-auth-type">Authentication type (optional)</FieldLabel><Input id="provider-auth-type" value={authType} onChange={(event) => setAuthType(event.target.value)} placeholder="For compatible providers"/></Field></div>
-      <div className="grid gap-4 sm:grid-cols-3">{[["provider-rpm", "Requests / min", requestsPerMinute, setRequestsPerMinute], ["provider-tpm", "Tokens / min", tokensPerMinute, setTokensPerMinute], ["provider-concurrent", "Concurrent jobs", maxConcurrent, setMaxConcurrent]].map(([id, label, value, setValue] ) => <Field key={String(id)}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="1" value={String(value)} onChange={(event) => (setValue as (value: string) => void)(event.target.value)}/></Field>)}</div>
-      <Field><FieldLabel htmlFor="credential-sandbox">Sandbox scope (optional)</FieldLabel><Input id="credential-sandbox" value={sandbox} onChange={(event) => setSandbox(event.target.value)} placeholder="Leave empty for account scope"/><FieldDescription>Some providers support a per-sandbox credential scope.</FieldDescription></Field>
+      <Field data-invalid={Boolean(providerErrors.name)}><FieldLabel htmlFor="provider-name">Credential name</FieldLabel><Input id="provider-name" value={name} onChange={(event) => { setName(event.target.value); clearProviderError("name"); }} maxLength={63} placeholder="xai" aria-invalid={Boolean(providerErrors.name)}/>{providerErrors.name && <FieldDescription className="text-destructive">{providerErrors.name}</FieldDescription>}</Field>
+      <Field data-invalid={Boolean(providerErrors.value)}><FieldLabel htmlFor="provider-value">Credential value</FieldLabel><Input id="provider-value" type="password" autoComplete="new-password" value={value} onChange={(event) => { setValue(event.target.value); clearProviderError("value"); }} required aria-invalid={Boolean(providerErrors.value)}/>{providerErrors.value && <FieldDescription className="text-destructive">{providerErrors.value}</FieldDescription>}</Field>
+      {service === "openai" && <div className="grid gap-4 sm:grid-cols-2"><Field data-invalid={Boolean(providerErrors.baseUrl)}><FieldLabel htmlFor="provider-base-url">Base URL (optional)</FieldLabel><Input id="provider-base-url" type="text" inputMode="url" value={baseUrl} onChange={(event) => { setBaseUrl(event.target.value); clearProviderError("baseUrl"); }} aria-invalid={Boolean(providerErrors.baseUrl)}/>{providerErrors.baseUrl && <FieldDescription className="text-destructive">{providerErrors.baseUrl}</FieldDescription>}</Field>
+      <Field data-invalid={Boolean(providerErrors.defaultModel)}><FieldLabel htmlFor="provider-model">Default model (optional)</FieldLabel><Input id="provider-model" value={defaultModel} onChange={(event) => { setDefaultModel(event.target.value); clearProviderError("defaultModel"); }} aria-invalid={Boolean(providerErrors.defaultModel)}/>{providerErrors.defaultModel && <FieldDescription className="text-destructive">{providerErrors.defaultModel}</FieldDescription>}</Field></div>}
+      <Field><FieldLabel htmlFor="provider-auth-type">Authentication type (optional)</FieldLabel><Input id="provider-auth-type" value={authType} onChange={(event) => setAuthType(event.target.value)} placeholder="For compatible providers"/></Field>
+      <div className="grid gap-4 sm:grid-cols-3">{[["provider-rpm", "Requests / min", requestsPerMinute, setRequestsPerMinute, "requestsPerMinute"], ["provider-tpm", "Tokens / min", tokensPerMinute, setTokensPerMinute, "tokensPerMinute"], ["provider-concurrent", "Concurrent jobs", maxConcurrent, setMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(providerErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearProviderError(key); }} aria-invalid={Boolean(providerErrors[key])}/>{providerErrors[key] && <FieldDescription className="text-destructive">{providerErrors[key]}</FieldDescription>}</Field>; })}</div>
+      <Field data-invalid={Boolean(providerErrors.sandbox)}><FieldLabel htmlFor="credential-sandbox">Sandbox scope (optional)</FieldLabel><Select value={sandbox || ACCOUNT_SCOPE} onValueChange={(next) => { if (next) { setSandbox(next === ACCOUNT_SCOPE ? "" : next); clearProviderError("sandbox"); } }}><SelectTrigger id="credential-sandbox" className="w-full" aria-invalid={Boolean(providerErrors.sandbox)}><SelectValue>{sandbox || "Account scope"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value={ACCOUNT_SCOPE}>Account scope</SelectItem>{sandboxes.map((item) => <SelectItem key={item.name} value={item.name}>{item.name}</SelectItem>)}</SelectGroup></SelectContent></Select>{sandboxLoadError ? <FieldDescription>Could not load sandboxes. Only account scope is available.</FieldDescription> : sandboxLoading ? <FieldDescription>Loading sandboxes…</FieldDescription> : <FieldDescription>Limit this credential to one sandbox, or use account scope.</FieldDescription>}{providerErrors.sandbox && <FieldDescription>{providerErrors.sandbox}</FieldDescription>}</Field>
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setProviderOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save provider credential"}</Button></DialogFooter></form></DialogContent></Dialog>
-    <Dialog open={gitOpen} onOpenChange={setGitOpen}><DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Git repository credentials</DialogTitle><DialogDescription>Store a token for a Git repository URL, optionally scoped to one sandbox.</DialogDescription></DialogHeader><form onSubmit={saveGit}><FieldGroup>
-      <Field><FieldLabel htmlFor="git-repository">Repository URL</FieldLabel><Input id="git-repository" type="url" value={repository} onChange={(event) => setRepository(event.target.value)} placeholder="https://github.com/owner/repository" required/></Field>
-      <Field><FieldLabel htmlFor="git-value">Git credential</FieldLabel><Input id="git-value" type="password" autoComplete="new-password" value={gitValue} onChange={(event) => setGitValue(event.target.value)} required/></Field>
-      <Field><FieldLabel htmlFor="git-sandbox">Sandbox scope (optional)</FieldLabel><Input id="git-sandbox" value={gitSandbox} onChange={(event) => setGitSandbox(event.target.value)} placeholder="Leave empty for account scope"/></Field>
+    <Dialog open={gitOpen} onOpenChange={(open) => { setGitOpen(open); if (!open) setGitErrors({}); }}><DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Git repository credentials</DialogTitle><DialogDescription>Store a token for a Git repository URL, optionally scoped to one sandbox.</DialogDescription></DialogHeader><form noValidate onSubmit={saveGit}><FieldGroup>
+      <Field data-invalid={Boolean(gitErrors.repository)}><FieldLabel htmlFor="git-repository">Repository URL</FieldLabel><Input id="git-repository" type="text" inputMode="url" value={repository} onChange={(event) => { setRepository(event.target.value); clearGitError("repository"); }} placeholder="https://github.com/owner/repository" required aria-invalid={Boolean(gitErrors.repository)}/>{gitErrors.repository && <FieldDescription className="text-destructive">{gitErrors.repository}</FieldDescription>}</Field>
+      <Field data-invalid={Boolean(gitErrors.gitValue)}><FieldLabel htmlFor="git-value">Git credential</FieldLabel><Input id="git-value" type="password" autoComplete="new-password" value={gitValue} onChange={(event) => { setGitValue(event.target.value); clearGitError("gitValue"); }} required aria-invalid={Boolean(gitErrors.gitValue)}/>{gitErrors.gitValue && <FieldDescription className="text-destructive">{gitErrors.gitValue}</FieldDescription>}</Field>
+      <Field data-invalid={Boolean(gitErrors.sandbox)}><FieldLabel htmlFor="git-sandbox">Sandbox scope (optional)</FieldLabel><Select value={gitSandbox || ACCOUNT_SCOPE} onValueChange={(next) => { if (next) { setGitSandbox(next === ACCOUNT_SCOPE ? "" : next); clearGitError("sandbox"); } }}><SelectTrigger id="git-sandbox" className="w-full" aria-invalid={Boolean(gitErrors.sandbox)}><SelectValue>{gitSandbox || "Account scope"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value={ACCOUNT_SCOPE}>Account scope</SelectItem>{sandboxes.map((item) => <SelectItem key={item.name} value={item.name}>{item.name}</SelectItem>)}</SelectGroup></SelectContent></Select>{sandboxLoadError ? <FieldDescription>Could not load sandboxes. Only account scope is available.</FieldDescription> : sandboxLoading ? <FieldDescription>Loading sandboxes…</FieldDescription> : <FieldDescription>Limit this credential to one sandbox, or use account scope.</FieldDescription>}{gitErrors.sandbox && <FieldDescription>{gitErrors.sandbox}</FieldDescription>}</Field>
       <DialogFooter><Button type="button" variant="outline" onClick={() => setGitOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save Git credential"}</Button></DialogFooter>
     </FieldGroup></form></DialogContent></Dialog>
     <Card><CardHeader className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center"><div><CardTitle>Configured credentials</CardTitle><CardDescription>Credential metadata only. Secret values are not shown.</CardDescription></div><div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}>Add Git credential</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}>Add provider credential</Button></div></CardHeader><CardContent>{items.length ? <div className="overflow-x-auto"><Table className="min-w-[760px]"><TableHeader><TableRow><TableHead>Service</TableHead><TableHead>Name</TableHead><TableHead>Scope</TableHead><TableHead>Repository, model, or endpoint</TableHead><TableHead>Updated</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{items.map((item) => <TableRow key={`${item.service}:${item.name === undefined ? "legacy" : `named:${item.name}`}:${item.scope}:${item.sandboxName ?? ""}:${item.repository ?? ""}`}><TableCell><span className="inline-flex items-center gap-1.5">{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubLogo aria-hidden="true"/> : null}{item.service === "openai" ? "OpenAI" : item.service === "anthropic" ? "Anthropic" : item.service === "github" ? "GitHub" : item.service}</span></TableCell><TableCell>{item.name || (item.repository ? "-" : "Default")}</TableCell><TableCell>{item.scope}{item.sandboxName ? ` · ${item.sandboxName}` : ""}</TableCell><TableCell className="max-w-72 text-muted-foreground"><span className="block truncate">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="block truncate text-xs">{item.baseUrl}</span>}</TableCell><TableCell>{new Date(item.updatedAt).toLocaleString()}</TableCell><TableCell className="text-right"><Button size="sm" variant="outline" disabled={busy} onClick={() => void remove(item)}>Remove</Button></TableCell></TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No credentials configured</EmptyTitle><EmptyDescription>Provider keys and repository credentials will appear here as metadata.</EmptyDescription></EmptyHeader></Empty>}</CardContent></Card>
