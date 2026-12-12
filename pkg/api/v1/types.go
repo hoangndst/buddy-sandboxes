@@ -99,14 +99,16 @@ type ExternalIdentitySummary struct {
 
 // WhoAmIResponse represents the authenticated caller identity and assigned namespace.
 type WhoAmIResponse struct {
-	ID                 string                    `json:"id,omitempty"`
-	Email              string                    `json:"email,omitempty"`
-	User               string                    `json:"user"`
-	Namespace          string                    `json:"namespace"`
-	Role               string                    `json:"role,omitempty"`
-	Roles              []string                  `json:"roles,omitempty"`
-	AuthMode           string                    `json:"authMode"`
-	ExternalIdentities []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
+	ID                  string                    `json:"id,omitempty"`
+	Email               string                    `json:"email,omitempty"`
+	User                string                    `json:"user"`
+	Namespace           string                    `json:"namespace"`
+	ActiveNamespace     string                    `json:"activeNamespace,omitempty"`
+	ActiveNamespaceRole string                    `json:"activeNamespaceRole,omitempty"`
+	Role                string                    `json:"role,omitempty"`
+	Roles               []string                  `json:"roles,omitempty"`
+	AuthMode            string                    `json:"authMode"`
+	ExternalIdentities  []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
 }
 
 // User represents a managed user identity.
@@ -148,6 +150,7 @@ type CredentialMetadata struct {
 	Service           string    `json:"service"`
 	Name              string    `json:"name,omitempty"`
 	Scope             string    `json:"scope"`
+	Namespace         string    `json:"namespace,omitempty"`
 	SandboxName       string    `json:"sandboxName,omitempty"`
 	BaseURL           string    `json:"baseUrl,omitempty"`
 	DefaultModel      string    `json:"defaultModel,omitempty"`
@@ -518,4 +521,94 @@ type MkdirResponse struct {
 type DeleteFileResponse struct {
 	Path    string `json:"path"`
 	Deleted bool   `json:"deleted"`
+}
+
+// NamespaceSummary describes a namespace the authenticated user belongs to.
+type NamespaceSummary struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	Role        string `json:"role"`
+	IsDefault   bool   `json:"isDefault"`
+}
+
+// ListNamespacesResponse represents namespaces accessible to the user.
+type ListNamespacesResponse struct {
+	Items []NamespaceSummary `json:"items"`
+}
+
+// UpdateNamespaceRequest updates editable namespace metadata.
+type UpdateNamespaceRequest struct {
+	DisplayName string `json:"displayName"`
+}
+
+// NamespaceMember represents a member in a namespace.
+type NamespaceMember struct {
+	UserID      string    `json:"userId"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"displayName,omitempty"`
+	Role        string    `json:"role"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// ListNamespaceMembersResponse represents members of a namespace.
+type ListNamespaceMembersResponse struct {
+	Items []NamespaceMember `json:"items"`
+}
+
+// UpdateNamespaceMemberRoleRequest promotes, demotes, or transfers ownership.
+type UpdateNamespaceMemberRoleRequest struct {
+	Role string `json:"role"`
+}
+
+// NamespaceInvitation represents an invitation to join a namespace.
+type NamespaceInvitation struct {
+	ID           string     `json:"id"`
+	Namespace    string     `json:"namespace"`
+	InvitedEmail string     `json:"invitedEmail"`
+	Role         string     `json:"role"`
+	InvitedBy    string     `json:"invitedBy,omitempty"`
+	ExpiresAt    time.Time  `json:"expiresAt"`
+	AcceptedBy   string     `json:"acceptedBy,omitempty"`
+	AcceptedAt   *time.Time `json:"acceptedAt,omitempty"`
+	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+}
+
+// CreateNamespaceInvitationRequest invites an email address to join a namespace.
+type CreateNamespaceInvitationRequest struct {
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+// CreateNamespaceInvitationResponse returns the created invitation and one-time raw token.
+type CreateNamespaceInvitationResponse struct {
+	Invitation NamespaceInvitation `json:"invitation"`
+	Token      string              `json:"token"`
+}
+
+// ListNamespaceInvitationsResponse represents invitations for a namespace.
+type ListNamespaceInvitationsResponse struct {
+	Items []NamespaceInvitation `json:"items"`
+}
+
+// VerifyNamespaceInvitationResponse returns non-sensitive context for a pending invitation token.
+type VerifyNamespaceInvitationResponse struct {
+	Namespace            string    `json:"namespace"`
+	NamespaceDisplayName string    `json:"namespaceDisplayName,omitempty"`
+	InvitedEmail         string    `json:"invitedEmail"`
+	Role                 string    `json:"role"`
+	ExpiresAt            time.Time `json:"expiresAt"`
+}
+
+// AcceptNamespaceInvitationRequest accepts a pending invitation token.
+type AcceptNamespaceInvitationRequest struct {
+	Token string `json:"token"`
+}
+
+// NamespaceMembershipResponse represents the resulting membership after accepting an invitation.
+type NamespaceMembershipResponse struct {
+	Namespace string    `json:"namespace"`
+	UserID    string    `json:"userId"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"createdAt"`
 }

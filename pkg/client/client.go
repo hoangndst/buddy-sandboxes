@@ -21,6 +21,7 @@ import (
 type Config struct {
 	Endpoint   string
 	Token      string
+	Namespace  string
 	HTTPClient *http.Client
 	WSDialer   *websocket.Dialer
 }
@@ -29,6 +30,7 @@ type Config struct {
 type Client struct {
 	endpoint     string
 	token        string
+	namespace    string
 	httpClient   *http.Client
 	streamClient *http.Client
 	wsDialer     *websocket.Dialer
@@ -76,6 +78,7 @@ func NewClient(cfg Config) (*Client, error) {
 	return &Client{
 		endpoint:     endpoint,
 		token:        cfg.Token,
+		namespace:    strings.TrimSpace(cfg.Namespace),
 		httpClient:   httpClient,
 		streamClient: streamClient,
 		wsDialer:     wsDialer,
@@ -482,6 +485,9 @@ func (c *Client) upload(ctx context.Context, id, destPath, mode, archiveName str
 	if c.token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	if c.namespace != "" {
+		httpReq.Header.Set("X-Buddy-Namespace", c.namespace)
+	}
 
 	resp, err := c.streamClient.Do(httpReq)
 	if err != nil {
@@ -521,6 +527,9 @@ func (c *Client) download(ctx context.Context, id, srcPath string, workspaceRoot
 	}
 	if c.token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.namespace != "" {
+		httpReq.Header.Set("X-Buddy-Namespace", c.namespace)
 	}
 
 	resp, err := c.streamClient.Do(httpReq)
@@ -787,6 +796,224 @@ func (c *Client) setHeaders(r *http.Request) {
 	if c.token != "" {
 		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	if c.namespace != "" {
+		r.Header.Set("X-Buddy-Namespace", c.namespace)
+	}
+}
+
+// ListNamespaces lists namespaces the authenticated user belongs to.
+func (c *Client) ListNamespaces(ctx context.Context) ([]apiv1.NamespaceSummary, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/api/v1/namespaces", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("list namespaces failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.ListNamespacesResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return out.Items, nil
+}
+
+// UpdateNamespaceDisplayName updates a namespace display name.
+func (c *Client) UpdateNamespaceDisplayName(ctx context.Context, namespace, displayName string) (*apiv1.NamespaceSummary, error) {
+	body, err := json.Marshal(apiv1.UpdateNamespaceRequest{DisplayName: displayName})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace), bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("update namespace failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.NamespaceSummary
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListNamespaceMembers lists members of a namespace.
+func (c *Client) ListNamespaceMembers(ctx context.Context, namespace string) ([]apiv1.NamespaceMember, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace)+"/members", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("list namespace members failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.ListNamespaceMembersResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return out.Items, nil
+}
+
+// UpdateNamespaceMemberRole updates a namespace member's role.
+func (c *Client) UpdateNamespaceMemberRole(ctx context.Context, namespace, userID, role string) (*apiv1.NamespaceMember, error) {
+	body, err := json.Marshal(apiv1.UpdateNamespaceMemberRoleRequest{Role: role})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace)+"/members/"+url.PathEscape(userID), bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("update namespace member role failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.NamespaceMember
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// RemoveNamespaceMember removes a member from a namespace.
+func (c *Client) RemoveNamespaceMember(ctx context.Context, namespace, userID string) error {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace)+"/members/"+url.PathEscape(userID), nil)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("remove namespace member failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
+// CreateNamespaceInvitation creates an invitation for an email address to join a namespace.
+func (c *Client) CreateNamespaceInvitation(ctx context.Context, namespace, email, role string) (*apiv1.CreateNamespaceInvitationResponse, error) {
+	body, err := json.Marshal(apiv1.CreateNamespaceInvitationRequest{Email: email, Role: role})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace)+"/invitations", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("create namespace invitation failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.CreateNamespaceInvitationResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListNamespaceInvitations lists invitations for a namespace.
+func (c *Client) ListNamespaceInvitations(ctx context.Context, namespace string) ([]apiv1.NamespaceInvitation, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace)+"/invitations", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("list namespace invitations failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.ListNamespaceInvitationsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return out.Items, nil
+}
+
+// RevokeNamespaceInvitation revokes a pending namespace invitation.
+func (c *Client) RevokeNamespaceInvitation(ctx context.Context, namespace, invitationID string) error {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.endpoint+"/api/v1/namespaces/"+url.PathEscape(namespace)+"/invitations/"+url.PathEscape(invitationID), nil)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("revoke namespace invitation failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
+// AcceptNamespaceInvitation accepts a namespace invitation token.
+func (c *Client) AcceptNamespaceInvitation(ctx context.Context, token string) (*apiv1.NamespaceMembershipResponse, error) {
+	body, err := json.Marshal(apiv1.AcceptNamespaceInvitationRequest{Token: token})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/api/v1/invitations/accept", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("accept namespace invitation failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var out apiv1.NamespaceMembershipResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return &out, nil
 }
 
 // WSURL returns the WebSocket URL corresponding to an HTTP endpoint path.

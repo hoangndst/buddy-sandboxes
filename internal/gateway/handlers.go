@@ -298,7 +298,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		req.CreationID = creationID
 	}
 	principal, hasPrincipal := PrincipalFromContext(r.Context())
-	if req.Provider != "" && (!hasPrincipal || principal.ID == "" || principal.Namespace != ns) {
+	if req.Provider != "" && (!hasPrincipal || principal.ID == "" || ns == "") {
 		http.Error(w, "Provider credentials require a user identity", http.StatusForbidden)
 		return
 	}
@@ -421,7 +421,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	var gitBinding credentials.GitBinding
 	var hasGitBinding bool
 	if githubClone && h.gitCredentials != nil {
-		if !hasPrincipal || principal.ID == "" || principal.Namespace != ns {
+		if !hasPrincipal || principal.ID == "" || ns == "" {
 			http.Error(w, "Git credentials require a user identity", http.StatusForbidden)
 			return
 		}
@@ -549,7 +549,7 @@ func (h *Handlers) prepareAgentSandboxRequest(
 		return nil, "", http.StatusServiceUnavailable, "Agent store is unavailable"
 	}
 	principal, hasPrincipal := PrincipalFromContext(ctx)
-	if !hasPrincipal || principal.ID == "" || principal.Namespace != ns {
+	if !hasPrincipal || principal.ID == "" || ns == "" {
 		return nil, "", http.StatusForbidden, "Agent sandboxes require a user identity"
 	}
 
@@ -1148,8 +1148,9 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ns, ok := TenantNamespaceFromContext(r.Context())
-	if !ok || ns == "" {
+	ns, _ := TenantNamespaceFromContext(r.Context())
+	principal, hasPrincipal := PrincipalFromContext(r.Context())
+	if ns == "" && (!hasPrincipal || principal.ID == "") {
 		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
 		return
 	}
@@ -1160,7 +1161,13 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 		Roles:     []string{"developer"},
 		AuthMode:  "bearer-token",
 	}
-	if principal, ok := PrincipalFromContext(r.Context()); ok {
+	if ns != "" {
+		resp.ActiveNamespace = ns
+	}
+	if nsRole, ok := NamespaceRoleFromContext(r.Context()); ok && nsRole != "" {
+		resp.ActiveNamespaceRole = nsRole
+	}
+	if hasPrincipal {
 		resp.ID = principal.ID
 		resp.Email = principal.Email
 		resp.User = principal.DisplayName

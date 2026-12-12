@@ -12,9 +12,11 @@ import (
 type contextKey string
 
 const (
-	tenantNamespaceKey contextKey = "tenantNamespace"
-	principalKey       contextKey = "principal"
-	roleAdmin                     = identity.RoleAdmin
+	tenantNamespaceKey   contextKey = "tenantNamespace"
+	namespaceRoleKey     contextKey = "namespaceRole"
+	principalKey         contextKey = "principal"
+	roleAdmin                       = identity.RoleAdmin
+	HeaderBuddyNamespace            = "X-Buddy-Namespace"
 )
 
 var (
@@ -30,12 +32,20 @@ type PrincipalAuthenticator interface {
 	AuthenticatePrincipal(r *http.Request) (identity.Principal, error)
 }
 
+type NamespaceMembershipResolver interface {
+	ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error)
+}
+
 type DatabaseTokenAuthenticator struct {
 	store *identity.Store
 }
 
 func NewDatabaseTokenAuthenticator(store *identity.Store) *DatabaseTokenAuthenticator {
 	return &DatabaseTokenAuthenticator{store: store}
+}
+
+func (a *DatabaseTokenAuthenticator) ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
+	return a.store.GetNamespaceMembership(ctx, namespace, userID)
 }
 
 func (a *DatabaseTokenAuthenticator) Authenticate(r *http.Request) (string, error) {
@@ -177,6 +187,38 @@ func TenantNamespaceFromContext(ctx context.Context) (string, bool) {
 	return ns, ok
 }
 
+// WithNamespaceRole injects the principal's role in the active namespace into the context.
+func WithNamespaceRole(ctx context.Context, role string) context.Context {
+	return context.WithValue(ctx, namespaceRoleKey, role)
+}
+
+// NamespaceRoleFromContext extracts the principal's role in the active namespace.
+func NamespaceRoleFromContext(ctx context.Context) (string, bool) {
+	role, ok := ctx.Value(namespaceRoleKey).(string)
+	return role, ok
+}
+
+func effectiveNamespaceRole(ctx context.Context, principal identity.Principal, ns string) string {
+	if role, ok := NamespaceRoleFromContext(ctx); ok && role != "" {
+		return role
+	}
+	if principal.Role == roleAdmin {
+		return identity.NamespaceRoleOwner
+	}
+	if ns != "" && principal.Namespace == ns {
+		return identity.NamespaceRoleOwner
+	}
+	return ""
+}
+
+func canManageActiveNamespace(ctx context.Context, principal identity.Principal) bool {
+	if principal.Role == roleAdmin {
+		return true
+	}
+	ns, _ := TenantNamespaceFromContext(ctx)
+	return identity.CanManageNamespaceResources(effectiveNamespaceRole(ctx, principal, ns))
+}
+
 func WithPrincipal(ctx context.Context, principal identity.Principal) context.Context {
 	return context.WithValue(ctx, principalKey, principal)
 }
@@ -204,8 +246,16 @@ func AuthMiddleware(auth Authenticator, next http.Handler) http.Handler {
 				http.Error(w, ErrUnauthorized.Error(), http.StatusUnauthorized)
 				return
 			}
+			activeNS, nsRole, status, msg := resolveActiveNamespace(r, auth, principal)
+			if status != 0 {
+				http.Error(w, msg, status)
+				return
+			}
 			ctx = WithPrincipal(ctx, principal)
-			ctx = WithTenantNamespace(ctx, principal.Namespace)
+			ctx = WithTenantNamespace(ctx, activeNS)
+			if nsRole != "" {
+				ctx = WithNamespaceRole(ctx, nsRole)
+			}
 		} else {
 			namespace, err := auth.Authenticate(r)
 			if err != nil {
@@ -227,4 +277,43 @@ func AuthMiddleware(auth Authenticator, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func resolveActiveNamespace(r *http.Request, auth Authenticator, principal identity.Principal) (string, string, int, string) {
+	requested := strings.TrimSpace(r.Header.Get(HeaderBuddyNamespace))
+	resolver, hasResolver := auth.(NamespaceMembershipResolver)
+	if requested != "" {
+		if hasResolver {
+			membership, err := resolver.ResolveNamespaceMembership(r.Context(), requested, principal.ID)
+			if err != nil {
+				if errors.Is(err, identity.ErrMembershipNotFound) {
+					return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
+				}
+				return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+			}
+			return membership.Namespace, membership.Role, 0, ""
+		}
+		if principal.Namespace != requested && principal.Role != roleAdmin {
+			return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
+		}
+		if principal.Namespace == requested {
+			return requested, identity.NamespaceRoleOwner, 0, ""
+		}
+		return requested, "", 0, ""
+	}
+	activeNS := strings.TrimSpace(principal.Namespace)
+	if activeNS == "" {
+		return "", "", 0, ""
+	}
+	if hasResolver {
+		membership, err := resolver.ResolveNamespaceMembership(r.Context(), activeNS, principal.ID)
+		if err == nil {
+			return membership.Namespace, membership.Role, 0, ""
+		}
+		if errors.Is(err, identity.ErrMembershipNotFound) {
+			return "", "", 0, ""
+		}
+		return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+	}
+	return activeNS, identity.NamespaceRoleOwner, 0, ""
 }

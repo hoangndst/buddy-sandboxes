@@ -297,7 +297,7 @@ func authorizeTask(task *store.Task, principal identity.Principal, ns string) bo
 	if principal.Role == roleAdmin {
 		return true
 	}
-	return task.Namespace == ns && task.UserID == principal.ID
+	return ns != "" && task.Namespace == ns
 }
 
 func (h *TaskHandlers) GetTaskHandler(w http.ResponseWriter, r *http.Request, id string) {
@@ -332,7 +332,6 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 	offset, _ := strconv.Atoi(q.Get("offset"))
 
 	filter := store.TaskFilter{
-		UserID:        principal.ID,
 		Namespace:     q.Get("namespace"),
 		WorkspaceName: q.Get("workspace"),
 		Status:        q.Get("status"),
@@ -341,6 +340,9 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	if filter.Namespace == "" && ns != "" {
 		filter.Namespace = ns
+	}
+	if filter.Namespace == "" && principal.Role != roleAdmin {
+		filter.UserID = principal.ID
 	}
 	if principal.Role == roleAdmin && q.Get("user") != "" {
 		filter.UserID = q.Get("user")
