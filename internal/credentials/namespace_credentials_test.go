@@ -114,6 +114,22 @@ func verifySandboxCredentialIsolation(t *testing.T, providers *Store, memberID, 
 	if err := providers.DeleteSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1"); err != nil {
 		t.Fatalf("DeleteSandboxAudited(unnamed): %v", err)
 	}
+
+	// Deleting an unnamed sandbox credential in nsOther must not delete a legacy personal credential for sbx-1 in ns.
+	if err := providers.Set(ctx, memberID, ServiceOpenAI, ScopeSandbox, "sbx-1", "sk-legacy-personal"); err != nil {
+		t.Fatalf("Set(legacy personal): %v", err)
+	}
+	if _, err := providers.pool.Exec(ctx, `UPDATE service_credentials SET namespace=$1 WHERE user_id=$2 AND service=$3 AND scope='sandbox' AND sandbox_name='sbx-1' AND namespace IS NULL`,
+		ns, memberID, ServiceOpenAI); err != nil {
+		t.Fatal(err)
+	}
+	if err := providers.DeleteSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1"); err != nil {
+		t.Fatalf("DeleteSandboxAudited(nsOther): %v", err)
+	}
+	hasLegacy, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "")
+	if err != nil || !hasLegacy {
+		t.Fatalf("legacy personal sandbox credential was deleted cross-namespace: has=%v err=%v", hasLegacy, err)
+	}
 	hasLeak, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "personal-only")
 	if err != nil {
 		t.Fatalf("HasForSandboxInNamespace leak check: %v", err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -406,14 +407,7 @@ func (s *Store) delete(ctx context.Context, actorUserID, namespace, service, sco
 			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='user'`, actorUserID, service)
 		}
 	case ScopeSandbox:
-		if strings.TrimSpace(namespace) != "" {
-			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4 AND namespace=$5`, actorUserID, service, targetKey, sandboxName, strings.TrimSpace(namespace))
-		} else {
-			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4`, actorUserID, service, targetKey, sandboxName)
-		}
-		if err == nil && targetKey == "" {
-			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='sandbox' AND sandbox_name=$3`, actorUserID, service, sandboxName)
-		}
+		err = deleteSandboxCredentialTx(ctx, tx, actorUserID, namespace, service, sandboxName, targetKey)
 	case ScopeNamespace:
 		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE namespace=$1 AND service=$2 AND target_key=$3 AND scope='namespace'`, strings.TrimSpace(namespace), service, targetKey)
 	}
@@ -434,6 +428,35 @@ func (s *Store) delete(ctx context.Context, actorUserID, namespace, service, sco
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit provider credential removal")
+	}
+	return nil
+}
+
+func deleteSandboxCredentialTx(ctx context.Context, tx pgx.Tx, actorUserID, namespace, service, sandboxName, targetKey string) error {
+	if ns := strings.TrimSpace(namespace); ns != "" {
+		var deletedID string
+		err := tx.QueryRow(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4 AND namespace=$5 RETURNING id`,
+			actorUserID, service, targetKey, sandboxName, ns).Scan(&deletedID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if targetKey == "" && deletedID != "" {
+			_, err = tx.Exec(ctx, `DELETE FROM provider_credentials WHERE id=$1`, deletedID)
+			return err
+		}
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service=$2 AND target_key=$3 AND scope='sandbox' AND sandbox_name=$4`,
+		actorUserID, service, targetKey, sandboxName); err != nil {
+		return err
+	}
+	if targetKey == "" {
+		_, err := tx.Exec(ctx, `DELETE FROM provider_credentials WHERE user_id=$1 AND service=$2 AND scope='sandbox' AND sandbox_name=$3`,
+			actorUserID, service, sandboxName)
+		return err
 	}
 	return nil
 }
