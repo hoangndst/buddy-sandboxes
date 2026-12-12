@@ -489,7 +489,7 @@ Tenant lives in the installation namespace. Its name is the assigned namespace.
 
 
 
-TenantSpec binds a personal namespace to one admitted account.
+TenantSpec binds a tenant namespace to one admitted account or organization.
 
 
 
@@ -498,6 +498,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | :--- | :--- | :--- | :--- |
+| `kind` _string_ |  | personal | Enum: [personal org]<br /> |
 | `operationID` _string_ |  |  | Pattern: `^op_[a-z2-7]\{26\}$`<br /> |
 | `userID` _string_ |  |  | Pattern: `^usr_[a-z2-7]\{26\}$`<br /> |
 | `policyVersion` _string_ |  |  | Pattern: `^[a-zA-Z0-9]([-_.a-zA-Z0-9]\{0,61\}[a-zA-Z0-9])?$`<br /> |
