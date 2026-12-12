@@ -10,8 +10,11 @@ export async function GET() {
   try { response = await apiFetch(`/api/v1/auth/login-attempts/${encodeURIComponent(attemptId)}`, { headers }); }
   catch { return Response.json({ status: "unavailable" }, { status: 503, headers: { "cache-control": "no-store" } }); }
   if (!response.ok) {
-    attempt.destroy(); await attempt.save();
-    return Response.json({ status: response.status === 401 ? "expired" : "unavailable" }, { status: response.status === 401 ? 401 : 503, headers: { "cache-control": "no-store" } });
+    if (response.status === 401) {
+      attempt.destroy(); await attempt.save();
+      return Response.json({ status: "expired" }, { status: 401, headers: { "cache-control": "no-store" } });
+    }
+    return Response.json({ status: "unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
   }
   const result = await response.json().catch(() => null) as Record<string, unknown> | null;
   if (!result || typeof result.status !== "string") return Response.json({ status: "unavailable" }, { status: 502, headers: { "cache-control": "no-store" } });
@@ -25,6 +28,13 @@ export async function GET() {
   catch { return Response.json({ status: "unavailable" }, { status: 503, headers: { "cache-control": "no-store" } }); }
   const issued = await complete.json().catch(() => null) as Record<string, unknown> | null;
   if (!complete.ok || issued?.status !== "authenticated" || typeof issued.token !== "string") {
+    if (complete.status !== 401 && complete.status !== 409 && complete.ok) {
+      attempt.destroy(); await attempt.save();
+      return Response.json({ status: "failed" }, { status: 502, headers: { "cache-control": "no-store" } });
+    }
+    if (complete.status !== 401 && complete.status !== 409) {
+      return Response.json({ status: "unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+    }
     attempt.destroy(); await attempt.save();
     return Response.json({ status: "failed" }, { status: 409, headers: { "cache-control": "no-store" } });
   }
