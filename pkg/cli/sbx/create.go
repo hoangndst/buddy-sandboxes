@@ -74,7 +74,6 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 		flagMaxTokens   int64
 		flagMaxCost     int64
 		flagMaxTurns    int
-		flagNamespace   string
 		flagTestOracle  []string
 	)
 
@@ -128,8 +127,8 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			if flagBranch != "" {
 				req.TargetBranch = &flagBranch
 			}
-			if flagNamespace != "" {
-				req.Namespace = flagNamespace
+			if strings.TrimSpace(opt.Namespace) != "" {
+				req.Namespace = strings.TrimSpace(opt.Namespace)
 			}
 			if len(flagTestOracle) > 0 {
 				req.TestOracle = flagTestOracle
@@ -157,7 +156,6 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().Int64Var(&flagMaxTokens, "max-tokens", 0, "Maximum total tokens budget (input + output)")
 	cmd.Flags().Int64Var(&flagMaxCost, "max-cost", 0, "Maximum cost budget in cents")
 	cmd.Flags().IntVar(&flagMaxTurns, "max-turns", 0, "Maximum agent turns budget")
-	cmd.Flags().StringVarP(&flagNamespace, "namespace", "n", "", "Kubernetes namespace (defaults to user namespace)")
 	cmd.Flags().StringArrayVar(&flagTestOracle, "test-oracle", nil, "Protected test paths or globs (repeatable)")
 
 	return cmd
