@@ -101,6 +101,10 @@ type sandboxSessionTerminator interface {
 	TerminateSandboxSessions(ctx context.Context, namespace, sandboxName, sandboxUID string)
 }
 
+type ExternalIdentityReader interface {
+	ListExternalIdentities(ctx context.Context, userID string) ([]identity.ExternalIdentityRecord, error)
+}
+
 type Handlers struct {
 	client              client.Client
 	kubeClient          kubernetes.Interface
@@ -112,6 +116,11 @@ type Handlers struct {
 	agents              AgentReader
 	harnesses           HarnessReader
 	customHarnesses     CustomHarnessConfig
+	externalIdentities  ExternalIdentityReader
+}
+
+func (h *Handlers) SetExternalIdentityReader(reader ExternalIdentityReader) {
+	h.externalIdentities = reader
 }
 
 func (h *Handlers) SetGitCredentials(store credentials.GitSandboxCredentialService) {
@@ -1156,6 +1165,19 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 		resp.User = principal.DisplayName
 		resp.Role = string(principal.Role)
 		resp.Roles = []string{string(principal.Role)}
+		if principal.ID != "" && h.externalIdentities != nil {
+			linked, err := h.externalIdentities.ListExternalIdentities(r.Context(), principal.ID)
+			if err != nil {
+				http.Error(w, "Unable to load linked identities", http.StatusServiceUnavailable)
+				return
+			}
+			for _, item := range linked {
+				resp.ExternalIdentities = append(resp.ExternalIdentities, apiv1.ExternalIdentitySummary{
+					Provider: item.Provider,
+					Login:    item.Login,
+				})
+			}
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

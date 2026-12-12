@@ -765,6 +765,21 @@
         ],
         "type": "object"
       },
+      "ExternalIdentitySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "type": "object"
+      },
       "FileEntry": {
         "additionalProperties": false,
         "properties": {
@@ -2124,6 +2139,15 @@
         "properties": {
           "authMode": {
             "type": "string"
+          },
+          "externalIdentities": {
+            "items": {
+              "$ref": "#/components/schemas/ExternalIdentitySummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
