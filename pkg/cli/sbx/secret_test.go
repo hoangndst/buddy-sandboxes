@@ -57,6 +57,7 @@ func TestSecretSetAndListFlags(t *testing.T) {
 	setCmd := newCreateSecretCmd()
 	setCmd.SetArgs([]string{
 		"openai",
+		"--name", "azure",
 		"--url", "https://test.openai.azure.com/openai/v1",
 		"--model", "gpt-6-luna",
 		"--rpm", "1000",
@@ -252,5 +253,12 @@ func TestNamedSecretSetGetDeleteFlags(t *testing.T) {
 	gitCmd.SetArgs([]string{"github", "--repo", "https://github.com/org/repo", "--name", "bad"})
 	if err := gitCmd.Execute(); err == nil || !strings.Contains(err.Error(), "--name is not valid") {
 		t.Fatalf("expected --name error for github, got %v", err)
+	}
+
+	// missing --name rejected locally for provider credentials before prompting
+	unnamedCmd := newCreateSecretCmd()
+	unnamedCmd.SetArgs([]string{"openai"})
+	if err := unnamedCmd.Execute(); err == nil {
+		t.Fatal("expected error for provider credential without --name")
 	}
 }

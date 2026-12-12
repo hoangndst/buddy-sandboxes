@@ -75,31 +75,7 @@ func (h *TaskHandlers) validateHarnessForAgent(r *http.Request, harnessID, owner
 	return harness.ID, 0, ""
 }
 
-func (h *TaskHandlers) validateCredentialForHarness(
-	ctx context.Context,
-	principal identity.Principal,
-	lookupNS string,
-	harnessID string,
-	credentialID string,
-	requireNamespaceScope bool,
-) (int, string) {
-	if h.server == nil || h.server.providerCredentials == nil {
-		return 0, ""
-	}
-	meta, err := h.server.providerCredentials.GetByIDInNamespace(ctx, credentialID, principal.ID, lookupNS, "")
-	if err != nil {
-		return http.StatusBadRequest, "Referenced credential was not found or is not accessible"
-	}
-	desc, ok := credentials.LookupService(meta.Service)
-	if !ok || desc.Kind != credentials.ServiceKindProvider {
-		return http.StatusBadRequest, fmt.Sprintf("Credential %q is not a provider credential", credentialID)
-	}
-	if meta.Scope == credentials.ScopeSandbox {
-		return http.StatusBadRequest, "Sandbox-scoped credentials cannot be bound to agents or tasks"
-	}
-	if requireNamespaceScope && meta.Scope != credentials.ScopeNamespace {
-		return http.StatusBadRequest, "Namespace-owned agents require a namespace-scoped credential"
-	}
+func (h *TaskHandlers) resolveHarnessSpec(ctx context.Context, harnessID string) agents.HarnessSpec {
 	var spec agents.HarnessSpec
 	if builtinSpec, ok := agents.BuiltinHarness(harnessID); ok && builtinSpec != nil {
 		spec = *builtinSpec
@@ -117,6 +93,35 @@ func (h *TaskHandlers) validateCredentialForHarness(
 			}
 		}
 	}
+	return spec
+}
+
+func (h *TaskHandlers) validateCredentialForHarness(
+	ctx context.Context,
+	principal identity.Principal,
+	lookupNS string,
+	harnessID string,
+	credentialID string,
+	requireNamespaceScope bool,
+) (int, string) {
+	if h.credentials == nil {
+		return http.StatusServiceUnavailable, "Provider credential store is unavailable"
+	}
+	meta, err := h.credentials.GetByIDInNamespace(ctx, credentialID, principal.ID, lookupNS, "")
+	if err != nil {
+		return http.StatusBadRequest, "Referenced credential was not found or is not accessible"
+	}
+	desc, ok := credentials.LookupService(meta.Service)
+	if !ok || desc.Kind != credentials.ServiceKindProvider {
+		return http.StatusBadRequest, fmt.Sprintf("Credential %q is not a provider credential", credentialID)
+	}
+	if meta.Scope == credentials.ScopeSandbox {
+		return http.StatusBadRequest, "Sandbox-scoped credentials cannot be bound to agents or tasks"
+	}
+	if requireNamespaceScope && meta.Scope != credentials.ScopeNamespace {
+		return http.StatusBadRequest, "Namespace-owned agents require a namespace-scoped credential"
+	}
+	spec := h.resolveHarnessSpec(ctx, harnessID)
 	if err := agents.ValidateHarnessProvider(spec, meta.Service); err != nil {
 		return http.StatusBadRequest, err.Error()
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
@@ -1062,5 +1063,159 @@ func TestTaskBudgetValidationAndResponses(t *testing.T) {
 	}
 	if gotExec.UsedInputTokens != 1200 || gotExec.UsedOutputTokens != 300 || gotExec.UsedCachedTokens != 400 || gotExec.UsedTurns != 3 || gotExec.UsedCostCents != 1.5 {
 		t.Fatalf("unexpected execution usage fields: %+v", gotExec)
+	}
+}
+
+type stubCredentialIDLookup struct {
+	creds map[string]struct {
+		userID string
+		meta   credentials.Metadata
+	}
+}
+
+func (s *stubCredentialIDLookup) GetByIDInNamespace(_ context.Context, id, userID, ns, _ string) (credentials.Metadata, error) {
+	entry, ok := s.creds[id]
+	if !ok {
+		return credentials.Metadata{}, fmt.Errorf("not found")
+	}
+	if entry.meta.Scope == credentials.ScopeNamespace {
+		if entry.meta.Namespace != ns || ns == "" {
+			return credentials.Metadata{}, fmt.Errorf("forbidden")
+		}
+		return entry.meta, nil
+	}
+	if entry.userID != userID {
+		return credentials.Metadata{}, fmt.Errorf("forbidden")
+	}
+	return entry.meta, nil
+}
+
+func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
+	memStore := newMemTaskStore()
+	h := NewTaskHandlers(nil, memStore, nil)
+	ctx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID:        "user-1",
+		Namespace: "ns-1",
+		Role:      "user",
+	}), "ns-1")
+
+	// 1. Fail closed when credential store is unavailable.
+	credOpenAI := "cred-openai-user"
+	reqBody, _ := json.Marshal(apiv1.CreateAgentRequest{
+		Name:         "Agent No Store",
+		HarnessID:    "codex",
+		ModelName:    "gpt-5",
+		OwnerKind:    "user",
+		CredentialID: &credOpenAI,
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(reqBody)).WithContext(ctx))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when credential store unavailable, got %d: %s", w.Code, w.Body.String())
+	}
+
+	lookup := &stubCredentialIDLookup{
+		creds: map[string]struct {
+			userID string
+			meta   credentials.Metadata
+		}{
+			"cred-openai-user": {userID: "user-1", meta: credentials.Metadata{ID: "cred-openai-user", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeUser}},
+			"cred-ant-user":    {userID: "user-1", meta: credentials.Metadata{ID: "cred-ant-user", Service: credentials.ServiceAnthropic, Scope: credentials.ScopeUser}},
+			"cred-other-user":  {userID: "user-2", meta: credentials.Metadata{ID: "cred-other-user", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeUser}},
+			"cred-git":         {userID: "user-1", meta: credentials.Metadata{ID: "cred-git", Service: credentials.ServiceGitHub, Scope: credentials.ScopeUser}},
+			"cred-sandbox":     {userID: "user-1", meta: credentials.Metadata{ID: "cred-sandbox", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeSandbox, SandboxName: "sbx-1"}},
+			"cred-ns":          {userID: "user-2", meta: credentials.Metadata{ID: "cred-ns", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeNamespace, Namespace: "ns-1"}},
+		},
+	}
+	h.SetCredentials(lookup)
+
+	// 2. Reject cross-user, git, sandbox-scoped, and mismatched-provider credentials on agent creation.
+	for _, bad := range []struct {
+		name    string
+		harness string
+		credID  string
+	}{
+		{"cross-user", "codex", "cred-other-user"},
+		{"git-cred", "codex", "cred-git"},
+		{"sandbox-cred", "codex", "cred-sandbox"},
+		{"wrong-provider", "codex", "cred-ant-user"},
+	} {
+		b, _ := json.Marshal(apiv1.CreateAgentRequest{
+			Name:         bad.name,
+			HarnessID:    bad.harness,
+			ModelName:    "gpt-5",
+			OwnerKind:    "user",
+			CredentialID: &bad.credID,
+		})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(b)).WithContext(ctx))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d: %s", bad.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Reject user-scoped credential on namespace-owned agent.
+	nsOwnerReq, _ := json.Marshal(apiv1.CreateAgentRequest{
+		Name:           "NS Agent",
+		HarnessID:      "codex",
+		ModelName:      "gpt-5",
+		OwnerKind:      "namespace",
+		OwnerNamespace: "ns-1",
+		CredentialID:   &credOpenAI,
+	})
+	nsCtx := WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID:        "user-1",
+		Namespace: "ns-1",
+		Role:      "user",
+	}), "ns-1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(nsOwnerReq)).WithContext(nsCtx))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for user-scoped credential on namespace agent, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Flexible harness (opencode) accepts anthropic credential even with gpt-4.1 model.
+	credAnt := "cred-ant-user"
+	flexReq, _ := json.Marshal(apiv1.CreateAgentRequest{
+		Name:         "Flex Agent",
+		HarnessID:    "opencode",
+		ModelName:    "gpt-4.1",
+		OwnerKind:    "user",
+		CredentialID: &credAnt,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(flexReq)).WithContext(ctx))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for opencode + anthropic credential, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var flexAgent apiv1.AgentResponse
+	_ = json.NewDecoder(rec.Body).Decode(&flexAgent)
+
+	// 5. Task creation inherits and persists agent's credentialId.
+	taskBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		AgentID: flexAgent.ID,
+		Prompt:  "Verify inherited credential",
+	})
+	taskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(taskBody)).WithContext(ctx)
+	taskReq.Header.Set("Idempotency-Key", "idemp-inherit-1")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, taskReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for task inheriting agent credential, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var createdTask apiv1.TaskResponse
+	_ = json.NewDecoder(rec.Body).Decode(&createdTask)
+	if createdTask.CredentialID == nil || *createdTask.CredentialID != credAnt {
+		t.Fatalf("expected task to persist inherited credentialId %q, got %+v", credAnt, createdTask.CredentialID)
+	}
+
+	// 6. Deleting the agent's credential causes task creation without override to fail.
+	delete(lookup.creds, credAnt)
+	taskReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(taskBody)).WithContext(ctx)
+	taskReq2.Header.Set("Idempotency-Key", "idemp-inherit-2")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, taskReq2)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when inherited credential was deleted, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

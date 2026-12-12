@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
@@ -50,10 +51,20 @@ const defaultTenantNamespace = "default"
 type TaskHandlers struct {
 	server          *Server
 	store           TaskStore
+	credentials     credentialIDLookup
 	harnesses       HarnessReader
 	customHarnesses CustomHarnessConfig
 	dispatcher      *TaskDispatcher
 	router          chi.Router
+}
+
+type credentialIDLookup interface {
+	GetByIDInNamespace(ctx context.Context, id, userID, namespace, sandboxName string) (credentials.Metadata, error)
+}
+
+// SetCredentials configures the credential lookup used for agent and task validation.
+func (h *TaskHandlers) SetCredentials(lookup credentialIDLookup) {
+	h.credentials = lookup
 }
 
 // SetHarnesses configures the harness reader and custom harness policy for task submission checks.
@@ -64,10 +75,15 @@ func (h *TaskHandlers) SetHarnesses(harnesses HarnessReader, custom CustomHarnes
 
 // NewTaskHandlers creates a new TaskHandlers instance.
 func NewTaskHandlers(server *Server, store TaskStore, dispatcher *TaskDispatcher) *TaskHandlers {
+	var creds credentialIDLookup
+	if server != nil && server.providerCredentials != nil {
+		creds = server.providerCredentials
+	}
 	h := &TaskHandlers{
-		server:     server,
-		store:      store,
-		dispatcher: dispatcher,
+		server:      server,
+		store:       store,
+		credentials: creds,
+		dispatcher:  dispatcher,
 	}
 	h.router = h.initRouter()
 	return h
@@ -187,10 +203,6 @@ func (h *TaskHandlers) validateTaskCredential(
 	ns, agentID string,
 	rawCredID *string,
 ) (*string, int, string) {
-	if rawCredID == nil || strings.TrimSpace(*rawCredID) == "" {
-		return nil, 0, ""
-	}
-	trimmed := strings.TrimSpace(*rawCredID)
 	agent, err := h.store.GetAgent(r.Context(), agentID)
 	if err != nil {
 		return nil, http.StatusInternalServerError, msgInternalServerError
@@ -199,10 +211,25 @@ func (h *TaskHandlers) validateTaskCredential(
 	if agent.HarnessID != nil && strings.TrimSpace(*agent.HarnessID) != "" {
 		harnessID = strings.TrimSpace(*agent.HarnessID)
 	}
-	if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ns, harnessID, trimmed, false); status != 0 {
+	var effectiveCredID string
+	if rawCredID != nil && strings.TrimSpace(*rawCredID) != "" {
+		effectiveCredID = strings.TrimSpace(*rawCredID)
+	} else if agent.CredentialID != nil && strings.TrimSpace(*agent.CredentialID) != "" {
+		effectiveCredID = strings.TrimSpace(*agent.CredentialID)
+	}
+	if effectiveCredID == "" {
+		if h.credentials != nil {
+			spec := h.resolveHarnessSpec(r.Context(), harnessID)
+			if spec.Provider != "" {
+				return nil, http.StatusBadRequest, "credentialId is required for this agent"
+			}
+		}
+		return nil, 0, ""
+	}
+	if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ns, harnessID, effectiveCredID, false); status != 0 {
 		return nil, status, errMsg
 	}
-	return &trimmed, 0, ""
+	return &effectiveCredID, 0, ""
 }
 
 func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request) {

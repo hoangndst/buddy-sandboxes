@@ -559,6 +559,31 @@ const (
 	exitCodeConfig  = 78
 )
 
+func (d *TaskDispatcher) resolveTaskCredentialProvider(ctx context.Context, task *store.Task, credID string) string {
+	if credID == "" || d.providerCredentials == nil {
+		return ""
+	}
+	type idLookup interface {
+		GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
+	}
+	lookup, ok := d.providerCredentials.(idLookup)
+	if !ok {
+		return ""
+	}
+	meta, err := lookup.GetByIDInNamespace(ctx, credID, task.UserID, task.Namespace, "")
+	if err != nil {
+		return ""
+	}
+	return meta.Service
+}
+
+func resolveTaskHarnessID(profile *store.Agent, harness *agents.HarnessSpec) string {
+	if harness != nil && harness.ID != "" {
+		return harness.ID
+	}
+	return agents.CanonicalHarnessID(profile.HarnessType)
+}
+
 func resolveTaskCredentialID(task *store.Task, profile *store.Agent) string {
 	if task != nil && task.CredentialID != nil && strings.TrimSpace(*task.CredentialID) != "" {
 		return strings.TrimSpace(*task.CredentialID)
@@ -869,6 +894,10 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	agent := agents.AgentFromStore(profile)
+	credID := resolveTaskCredentialID(task, profile)
+	if provider := d.resolveTaskCredentialProvider(ctx, task, credID); provider != "" {
+		agent.Provider = provider
+	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
@@ -884,11 +913,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	if task.TargetBranch != nil {
 		baseRef = *task.TargetBranch
 	}
-	harnessID := agents.CanonicalHarnessID(profile.HarnessType)
-	if harness != nil && harness.ID != "" {
-		harnessID = harness.ID
-	}
-	credID := resolveTaskCredentialID(task, profile)
+	harnessID := resolveTaskHarnessID(profile, harness)
 	snap := store.ExecutionSnapshot{
 		AgentID:      profile.ID,
 		HarnessID:    harnessID,

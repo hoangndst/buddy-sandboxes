@@ -84,10 +84,11 @@ func resolveSecretService(
 	if !descriptor.RequiresRepository && options.repository != "" {
 		return "", descriptor, fmt.Errorf("--repo is not valid for %s credentials", descriptor.DisplayName)
 	}
-	if options.name != "" {
-		if descriptor.Kind == credentials.ServiceKindGitRepository {
+	if descriptor.Kind == credentials.ServiceKindGitRepository {
+		if options.name != "" {
 			return "", descriptor, fmt.Errorf("--name is not valid for %s credentials", descriptor.DisplayName)
 		}
+	} else {
 		if err := credentials.ValidateCredentialName(options.name); err != nil {
 			return "", descriptor, err
 		}
