@@ -363,6 +363,34 @@ func (c *Client) DeleteCredential(ctx context.Context, service, sandbox string, 
 	return nil
 }
 
+// DeleteCredentialByID removes a credential by its stable ID.
+func (c *Client) DeleteCredentialByID(ctx context.Context, id string) error {
+	if err := c.validateCredentialEndpoint(); err != nil {
+		return err
+	}
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return fmt.Errorf("credential ID is required")
+	}
+	query := url.Values{}
+	query.Set("id", trimmedID)
+	path := c.endpoint + "/api/v1/credentials?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return err
+	}
+	c.setHeaders(req)
+	resp, err := clientWithoutRedirects(c.httpClient).Do(req)
+	if err != nil {
+		return fmt.Errorf("remove credential by id: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("remove credential by id failed with status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // SetGitCredential stores a GitHub token for one exact repository.
 func (c *Client) SetGitCredential(ctx context.Context, repository, sandbox, value string) error {
 	if err := c.validateCredentialEndpoint(); err != nil {

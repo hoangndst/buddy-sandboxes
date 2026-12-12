@@ -1624,6 +1624,22 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "deleteCredentialByID",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/credentials",
+		Summary:       "Delete credential by ID",
+		Description:   "Removes a configured provider or git credential by its credential ID.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Credentials"},
+	}, func(ctx context.Context, input *struct {
+		ID string `query:"id" doc:"Credential ID"`
+	}) (*struct {
+		Status int
+	}, error) {
+		return &struct{ Status int }{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "acceptNamespaceInvitation",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/invitations/accept",

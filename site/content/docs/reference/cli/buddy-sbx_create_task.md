@@ -35,6 +35,7 @@ buddy-sbx create task [flags]
 ```
   -a, --agent string              Agent ID (required)
   -b, --branch string             Target git branch
+      --credential-id string      Provider credential ID override
   -h, --help                      help for task
       --max-attempts int          Maximum execution attempts (default 1)
       --max-cost int              Maximum cost budget in cents

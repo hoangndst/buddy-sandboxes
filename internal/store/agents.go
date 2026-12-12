@@ -20,6 +20,7 @@ type Agent struct {
 	HarnessID                  *string   `json:"harnessId,omitempty"`
 	OwnerKind                  string    `json:"ownerKind,omitempty"`
 	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
+	CredentialID               *string   `json:"credentialId,omitempty"`
 	Enabled                    bool      `json:"enabled"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`
@@ -36,6 +37,7 @@ type AgentUpdate struct {
 	Name                       *string
 	Description                *string
 	HarnessID                  *string
+	CredentialID               *string
 	ModelName                  *string
 	SystemPrompt               *string
 	VerificationCommand        *string
@@ -45,7 +47,7 @@ type AgentUpdate struct {
 	Enabled                    *bool
 }
 
-const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at`
+const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at`
 
 func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
@@ -64,9 +66,9 @@ func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 func scanAgent(row pgx.Row) (*Agent, error) {
 	var agent Agent
 	var harnessID string
-	var desc, sysPrompt, verifyCmd *string
+	var desc, sysPrompt, verifyCmd, credID *string
 	err := row.Scan(
-		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &agent.Enabled,
+		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &agent.Enabled,
 		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
 		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
 	)
@@ -75,6 +77,10 @@ func scanAgent(row pgx.Row) (*Agent, error) {
 	}
 	agent.HarnessID = &harnessID
 	agent.HarnessType = harnessID
+	if credID != nil && strings.TrimSpace(*credID) != "" {
+		trimmed := strings.TrimSpace(*credID)
+		agent.CredentialID = &trimmed
+	}
 	if desc != nil {
 		agent.Description = *desc
 	}
@@ -119,14 +125,20 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 		agent.VerificationTimeoutSeconds = 300
 	}
 
+	var credID *string
+	if agent.CredentialID != nil && strings.TrimSpace(*agent.CredentialID) != "" {
+		trimmed := strings.TrimSpace(*agent.CredentialID)
+		credID = &trimmed
+	}
+
 	created, err := scanAgent(p.Pool.QueryRow(ctx, `
 		INSERT INTO agents (
-			id, name, description, harness_id, owner_kind, owner_namespace, enabled,
+			id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled,
 			model_name, system_prompt, verification_command, max_steps,
 			timeout_seconds, verification_timeout_seconds, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
 		RETURNING `+agentSelectCols,
-		agent.ID, agent.Name, agent.Description, harnessID, ownerKind, agent.OwnerNamespace, agent.Enabled,
+		agent.ID, agent.Name, agent.Description, harnessID, ownerKind, agent.OwnerNamespace, credID, agent.Enabled,
 		agent.ModelName, agent.SystemPrompt, agent.VerificationCommand, agent.MaxSteps,
 		agent.TimeoutSeconds, agent.VerificationTimeoutSeconds,
 	))
@@ -137,7 +149,7 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 				return fmt.Errorf("%w: agent %q already exists", ErrConflict, agent.ID)
 			}
 			if pgErr.Code == "23503" {
-				return fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, harnessID)
+				return mapAgentForeignKeyError(pgErr, harnessID)
 			}
 		}
 		return fmt.Errorf("insert agent: %w", err)
@@ -184,6 +196,7 @@ type agentPatchValues struct {
 	name          string
 	description   string
 	harnessID     string
+	credentialID  *string
 	modelName     string
 	systemPrompt  string
 	verifyCmd     string
@@ -208,6 +221,12 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 	if existing.HarnessID != nil {
 		out.harnessID = *existing.HarnessID
 	}
+	if existing.CredentialID != nil {
+		trimmed := strings.TrimSpace(*existing.CredentialID)
+		if trimmed != "" {
+			out.credentialID = &trimmed
+		}
+	}
 
 	if patch.Name != nil {
 		trimmed := strings.TrimSpace(*patch.Name)
@@ -225,6 +244,14 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 			return agentPatchValues{}, fmt.Errorf("%w: harnessId cannot be empty", ErrInvalidInput)
 		}
 		out.harnessID = trimmed
+	}
+	if patch.CredentialID != nil {
+		trimmed := strings.TrimSpace(*patch.CredentialID)
+		if trimmed == "" {
+			out.credentialID = nil
+		} else {
+			out.credentialID = &trimmed
+		}
 	}
 	if patch.ModelName != nil {
 		trimmed := strings.TrimSpace(*patch.ModelName)
@@ -246,6 +273,13 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 		out.enabled = *patch.Enabled
 	}
 	return out, nil
+}
+
+func mapAgentForeignKeyError(pgErr *pgconn.PgError, harnessID string) error {
+	if strings.Contains(pgErr.ConstraintName, "credential") {
+		return fmt.Errorf("%w: invalid credentialId", ErrInvalidInput)
+	}
+	return fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, harnessID)
 }
 
 func applyAgentNumericPatch(out *agentPatchValues, patch AgentUpdate) error {
@@ -273,8 +307,9 @@ func applyAgentNumericPatch(out *agentPatchValues, patch AgentUpdate) error {
 // UpdateAgent applies a partial update to an existing agent.
 func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate) (*Agent, error) {
 	if patch.Name == nil && patch.Description == nil && patch.HarnessID == nil &&
-		patch.ModelName == nil && patch.SystemPrompt == nil && patch.VerificationCommand == nil &&
-		patch.MaxSteps == nil && patch.TimeoutSeconds == nil && patch.VerificationTimeoutSeconds == nil &&
+		patch.CredentialID == nil && patch.ModelName == nil && patch.SystemPrompt == nil &&
+		patch.VerificationCommand == nil && patch.MaxSteps == nil &&
+		patch.TimeoutSeconds == nil && patch.VerificationTimeoutSeconds == nil &&
 		patch.Enabled == nil {
 		return nil, fmt.Errorf("%w: no updatable fields provided", ErrInvalidInput)
 	}
@@ -303,23 +338,24 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 		SET name = $2,
 		    description = $3,
 		    harness_id = $4,
-		    model_name = $5,
-		    system_prompt = $6,
-		    verification_command = $7,
-		    max_steps = $8,
-		    timeout_seconds = $9,
-		    verification_timeout_seconds = $10,
-		    enabled = $11,
+		    credential_id = $5,
+		    model_name = $6,
+		    system_prompt = $7,
+		    verification_command = $8,
+		    max_steps = $9,
+		    timeout_seconds = $10,
+		    verification_timeout_seconds = $11,
+		    enabled = $12,
 		    updated_at = NOW()
 		WHERE id = $1
 		RETURNING `+agentSelectCols,
-		id, vals.name, vals.description, vals.harnessID, vals.modelName, vals.systemPrompt,
+		id, vals.name, vals.description, vals.harnessID, vals.credentialID, vals.modelName, vals.systemPrompt,
 		vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled,
 	))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			return nil, fmt.Errorf("%w: unknown harness %q", ErrInvalidInput, vals.harnessID)
+			return nil, mapAgentForeignKeyError(pgErr, vals.harnessID)
 		}
 		return nil, fmt.Errorf("update agent: %w", err)
 	}

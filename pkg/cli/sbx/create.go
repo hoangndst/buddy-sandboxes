@@ -66,15 +66,16 @@ Supported resource types:
 func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
-		flagWorkspace   string
-		flagPrompt      string
-		flagAgent       string
-		flagBranch      string
-		flagMaxAttempts int
-		flagMaxTokens   int64
-		flagMaxCost     int64
-		flagMaxTurns    int
-		flagTestOracle  []string
+		flagWorkspace    string
+		flagPrompt       string
+		flagAgent        string
+		flagBranch       string
+		flagMaxAttempts  int
+		flagMaxTokens    int64
+		flagMaxCost      int64
+		flagMaxTurns     int
+		flagCredentialID string
+		flagTestOracle   []string
 	)
 
 	cmd := &cobra.Command{
@@ -130,6 +131,10 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			if strings.TrimSpace(opt.Namespace) != "" {
 				req.Namespace = strings.TrimSpace(opt.Namespace)
 			}
+			if strings.TrimSpace(flagCredentialID) != "" {
+				trimmed := strings.TrimSpace(flagCredentialID)
+				req.CredentialID = &trimmed
+			}
 			if len(flagTestOracle) > 0 {
 				req.TestOracle = flagTestOracle
 			}
@@ -156,6 +161,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().Int64Var(&flagMaxTokens, "max-tokens", 0, "Maximum total tokens budget (input + output)")
 	cmd.Flags().Int64Var(&flagMaxCost, "max-cost", 0, "Maximum cost budget in cents")
 	cmd.Flags().IntVar(&flagMaxTurns, "max-turns", 0, "Maximum agent turns budget")
+	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "", "Provider credential ID override")
 	cmd.Flags().StringArrayVar(&flagTestOracle, "test-oracle", nil, "Protected test paths or globs (repeatable)")
 
 	return cmd
@@ -167,6 +173,7 @@ func newCreateAgentCmd(opts ...*RootOptions) *cobra.Command {
 		flagID             string
 		flagDescription    string
 		flagHarness        string
+		flagCredentialID   string
 		flagModel          string
 		flagOwnerKind      string
 		flagOwnerNamespace string
@@ -213,6 +220,10 @@ func newCreateAgentCmd(opts ...*RootOptions) *cobra.Command {
 				SystemPrompt:        flagSystemPrompt,
 				VerificationCommand: flagVerifyCmd,
 			}
+			if strings.TrimSpace(flagCredentialID) != "" {
+				trimmed := strings.TrimSpace(flagCredentialID)
+				req.CredentialID = &trimmed
+			}
 			if flagMaxSteps > 0 {
 				req.MaxSteps = &flagMaxSteps
 			}
@@ -235,6 +246,7 @@ func newCreateAgentCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&flagID, "id", "", "Optional explicit agent ID")
 	cmd.Flags().StringVar(&flagDescription, "description", "", "Agent description")
 	cmd.Flags().StringVar(&flagHarness, "harness", "", "Harness ID (required, e.g. codex, claude-code, opencode)")
+	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "", "Provider credential ID to bind to this agent")
 	cmd.Flags().StringVar(&flagModel, "model", "", "Model identifier (required)")
 	cmd.Flags().StringVar(&flagOwnerKind, "owner-kind", "", "Owner kind (user, namespace, or platform)")
 	cmd.Flags().StringVar(&flagOwnerNamespace, "owner-namespace", "", "Owner namespace")
@@ -264,7 +276,8 @@ Supported services:
 		},
 	}
 
-	cmd.Flags().StringVar(&options.name, "name", "", "Optional named credential key (e.g. xai)")
+	cmd.Flags().StringVar(&options.name, "name", "",
+		"Credential name (required for provider credentials, e.g. primary, xai)")
 	cmd.Flags().StringVar(&options.sandbox, "sandbox", "", "Limit the key to one of your sandboxes")
 	cmd.Flags().StringVar(&options.repository, "repo", "", "GitHub HTTPS repository URL for GitHub credentials")
 	cmd.Flags().StringVar(&options.baseURL, "url", "", "Custom provider base URL")

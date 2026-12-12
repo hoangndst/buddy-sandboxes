@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
@@ -70,6 +73,59 @@ func (h *TaskHandlers) validateHarnessForAgent(r *http.Request, harnessID, owner
 		}
 	}
 	return harness.ID, 0, ""
+}
+
+func (h *TaskHandlers) resolveHarnessSpec(ctx context.Context, harnessID string) agents.HarnessSpec {
+	var spec agents.HarnessSpec
+	if builtinSpec, ok := agents.BuiltinHarness(harnessID); ok && builtinSpec != nil {
+		spec = *builtinSpec
+	}
+	if h.harnesses != nil {
+		if stored, hErr := h.harnesses.GetHarness(ctx, harnessID); hErr == nil {
+			if resolved := agents.ResolveHarness(&agents.HarnessSpec{
+				ID:       stored.ID,
+				Name:     stored.Name,
+				Image:    stored.Image,
+				Provider: stored.Provider,
+				Builtin:  stored.Builtin,
+			}); resolved != nil {
+				spec = *resolved
+			}
+		}
+	}
+	return spec
+}
+
+func (h *TaskHandlers) validateCredentialForHarness(
+	ctx context.Context,
+	principal identity.Principal,
+	lookupNS string,
+	harnessID string,
+	credentialID string,
+	requireNamespaceScope bool,
+) (int, string) {
+	if h.credentials == nil {
+		return http.StatusServiceUnavailable, "Provider credential store is unavailable"
+	}
+	meta, err := h.credentials.GetByIDInNamespace(ctx, credentialID, principal.ID, lookupNS, "")
+	if err != nil {
+		return http.StatusBadRequest, "Referenced credential was not found or is not accessible"
+	}
+	desc, ok := credentials.LookupService(meta.Service)
+	if !ok || desc.Kind != credentials.ServiceKindProvider {
+		return http.StatusBadRequest, fmt.Sprintf("Credential %q is not a provider credential", credentialID)
+	}
+	if meta.Scope == credentials.ScopeSandbox {
+		return http.StatusBadRequest, "Sandbox-scoped credentials cannot be bound to agents or tasks"
+	}
+	if requireNamespaceScope && meta.Scope != credentials.ScopeNamespace {
+		return http.StatusBadRequest, "Namespace-owned agents require a namespace-scoped credential"
+	}
+	spec := h.resolveHarnessSpec(ctx, harnessID)
+	if err := agents.ValidateHarnessProvider(spec, meta.Service); err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+	return 0, ""
 }
 
 // CreateAgentHandler creates a new agent configuration.
@@ -146,6 +202,16 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		verifyTimeout = *req.VerificationTimeoutSeconds
 	}
 
+	var credID *string
+	if req.CredentialID != nil && strings.TrimSpace(*req.CredentialID) != "" {
+		trimmed := strings.TrimSpace(*req.CredentialID)
+		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ownerNamespace, harnessID, trimmed, ownerKind == agents.OwnerKindNamespace); status != 0 {
+			http.Error(w, errMsg, status)
+			return
+		}
+		credID = &trimmed
+	}
+
 	agent := &store.Agent{
 		ID:                         agentID,
 		Name:                       req.Name,
@@ -154,6 +220,7 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		HarnessID:                  &harnessID,
 		OwnerKind:                  ownerKind,
 		OwnerNamespace:             ownerNamespace,
+		CredentialID:               credID,
 		Enabled:                    enabled,
 		ModelName:                  req.ModelName,
 		SystemPrompt:               req.SystemPrompt,
@@ -260,6 +327,7 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 	patch := store.AgentUpdate{
 		Name:                       req.Name,
 		Description:                req.Description,
+		CredentialID:               req.CredentialID,
 		ModelName:                  req.ModelName,
 		SystemPrompt:               req.SystemPrompt,
 		VerificationCommand:        req.VerificationCommand,
@@ -269,6 +337,10 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 		Enabled:                    req.Enabled,
 	}
 
+	effectiveHarnessID := agents.CanonicalHarnessID(existing.HarnessType)
+	if existing.HarnessID != nil && strings.TrimSpace(*existing.HarnessID) != "" {
+		effectiveHarnessID = strings.TrimSpace(*existing.HarnessID)
+	}
 	if req.HarnessID != nil {
 		hid, status, errMsg := h.validateHarnessForAgent(r, *req.HarnessID, existing.OwnerKind, existing.OwnerNamespace)
 		if status != 0 {
@@ -276,6 +348,20 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		patch.HarnessID = &hid
+		effectiveHarnessID = hid
+	}
+
+	var credToValidate string
+	if req.CredentialID != nil {
+		credToValidate = strings.TrimSpace(*req.CredentialID)
+	} else if req.HarnessID != nil && existing.CredentialID != nil {
+		credToValidate = strings.TrimSpace(*existing.CredentialID)
+	}
+	if credToValidate != "" {
+		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, existing.OwnerNamespace, effectiveHarnessID, credToValidate, existing.OwnerKind == agents.OwnerKindNamespace); status != 0 {
+			http.Error(w, errMsg, status)
+			return
+		}
 	}
 
 	updated, err := h.store.UpdateAgent(r.Context(), id, patch)
@@ -347,6 +433,7 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		HarnessID:                  harnessID,
 		OwnerKind:                  a.OwnerKind,
 		OwnerNamespace:             a.OwnerNamespace,
+		CredentialID:               a.CredentialID,
 		Enabled:                    a.Enabled,
 		ModelName:                  a.ModelName,
 		SystemPrompt:               a.SystemPrompt,

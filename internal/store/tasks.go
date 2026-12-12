@@ -39,6 +39,7 @@ type Task struct {
 	UserID                 string     `json:"userId"`
 	Namespace              string     `json:"namespace"`
 	AgentID                *string    `json:"agentId,omitempty"`
+	CredentialID           *string    `json:"credentialId,omitempty"`
 	WorkspaceName          string     `json:"workspaceName"`
 	Prompt                 string     `json:"prompt"`
 	TargetBranch           *string    `json:"targetBranch,omitempty"`
@@ -86,6 +87,7 @@ type Execution struct {
 	ResolvedHarnessImage  *string    `json:"resolvedHarnessImage,omitempty"`
 	ResolvedImage         *string    `json:"resolvedImage,omitempty"`
 	ResolvedModel         *string    `json:"resolvedModel,omitempty"`
+	ResolvedCredentialID  *string    `json:"resolvedCredentialId,omitempty"`
 	ResolvedCredentialKey *string    `json:"resolvedCredentialKey,omitempty"`
 	ResolvedWorkspace     *string    `json:"resolvedWorkspace,omitempty"`
 	ResolvedBaseRef       *string    `json:"resolvedBaseRef,omitempty"`
@@ -165,7 +167,7 @@ func truncateOutput(s string) string {
 const harnessClaudeCode = "claude-code"
 
 const taskSelectColumns = `
-	t.id, t.user_id, t.namespace, t.agent_id, t.workspace_name,
+	t.id, t.user_id, t.namespace, t.agent_id, t.credential_id, t.workspace_name,
 	t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 	t.max_total_tokens, t.max_cost_microcents, t.max_turns,
 	t.used_input_tokens, t.used_output_tokens, t.used_cached_tokens, t.used_turns,
@@ -179,7 +181,7 @@ func scanTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
@@ -235,15 +237,15 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	// Insert task with ON CONFLICT to protect against concurrent key insertion race
 	insertTaskQuery := `
 		INSERT INTO tasks (
-			id, user_id, namespace, agent_id, workspace_name, prompt,
+			id, user_id, namespace, agent_id, credential_id, workspace_name, prompt,
 			target_branch, test_oracle, idempotency_key, status, max_attempts,
 			max_total_tokens, max_cost_microcents, max_turns, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
 		ON CONFLICT (user_id, idempotency_key) DO NOTHING
 		RETURNING created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, insertTaskQuery,
-		task.ID, task.UserID, task.Namespace, task.AgentID, task.WorkspaceName,
+		task.ID, task.UserID, task.Namespace, task.AgentID, task.CredentialID, task.WorkspaceName,
 		task.Prompt, task.TargetBranch, oracleJSON, task.IdempotencyKey, task.Status, task.MaxAttempts,
 		task.MaxTotalTokens, task.MaxCostMicrocents, task.MaxTurns,
 	).Scan(&task.CreatedAt, &task.UpdatedAt)
@@ -380,7 +382,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		SELECT id, task_id, namespace, workspace_name, attempt_number, worker_id,
 		       lease_name, sandbox_name, resolved_agent_id, resolved_harness_id,
 		       resolved_harness_image, resolved_image, resolved_model,
-		       resolved_credential_key, resolved_workspace, resolved_base_ref,
+		       resolved_credential_id, resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
 		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer, response,
 		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
@@ -393,7 +395,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 		&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
 		&e.LeaseName, &e.SandboxName, &e.ResolvedAgentID, &e.ResolvedHarnessID,
 		&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
-		&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
+		&e.ResolvedCredentialID, &e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 		&e.Status, &e.ExitCode, &e.VerificationPassed,
 		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
 		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
@@ -413,7 +415,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 		SELECT id, task_id, namespace, workspace_name, attempt_number, worker_id,
 		       lease_name, sandbox_name, resolved_agent_id, resolved_harness_id,
 		       resolved_harness_image, resolved_image, resolved_model,
-		       resolved_credential_key, resolved_workspace, resolved_base_ref,
+		       resolved_credential_id, resolved_credential_key, resolved_workspace, resolved_base_ref,
 		       status, exit_code, verification_passed,
 		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer, response,
 		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
@@ -435,7 +437,7 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 			&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
 			&e.LeaseName, &e.SandboxName, &e.ResolvedAgentID, &e.ResolvedHarnessID,
 			&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
-			&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
+			&e.ResolvedCredentialID, &e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 			&e.Status, &e.ExitCode, &e.VerificationPassed,
 			&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
 			&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
@@ -574,6 +576,7 @@ type ExecutionSnapshot struct {
 	HarnessID     string
 	Image         string
 	Model         string
+	CredentialID  string
 	CredentialKey string
 	Workspace     string
 	BaseRef       string
@@ -588,11 +591,12 @@ func (p *Postgres) RecordExecutionSnapshot(ctx context.Context, executionID stri
 		    resolved_image = NULLIF($4, ''),
 		    resolved_harness_image = NULLIF($4, ''),
 		    resolved_model = NULLIF($5, ''),
-		    resolved_credential_key = NULLIF($6, ''),
-		    resolved_workspace = NULLIF($7, ''),
-		    resolved_base_ref = NULLIF($8, '')
+		    resolved_credential_id = NULLIF($6, ''),
+		    resolved_credential_key = NULLIF($7, ''),
+		    resolved_workspace = NULLIF($8, ''),
+		    resolved_base_ref = NULLIF($9, '')
 		WHERE id = $1
-	`, executionID, snap.AgentID, snap.HarnessID, snap.Image, snap.Model, snap.CredentialKey, snap.Workspace, snap.BaseRef)
+	`, executionID, snap.AgentID, snap.HarnessID, snap.Image, snap.Model, snap.CredentialID, snap.CredentialKey, snap.Workspace, snap.BaseRef)
 	if err != nil {
 		return fmt.Errorf("record execution snapshot: %w", err)
 	}

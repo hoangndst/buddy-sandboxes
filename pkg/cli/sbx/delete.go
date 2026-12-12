@@ -13,10 +13,11 @@ import (
 func newDeleteCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
-		flagSandbox string
-		flagUser    string
-		flagRepo    string
-		flagName    string
+		flagSandbox      string
+		flagUser         string
+		flagRepo         string
+		flagName         string
+		flagCredentialID string
 	)
 
 	cmd := &cobra.Command{
@@ -47,24 +48,32 @@ Supported resource types:
   buddy-sbx delete sess my-box/sess-9b9ad3488cc2
 
   # Delete a stored credential secret
-  buddy-sbx delete secret openai
+  buddy-sbx delete secret openai --name primary
+
+  # Delete a stored credential by ID
+  buddy-sbx delete secret --credential-id cred-123
 
   # Delete a user token
   buddy-sbx delete token tok_abc --user usr_alice
 
   # Delete an agent
   buddy-sbx delete agent agent-go`,
-		Args: cobra.MinimumNArgs(2),
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer func() {
 				flagSandbox = ""
 				flagUser = ""
 				flagRepo = ""
 				flagName = ""
+				flagCredentialID = ""
 			}()
 
 			resourceType := strings.ToLower(args[0])
 			names := args[1:]
+
+			if resourceType != resourceSecrets && resourceType != resourceSecret && len(names) == 0 {
+				return fmt.Errorf("requires at least 1 resource name for %q", args[0])
+			}
 
 			c, err := opt.GetClient()
 			if err != nil {
@@ -79,7 +88,7 @@ Supported resource types:
 				return runDeleteSessions(cmd, c, names, flagSandbox)
 
 			case resourceSecrets, resourceSecret:
-				return runDeleteSecrets(cmd, c, names, flagSandbox, flagRepo, flagName)
+				return runDeleteSecrets(cmd, c, names, flagSandbox, flagRepo, flagName, flagCredentialID)
 
 			case resourceTokens, resourceToken:
 				if flagUser == "" {
@@ -104,6 +113,7 @@ Supported resource types:
 	cmd.Flags().StringVarP(&flagUser, "user", "u", "", "Target user ID (for token revocation or admin sandbox deletion)")
 	cmd.Flags().StringVar(&flagRepo, "repo", "", "Repository URL for Git credentials")
 	cmd.Flags().StringVar(&flagName, "name", "", "Named credential key (for secrets)")
+	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "", "Credential ID to delete (for secrets)")
 
 	return cmd
 }
@@ -188,8 +198,23 @@ func runDeleteSessions(cmd *cobra.Command, c *client.Client, names []string, san
 	return nil
 }
 
-func runDeleteSecrets(cmd *cobra.Command, c *client.Client, names []string, sandbox, repo, credName string) error {
+func runDeleteSecrets(
+	cmd *cobra.Command,
+	c *client.Client,
+	names []string,
+	sandbox, repo, credName, credID string,
+) error {
 	ctx := cmd.Context()
+	if strings.TrimSpace(credID) != "" {
+		if err := c.DeleteCredentialByID(ctx, credID); err != nil {
+			return fmt.Errorf("error deleting secret %q: %w", credID, err)
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "secret %q deleted\n", credID)
+		return nil
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("secret service name or --credential-id is required")
+	}
 	var hasErrors bool
 
 	for _, name := range names {

@@ -91,11 +91,11 @@ func (s *memoryGitCredentialStore) DeleteAudited(ctx context.Context, userID, re
 
 func TestCredentialDeleteRemovesStaleSandboxScopeForOwnerOnly(t *testing.T) {
 	const sandboxName = "removed-sandbox"
-	owner := credentialTestKey{userID: "owner-a", service: credentials.ServiceAnthropic, scope: credentials.ScopeSandbox, sandbox: sandboxName}
-	otherOwner := credentialTestKey{userID: "owner-b", service: credentials.ServiceAnthropic, scope: credentials.ScopeSandbox, sandbox: sandboxName}
+	owner := credentialTestKey{userID: "owner-a", service: credentials.ServiceAnthropic, name: "primary", scope: credentials.ScopeSandbox, sandbox: sandboxName}
+	otherOwner := credentialTestKey{userID: "owner-b", service: credentials.ServiceAnthropic, name: "primary", scope: credentials.ScopeSandbox, sandbox: sandboxName}
 	store := &memoryCredentialStore{values: map[credentialTestKey]bool{owner: true, otherOwner: true}}
 	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}}
-	request := httptest.NewRequest(http.MethodDelete, credentialsPath+"/anthropic?sandbox="+sandboxName, nil)
+	request := httptest.NewRequest(http.MethodDelete, credentialsPath+"/anthropic?sandbox="+sandboxName+"&name=primary", nil)
 	request = request.WithContext(WithPrincipal(request.Context(), identity.Principal{ID: owner.userID, Namespace: "tenant-a", Role: identity.RoleUser}))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

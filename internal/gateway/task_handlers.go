@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
@@ -50,10 +51,20 @@ const defaultTenantNamespace = "default"
 type TaskHandlers struct {
 	server          *Server
 	store           TaskStore
+	credentials     credentialIDLookup
 	harnesses       HarnessReader
 	customHarnesses CustomHarnessConfig
 	dispatcher      *TaskDispatcher
 	router          chi.Router
+}
+
+type credentialIDLookup interface {
+	GetByIDInNamespace(ctx context.Context, id, userID, namespace, sandboxName string) (credentials.Metadata, error)
+}
+
+// SetCredentials configures the credential lookup used for agent and task validation.
+func (h *TaskHandlers) SetCredentials(lookup credentialIDLookup) {
+	h.credentials = lookup
 }
 
 // SetHarnesses configures the harness reader and custom harness policy for task submission checks.
@@ -64,10 +75,15 @@ func (h *TaskHandlers) SetHarnesses(harnesses HarnessReader, custom CustomHarnes
 
 // NewTaskHandlers creates a new TaskHandlers instance.
 func NewTaskHandlers(server *Server, store TaskStore, dispatcher *TaskDispatcher) *TaskHandlers {
+	var creds credentialIDLookup
+	if server != nil && server.providerCredentials != nil {
+		creds = server.providerCredentials
+	}
 	h := &TaskHandlers{
-		server:     server,
-		store:      store,
-		dispatcher: dispatcher,
+		server:      server,
+		store:       store,
+		credentials: creds,
+		dispatcher:  dispatcher,
 	}
 	h.router = h.initRouter()
 	return h
@@ -148,7 +164,7 @@ func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Pri
 		if errors.Is(err, store.ErrNotFound) {
 			return "", http.StatusBadRequest, fmt.Sprintf("Agent %q not found", trimmedAgentID)
 		}
-		return "", http.StatusInternalServerError, "Internal server error"
+		return "", http.StatusInternalServerError, msgInternalServerError
 	}
 	if !agents.CanViewAgent(principal, ns, agent) {
 		return "", http.StatusForbidden, fmt.Sprintf("Forbidden: cannot use agent %q", trimmedAgentID)
@@ -166,7 +182,7 @@ func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Pri
 			if errors.Is(hErr, store.ErrNotFound) {
 				return "", http.StatusBadRequest, fmt.Sprintf("Harness %q not found", harnessID)
 			}
-			return "", http.StatusInternalServerError, "Internal server error"
+			return "", http.StatusInternalServerError, msgInternalServerError
 		}
 		if !harness.Enabled {
 			return "", http.StatusBadRequest, fmt.Sprintf("Harness %q is disabled", harness.ID)
@@ -179,6 +195,45 @@ func (h *TaskHandlers) validateTaskAgent(r *http.Request, principal identity.Pri
 		}
 	}
 	return trimmedAgentID, 0, ""
+}
+
+func (h *TaskHandlers) validateTaskCredential(
+	r *http.Request,
+	principal identity.Principal,
+	ns, agentID string,
+	rawCredID *string,
+) (*string, int, string) {
+	agent, err := h.store.GetAgent(r.Context(), agentID)
+	if err != nil {
+		return nil, http.StatusInternalServerError, msgInternalServerError
+	}
+	harnessID := agents.CanonicalHarnessID(agent.HarnessType)
+	if agent.HarnessID != nil && strings.TrimSpace(*agent.HarnessID) != "" {
+		harnessID = strings.TrimSpace(*agent.HarnessID)
+	}
+	var effectiveCredID string
+	if rawCredID != nil && strings.TrimSpace(*rawCredID) != "" {
+		effectiveCredID = strings.TrimSpace(*rawCredID)
+	} else if agent.CredentialID != nil && strings.TrimSpace(*agent.CredentialID) != "" {
+		effectiveCredID = strings.TrimSpace(*agent.CredentialID)
+	}
+	if effectiveCredID == "" {
+		if h.credentials != nil {
+			spec := h.resolveHarnessSpec(r.Context(), harnessID)
+			provider, pErr := agents.ResolveHarnessProvider(spec, agents.AgentFromStore(agent))
+			if pErr != nil {
+				return nil, http.StatusBadRequest, pErr.Error()
+			}
+			if provider != "" {
+				return nil, http.StatusBadRequest, "credentialId is required for this agent"
+			}
+		}
+		return nil, 0, ""
+	}
+	if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ns, harnessID, effectiveCredID, false); status != 0 {
+		return nil, status, errMsg
+	}
+	return &effectiveCredID, 0, ""
 }
 
 func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request) {
@@ -265,11 +320,18 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 	taskID := generateID("task")
 	execID := generateID("exec")
 
+	credID, status, errMsg := h.validateTaskCredential(r, principal, ns, trimmedAgentID, req.CredentialID)
+	if status != 0 {
+		http.Error(w, errMsg, status)
+		return
+	}
+
 	task := &store.Task{
 		ID:                taskID,
 		UserID:            principal.ID,
 		Namespace:         ns,
 		AgentID:           &trimmedAgentID,
+		CredentialID:      credID,
 		WorkspaceName:     req.WorkspaceName,
 		Prompt:            req.Prompt,
 		TargetBranch:      req.TargetBranch,
@@ -521,6 +583,7 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		UserID:            t.UserID,
 		Namespace:         t.Namespace,
 		AgentID:           t.AgentID,
+		CredentialID:      t.CredentialID,
 		WorkspaceName:     t.WorkspaceName,
 		Prompt:            t.Prompt,
 		TargetBranch:      t.TargetBranch,
@@ -545,32 +608,33 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 
 func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 	return apiv1.ExecutionResponse{
-		ID:                 e.ID,
-		TaskID:             e.TaskID,
-		Namespace:          e.Namespace,
-		WorkspaceName:      e.WorkspaceName,
-		AttemptNumber:      e.AttemptNumber,
-		WorkerID:           e.WorkerID,
-		LeaseName:          e.LeaseName,
-		SandboxName:        e.SandboxName,
-		Status:             apiv1.ExecutionState(e.Status),
-		ExitCode:           e.ExitCode,
-		VerificationPassed: e.VerificationPassed,
-		VerificationOutput: e.VerificationOutput,
-		TamperDetected:     e.TamperDetected,
-		DiffStat:           e.DiffStat,
-		Diff:               e.Diff,
-		ErrorMessage:       e.ErrorMessage,
-		LogBuffer:          e.LogBuffer,
-		Response:           e.Response,
-		UsedInputTokens:    e.UsedInputTokens,
-		UsedOutputTokens:   e.UsedOutputTokens,
-		UsedCachedTokens:   e.UsedCachedTokens,
-		UsedTurns:          e.UsedTurns,
-		UsedCostCents:      float64(e.UsedCostMicrocents) / float64(MicrocentsPerCent),
-		StartedAt:          e.StartedAt,
-		LastHeartbeatAt:    e.LastHeartbeatAt,
-		CompletedAt:        e.CompletedAt,
-		CreatedAt:          e.CreatedAt,
+		ID:                   e.ID,
+		TaskID:               e.TaskID,
+		Namespace:            e.Namespace,
+		WorkspaceName:        e.WorkspaceName,
+		AttemptNumber:        e.AttemptNumber,
+		WorkerID:             e.WorkerID,
+		LeaseName:            e.LeaseName,
+		SandboxName:          e.SandboxName,
+		ResolvedCredentialID: e.ResolvedCredentialID,
+		Status:               apiv1.ExecutionState(e.Status),
+		ExitCode:             e.ExitCode,
+		VerificationPassed:   e.VerificationPassed,
+		VerificationOutput:   e.VerificationOutput,
+		TamperDetected:       e.TamperDetected,
+		DiffStat:             e.DiffStat,
+		Diff:                 e.Diff,
+		ErrorMessage:         e.ErrorMessage,
+		LogBuffer:            e.LogBuffer,
+		Response:             e.Response,
+		UsedInputTokens:      e.UsedInputTokens,
+		UsedOutputTokens:     e.UsedOutputTokens,
+		UsedCachedTokens:     e.UsedCachedTokens,
+		UsedTurns:            e.UsedTurns,
+		UsedCostCents:        float64(e.UsedCostMicrocents) / float64(MicrocentsPerCent),
+		StartedAt:            e.StartedAt,
+		LastHeartbeatAt:      e.LastHeartbeatAt,
+		CompletedAt:          e.CompletedAt,
+		CreatedAt:            e.CreatedAt,
 	}
 }

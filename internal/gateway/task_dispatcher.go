@@ -559,6 +559,44 @@ const (
 	exitCodeConfig  = 78
 )
 
+func (d *TaskDispatcher) resolveTaskCredentialProvider(ctx context.Context, task *store.Task, credID string) (string, error) {
+	if credID == "" {
+		return "", nil
+	}
+	if d.providerCredentials == nil {
+		return "", fmt.Errorf("provider credential store is not configured on gateway")
+	}
+	type idLookup interface {
+		GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
+	}
+	lookup, ok := d.providerCredentials.(idLookup)
+	if !ok {
+		return "", fmt.Errorf("provider credential store does not support credentialId lookup")
+	}
+	meta, err := lookup.GetByIDInNamespace(ctx, credID, task.UserID, task.Namespace, "")
+	if err != nil {
+		return "", fmt.Errorf("referenced provider credential %q was not found or is not accessible: %w", credID, err)
+	}
+	return meta.Service, nil
+}
+
+func resolveTaskHarnessID(profile *store.Agent, harness *agents.HarnessSpec) string {
+	if harness != nil && harness.ID != "" {
+		return harness.ID
+	}
+	return agents.CanonicalHarnessID(profile.HarnessType)
+}
+
+func resolveTaskCredentialID(task *store.Task, profile *store.Agent) string {
+	if task != nil && task.CredentialID != nil && strings.TrimSpace(*task.CredentialID) != "" {
+		return strings.TrimSpace(*task.CredentialID)
+	}
+	if profile != nil && profile.CredentialID != nil && strings.TrimSpace(*profile.CredentialID) != "" {
+		return strings.TrimSpace(*profile.CredentialID)
+	}
+	return ""
+}
+
 func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	ctx context.Context,
 	task *store.Task,
@@ -569,7 +607,8 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	sbxName string,
 ) ([]byte, error) {
 	provider := plan.Provider
-	if provider == "" {
+	credID := resolveTaskCredentialID(task, profile)
+	if provider == "" && credID == "" {
 		return nil, nil
 	}
 	model := ""
@@ -595,15 +634,16 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
 
 	hash, err := BuildProviderBinding(ctx, d.providerCredentials, d.brokerCapabilities, ProviderBindingParams{
-		UserID:      task.UserID,
-		Namespace:   task.Namespace,
-		SandboxName: sbxName,
-		CreationID:  creationID,
-		Provider:    provider,
-		Model:       model,
-		ExpiresAt:   expiresAt,
-		TaskID:      task.ID,
-		ExecutionID: exec.ID,
+		UserID:       task.UserID,
+		Namespace:    task.Namespace,
+		SandboxName:  sbxName,
+		CreationID:   creationID,
+		Provider:     provider,
+		CredentialID: credID,
+		Model:        model,
+		ExpiresAt:    expiresAt,
+		TaskID:       task.ID,
+		ExecutionID:  exec.ID,
 	}, sbx)
 	if err != nil {
 		var pErr *ProviderBindingError
@@ -857,6 +897,17 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	agent := agents.AgentFromStore(profile)
+	credID := resolveTaskCredentialID(task, profile)
+	provider, credErr := d.resolveTaskCredentialProvider(ctx, task, credID)
+	if credErr != nil {
+		exitCode := 1
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: credErr.Error(),
+		}, &NonRetryableExecutionError{Err: credErr}
+	}
+	agent.Provider = provider
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
@@ -872,17 +923,15 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	if task.TargetBranch != nil {
 		baseRef = *task.TargetBranch
 	}
-	harnessID := agents.CanonicalHarnessID(profile.HarnessType)
-	if harness != nil && harness.ID != "" {
-		harnessID = harness.ID
-	}
+	harnessID := resolveTaskHarnessID(profile, harness)
 	snap := store.ExecutionSnapshot{
-		AgentID:   profile.ID,
-		HarnessID: harnessID,
-		Image:     plan.Image,
-		Model:     agent.Model,
-		Workspace: task.WorkspaceName,
-		BaseRef:   baseRef,
+		AgentID:      profile.ID,
+		HarnessID:    harnessID,
+		Image:        plan.Image,
+		Model:        agent.Model,
+		CredentialID: credID,
+		Workspace:    task.WorkspaceName,
+		BaseRef:      baseRef,
 	}
 	if err := d.store.RecordExecutionSnapshot(ctx, exec.ID, snap); err != nil && !errors.Is(err, store.ErrNotFound) {
 		exitCode := 1

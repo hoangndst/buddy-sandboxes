@@ -77,11 +77,48 @@ func NewCredentialHandlers(store providerCredentialStore, kubeClient client.Clie
 func (h *CredentialHandlers) CredentialRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/", h.ListCredentialsHandler)
+	r.Delete("/", h.DeleteCredentialByIDHandler)
 	r.Route("/{service}", func(srv chi.Router) {
 		srv.Put("/", h.SetCredentialHandler)
 		srv.Delete("/", h.DeleteCredentialHandler)
 	})
 	return r
+}
+
+func (h *CredentialHandlers) DeleteCredentialByIDHandler(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	credID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if credID == "" {
+		http.Error(w, "Credential id is required", http.StatusBadRequest)
+		return
+	}
+	type idDeleter interface {
+		DeleteByIDAudited(context.Context, string, string, string, bool) (bool, error)
+	}
+	deleter, ok := h.store.(idDeleter)
+	if !ok {
+		http.Error(w, "Credential removal by id is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	activeNS := activeNamespaceOrPrincipal(r, principal)
+	deleted, err := deleter.DeleteByIDAudited(r.Context(), principal.ID, activeNS, credID, canManageActiveNamespace(r.Context(), principal))
+	if err != nil {
+		if errors.Is(err, credentials.ErrAuditUnavailable) {
+			http.Error(w, "Credential change was not saved because audit storage is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "Unable to remove credential", http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.Error(w, "Credential not found", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GitCredentialRouter returns a Chi router for git credentials.
@@ -323,6 +360,7 @@ func (h *CredentialHandlers) listCredentials(w http.ResponseWriter, r *http.Requ
 		descriptor, ok := credentials.LookupService(item.Service)
 		if ok && descriptor.Kind == credentials.ServiceKindProvider {
 			combined = append(combined, apiv1.CredentialMetadata{
+				ID:                item.ID,
 				Service:           item.Service,
 				Name:              item.Name,
 				Scope:             item.Scope,
@@ -353,7 +391,7 @@ func (h *CredentialHandlers) listCredentials(w http.ResponseWriter, r *http.Requ
 		for _, item := range gitItems {
 			descriptor, ok := credentials.LookupService(item.Service)
 			if ok && descriptor.Kind == credentials.ServiceKindGitRepository {
-				combined = append(combined, apiv1.CredentialMetadata{Service: item.Service, Scope: item.Scope,
+				combined = append(combined, apiv1.CredentialMetadata{ID: item.ID, Service: item.Service, Scope: item.Scope,
 					Namespace: item.Namespace, SandboxName: item.SandboxName, Repository: item.Repository, UpdatedAt: item.UpdatedAt})
 			}
 		}

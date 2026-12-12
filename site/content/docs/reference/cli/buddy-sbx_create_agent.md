@@ -32,6 +32,7 @@ buddy-sbx create agent <name> [flags]
 ### Options
 
 ```
+      --credential-id string     Provider credential ID to bind to this agent
       --description string       Agent description
       --harness string           Harness ID (required, e.g. codex, claude-code, opencode)
   -h, --help                     help for agent

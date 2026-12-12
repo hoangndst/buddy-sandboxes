@@ -24,6 +24,7 @@ const (
 
 // GitMetadata describes a repository credential without revealing its value.
 type GitMetadata struct {
+	ID          string    `json:"id"`
 	Service     string    `json:"service"`
 	Scope       string    `json:"scope"`
 	Namespace   string    `json:"namespace,omitempty"`
@@ -195,7 +196,7 @@ func (s *GitStore) List(ctx context.Context, userID string) ([]GitMetadata, erro
 }
 
 func (s *GitStore) ListInNamespace(ctx context.Context, userID, namespace string) ([]GitMetadata, error) {
-	rows, err := s.pool.Query(ctx, `SELECT scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),target_key,updated_at
+	rows, err := s.pool.Query(ctx, `SELECT id,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),target_key,updated_at
 		FROM service_credentials WHERE (user_id=$1 OR ($2 <> '' AND scope='namespace' AND namespace=$2)) AND service='github' ORDER BY target_key,scope,sandbox_name`, userID, strings.TrimSpace(namespace))
 	if err != nil {
 		return nil, fmt.Errorf("list GitHub credentials")
@@ -204,7 +205,7 @@ func (s *GitStore) ListInNamespace(ctx context.Context, userID, namespace string
 	items := make([]GitMetadata, 0)
 	for rows.Next() {
 		var item GitMetadata
-		if err := rows.Scan(&item.Scope, &item.Namespace, &item.SandboxName, &item.Repository, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Scope, &item.Namespace, &item.SandboxName, &item.Repository, &item.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("read GitHub credential metadata")
 		}
 		item.Service = ServiceGitHub

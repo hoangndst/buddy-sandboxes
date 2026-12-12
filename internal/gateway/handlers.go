@@ -196,15 +196,8 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		// Agent models are validated by PlanInteractive and passed via InteractiveCommand.
 		req.Model = ""
 	}
-	if req.CredentialKey != "" && req.Provider == "" {
-		http.Error(w, "credentialKey requires provider", http.StatusBadRequest)
-		return
-	}
-	if err := credentials.ValidateCredentialName(req.CredentialKey); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.Provider != "" && (h.providerCredentials == nil || h.brokerCapabilities == nil) {
+	needsProvider := req.Provider != "" || strings.TrimSpace(req.CredentialID) != ""
+	if needsProvider && (h.providerCredentials == nil || h.brokerCapabilities == nil) {
 		http.Error(w, "Provider broker is unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -289,7 +282,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	} else {
 		sandboxName = generateRandomID("sbx")
 	}
-	if req.Provider != "" && req.CreationID == "" {
+	if needsProvider && req.CreationID == "" {
 		creationID, err := newCreationID()
 		if err != nil {
 			http.Error(w, "Unable to create Sandbox", http.StatusInternalServerError)
@@ -298,7 +291,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		req.CreationID = creationID
 	}
 	principal, hasPrincipal := PrincipalFromContext(r.Context())
-	if req.Provider != "" && (!hasPrincipal || principal.ID == "" || ns == "") {
+	if needsProvider && (!hasPrincipal || principal.ID == "" || ns == "") {
 		http.Error(w, "Provider credentials require a user identity", http.StatusForbidden)
 		return
 	}
@@ -444,14 +437,14 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 			sbx.Annotations[gitCredentialRedemptionAnnotation] = queryTrue
 		}
 	}
-	if req.Provider != "" {
+	if needsProvider {
 		hash, err := BuildProviderBinding(r.Context(), h.providerCredentials, h.brokerCapabilities, ProviderBindingParams{
 			UserID:                  principal.ID,
 			Namespace:               ns,
 			SandboxName:             sandboxName,
 			CreationID:              req.CreationID,
 			Provider:                req.Provider,
-			CredentialKey:           req.CredentialKey,
+			CredentialID:            strings.TrimSpace(req.CredentialID),
 			Model:                   req.Model,
 			MaxDurationSeconds:      req.MaxDurationSeconds,
 			ProviderTokenTTLSeconds: req.ProviderTokenTTLSeconds,
@@ -572,7 +565,24 @@ func (h *Handlers) prepareAgentSandboxRequest(
 		return nil, "", status, errMsg
 	}
 
-	plan, err := agents.PlanInteractive(agents.AgentFromStore(agentRecord), harnessSpec, agents.InteractiveOptions{
+	if req.CredentialID == "" && agentRecord.CredentialID != nil && strings.TrimSpace(*agentRecord.CredentialID) != "" {
+		req.CredentialID = strings.TrimSpace(*agentRecord.CredentialID)
+	}
+	agentSpec := agents.AgentFromStore(agentRecord)
+	if req.CredentialID != "" && h.providerCredentials != nil {
+		type idLookup interface {
+			GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
+		}
+		if lookup, ok := any(h.providerCredentials).(idLookup); ok {
+			meta, credErr := lookup.GetByIDInNamespace(ctx, req.CredentialID, principal.ID, ns, req.Name)
+			if credErr != nil {
+				return nil, "", http.StatusConflict, "Referenced provider credential was not found or is not accessible"
+			}
+			agentSpec.Provider = meta.Service
+		}
+	}
+
+	plan, err := agents.PlanInteractive(agentSpec, harnessSpec, agents.InteractiveOptions{
 		ModelOverride: req.Model,
 	})
 	if err != nil {

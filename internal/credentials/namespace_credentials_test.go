@@ -108,33 +108,23 @@ func verifySandboxCredentialIsolation(t *testing.T, providers *Store, memberID, 
 	if err := providers.SetSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1", "sk-personal-only", Options{Name: "personal-only"}); err != nil {
 		t.Fatalf("SetSandboxAudited: %v", err)
 	}
-	if err := providers.SetSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1", "sk-personal-unnamed"); err != nil {
-		t.Fatalf("SetSandboxAudited(unnamed): %v", err)
-	}
-	if err := providers.DeleteSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1"); err != nil {
-		t.Fatalf("DeleteSandboxAudited(unnamed): %v", err)
-	}
-
-	// Deleting an unnamed sandbox credential in nsOther must not delete a legacy personal credential for sbx-1 in ns.
-	if err := providers.Set(ctx, memberID, ServiceOpenAI, ScopeSandbox, "sbx-1", "sk-legacy-personal"); err != nil {
-		t.Fatalf("Set(legacy personal): %v", err)
-	}
-	if _, err := providers.pool.Exec(ctx, `UPDATE service_credentials SET namespace=$1 WHERE user_id=$2 AND service=$3 AND scope='sandbox' AND sandbox_name='sbx-1' AND namespace IS NULL`,
-		ns, memberID, ServiceOpenAI); err != nil {
-		t.Fatal(err)
-	}
-	if err := providers.DeleteSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1"); err != nil {
-		t.Fatalf("DeleteSandboxAudited(nsOther): %v", err)
-	}
-	hasLegacy, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "")
-	if err != nil || !hasLegacy {
-		t.Fatalf("legacy personal sandbox credential was deleted cross-namespace: has=%v err=%v", hasLegacy, err)
-	}
 	hasLeak, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "personal-only")
 	if err != nil {
 		t.Fatalf("HasForSandboxInNamespace leak check: %v", err)
 	}
 	if hasLeak {
 		t.Fatal("sandbox-scoped credential from another namespace leaked into shared namespace")
+	}
+
+	// Deleting a sandbox credential in nsOther must not delete a same-named sandbox credential for sbx-1 in ns.
+	if err := providers.SetSandboxAudited(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "sk-personal", Options{Name: "personal-key"}); err != nil {
+		t.Fatalf("SetSandboxAudited(ns): %v", err)
+	}
+	if err := providers.DeleteSandboxAudited(ctx, memberID, nsOther, ServiceOpenAI, "sbx-1", "personal-key"); err != nil {
+		t.Fatalf("DeleteSandboxAudited(nsOther): %v", err)
+	}
+	hasPersonal, err := providers.HasForSandboxInNamespace(ctx, memberID, ns, ServiceOpenAI, "sbx-1", "personal-key")
+	if err != nil || !hasPersonal {
+		t.Fatalf("personal sandbox credential was deleted cross-namespace: has=%v err=%v", hasPersonal, err)
 	}
 }

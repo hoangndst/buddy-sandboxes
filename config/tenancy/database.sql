@@ -42,7 +42,7 @@ END $$;
 GRANT USAGE ON SCHEMA public TO buddy_runtime;
 GRANT SELECT ON public.schema_migrations, public.personal_tenant_slots, public.personal_tenant_operations,
     public.provisioning_idempotency TO buddy_runtime;
-GRANT SELECT,INSERT,UPDATE,DELETE ON public.provider_credentials, public.users, public.auth_tokens,
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.users, public.auth_tokens,
     public.namespace_registry, public.broker_capabilities, public.service_credentials, public.ws_tickets,
     public.git_sandbox_bindings, public.executions, public.git_clone_claims, public.agent_memories,
     public.harnesses, public.sandbox_sessions, public.cli_device_rate_limits, public.tasks,

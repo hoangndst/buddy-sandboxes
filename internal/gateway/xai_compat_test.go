@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -110,13 +111,31 @@ func (s *namedProviderRecordResolverStub) GetRecordForSandbox(_ context.Context,
 	return rec, nil
 }
 
+func (s *namedProviderRecordResolverStub) GetByIDInNamespace(_ context.Context, id, _, _, _ string) (credentials.Metadata, error) {
+	switch id {
+	case "cred_xai_1":
+		return credentials.Metadata{ID: id, Service: credentials.ServiceOpenAI, Name: "xai"}, nil
+	case "cred_ant_1":
+		return credentials.Metadata{ID: id, Service: credentials.ServiceAnthropic, Name: "primary"}, nil
+	default:
+		return credentials.Metadata{}, http.ErrAbortHandler
+	}
+}
+
 type recordingCapabilityLifecycleStub struct {
+	issuedCredentialID  string
 	issuedCredentialKey string
 }
 
 func (s *recordingCapabilityLifecycleStub) IssuePending(_ context.Context, _, _, _, _, _, credentialKey string, _ time.Time, _ []string) (string, []byte, error) {
 	s.issuedCredentialKey = credentialKey
 	return "cap-token-" + credentialKey, []byte("hash-" + credentialKey), nil
+}
+
+func (s *recordingCapabilityLifecycleStub) IssuePendingWithCredentialID(_ context.Context, _, _, _, _, _, credentialID, credentialKey string, _ time.Time, _ []string, _, _ string) (string, []byte, error) {
+	s.issuedCredentialID = credentialID
+	s.issuedCredentialKey = credentialKey
+	return "cap-token-" + credentialID, []byte("hash-" + credentialID), nil
 }
 
 func (s *recordingCapabilityLifecycleStub) Activate(context.Context, []byte, string) error {
@@ -172,6 +191,82 @@ func TestBuildProviderBindingThreadsCredentialKey(t *testing.T) {
 	}
 	if gotModel != "grok-3" {
 		t.Fatalf("OPENAI_MODEL = %q, want grok-3", gotModel)
+	}
+}
+
+type idAwareProviderRecordResolverStub struct {
+	namedProviderRecordResolverStub
+	byID map[string]credentials.Metadata
+}
+
+func (s *idAwareProviderRecordResolverStub) GetByIDInNamespace(_ context.Context, id, _, _, _ string) (credentials.Metadata, error) {
+	meta, ok := s.byID[id]
+	if !ok {
+		return credentials.Metadata{}, fmt.Errorf("not found")
+	}
+	return meta, nil
+}
+
+func TestBuildProviderBindingCredentialIDOnlyAndDefaultModel(t *testing.T) {
+	creds := &idAwareProviderRecordResolverStub{
+		namedProviderRecordResolverStub: namedProviderRecordResolverStub{
+			records: map[string]credentials.Record{
+				"openai/shared": {
+					Key:          "user-secret",
+					DefaultModel: "gpt-4o-mini",
+				},
+			},
+		},
+		byID: map[string]credentials.Metadata{
+			"cred-ns-1": {
+				ID:           "cred-ns-1",
+				Service:      credentials.ServiceOpenAI,
+				Name:         "shared",
+				Scope:        credentials.ScopeNamespace,
+				Namespace:    "default",
+				DefaultModel: "gpt-4.1",
+			},
+		},
+	}
+	caps := &recordingCapabilityLifecycleStub{}
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "work", Namespace: "default"},
+	}
+
+	hash, err := BuildProviderBinding(t.Context(), creds, caps, ProviderBindingParams{
+		UserID:       "usr-1",
+		Namespace:    "default",
+		SandboxName:  "work",
+		CreationID:   "cid-1",
+		CredentialID: "cred-ns-1",
+	}, sbx)
+	if err != nil {
+		t.Fatalf("BuildProviderBinding with credentialId only: %v", err)
+	}
+	if len(hash) == 0 || !sbx.Spec.Network.AllowAPIBroker {
+		t.Fatalf("expected capability hash and broker network enabled, got hash=%v allowBroker=%v", hash, sbx.Spec.Network.AllowAPIBroker)
+	}
+	if caps.issuedCredentialID != "cred-ns-1" {
+		t.Fatalf("issuedCredentialID = %q, want cred-ns-1", caps.issuedCredentialID)
+	}
+	var gotModel string
+	for _, env := range sbx.Spec.Env {
+		if env.Name == "OPENAI_MODEL" {
+			gotModel = env.Value
+		}
+	}
+	if gotModel != "gpt-4.1" {
+		t.Fatalf("OPENAI_MODEL = %q, want gpt-4.1 from selected credentialId", gotModel)
+	}
+
+	if _, err := BuildProviderBinding(t.Context(), creds, caps, ProviderBindingParams{
+		UserID:       "usr-1",
+		Namespace:    "default",
+		SandboxName:  "work",
+		CreationID:   "cid-2",
+		CredentialID: "missing-id",
+	}, &sandboxesv1alpha1.Sandbox{}); err == nil {
+		t.Fatal("expected error for unknown credentialId when provider is omitted")
 	}
 }
 
@@ -382,7 +477,7 @@ func TestCreateSandboxHandlerThreadsCredentialKey(t *testing.T) {
 	h := NewHandlers(k8sClient, nil, nil)
 	h.SetProviderServices(creds, caps)
 
-	body := `{"name":"xai-box","creationID":"MDEyMzQ1Njc4OWFiY2RlZg","provider":"openai","credentialKey":"xai","image":"alpine:latest"}`
+	body := `{"name":"xai-box","creationID":"MDEyMzQ1Njc4OWFiY2RlZg","provider":"openai","credentialId":"cred_xai_1","image":"alpine:latest"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(WithTenantNamespace(WithPrincipal(req.Context(), identity.Principal{
@@ -397,8 +492,8 @@ func TestCreateSandboxHandlerThreadsCredentialKey(t *testing.T) {
 		t.Fatalf("issuedCredentialKey = %q, want xai", caps.issuedCredentialKey)
 	}
 
-	// Reject credentialKey without provider
-	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(`{"name":"bad-box","credentialKey":"xai","image":"alpine:latest"}`))
+	// Reject provider without credentialId
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", strings.NewReader(`{"name":"bad-box","provider":"openai","image":"alpine:latest"}`))
 	badReq.Header.Set("Content-Type", "application/json")
 	badReq = badReq.WithContext(WithTenantNamespace(WithPrincipal(badReq.Context(), identity.Principal{
 		ID: "usr-1", Namespace: "default", Role: identity.RoleUser,
