@@ -221,6 +221,8 @@ func TestRevokedAndDisabledSessionsAreUnauthorizedPostgres(t *testing.T) {
 }
 
 func TestTokenActiveTracksRevocationExpiryAndDisabledUsersPostgres(t *testing.T) {
+	// Keep an independent administrator active while disabling the token owner.
+	identityTestStore(t)
 	s, userID := identityTestStore(t)
 	issued, err := s.IssueCLIToken(t.Context(), userID, "test-client", CLITokenLifetime)
 	if err != nil {

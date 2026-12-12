@@ -807,6 +807,9 @@ func (s *Server) checkSessionTokens(parent context.Context, checker streamTokenC
 		if session.tokenID == "" {
 			continue
 		}
+		if _, queried := seen[session.tokenID]; !queried {
+			continue
+		}
 		active, found := states[session.tokenID]
 		if err == nil && found && active {
 			continue

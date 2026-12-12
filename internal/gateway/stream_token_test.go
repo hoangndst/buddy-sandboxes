@@ -109,3 +109,53 @@ func TestCheckSessionTokensFailsClosedOnDatabaseError(t *testing.T) {
 		t.Fatal("database error did not close the stream")
 	}
 }
+
+func TestCheckSessionTokensIgnoresSessionsRegisteredAfterSnapshot(t *testing.T) {
+	serverConnections := make(chan *websocket.Conn, 2)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConnections <- conn
+	}))
+	defer httpServer.Close()
+	dial := func() (*websocket.Conn, *websocket.Conn) {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+httpServer.URL[len("http"):], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn, <-serverConnections
+	}
+
+	clientBefore, serverBefore := dial()
+	clientAfter, serverAfter := dial()
+	for _, conn := range []*websocket.Conn{clientBefore, clientAfter, serverBefore, serverAfter} {
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	server := &Server{sessions: map[string]*activeSession{}}
+	server.registerSession("before", "existing-token", serverBefore, func() {})
+	checker := tokenStatesFunc(func(_ context.Context, tokenIDs []string) (map[string]bool, error) {
+		if !reflect.DeepEqual(tokenIDs, []string{"existing-token"}) {
+			t.Fatalf("unexpected token snapshot: %v", tokenIDs)
+		}
+		server.registerSession("after", "new-token", serverAfter, func() {})
+		return map[string]bool{"existing-token": true}, nil
+	})
+
+	server.checkSessionTokens(context.Background(), checker)
+	server.sessionsMu.Lock()
+	_, stillRegistered := server.sessions["after"]
+	server.sessionsMu.Unlock()
+	if !stillRegistered {
+		t.Fatal("session registered after the token snapshot was removed")
+	}
+	if err := serverAfter.WriteMessage(websocket.TextMessage, []byte("alive")); err != nil {
+		t.Fatal(err)
+	}
+	_ = clientAfter.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, msg, err := clientAfter.ReadMessage(); err != nil || string(msg) != "alive" {
+		t.Fatalf("new session did not receive the message: %q, %v", msg, err)
+	}
+}

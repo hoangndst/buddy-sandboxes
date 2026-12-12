@@ -55,25 +55,35 @@ func (p *Publisher) Check(ctx context.Context) error {
 	return p.Client.List(ctx, &api.TenantList{}, client.InNamespace(SystemNamespace), client.Limit(1))
 }
 
-func (p *Publisher) Run(ctx context.Context) {
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
-	refresh := time.NewTicker(15 * time.Second)
+// Run keeps readiness verification active while allowing
+// an installation to pause new Tenant publication after accounts are created.
+func (p *Publisher) Run(ctx context.Context, enabled bool) {
+	p.run(ctx, enabled, p.publishNext, p.refresh, 2*time.Second, 15*time.Second)
+}
+
+func (p *Publisher) run(ctx context.Context, publishEnabled bool, publish, refreshFn func(context.Context) error, publishInterval, refreshInterval time.Duration) {
+	refresh := time.NewTicker(refreshInterval)
 	defer refresh.Stop()
+	var publishC <-chan time.Time
+	if publishEnabled {
+		tick := time.NewTicker(publishInterval)
+		publishC = tick.C
+		defer tick.Stop()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-refresh.C:
 			work, cancel := context.WithTimeout(ctx, 12*time.Second)
-			err := p.refresh(work)
+			err := refreshFn(work)
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				slog.Error("refresh tenant readiness", "error", err)
 			}
-		case <-tick.C:
+		case <-publishC:
 			work, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := p.publishNext(work)
+			err := publish(work)
 			cancel()
 			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrDisabled) && !errors.Is(err, ErrClaimLost) {
 				slog.Error("publish tenant reservation", "error", err)
