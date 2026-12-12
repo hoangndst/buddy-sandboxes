@@ -142,31 +142,7 @@ func (s *Store) set(ctx context.Context, actorUserID, namespace, service, scope,
 			return err
 		}
 	}
-	var query string
-	switch scope {
-	case ScopeUser:
-		query = `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
-			VALUES($1,$2,$3,'user',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
-			ON CONFLICT(user_id,service,target_key) WHERE scope='user'
-			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
-				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
-		_, err = tx.Exec(ctx, query, id, actorUserID, service, targetKey, ciphertext, version, nullIfEmpty(opt.BaseURL), nullIfEmpty(opt.DefaultModel), nullIfEmpty(opt.AuthType), nullIfZeroInt(opt.RequestsPerMinute), nullIfZeroInt(opt.MaxConcurrent), nullIfZeroInt64(opt.TokensPerMinute))
-	case ScopeSandbox:
-		query = `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
-			VALUES($1,$2,$3,'sandbox',$4,$5,$6,$7,jsonb_strip_nulls(jsonb_build_object('baseUrl',$8::text,'defaultModel',$9::text,'authType',$10::text,'requestsPerMinute',$11::int,'maxConcurrent',$12::int,'tokensPerMinute',$13::bigint)))
-			ON CONFLICT(user_id,service,target_key,sandbox_name) WHERE scope='sandbox'
-			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
-				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
-		_, err = tx.Exec(ctx, query, id, actorUserID, service, sandboxName, targetKey, ciphertext, version, nullIfEmpty(opt.BaseURL), nullIfEmpty(opt.DefaultModel), nullIfEmpty(opt.AuthType), nullIfZeroInt(opt.RequestsPerMinute), nullIfZeroInt(opt.MaxConcurrent), nullIfZeroInt64(opt.TokensPerMinute))
-	case ScopeNamespace:
-		query = `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
-			VALUES($1,NULL,$2,$3,'namespace',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
-			ON CONFLICT(namespace,service,target_key) WHERE scope='namespace'
-			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
-				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
-		_, err = tx.Exec(ctx, query, id, namespace, service, targetKey, ciphertext, version, nullIfEmpty(opt.BaseURL), nullIfEmpty(opt.DefaultModel), nullIfEmpty(opt.AuthType), nullIfZeroInt(opt.RequestsPerMinute), nullIfZeroInt(opt.MaxConcurrent), nullIfZeroInt64(opt.TokensPerMinute))
-	}
-	if err != nil {
+	if err := upsertServiceCredentialTx(ctx, tx, id, actorUserID, namespace, service, scope, sandboxName, targetKey, ciphertext, version, opt); err != nil {
 		return fmt.Errorf("store provider credential: %w", err)
 	}
 	if audited {
@@ -185,6 +161,51 @@ func (s *Store) set(ctx context.Context, actorUserID, namespace, service, scope,
 		return fmt.Errorf("commit provider credential")
 	}
 	return nil
+}
+
+func upsertServiceCredentialTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	id, actorUserID, namespace, service, scope, sandboxName, targetKey string,
+	ciphertext []byte,
+	version int,
+	opt Options,
+) error {
+	bURL := nullIfEmpty(opt.BaseURL)
+	defModel := nullIfEmpty(opt.DefaultModel)
+	aType := nullIfEmpty(opt.AuthType)
+	rpm := nullIfZeroInt(opt.RequestsPerMinute)
+	conc := nullIfZeroInt(opt.MaxConcurrent)
+	tpm := nullIfZeroInt64(opt.TokensPerMinute)
+
+	switch scope {
+	case ScopeUser:
+		query := `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,$2,$3,'user',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
+			ON CONFLICT(user_id,service,target_key) WHERE scope='user'
+			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
+				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
+		_, err := tx.Exec(ctx, query, id, actorUserID, service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		return err
+	case ScopeSandbox:
+		query := `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,$2,$3,'sandbox',$4,$5,$6,$7,jsonb_strip_nulls(jsonb_build_object('baseUrl',$8::text,'defaultModel',$9::text,'authType',$10::text,'requestsPerMinute',$11::int,'maxConcurrent',$12::int,'tokensPerMinute',$13::bigint)))
+			ON CONFLICT(user_id,service,target_key,sandbox_name) WHERE scope='sandbox'
+			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
+				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
+		_, err := tx.Exec(ctx, query, id, actorUserID, service, sandboxName, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		return err
+	case ScopeNamespace:
+		query := `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,options)
+			VALUES($1,NULL,$2,$3,'namespace',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)))
+			ON CONFLICT(namespace,service,target_key) WHERE scope='namespace'
+			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
+				options=service_credentials.options || EXCLUDED.options,updated_at=now()`
+		_, err := tx.Exec(ctx, query, id, namespace, service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm)
+		return err
+	default:
+		return fmt.Errorf("invalid scope %q", scope)
+	}
 }
 
 func upsertLegacyProviderCredential(ctx context.Context, tx pgx.Tx, id, userID, service, scope, sandboxName string, ciphertext []byte, version int, opt Options) error {
