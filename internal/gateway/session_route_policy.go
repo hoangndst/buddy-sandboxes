@@ -90,7 +90,7 @@ func rejectSessionRoute(store IdentityDataStore, p identity.Principal, w http.Re
 }
 
 func sessionRouteAllowed(method, path string) bool {
-	return sessionAuthRouteAllowed(method, path) || sessionManagementRouteAllowed(method, path) || sessionSandboxRouteAllowed(method, path) || sessionTaskRouteAllowed(method, path)
+	return sessionAuthRouteAllowed(method, path) || sessionManagementRouteAllowed(method, path) || sessionNamespaceRouteAllowed(method, path) || sessionSandboxRouteAllowed(method, path) || sessionTaskRouteAllowed(method, path)
 }
 
 func sessionAuthRouteAllowed(method, path string) bool {
@@ -130,6 +130,43 @@ func sessionManagementRouteAllowed(method, path string) bool {
 	default:
 		return false
 	}
+}
+
+func sessionNamespaceRouteAllowed(method, path string) bool {
+	if path == "/api/v1/invitations/accept" {
+		return method == http.MethodPost
+	}
+	if path == "/api/v1/namespaces" || path == "/api/v1/namespaces/" {
+		return method == http.MethodGet
+	}
+	if !strings.HasPrefix(path, "/api/v1/namespaces/") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	// /api/v1/namespaces/{namespace}
+	if len(parts) == 4 && parts[3] != "" {
+		return method == http.MethodPatch
+	}
+	// /api/v1/namespaces/{namespace}/members or /invitations
+	if len(parts) == 5 && parts[3] != "" {
+		switch parts[4] {
+		case "members":
+			return method == http.MethodGet
+		case "invitations":
+			return method == http.MethodGet || method == http.MethodPost
+		}
+		return false
+	}
+	// /api/v1/namespaces/{namespace}/members/{userId} or /invitations/{id}
+	if len(parts) == 6 && parts[3] != "" && parts[5] != "" {
+		switch parts[4] {
+		case "members":
+			return method == http.MethodPatch || method == http.MethodDelete
+		case "invitations":
+			return method == http.MethodDelete
+		}
+	}
+	return false
 }
 
 func sessionSandboxRouteAllowed(method, path string) bool {
@@ -206,6 +243,8 @@ func sessionRouteIsClassified(method, route string) bool {
 	case routeInGroup(route, "/api/v1/sandboxes"):
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"):
+		return true
+	case routeInGroup(route, "/api/v1/namespaces"), routeInGroup(route, "/api/v1/invitations"):
 		return true
 	default:
 		return false

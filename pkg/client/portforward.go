@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -56,10 +55,7 @@ func (c *Client) handlePortForwardConn(ctx context.Context, id string, remotePor
 	defer func() { _ = tcpConn.Close() }()
 
 	targetURL := c.WSURL(fmt.Sprintf("/api/v1/sandboxes/%s/portforward?port=%d", url.PathEscape(id), remotePort))
-	headers := http.Header{}
-	if c.token != "" {
-		headers.Set("Authorization", "Bearer "+c.token)
-	}
+	headers := c.wsHeaders()
 
 	dialer := c.wsDialer
 	if dialer == nil {

@@ -71,6 +71,11 @@ func CanUseAgent(principal identity.Principal, namespace string, agent *store.Ag
 
 // CanManageAgent reports whether the principal in namespace may create, update, or delete the agent.
 func CanManageAgent(principal identity.Principal, namespace string, agent *store.Agent) bool {
+	return CanManageAgentWithRole(principal, namespace, identity.NamespaceRoleOwner, agent)
+}
+
+// CanManageAgentWithRole reports whether the principal holding namespaceRole in namespace may create, update, or delete the agent.
+func CanManageAgentWithRole(principal identity.Principal, namespace, namespaceRole string, agent *store.Agent) bool {
 	if agent == nil || strings.TrimSpace(principal.ID) == "" {
 		return false
 	}
@@ -84,7 +89,7 @@ func CanManageAgent(principal identity.Principal, namespace string, agent *store
 	case OwnerKindPlatform:
 		return false
 	case OwnerKindNamespace, OwnerKindUser:
-		return effNS != "" && ownerNS == effNS
+		return effNS != "" && ownerNS == effNS && identity.CanManageNamespaceResources(namespaceRole)
 	default:
 		return false
 	}

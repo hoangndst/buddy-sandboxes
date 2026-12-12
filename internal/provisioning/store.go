@@ -370,6 +370,9 @@ func (s *Store) Complete(ctx context.Context, claim Claim) (Operation, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO users(id,email,display_name,role,namespace) VALUES($1,$2,$3,'user',$4)`, userID, email, displayName, namespace); err != nil {
 		return Operation{}, fmt.Errorf("activate provisioned user: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `INSERT INTO tenant_memberships(namespace,user_id,role) VALUES($1,$2,'owner') ON CONFLICT(namespace,user_id) DO NOTHING`, namespace, userID); err != nil {
+		return Operation{}, fmt.Errorf("activate owner membership: %w", err)
+	}
 	if source == ReservationSourceGitHub {
 		tag, err := tx.Exec(ctx, `UPDATE external_identities SET status='active',operation_id=NULL,updated_at=$4
 			WHERE issuer=$1 AND subject=$2 AND user_id=$3 AND operation_id=$5 AND status='pending'`, issuer, subject, userID, now, claim.ID)

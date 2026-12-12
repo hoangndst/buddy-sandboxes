@@ -86,6 +86,7 @@ type Server struct {
 	identityStore       IdentityDataStore
 	userGetter          IdentityUserGetter
 	identityHandlers    *IdentityHandlers
+	namespaceHandlers   *NamespaceHandlers
 	deviceAuthHandlers  *DeviceAuthHandlers
 	githubOAuthHandlers *GitHubOAuthHandlers
 	authSessionHandlers *AuthSessionHandlers
@@ -202,15 +203,20 @@ func NewServer(cfg Config) *Server {
 	if cfg.GitCredentials != nil {
 		s.handlers.SetGitCredentials(cfg.GitCredentials)
 	}
+	var nsStore NamespaceMembershipStore
 	if cfg.IdentityStore != nil {
 		if reader, ok := cfg.IdentityStore.(ExternalIdentityReader); ok {
 			s.handlers.SetExternalIdentityReader(reader)
 		}
 		s.identityHandlers = NewIdentityHandlers(cfg.IdentityStore)
 		s.identityHandlers.SetProvisioning(cfg.UserProvisioner, cfg.PersonalTenantAdmission)
+		if configuredNSStore, ok := cfg.IdentityStore.(NamespaceMembershipStore); ok {
+			nsStore = configuredNSStore
+		}
 		s.authSessionHandlers = NewAuthSessionHandlers(cfg.IdentityStore)
 		s.wsTicketHandlers = NewWSTicketHandlers(cfg.IdentityStore, s)
 	}
+	s.namespaceHandlers = NewNamespaceHandlers(nsStore)
 	var deviceStore deviceAuthorizationStore
 	if configuredDeviceStore, ok := cfg.IdentityStore.(deviceAuthorizationStore); ok {
 		deviceStore = configuredDeviceStore
@@ -320,6 +326,7 @@ func NewServer(cfg Config) *Server {
 	}
 	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
 	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
+	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Get("/api/v1/invitations/verify", s.namespaceHandlers.VerifyInvitation)
 	if s.githubOAuthHandlers != nil {
 		s.githubOAuthHandlers.Routes(r, s.rateLimiter)
 	} else {
@@ -572,6 +579,21 @@ func NewServer(cfg Config) *Server {
 
 		// 5. Sandboxes
 		sub.Mount("/sandboxes", sandboxRouter)
+
+		// 6. Namespaces, Memberships & Invitations
+		sub.Route("/namespaces", func(nsRouter chi.Router) {
+			nsRouter.Get("/", s.namespaceHandlers.ListNamespaces)
+			nsRouter.Route("/{namespace}", func(singleNS chi.Router) {
+				singleNS.Patch("/", s.namespaceHandlers.UpdateNamespace)
+				singleNS.Get("/members", s.namespaceHandlers.ListMembers)
+				singleNS.Patch("/members/{userId}", s.namespaceHandlers.UpdateMemberRole)
+				singleNS.Delete("/members/{userId}", s.namespaceHandlers.RemoveMember)
+				singleNS.Get("/invitations", s.namespaceHandlers.ListInvitations)
+				singleNS.Post("/invitations", s.namespaceHandlers.CreateInvitation)
+				singleNS.Delete("/invitations/{invitationId}", s.namespaceHandlers.RevokeInvitation)
+			})
+		})
+		sub.Post("/invitations/accept", s.namespaceHandlers.AcceptInvitation)
 	})
 
 	s.httpServer = &http.Server{

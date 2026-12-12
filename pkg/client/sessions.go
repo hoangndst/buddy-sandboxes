@@ -165,10 +165,7 @@ func (c *Client) AttachSession(ctx context.Context, sandboxID, sessionID string,
 	path := fmt.Sprintf("/api/v1/sandboxes/%s/sessions/%s/stream?%s", escapedSbx, escapedSess, q.Encode())
 	wsURL := c.WSURL(path)
 
-	headers := http.Header{}
-	if c.token != "" {
-		headers.Set("Authorization", "Bearer "+c.token)
-	}
+	headers := c.wsHeaders()
 
 	dialer := c.wsDialer
 	if dialer == nil {

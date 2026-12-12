@@ -112,7 +112,8 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		OwnerKind:      ownerKind,
 		OwnerNamespace: ownerNamespace,
 	}
-	if !agents.CanManageAgent(principal, ns, candidate) {
+	nsRole := effectiveNamespaceRole(r.Context(), principal, ns)
+	if !agents.CanManageAgentWithRole(principal, ns, nsRole, candidate) {
 		http.Error(w, "Forbidden: cannot create agent with requested ownership", http.StatusForbidden)
 		return
 	}
@@ -244,7 +245,8 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Agent not found", http.StatusNotFound)
 		return
 	}
-	if !agents.CanManageAgent(principal, ns, existing) {
+	nsRole := effectiveNamespaceRole(r.Context(), principal, ns)
+	if !agents.CanManageAgentWithRole(principal, ns, nsRole, existing) {
 		http.Error(w, "Forbidden: cannot manage agent", http.StatusForbidden)
 		return
 	}
@@ -315,7 +317,8 @@ func (h *TaskHandlers) DeleteAgentHandler(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Agent not found", http.StatusNotFound)
 		return
 	}
-	if !agents.CanManageAgent(principal, ns, existing) {
+	nsRole := effectiveNamespaceRole(r.Context(), principal, ns)
+	if !agents.CanManageAgentWithRole(principal, ns, nsRole, existing) {
 		http.Error(w, "Forbidden: cannot manage agent", http.StatusForbidden)
 		return
 	}

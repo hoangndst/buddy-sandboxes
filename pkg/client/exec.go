@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
@@ -40,10 +39,7 @@ func (c *Client) Exec(ctx context.Context, id string, opts ExecOptions) (int, er
 	execPath := fmt.Sprintf("/api/v1/sandboxes/%s/exec?%s", url.PathEscape(id), q.Encode())
 	wsURL := c.WSURL(execPath)
 
-	headers := http.Header{}
-	if c.token != "" {
-		headers.Set("Authorization", "Bearer "+c.token)
-	}
+	headers := c.wsHeaders()
 
 	dialer := c.wsDialer
 	if dialer == nil {

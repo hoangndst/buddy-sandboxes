@@ -1,6 +1,18 @@
 {
   "components": {
     "schemas": {
+      "AcceptNamespaceInvitationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "AdminHarnessItem": {
         "additionalProperties": false,
         "properties": {
@@ -321,6 +333,38 @@
         ],
         "type": "object"
       },
+      "CreateNamespaceInvitationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "role"
+        ],
+        "type": "object"
+      },
+      "CreateNamespaceInvitationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "invitation": {
+            "$ref": "#/components/schemas/NamespaceInvitation"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitation",
+          "token"
+        ],
+        "type": "object"
+      },
       "CreateSandboxRequest": {
         "additionalProperties": false,
         "properties": {
@@ -533,6 +577,9 @@
             "type": "integer"
           },
           "name": {
+            "type": "string"
+          },
+          "namespace": {
             "type": "string"
           },
           "repository": {
@@ -1057,6 +1104,60 @@
         ],
         "type": "object"
       },
+      "ListNamespaceInvitationsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NamespaceInvitation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListNamespaceMembersResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NamespaceMember"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListNamespacesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NamespaceSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListSandboxesResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1201,6 +1302,130 @@
         },
         "required": [
           "path"
+        ],
+        "type": "object"
+      },
+      "NamespaceInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "acceptedBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invitedBy": {
+            "type": "string"
+          },
+          "invitedEmail": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "invitedEmail",
+          "role",
+          "expiresAt",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "NamespaceMember": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "userId",
+          "email",
+          "role",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "NamespaceMembershipResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "userId",
+          "role",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "NamespaceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "role",
+          "isDefault"
         ],
         "type": "object"
       },
@@ -2054,6 +2279,30 @@
         },
         "type": "object"
       },
+      "UpdateNamespaceMemberRoleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "UpdateNamespaceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName"
+        ],
+        "type": "object"
+      },
       "UpdateUserRoleInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2144,9 +2393,43 @@
         ],
         "type": "object"
       },
+      "VerifyNamespaceInvitationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "invitedEmail": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "namespaceDisplayName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "invitedEmail",
+          "role",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "WhoAmIResponse": {
         "additionalProperties": false,
         "properties": {
+          "activeNamespace": {
+            "type": "string"
+          },
+          "activeNamespaceRole": {
+            "type": "string"
+          },
           "authMode": {
             "type": "string"
           },
@@ -4028,6 +4311,463 @@
         "summary": "Configure git repository credentials",
         "tags": [
           "Credentials"
+        ]
+      }
+    },
+    "/api/v1/invitations/accept": {
+      "post": {
+        "description": "Accepts a pending namespace invitation matching the authenticated user's email.",
+        "operationId": "acceptNamespaceInvitation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptNamespaceInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespaceMembershipResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Accept namespace invitation",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/invitations/verify": {
+      "get": {
+        "description": "Returns non-sensitive context for a pending invitation token.",
+        "operationId": "verifyNamespaceInvitation",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyNamespaceInvitationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [],
+        "summary": "Verify namespace invitation token",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces": {
+      "get": {
+        "description": "Lists namespaces the authenticated user belongs to.",
+        "operationId": "listNamespaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListNamespacesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List namespaces",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces/{namespace}": {
+      "patch": {
+        "description": "Updates the display name of a namespace.",
+        "operationId": "updateNamespace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNamespaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespaceSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update namespace display name",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces/{namespace}/invitations": {
+      "get": {
+        "description": "Lists invitations for a namespace.",
+        "operationId": "listNamespaceInvitations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListNamespaceInvitationsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List namespace invitations",
+        "tags": [
+          "Namespaces"
+        ]
+      },
+      "post": {
+        "description": "Creates a single-use invitation for an email address to join a namespace.",
+        "operationId": "createNamespaceInvitation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNamespaceInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateNamespaceInvitationResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create namespace invitation",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces/{namespace}/invitations/{invitationId}": {
+      "delete": {
+        "description": "Revokes a pending namespace invitation.",
+        "operationId": "revokeNamespaceInvitation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invitationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Revoke namespace invitation",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces/{namespace}/members": {
+      "get": {
+        "description": "Lists members of a namespace.",
+        "operationId": "listNamespaceMembers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListNamespaceMembersResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List namespace members",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces/{namespace}/members/{userId}": {
+      "delete": {
+        "description": "Removes a member from a namespace.",
+        "operationId": "removeNamespaceMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Remove namespace member",
+        "tags": [
+          "Namespaces"
+        ]
+      },
+      "patch": {
+        "description": "Promotes, demotes, or transfers ownership of a namespace member.",
+        "operationId": "updateNamespaceMemberRole",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNamespaceMemberRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespaceMember"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update namespace member role",
+        "tags": [
+          "Namespaces"
         ]
       }
     },

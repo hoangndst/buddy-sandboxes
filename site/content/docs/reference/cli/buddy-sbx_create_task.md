@@ -40,7 +40,6 @@ buddy-sbx create task [flags]
       --max-cost int              Maximum cost budget in cents
       --max-tokens int            Maximum total tokens budget (input + output)
       --max-turns int             Maximum agent turns budget
-  -n, --namespace string          Kubernetes namespace (defaults to user namespace)
   -p, --prompt string             Task instructions for the agent (required)
       --test-oracle stringArray   Protected test paths or globs (repeatable)
   -w, --workspace string          Target workspace name (optional; uses ephemeral scratch workspace if omitted)
@@ -49,9 +48,10 @@ buddy-sbx create task [flags]
 ### Options inherited from parent commands
 
 ```
-      --config string     Path to config file (default: ~/.buddy/config.yaml)
-      --endpoint string   Buddy Gateway endpoint URL (overrides context)
-      --token string      Authentication token (overrides context)
+      --config string      Path to config file (default: ~/.buddy/config.yaml)
+      --endpoint string    Buddy Gateway endpoint URL (overrides context)
+      --namespace string   Active namespace for workspace-scoped requests
+      --token string       Authentication token (overrides context)
 ```
 
 ### SEE ALSO

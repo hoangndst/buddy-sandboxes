@@ -26,7 +26,8 @@ buddy-sbx config set-context <context-name> [flags]
 ### Options inherited from parent commands
 
 ```
-      --config string   Path to config file (default: ~/.buddy/config.yaml)
+      --config string      Path to config file (default: ~/.buddy/config.yaml)
+      --namespace string   Active namespace for workspace-scoped requests
 ```
 
 ### SEE ALSO

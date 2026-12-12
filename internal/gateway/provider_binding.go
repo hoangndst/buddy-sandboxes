@@ -82,7 +82,17 @@ func BuildProviderBinding(
 		}
 	}
 
-	exists, err := providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
+	type namespaceProviderPolicy interface {
+		HasForSandboxInNamespace(context.Context, string, string, string, string, string) (bool, error)
+		GetRecordForSandboxInNamespace(context.Context, string, string, string, string, string) (credentials.Record, error)
+	}
+	var exists bool
+	var err error
+	if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
+		exists, err = nsPolicy.HasForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
+	} else {
+		exists, err = providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
+	}
 	if err != nil {
 		return nil, &ProviderBindingError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -110,7 +120,14 @@ func BuildProviderBinding(
 	if providerService.SupportsDefaultModel {
 		effectiveModel := params.Model
 		if effectiveModel == "" {
-			if rec, err := providerCreds.GetRecordForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey); err == nil && rec.DefaultModel != "" {
+			var rec credentials.Record
+			var recErr error
+			if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
+				rec, recErr = nsPolicy.GetRecordForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
+			} else {
+				rec, recErr = providerCreds.GetRecordForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
+			}
+			if recErr == nil && rec.DefaultModel != "" {
 				effectiveModel = rec.DefaultModel
 			}
 		}
