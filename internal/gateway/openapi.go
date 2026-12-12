@@ -1204,6 +1204,9 @@ func RegisterOpenAPIOperations(api huma.API) {
 	huma.Register(api, huma.Operation{OperationID: "revokeCurrentAuthSession", Method: http.MethodDelete, Path: "/api/v1/auth/sessions/current", Summary: "Revoke current browser session", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *RevokeCurrentAuthSessionInput) (*RevokeCurrentAuthSessionOutput, error) {
 		return &RevokeCurrentAuthSessionOutput{Status: http.StatusNoContent}, nil
 	})
+	huma.Register(api, huma.Operation{OperationID: "deleteCurrentAccount", Method: http.MethodDelete, Path: "/api/v1/auth/me", Summary: "Delete current user account", DefaultStatus: http.StatusNoContent, Tags: []string{"Identity"}}, func(ctx context.Context, input *struct{}) (*RevokeCurrentAuthSessionOutput, error) {
+		return &RevokeCurrentAuthSessionOutput{Status: http.StatusNoContent}, nil
+	})
 	huma.Register(api, huma.Operation{OperationID: "startDeviceAuthorization", Method: http.MethodPost, Path: "/api/v1/auth/device/authorizations", Summary: "Start CLI device authorization", DefaultStatus: http.StatusCreated, Security: []map[string][]string{}, Tags: []string{"Identity"}}, func(ctx context.Context, input *StartDeviceAuthorizationInput) (*StartDeviceAuthorizationOutput, error) {
 		return &StartDeviceAuthorizationOutput{}, nil
 	})
@@ -1497,6 +1500,22 @@ func RegisterOpenAPIOperations(api huma.API) {
 		return &struct {
 			Body apiv1.NamespaceSummary
 		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteNamespace",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/namespaces/{namespace}",
+		Summary:       "Delete namespace",
+		Description:   "Deletes an owner's namespace, its Tenant resource, and associated database records.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+	}) (*struct {
+		Status int
+	}, error) {
+		return &struct{ Status int }{Status: http.StatusNoContent}, nil
 	})
 
 	huma.Register(api, huma.Operation{

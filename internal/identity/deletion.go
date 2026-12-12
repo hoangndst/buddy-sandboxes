@@ -1,0 +1,199 @@
+package identity
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	// ErrNamespaceConflict indicates a namespace or account cannot be deleted in its current state.
+	ErrNamespaceConflict = errors.New("namespace deletion conflict")
+	// ErrUserNotFound indicates the target user does not exist.
+	ErrUserNotFound = errors.New("user not found")
+)
+
+// DeleteNamespace verifies owner permissions, runs preDBCleanup (e.g. Kubernetes Tenant CR deletion),
+// and removes all database records for the namespace while reassigning any affected user's default namespace.
+func (s *Store) DeleteNamespace(ctx context.Context, namespace, actorID string, preDBCleanup func(context.Context) error) error {
+	ns := strings.TrimSpace(namespace)
+	if ns == "" || ns == "default" {
+		return fmt.Errorf("%w: cannot delete system namespace %q", ErrForbiddenNamespaceAction, ns)
+	}
+
+	var role string
+	if err := s.pool.QueryRow(ctx, `SELECT role FROM tenant_memberships WHERE namespace = $1 AND user_id = $2`, ns, actorID).Scan(&role); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrMembershipNotFound
+		}
+		return fmt.Errorf("check namespace ownership: %w", err)
+	}
+	if role != NamespaceRoleOwner {
+		return fmt.Errorf("%w: only namespace owners can delete a namespace", ErrForbiddenNamespaceAction)
+	}
+
+	var hasOrphanedUser bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM users u
+			WHERE u.namespace = $1
+			  AND NOT EXISTS (
+				SELECT 1 FROM tenant_memberships m
+				JOIN namespace_registry nr ON nr.name = m.namespace
+				WHERE m.user_id = u.id AND m.namespace <> $1 AND nr.ready = true
+			  )
+		)`, ns).Scan(&hasOrphanedUser); err != nil {
+		return fmt.Errorf("check dependent users: %w", err)
+	}
+	if hasOrphanedUser {
+		return fmt.Errorf("%w: cannot delete your only namespace; delete your account instead", ErrNamespaceConflict)
+	}
+
+	if preDBCleanup != nil {
+		if err := preDBCleanup(ctx); err != nil {
+			return err
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete namespace tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE users u
+		SET namespace = (
+			SELECT m.namespace
+			FROM tenant_memberships m
+			JOIN namespace_registry nr ON nr.name = m.namespace
+			WHERE m.user_id = u.id AND m.namespace <> $1 AND nr.ready = true
+			ORDER BY CASE WHEN m.role = 'owner' THEN 0 WHEN m.role = 'admin' THEN 1 ELSE 2 END, m.created_at ASC
+			LIMIT 1
+		)
+		WHERE u.namespace = $1`, ns); err != nil {
+		return fmt.Errorf("reassign default namespace: %w", err)
+	}
+
+	if err := deleteNamespaceResourcesTx(ctx, tx, ns); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id, action, target, succeeded) VALUES($1, 'namespace.deleted', $2, true)`, actorID, ns); err != nil {
+		return fmt.Errorf("audit namespace deletion: %w", err)
+	}
+
+	return tx.Commit(ctx)
+}
+
+// DeleteUserAccount verifies the caller can self-delete, cleans up solely-owned Kubernetes namespaces
+// via preDBCleanup, and removes the user, tokens, identities, provisioning slots, and owned namespaces.
+func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error {
+	var userRole Role
+	if err := s.pool.QueryRow(ctx, `SELECT role FROM users WHERE id = $1`, userID).Scan(&userRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return fmt.Errorf("lookup user for deletion: %w", err)
+	}
+	if userRole == RoleAdmin {
+		return fmt.Errorf("%w: system admin accounts cannot be self-deleted", ErrForbiddenNamespaceAction)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.namespace,
+			EXISTS (SELECT 1 FROM tenant_memberships o WHERE o.namespace = m.namespace AND o.user_id <> $1) AS has_other_members
+		FROM tenant_memberships m
+		WHERE m.user_id = $1 AND m.role = 'owner'`, userID)
+	if err != nil {
+		return fmt.Errorf("list owned namespaces: %w", err)
+	}
+	var ownedNamespaces []string
+	var sharedOwned []string
+	for rows.Next() {
+		var ns string
+		var hasOthers bool
+		if scanErr := rows.Scan(&ns, &hasOthers); scanErr != nil {
+			rows.Close()
+			return fmt.Errorf("scan owned namespace: %w", scanErr)
+		}
+		if hasOthers {
+			sharedOwned = append(sharedOwned, ns)
+		} else if ns != "" && ns != "default" {
+			ownedNamespaces = append(ownedNamespaces, ns)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate owned namespaces: %w", err)
+	}
+	rows.Close()
+
+	if len(sharedOwned) > 0 {
+		return fmt.Errorf("%w: transfer ownership or remove other members from %s before deleting your account",
+			ErrNamespaceConflict, strings.Join(sharedOwned, ", "))
+	}
+
+	if preDBCleanup != nil {
+		if err := preDBCleanup(ctx, ownedNamespaces); err != nil {
+			return err
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete user tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, stmt := range []string{
+		`DELETE FROM external_identities WHERE user_id = $1`,
+		`DELETE FROM ws_tickets WHERE user_id = $1`,
+		`DELETE FROM auth_tokens WHERE user_id = $1`,
+		`DELETE FROM cli_device_authorizations WHERE approved_user_id = $1`,
+		`DELETE FROM personal_tenant_slots WHERE user_id = $1 OR operation_id IN (SELECT id FROM personal_tenant_operations WHERE user_id = $1)`,
+		`DELETE FROM provisioning_idempotency WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE user_id = $1)`,
+		`DELETE FROM personal_tenant_operations WHERE user_id = $1`,
+		`DELETE FROM users WHERE id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, stmt, userID); err != nil {
+			return fmt.Errorf("cleanup user records: %w", err)
+		}
+	}
+
+	for _, ns := range ownedNamespaces {
+		if err := deleteNamespaceResourcesTx(ctx, tx, ns); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id, action, target, succeeded) VALUES($1, 'user.deleted', $1, true)`, userID); err != nil {
+		return fmt.Errorf("audit user deletion: %w", err)
+	}
+
+	return tx.Commit(ctx)
+}
+
+func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error {
+	for _, stmt := range []string{
+		`DELETE FROM agents WHERE owner_kind = 'namespace' AND owner_namespace = $1`,
+		`DELETE FROM tasks WHERE namespace = $1`,
+		`DELETE FROM sandbox_sessions WHERE namespace = $1`,
+		`DELETE FROM broker_capabilities WHERE namespace = $1`,
+		`DELETE FROM git_sandbox_bindings WHERE namespace = $1`,
+		`DELETE FROM service_credentials WHERE namespace = $1`,
+		`DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace = $1)`,
+		`DELETE FROM provisioning_idempotency WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace = $1)`,
+		`DELETE FROM external_identities WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace = $1)`,
+		`DELETE FROM personal_tenant_operations WHERE namespace = $1`,
+		`DELETE FROM namespace_registry WHERE name = $1`,
+	} {
+		if _, err := tx.Exec(ctx, stmt, ns); err != nil {
+			return fmt.Errorf("delete namespace %q records: %w", ns, err)
+		}
+	}
+	return nil
+}

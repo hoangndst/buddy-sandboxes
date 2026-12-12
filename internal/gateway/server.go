@@ -214,9 +214,13 @@ func NewServer(cfg Config) *Server {
 			nsStore = configuredNSStore
 		}
 		s.authSessionHandlers = NewAuthSessionHandlers(cfg.IdentityStore)
+		if deleter, ok := cfg.IdentityStore.(accountDeletionStore); ok {
+			s.authSessionHandlers.SetAccountDeletion(deleter, cfg.Client, provisioning.SystemNamespace)
+		}
 		s.wsTicketHandlers = NewWSTicketHandlers(cfg.IdentityStore, s)
 	}
 	s.namespaceHandlers = NewNamespaceHandlers(nsStore)
+	s.namespaceHandlers.SetKubernetesClient(cfg.Client, provisioning.SystemNamespace)
 	var deviceStore deviceAuthorizationStore
 	if configuredDeviceStore, ok := cfg.IdentityStore.(deviceAuthorizationStore); ok {
 		deviceStore = configuredDeviceStore
@@ -417,6 +421,7 @@ func NewServer(cfg Config) *Server {
 		if s.authSessionHandlers != nil {
 			sub.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.sessionIssueLimiter, next) }).Post("/auth/sessions", s.authSessionHandlers.Create)
 			sub.Delete("/auth/sessions/current", s.authSessionHandlers.RevokeCurrent)
+			sub.Delete("/auth/me", s.authSessionHandlers.DeleteCurrentAccount)
 		}
 		sub.Post("/auth/device/authorizations/inspect", s.deviceAuthHandlers.Inspect)
 		sub.Post("/auth/device/authorizations/approve", s.deviceAuthHandlers.Approve)
@@ -585,6 +590,7 @@ func NewServer(cfg Config) *Server {
 			nsRouter.Get("/", s.namespaceHandlers.ListNamespaces)
 			nsRouter.Route("/{namespace}", func(singleNS chi.Router) {
 				singleNS.Patch("/", s.namespaceHandlers.UpdateNamespace)
+				singleNS.Delete("/", s.namespaceHandlers.DeleteNamespace)
 				singleNS.Get("/members", s.namespaceHandlers.ListMembers)
 				singleNS.Patch("/members/{userId}", s.namespaceHandlers.UpdateMemberRole)
 				singleNS.Delete("/members/{userId}", s.namespaceHandlers.RemoveMember)

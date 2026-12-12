@@ -20,8 +20,10 @@ Supported resource types:
   - sessions  (aliases: session, sess)
   - secrets   (aliases: secret)
   - tokens    (aliases: token)
-  - tasks     (aliases: task)
-  - agents    (aliases: agent)
+  - tasks      (aliases: task)
+  - agents     (aliases: agent)
+  - namespaces (aliases: namespace, ns)
+  - account    (aliases: me)
 
 ```
 buddy-sbx delete <resource> <name...> [flags]
@@ -56,6 +58,12 @@ buddy-sbx delete <resource> <name...> [flags]
 
   # Delete an agent
   buddy-sbx delete agent agent-go
+
+  # Delete an owned namespace
+  buddy-sbx delete namespace buddy-xyz
+
+  # Delete your own account and solely-owned namespaces
+  buddy-sbx delete account --yes
 ```
 
 ### Options
@@ -67,6 +75,7 @@ buddy-sbx delete <resource> <name...> [flags]
       --repo string            Repository URL for Git credentials
   -s, --sandbox string         Target sandbox for child resources (sessions, secrets)
   -u, --user string            Target user ID (for token revocation or admin sandbox deletion)
+  -y, --yes                    Confirm destructive account deletion
 ```
 
 ### Options inherited from parent commands

@@ -3,9 +3,11 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type authSessionStore interface {
@@ -14,10 +16,32 @@ type authSessionStore interface {
 	Audit(ctx context.Context, actorID, action, target string, succeeded bool) error
 }
 
-type AuthSessionHandlers struct{ store authSessionStore }
+type accountDeletionStore interface {
+	DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error
+}
+
+type AuthSessionHandlers struct {
+	store           authSessionStore
+	accountDeleter  accountDeletionStore
+	kubeClient      client.Client
+	systemNamespace string
+}
 
 func NewAuthSessionHandlers(store authSessionStore) *AuthSessionHandlers {
-	return &AuthSessionHandlers{store: store}
+	var deleter accountDeletionStore
+	if d, ok := store.(accountDeletionStore); ok {
+		deleter = d
+	}
+	return &AuthSessionHandlers{store: store, accountDeleter: deleter}
+}
+
+// SetAccountDeletion configures the account deletion store and Kubernetes Tenant CR cleanup.
+func (h *AuthSessionHandlers) SetAccountDeletion(deleter accountDeletionStore, kubeClient client.Client, systemNamespace string) {
+	if deleter != nil {
+		h.accountDeleter = deleter
+	}
+	h.kubeClient = kubeClient
+	h.systemNamespace = strings.TrimSpace(systemNamespace)
 }
 
 func (h *AuthSessionHandlers) Create(w http.ResponseWriter, r *http.Request) {
@@ -60,5 +84,39 @@ func (h *AuthSessionHandlers) RevokeCurrent(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Unable to record session revocation", http.StatusInternalServerError)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DeleteCurrentAccount deletes the authenticated user's account, tokens, identities, and solely-owned namespaces.
+func (h *AuthSessionHandlers) DeleteCurrentAccount(w http.ResponseWriter, r *http.Request) {
+	p, ok := PrincipalFromContext(r.Context())
+	if !ok || p.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.accountDeleter == nil {
+		http.Error(w, "Account deletion is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	err := h.accountDeleter.DeleteUserAccount(r.Context(), p.ID, func(ctx context.Context, ownedNamespaces []string) error {
+		for _, ns := range ownedNamespaces {
+			if delErr := deleteTenantCR(ctx, h.kubeClient, h.systemNamespace, ns); delErr != nil {
+				return delErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeNamespaceStoreError(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "buddy_session",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
