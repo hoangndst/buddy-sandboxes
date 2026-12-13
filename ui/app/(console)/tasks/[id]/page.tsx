@@ -142,7 +142,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               ["Test oracle", task.testOracle?.length ? task.testOracle.join(", ") : "-"],
               ["Submitted", date(task.createdAt)],
               ["Updated", date(task.updatedAt)],
-            ].map(([label, value]) => <TableRow key={label}><TableCell className="w-1/2 whitespace-normal pl-0 text-muted-foreground">{label}</TableCell><TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</TableCell></TableRow>)}
+            ].map(([label, value]) => <TableRow key={String(label)}><TableCell className="w-1/2 whitespace-normal pl-0 text-muted-foreground">{label}</TableCell><TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</TableCell></TableRow>)}
           </TableBody></Table></CardContent>
         </Card>
       </aside>
