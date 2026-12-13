@@ -5,6 +5,10 @@ import { getSession } from "@/lib/session";
 
 export const instant = false;
 
+function sessionHasLiveToken(token?: string, expiresAt?: number) {
+  return Boolean(token && expiresAt && expiresAt > Date.now());
+}
+
 type Preview = { namespace: string; namespaceDisplayName?: string; invitedEmail: string; role: string; expiresAt: string };
 
 export default async function AcceptInvitationPage({ searchParams }: PageProps<"/invitations/accept">) {
@@ -22,6 +26,6 @@ export default async function AcceptInvitationPage({ searchParams }: PageProps<"
     else if (!response.ok) error = response.status === 404 ? "This invitation link is invalid or has expired." : "Could not verify this invitation.";
     else preview = await response.json() as Preview;
   }
-  const signedIn = Boolean(session.buddyToken && session.expiresAt);
+  const signedIn = sessionHasLiveToken(session.buddyToken, session.expiresAt);
   return <AcceptInvitation token={token} preview={preview} signedIn={signedIn} error={error}/>;
 }
