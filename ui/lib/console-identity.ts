@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { gatewayGet } from "@/lib/gateway";
+import { GatewayError, gatewayGet } from "@/lib/gateway";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { getSession, type UserIdentity } from "@/lib/session";
@@ -14,9 +14,20 @@ export const requireConsoleSession = cache(async () => {
 // Share one fresh identity per render. Membership lists can exceed the session cookie limit.
 export const getConsoleIdentity = cache(async () => {
   try {
-    const identity = await gatewayGet<UserIdentity>("auth/whoami");
+    let identity: UserIdentity | null;
+    let fallbackNamespace = false;
+    try {
+      identity = await gatewayGet<UserIdentity>("auth/whoami");
+    } catch (error) {
+      if (!(error instanceof GatewayError && error.status === 403)) throw error;
+      fallbackNamespace = true;
+      identity = await gatewayGet<UserIdentity>("auth/whoami", { namespace: null });
+    }
     if (!identity) return null;
-    const namespaces = await gatewayGet<{ items?: UserIdentity["namespaces"] }>("namespaces");
+    const namespaces = await gatewayGet<{ items?: UserIdentity["namespaces"] }>(
+      "namespaces",
+      fallbackNamespace ? { namespace: null } : undefined,
+    );
     return namespaces ? { ...identity, namespaces: namespaces.items ?? [] } : identity;
   } catch {
     // A temporarily unavailable identity endpoint should not block resource pages.

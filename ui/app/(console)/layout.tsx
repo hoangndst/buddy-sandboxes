@@ -35,7 +35,7 @@ async function AuthenticatedConsole({ children }: { children: React.ReactNode })
 }
 
 function sidebarIdentity(identity: UserIdentity, selected?: string) {
-  const namespace = identity.activeNamespace || selected || identity.namespace || "Namespace";
+  const namespace = selected || identity.activeNamespace || identity.namespace || "Namespace";
   return {
     user: identity.user || identity.username || identity.email,
     role: identity.role,

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { getConsoleIdentity } from "@/lib/console-identity";
 import { gatewayGet } from "@/lib/gateway";
 import { getSession } from "@/lib/session";
 
@@ -20,12 +21,13 @@ export const instant = false;
 export default async function AgentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   await connection();
   const { id } = await params;
-  const [agent, session] = await Promise.all([gatewayGet<Agent>(`agents/${encodeURIComponent(id)}`), getSession()]);
+  const [agent, session, identity] = await Promise.all([gatewayGet<Agent>(`agents/${encodeURIComponent(id)}`), getSession(), getConsoleIdentity()]);
   if (!agent) redirect("/login");
   if (!agent.id) notFound();
-  const activeNamespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace || "";
-  const namespaceRole = session.identity?.activeNamespaceRole ?? "member";
-  const canEdit = session.identity?.role === "admin" || (agent.ownerKind !== "platform" && Boolean(activeNamespace) && agent.ownerNamespace === activeNamespace && (agent.ownerKind !== "namespace" || namespaceRole === "owner" || namespaceRole === "admin"));
+  const currentIdentity = identity ?? session.identity;
+  const activeNamespace = session.activeNamespace || currentIdentity?.activeNamespace || currentIdentity?.namespace || "";
+  const namespaceRole = currentIdentity?.activeNamespaceRole ?? "member";
+  const canEdit = currentIdentity?.role === "admin" || (agent.ownerKind !== "platform" && Boolean(activeNamespace) && agent.ownerNamespace === activeNamespace && (agent.ownerKind !== "namespace" || namespaceRole === "owner" || namespaceRole === "admin"));
   const breadcrumb = <Breadcrumb className="min-w-0"><BreadcrumbList className="flex-nowrap whitespace-nowrap"><BreadcrumbItem><BreadcrumbLink render={<Link href="/agents"/>}>Agents</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem className="min-w-0 flex-1"><BreadcrumbPage className="truncate">{agent.name}</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
   return <ConsoleLayout breadcrumb={breadcrumb}><article className="mx-auto w-full max-w-7xl">
     <header className="mb-8 flex flex-wrap items-start justify-between gap-4 border-b pb-6"><div className="min-w-0"><div className="mb-3 flex items-center gap-2"><HarnessIcon id={agent.harnessId}/><span className="text-sm text-muted-foreground">{harnessNames[agent.harnessId] || agent.harnessId}</span><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></div><h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{agent.name}</h1><p className="mt-2 wrap-anywhere font-mono text-xs text-muted-foreground">{agent.id}</p></div>{canEdit && <Button nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}>Edit</Button>}</header>

@@ -15,6 +15,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
+import { invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
 
 type Preview = {
   namespace: string;
@@ -71,6 +72,7 @@ export function AcceptInvitation({
           return;
         }
       }
+      invalidatePendingGetsForNamespaceChange();
       toast.add({ title: "Namespace joined", type: "success" });
       router.replace("/");
       router.refresh();

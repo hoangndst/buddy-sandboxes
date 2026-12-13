@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { NamespaceSummary } from "@/lib/session";
 import { useRouter } from "next/navigation";
-import { gatewayClientFetch } from "@/lib/gateway-client";
+import { gatewayClientFetch, invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
 import { Copy, UserPlus, Trash, DotsThree, UserMinus, Crown, SignOut } from "@phosphor-icons/react";
 import {
   AlertDialog,
@@ -226,6 +226,7 @@ export function NamespaceSettings({
           if (!switchResponse.ok) {
             throw new Error(await responseError(switchResponse));
           }
+          invalidatePendingGetsForNamespaceChange();
         }
         toast.add({ title: "You left the namespace", type: "success" });
         router.replace("/");
@@ -283,12 +284,14 @@ export function NamespaceSettings({
       const next =
         namespaces.find((item) => item.name !== namespace && item.isDefault) ??
         namespaces.find((item) => item.name !== namespace);
-      if (next)
-        await fetch("/api/auth/namespace", {
+      if (next) {
+        const switchResponse = await fetch("/api/auth/namespace", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ namespace: next.name }),
         });
+        if (switchResponse.ok) invalidatePendingGetsForNamespaceChange();
+      }
       toast.add({ title: "Namespace deleted", type: "success" });
       setDeleteOpen(false);
       router.replace("/");

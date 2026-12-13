@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -35,6 +35,34 @@ export function NamespaceSwitcher({
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const [busy, setBusy] = useState(false);
+  const recoveredNamespaceRef = useRef("");
+
+  useEffect(() => {
+    if (pending || !items.length || !activeNamespace) return;
+    if (items.some((item) => item.name === activeNamespace)) {
+      recoveredNamespaceRef.current = "";
+      return;
+    }
+    if (recoveredNamespaceRef.current === activeNamespace) return;
+    recoveredNamespaceRef.current = activeNamespace;
+    const fallback = items.find((item) => item.isDefault)?.name ?? items[0]?.name;
+    if (!fallback) return;
+    let active = true;
+    void fetch("/api/auth/namespace", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ namespace: fallback }),
+    })
+      .then((response) => {
+        if (!active || !response.ok) return;
+        invalidatePendingGetsForNamespaceChange();
+        router.refresh();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeNamespace, items, pending, router]);
 
   async function switchNamespace(namespace: string) {
     if (!namespace || namespace === activeNamespace) return;

@@ -10,6 +10,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { resolveHarnessProvider } from "@/lib/harness-provider";
 import { readGatewayError } from "@/lib/gateway-error";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -156,8 +157,9 @@ export function TasksConsole() {
   }
 
   const selectedAgent = agents?.find((agent) => agent.id === agentId);
-  const selectedHarness = selectedAgent?.harnessId?.toLowerCase() ?? "";
-  const agentProvider = selectedHarness.includes("claude") ? "anthropic" : selectedHarness && !selectedHarness.includes("opencode") && !selectedHarness.includes("hermes") ? "openai" : "";
+  const selectedHarnessId = selectedAgent?.harnessId ?? "";
+  const selectedHarness = selectedHarnessId.toLowerCase();
+  const agentProvider = resolveHarnessProvider(selectedHarnessId);
   const inherited = selectedAgent?.credentialId
     ? credentials?.find((item) => item.id === selectedAgent.credentialId)
     : undefined;
@@ -168,7 +170,7 @@ export function TasksConsole() {
       })].filter(Boolean).join(" · ")
     : undefined;
   const taskCredentials = (credentials ?? []).filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && item.scope !== "sandbox" && (!agentProvider || item.service === agentProvider));
-  const knownProviderHarness = ["codex", "claude", "opencode", "hermes"].some((name) => selectedHarness.includes(name));
+  const knownProviderHarness = ["codex", "claude", "claude-code", "opencode", "hermes"].includes(selectedHarness);
   const needsCredential = Boolean(selectedAgent && !selectedAgent.credentialId && knownProviderHarness);
   const activeTasks = (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase()));
   const finishedTasks = (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase()));
@@ -186,7 +188,7 @@ export function TasksConsole() {
       <Field><FieldLabel htmlFor="task-workspace">Workspace name (optional)</FieldLabel><Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Leave blank for scratch workspace"/></Field>
       <MarkdownField id="task-prompt" label="Prompt" value={prompt} onChange={setPrompt} rows={5} required />
       <FieldSet className="min-w-0"><FieldLegend>Task options</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent</FieldLabel>{agents === undefined ? <ControlSkeleton label="Loading agents" /> : <><Select value={agentId} onValueChange={(value) => { if (value) { setAgentId(value); setCredentialId(""); } }}><SelectTrigger id="task-agent" className="w-full"><SelectValue placeholder="Choose an agent">{(value) => (value ? selectedAgent?.name || "Unavailable agent" : "Choose an agent")}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{agents.filter((agent) => agent.enabled !== false).map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{agents.length ? "Select the agent for this task." : "Create an agent before submitting a task."}</FieldDescription></>}</Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
-      {selectedAgent && (knownProviderHarness || selectedAgent.credentialId) && <Field><FieldLabel htmlFor="task-credential">Provider credential{needsCredential ? "" : " override (optional)"}</FieldLabel>{credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
+      {selectedAgent && (selectedHarness !== "shell" || selectedAgent.credentialId) && <Field><FieldLabel htmlFor="task-credential">Provider credential{needsCredential ? "" : " override (optional)"}</FieldLabel>{credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
           <CredentialSelect
             id="task-credential"
             value={credentialId}

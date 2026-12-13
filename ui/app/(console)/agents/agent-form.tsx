@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { resolveHarnessProvider } from "@/lib/harness-provider";
 import { readGatewayError } from "@/lib/gateway-error";
 import { CaretDown } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
@@ -73,8 +74,7 @@ export function AgentForm({ agent, canManage = false, namespace = "", namespaceR
     } catch (cause) { toast.add({ title: "Could not save agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); setBusy(false); }
   }
   const choices = canManage ? (harnesses ?? []).filter((item) => item.enabled).map((item) => [item.id, item.name || harnessNames[item.id] || item.id] as const) : Object.entries(harnessNames).filter(([id]) => id !== "claude");
-  const harnessKey = harnessId.toLowerCase();
-  const credentialService = harnesses?.find((item) => item.id === harnessId)?.provider || (harnessKey.includes("claude") ? "anthropic" : harnessKey.includes("opencode") || harnessKey.includes("hermes") ? "" : "openai");
+  const credentialService = resolveHarnessProvider(harnessId, harnesses);
   const compatibleCredentials = (credentials ?? []).filter((item) => ownerKind !== "platform" && ["openai", "anthropic"].includes(item.service) && (!credentialService || item.service === credentialService) && (ownerKind === "namespace" ? item.scope === "namespace" : item.scope !== "sandbox"));
   const canChooseNamespaceOwner = !agent && sharedNamespace && (namespaceRole === "owner" || namespaceRole === "admin");
   const ownerChoices = canChooseNamespaceOwner ? (canManage ? ["platform", "user", "namespace"] : ["user", "namespace"]) : [];
