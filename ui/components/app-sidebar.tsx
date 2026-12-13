@@ -38,7 +38,7 @@ function IdentitySkeleton() {
   );
 }
 
-export function AppSidebar({ identity, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity }) {
+export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity; pending?: boolean }) {
   const pathname = usePathname();
   const platformItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
@@ -58,7 +58,7 @@ export function AppSidebar({ identity, ...props }: ComponentProps<typeof Sidebar
     <Sidebar variant="inset" collapsible="icon" {...props}>
       <SidebarHeader>
         {identity ? (
-          <NamespaceSwitcher activeNamespace={identity.namespace} label={identity.namespaceLabel}
+          <NamespaceSwitcher key={identity.namespace} pending={pending} activeNamespace={identity.namespace} label={identity.namespaceLabel}
             activeRole={identity.namespaceRole} items={identity.namespaces} />
         ) : <IdentitySkeleton />}
       </SidebarHeader>

@@ -8,6 +8,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
 import {
+  useSidebar,
   SidebarGroup,
   SidebarGroupLabel,
   SidebarMenu,
@@ -36,6 +37,7 @@ export function NavMain({
     }[]
   }[]
 }) {
+  const { setOpenMobile } = useSidebar()
   return (
     <SidebarGroup>
       <SidebarGroupLabel>{label}</SidebarGroupLabel>
@@ -48,7 +50,7 @@ export function NavMain({
           >
             <SidebarMenuButton
               tooltip={item.title}
-              render={<Link href={item.url} aria-current={item.isActive ? "page" : undefined} />}
+              render={<Link onNavigate={() => setOpenMobile(false)} href={item.url} aria-current={item.isActive ? "page" : undefined} />}
               isActive={item.isActive}
             >
               {item.icon}

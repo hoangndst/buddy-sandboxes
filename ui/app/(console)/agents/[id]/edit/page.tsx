@@ -1,0 +1,25 @@
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { connection } from "next/server";
+import { ConsoleLayout } from "@/app/console-layout";
+import { AgentForm } from "@/app/(console)/agents/agent-form";
+import type { Agent } from "@/app/(console)/agents/agent-types";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { gatewayGet } from "@/lib/gateway";
+import { getSession } from "@/lib/session";
+
+export const instant = false;
+
+export default async function EditAgentPage({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
+  const { id } = await params;
+  const [agent, session] = await Promise.all([gatewayGet<Agent>(`agents/${encodeURIComponent(id)}`), getSession()]);
+  if (!agent) redirect("/login");
+  if (!agent.id) notFound();
+  const activeNamespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace || "";
+  const namespaceRole = session.identity?.activeNamespaceRole ?? "member";
+  const canManage = session.identity?.role === "admin" || (agent.ownerKind !== "platform" && Boolean(activeNamespace) && agent.ownerNamespace === activeNamespace && (agent.ownerKind !== "namespace" || namespaceRole === "owner" || namespaceRole === "admin"));
+  if (!canManage) notFound();
+  const breadcrumb = <Breadcrumb><BreadcrumbList><BreadcrumbItem><BreadcrumbLink render={<Link href="/agents"/>}>Agents</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbLink render={<Link href={`/agents/${encodeURIComponent(agent.id)}`}/>}>{agent.name}</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>Edit</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
+  return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-3xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Edit {agent.name}</h1><p className="mt-2 font-mono text-xs text-muted-foreground">{agent.id}</p></header><AgentForm agent={agent} canManage={session.identity?.role === "admin"} namespace={activeNamespace} namespaceRole={namespaceRole}/></div></ConsoleLayout>;
+}

@@ -1,0 +1,90 @@
+import { credentialLabel, type CredentialBinding } from "@/lib/credential-label";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { connection } from "next/server";
+import { ConsoleLayout } from "@/app/console-layout";
+import { ExecutionLogs } from "@/app/(console)/executions/execution-logs";
+import { ExecutionWorkspace } from "@/app/(console)/executions/execution-workspace";
+import { CopyResponseButton } from "@/components/copy-response-button";
+import { MarkdownContent } from "@/components/markdown-content";
+import { StatusBadge } from "@/components/status-badge";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { gatewayGet } from "@/lib/gateway";
+
+export const instant = false;
+
+type Execution = CredentialBinding & { id: string; taskId: string; attemptNumber: number; status: string; workspaceName: string; sandboxName?: string; resolvedCredentialId?: string; exitCode?: number; errorMessage?: string; verificationPassed?: boolean; verificationOutput?: string; diffStat?: string; response?: string; createdAt: string; startedAt?: string; completedAt?: string };
+
+export default async function ExecutionPage({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
+  const { id } = await params;
+  const execution = await gatewayGet<Execution>(`executions/${encodeURIComponent(id)}`);
+  if (!execution) redirect("/login");
+  if (!execution.id) notFound();
+  const breadcrumb = (
+    <Breadcrumb>
+      <BreadcrumbList>
+        <BreadcrumbItem><BreadcrumbLink render={<Link href="/tasks" />}>Tasks</BreadcrumbLink></BreadcrumbItem>
+        <BreadcrumbSeparator />
+        <BreadcrumbItem><BreadcrumbLink render={<Link href={`/tasks/${encodeURIComponent(execution.taskId)}`} />}>{execution.workspaceName || "Scratch workspace"}</BreadcrumbLink></BreadcrumbItem>
+        <BreadcrumbSeparator />
+        <BreadcrumbItem><BreadcrumbPage>Execution {execution.attemptNumber}</BreadcrumbPage></BreadcrumbItem>
+      </BreadcrumbList>
+    </Breadcrumb>
+  );
+  const hasResponse = Boolean(execution.response?.trim());
+  const hasVerificationOutput = Boolean(execution.verificationOutput);
+  const isActive = ["pending", "queued", "starting", "scheduled", "running", "verifying"].includes(execution.status.toLowerCase());
+  const details = [
+    { label: "Execution", value: execution.id },
+    { label: "Task", value: execution.taskId },
+    { label: "Sandbox", value: execution.sandboxName ?? "-" },
+    { label: "Resolved credential", value: credentialLabel(execution, execution.resolvedCredentialId) || "-" },
+    { label: "Exit code", value: String(execution.exitCode ?? "-") },
+    { label: "Verification", value: execution.verificationPassed === undefined ? "-" : execution.verificationPassed ? "Passed" : "Failed" },
+    { label: "Created", value: new Date(execution.createdAt).toLocaleString() },
+    { label: "Started", value: execution.startedAt ? new Date(execution.startedAt).toLocaleString() : "-" },
+    { label: "Completed", value: execution.completedAt ? new Date(execution.completedAt).toLocaleString() : "-" },
+    ...(execution.errorMessage ? [{ label: "Error", value: execution.errorMessage, wide: true }] : []),
+    ...(execution.diffStat ? [{ label: "Diff", value: execution.diffStat, wide: true }] : []),
+  ];
+  return <ConsoleLayout breadcrumb={breadcrumb} fullWidth><div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4">
+    <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
+    <ExecutionWorkspace
+      details={details}
+      defaultTab={hasResponse ? "response" : "logs"}
+      hasVerificationOutput={hasVerificationOutput}
+      response={
+        <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
+          {hasResponse && <CardHeader className="flex shrink-0 flex-row justify-end"><CopyResponseButton content={execution.response!}/></CardHeader>}
+          <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {hasResponse ? (
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-muted p-4">
+                <MarkdownContent content={execution.response!} />
+              </div>
+            ) : (
+              <Empty className="items-start py-6 text-left">
+                <EmptyHeader className="items-start">
+                  <EmptyTitle>{isActive ? "Response not available yet" : "No response returned"}</EmptyTitle>
+                  <EmptyDescription>
+                    {isActive ? "The execution is still running. Check Logs for current output." : "Check Logs for output from this execution."}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
+          </CardContent>
+        </Card>
+      }
+      logs={<ExecutionLogs id={execution.id} className="h-full min-h-[18rem] flex-1" />}
+      verification={hasVerificationOutput ? (
+        <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
+          <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
+          </CardContent>
+        </Card>
+      ) : undefined}
+    />
+  </div></ConsoleLayout>;
+}

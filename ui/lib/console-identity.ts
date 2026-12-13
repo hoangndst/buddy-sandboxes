@@ -1,6 +1,15 @@
 import { cache } from "react";
 import { gatewayGet } from "@/lib/gateway";
-import type { UserIdentity } from "@/lib/session";
+import { redirect } from "next/navigation";
+import { connection } from "next/server";
+import { getSession, type UserIdentity } from "@/lib/session";
+
+export const requireConsoleSession = cache(async () => {
+  await connection();
+  const session = await getSession();
+  if (!session.buddyToken || !session.expiresAt || session.expiresAt <= Date.now()) redirect("/login");
+  return session;
+});
 
 // Share one fresh identity per render. Membership lists can exceed the session cookie limit.
 export const getConsoleIdentity = cache(async () => {

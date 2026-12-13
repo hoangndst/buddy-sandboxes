@@ -1,6 +1,5 @@
 import { Suspense } from "react";
 import { ConsoleShell } from "@/app/console-shell";
-import { AppSidebar } from "@/components/app-sidebar";
 import { SettingsSkeleton, TableSkeleton, TextSkeleton } from "@/components/loading-content";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent } from "@/components/ui/card";
@@ -65,7 +64,7 @@ function Content({ view }: { view: View }) {
 export function ConsoleLoading({ view, label }: { view: View; label: string }) {
   return (
     <Suspense fallback={<Skeleton className="m-6 h-8 w-40" />}>
-      <ConsoleShell sidebar={<AppSidebar />} fullWidth={view === "terminal" || view === "execution"}>
+      <ConsoleShell fullWidth={view === "terminal" || view === "execution"}>
         <div role="status" aria-label={label} className={cn("mx-auto w-full", {
           "max-w-3xl": view === "settings" || view === "form",
           "max-w-5xl": view === "tokens",

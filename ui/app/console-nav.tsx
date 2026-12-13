@@ -21,7 +21,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/c
 
 export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: string | null }) {
   const router = useRouter();
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const { theme, setTheme } = useTheme();
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -81,16 +81,16 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem render={<Link href="/settings" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings" />}>
               <UserCircle aria-hidden="true" />
               Account settings
             </DropdownMenuItem>
-            <DropdownMenuItem render={<Link href="/settings/namespace" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings/namespace" />}>
               <Gear aria-hidden="true" />
               Namespace settings
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem render={<Link href="/tokens" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/tokens" />}>
               <Key aria-hidden="true" />
               Tokens & sessions
             </DropdownMenuItem>

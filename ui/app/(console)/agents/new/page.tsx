@@ -1,0 +1,20 @@
+import Link from "next/link";
+import { connection } from "next/server";
+import { ConsoleLayout } from "@/app/console-layout";
+import { AgentForm } from "@/app/(console)/agents/agent-form";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { getConsoleIdentity } from "@/lib/console-identity";
+import { getSession } from "@/lib/session";
+
+export const instant = false;
+
+export default async function NewAgentPage() {
+  await connection();
+  const identity = await getConsoleIdentity() ?? (await getSession()).identity;
+  const namespace = identity?.activeNamespace || identity?.namespace || "";
+  const active = identity?.namespaces?.find((item) => item.name === namespace);
+  const namespaceRole = identity?.activeNamespaceRole ?? active?.role ?? "member";
+  const sharedNamespace = active?.isShared ?? (active?.memberCount ?? 0) > 1;
+  const breadcrumb = <Breadcrumb><BreadcrumbList><BreadcrumbItem><BreadcrumbLink render={<Link href="/agents"/>}>Agents</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>Create agent</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
+  return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-3xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Create an agent</h1><p className="mt-2 text-sm text-muted-foreground">Set the runtime, model, and instructions for this agent.</p></header><AgentForm canManage={identity?.role === "admin"} namespace={namespace} namespaceRole={namespaceRole} sharedNamespace={sharedNamespace}/></div></ConsoleLayout>;
+}

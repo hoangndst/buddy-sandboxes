@@ -19,18 +19,20 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
 export function NamespaceSwitcher({
+  pending,
   activeNamespace,
   label,
   activeRole,
   items,
 }: {
+  pending?: boolean;
   activeNamespace: string;
   label: string;
   activeRole?: string;
   items: NamespaceSummary[];
 }) {
   const router = useRouter();
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const [busy, setBusy] = useState(false);
 
   async function switchNamespace(namespace: string) {
@@ -49,6 +51,7 @@ export function NamespaceSwitcher({
         title: `Switched to ${selected?.displayName || selected?.name || namespace}`,
         type: "success",
       });
+      setOpenMobile(false);
       router.refresh();
     } catch (cause) {
       toast.add({
@@ -68,7 +71,7 @@ export function NamespaceSwitcher({
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger
-            disabled={busy}
+            disabled={busy || pending}
             render={
               <SidebarMenuButton
                 size="lg"
@@ -124,7 +127,7 @@ export function NamespaceSwitcher({
               })}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem render={<Link href="/settings/namespace" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings/namespace" />}>
               <Gear aria-hidden="true" />
               Namespace settings
             </DropdownMenuItem>
