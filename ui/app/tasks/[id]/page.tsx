@@ -68,7 +68,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   ]);
   if (!task || !executions) redirect("/login");
   if (!task.id) notFound();
-  const agentLabel = task.agentName || task.agentId || "-";
+  const agentLabel = task.agentName || (task.agentId ? "Unnamed agent" : "-");
   const rows = executions.executions ?? [];
   const latestResponseExecution = [...rows].reverse().find((execution) => Boolean(execution.response?.trim()));
   const taskResponse = latestResponseExecution?.response;
