@@ -1,0 +1,102 @@
+"use client";
+
+import { TableSkeleton } from "@/components/loading-content";
+import { StatusBadge } from "@/components/status-badge";
+
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { gatewayClientFetch } from "@/lib/gateway-client";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { toast } from "@/components/ui/toast";
+
+type Session = { id: string; command: string[]; workingDir: string; tty: boolean; state: string; exitCode?: number; createdAt: string };
+const shellCommands = ["/bin/sh", "/bin/bash", "/bin/ash", "/bin/zsh"];
+
+export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir = "/workspace" }: { name: string; enabled: boolean; workingDir?: string }) {
+  const [sessions, setSessions] = useState<Session[] | null>();
+  const [command, setCommand] = useState("/bin/sh");
+  const [args, setArgs] = useState("");
+  const [workingDir, setWorkingDir] = useState(defaultWorkingDir);
+  const [busy, setBusy] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const router = useRouter();
+
+  const refresh = useCallback(async () => {
+    const response = await gatewayClientFetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`Could not load sessions (${response.status})`);
+    const data = await response.json() as { sessions?: Session[] };
+    setSessions(data.sessions ?? []);
+  }, [name]);
+
+  useEffect(() => {
+    let current = true;
+    gatewayClientFetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Could not load sessions (${response.status})`);
+        return response.json() as Promise<{ sessions?: Session[] }>;
+      })
+      .then((data) => { if (current) setSessions(data.sessions ?? []); })
+      .catch((cause: unknown) => { if (!current) return; setSessions(null); toast.add({ title: "Could not load sessions", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
+    return () => { current = false; };
+  }, [name]);
+
+  async function create(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const executable = command.trim();
+    if (!executable) return;
+    const argv = [executable, ...args.split("\n").map((part) => part.trim()).filter(Boolean)];
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ command: argv, workingDir, tty: true }) });
+      if (!response.ok) throw new Error((await response.text()) || `Create failed (${response.status})`);
+      setCommand("/bin/sh"); setArgs(""); setCreateOpen(false);
+      await refresh();
+      router.refresh();
+      toast.add({ title: "Process session started", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not create session", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
+    finally { setBusy(false); }
+  }
+
+  async function stop(id: string) {
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error((await response.text()) || `Stop failed (${response.status})`);
+      await refresh();
+      toast.add({ title: "Process stopped", type: "success" });
+    } catch (cause) { toast.add({ title: "Could not stop session", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="grid gap-4">
+    <div className="flex justify-end"><Button disabled={!enabled} onClick={() => setCreateOpen(true)}>Start process</Button></div>
+    <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent><DialogHeader><DialogTitle>Start a process session</DialogTitle><DialogDescription>Choose a shell or enter another executable.</DialogDescription></DialogHeader><form onSubmit={create}><FieldGroup>
+        <Field><FieldLabel htmlFor="session-shell">Shell</FieldLabel><Select items={{ "/bin/sh": "sh", "/bin/bash": "bash", "/bin/ash": "ash", "/bin/zsh": "zsh", custom: "Other command" }} value={shellCommands.includes(command) ? command : "custom"} onValueChange={(value) => { if (value === "custom") { if (shellCommands.includes(command)) setCommand(""); } else if (value) setCommand(value); }}><SelectTrigger id="session-shell" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="/bin/sh">sh</SelectItem><SelectItem value="/bin/bash">bash</SelectItem><SelectItem value="/bin/ash">ash</SelectItem><SelectItem value="/bin/zsh">zsh</SelectItem><SelectItem value="custom">Other command</SelectItem></SelectContent></Select><FieldDescription>A PTY is enabled for interactive commands.</FieldDescription></Field>
+        {!shellCommands.includes(command) && <Field><FieldLabel htmlFor="session-command">Executable</FieldLabel><Input id="session-command" value={command} onChange={(event) => setCommand(event.target.value)} placeholder="/usr/bin/python3" required disabled={!enabled}/></Field>}
+        <Field><FieldLabel htmlFor="session-args">Arguments</FieldLabel><Textarea id="session-args" value={args} onChange={(event) => setArgs(event.target.value)} placeholder="One argument per line" rows={4} disabled={!enabled}/><FieldDescription>Each line is passed as one argument.</FieldDescription></Field>
+        <Field><FieldLabel htmlFor="session-directory">Working directory</FieldLabel><Input id="session-directory" value={workingDir} onChange={(event) => setWorkingDir(event.target.value)} required disabled={!enabled}/></Field>
+        <Button type="submit" disabled={!enabled || busy}>{busy ? "Starting…" : "Start session"}</Button>
+      </FieldGroup></form></DialogContent></Dialog>
+    <Card>
+      <CardHeader><CardTitle>Process sessions</CardTitle><CardDescription>Inspect output or stop a running process.</CardDescription></CardHeader>
+      <CardContent>
+        {sessions === undefined ? <TableSkeleton label="Loading sessions" /> : sessions === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading sessions</Button> : sessions.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Command</TableHead><TableHead>State</TableHead><TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{sessions.map((session) => <TableRow key={session.id}>
+          <TableCell><span className="block max-w-96 truncate font-mono text-xs">{session.command.join(" ")}</span><span className="text-xs text-muted-foreground">{session.workingDir} · {session.id}</span></TableCell>
+          <TableCell><div className="flex items-center gap-2"><StatusBadge status={session.state}/>{session.exitCode !== undefined && <span className="text-xs text-muted-foreground">Exit {session.exitCode}</span>}</div></TableCell>
+          <TableCell className="text-muted-foreground">{new Date(session.createdAt).toLocaleString()}</TableCell>
+          <TableCell><div className="flex justify-end gap-2"><Button nativeButton={false} size="sm" variant="outline" render={<Link href={`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`}/>}>Open stream</Button>{["running", "pending"].includes(session.state) && <AlertDialog><AlertDialogTrigger render={<Button size="sm" variant="outline" disabled={busy}/>}>Stop</AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Stop this process?</AlertDialogTitle><AlertDialogDescription>The process will be terminated inside the sandbox.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void stop(session.id)}>Stop process</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div></TableCell>
+        </TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No process sessions</EmptyTitle><EmptyDescription>Start a supervised command to see it here.</EmptyDescription></EmptyHeader></Empty>}
+      </CardContent>
+    </Card>
+  </div>;
+}

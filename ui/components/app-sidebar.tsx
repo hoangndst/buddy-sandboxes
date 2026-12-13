@@ -1,11 +1,12 @@
 "use client"
 
-import Image from "next/image";
-import Link from "next/link";
+import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
+import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
-import { Cube, House, Key, ListChecks, Robot, UsersThree } from "@phosphor-icons/react";
+import { Cube, Gear, House, Key, ListChecks, Robot, UsersThree } from "@phosphor-icons/react";
 import { ConsoleUserMenu } from "@/app/console-nav";
+import { NamespaceSwitcher } from "@/components/namespace-switcher";
 import { NavMain } from "@/components/nav-main";
 import { NavSecondary } from "@/components/nav-secondary";
 import {
@@ -13,12 +14,31 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
+  SidebarRail,
 } from "@/components/ui/sidebar";
 
-export function AppSidebar({ role, user, namespace, ...props }: ComponentProps<typeof Sidebar> & { role?: string; user: string; namespace: string }) {
+type SidebarIdentity = {
+  role?: string;
+  user: string;
+  namespace: string;
+  namespaceRole?: string;
+  namespaceLabel: string;
+  namespaces: NamespaceSummary[];
+};
+
+function IdentitySkeleton() {
+  return (
+    <div className="flex h-12 items-center gap-2 p-2">
+      <Skeleton className="size-8 shrink-0" />
+      <div className="grid flex-1 gap-1 group-data-[collapsible=icon]:hidden">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-3 w-16" />
+      </div>
+    </div>
+  );
+}
+
+export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity; pending?: boolean }) {
   const pathname = usePathname();
   const platformItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
@@ -27,31 +47,30 @@ export function AppSidebar({ role, user, namespace, ...props }: ComponentProps<t
     { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
     { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
   ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
-  const adminItems = role === "admin" ? [
+  const namespaceItems = [
+    { title: "Settings", url: "/settings/namespace", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/settings/namespace" },
+  ];
+  const adminItems = identity?.role === "admin" ? [
     { title: "Users", url: "/admin/users", icon: <UsersThree weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/users" },
   ] : [];
 
   return (
-    <Sidebar variant="inset" {...props}>
+    <Sidebar variant="inset" collapsible="icon" {...props}>
       <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<Link href="/" aria-label="Buddy Sandboxes home" />}>
-              <Image src="/buddy.svg" width={32} height={32} alt="" aria-hidden="true" className="shrink-0 object-contain" />
-              <div className="grid flex-1 text-left text-sm leading-tight">
-                <span className="truncate font-medium">Buddy Sandboxes</span>
-              </div>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+        {identity ? (
+          <NamespaceSwitcher key={identity.namespace} pending={pending} activeNamespace={identity.namespace} label={identity.namespaceLabel}
+            activeRole={identity.namespaceRole} items={identity.namespaces} />
+        ) : <IdentitySkeleton />}
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={platformItems}/>
+        <NavSecondary label="Namespace" items={namespaceItems}/>
         {adminItems.length > 0 && <NavSecondary label="Administration" items={adminItems} className="mt-auto"/>}
       </SidebarContent>
       <SidebarFooter>
-        <ConsoleUserMenu user={user} namespace={namespace}/>
+        {identity ? <ConsoleUserMenu user={identity.user} namespace={identity.namespaceLabel}/> : <IdentitySkeleton />}
       </SidebarFooter>
+      <SidebarRail />
     </Sidebar>
   );
 }

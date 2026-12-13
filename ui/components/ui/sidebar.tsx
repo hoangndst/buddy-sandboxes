@@ -162,7 +162,10 @@ function Sidebar({
   variant?: "sidebar" | "floating" | "inset"
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const { state, openMobile, setOpenMobile } = useSidebar()
+  // The provider may already be hydrated when the streamed sidebar mounts.
+  // Read the server snapshot inside this boundary for its first render.
+  const isMobile = useIsMobile()
 
   if (collapsible === "none") {
     return (

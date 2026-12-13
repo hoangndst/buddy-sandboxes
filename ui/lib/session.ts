@@ -2,17 +2,32 @@ import "server-only";
 import { cookies } from "next/headers";
 import { getIronSession, type SessionOptions } from "iron-session";
 
-export type UserIdentity = {
-  id?: string;
-  user?: string;
-  username?: string;
-  email?: string;
-  namespace?: string;
-  role?: string;
-  roles?: string[];
+export type NamespaceSummary = {
+  name: string;
+  displayName?: string;
+  role: string;
+  isDefault: boolean;
+  memberCount?: number;
+  isShared?: boolean;
 };
 
-type BuddySession = { buddyToken?: string; identity?: UserIdentity; expiresAt?: number };
+export type UserIdentity = {
+  id?: string;
+  user: string;
+  username?: string;
+  email: string;
+  namespace?: string;
+  activeNamespace?: string;
+  activeNamespaceDisplayName?: string;
+  namespaces?: NamespaceSummary[];
+  activeNamespaceRole?: "owner" | "admin" | "member" | string;
+  role?: string;
+  roles?: string[];
+  authMode?: string;
+  externalIdentities?: Array<{ provider: string; login?: string }>;
+};
+
+type BuddySession = { buddyToken?: string; identity?: UserIdentity; activeNamespace?: string; expiresAt?: number };
 
 function options(): SessionOptions {
   const password = process.env.SESSION_PASSWORD;
@@ -28,6 +43,8 @@ function options(): SessionOptions {
 export async function getSession() {
   return getIronSession<BuddySession>(await cookies(), options());
 }
+
+export type { BuddySession };
 
 export function buddyApiUrl(path: string) {
   const base = process.env.BUDDY_API_URL;

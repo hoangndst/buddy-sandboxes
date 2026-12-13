@@ -3,6 +3,7 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react"
 
 import {
+  useSidebar,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -25,6 +26,7 @@ export function NavSecondary({
     isActive?: boolean
   }[]
 } & ComponentPropsWithoutRef<typeof SidebarGroup>) {
+  const { setOpenMobile } = useSidebar()
   return (
     <SidebarGroup {...props}>
       {label && <SidebarGroupLabel>{label}</SidebarGroupLabel>}
@@ -32,7 +34,7 @@ export function NavSecondary({
         <SidebarMenu>
           {items.map((item) => (
             <SidebarMenuItem key={item.title}>
-              <SidebarMenuButton size="sm" render={<Link href={item.url} aria-current={item.isActive ? "page" : undefined} />} isActive={item.isActive}>
+              <SidebarMenuButton size="sm" render={<Link onNavigate={() => setOpenMobile(false)} href={item.url} aria-current={item.isActive ? "page" : undefined} />} isActive={item.isActive}>
                 {item.icon}
                 <span>{item.title}</span>
               </SidebarMenuButton>

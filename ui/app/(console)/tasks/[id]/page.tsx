@@ -1,0 +1,152 @@
+import { CredentialName } from "@/components/credential-name";
+import type { CredentialBinding } from "@/lib/credential-label";
+import { StatusBadge } from "@/components/status-badge";
+import { MarkdownContent } from "@/components/markdown-content";
+import { CopyResponseButton } from "@/components/copy-response-button";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { connection } from "next/server";
+import { ConsoleLayout } from "@/app/console-layout";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { gatewayGet } from "@/lib/gateway";
+
+export const instant = false;
+
+type Task = CredentialBinding & {
+  agentName?: string;
+  id: string;
+  workspaceName: string;
+  prompt: string;
+  status: string;
+  namespace: string;
+  agentId?: string;
+  credentialId?: string;
+  targetBranch?: string;
+  maxAttempts: number;
+  maxTotalTokens?: number;
+  maxCostCents?: number;
+  maxTurns?: number;
+  usedInputTokens?: number;
+  usedOutputTokens?: number;
+  usedCachedTokens?: number;
+  usedTurns?: number;
+  usedCostCents?: number;
+  testOracle?: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+type Execution = CredentialBinding & {
+  id: string;
+  attemptNumber: number;
+  status: string;
+  sandboxName?: string;
+  resolvedCredentialId?: string;
+  usedInputTokens?: number;
+  usedOutputTokens?: number;
+  usedCachedTokens?: number;
+  usedTurns?: number;
+  usedCostCents?: number;
+  errorMessage?: string;
+  response?: string;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+};
+
+function date(value?: string) {
+  return value ? new Date(value).toLocaleString() : "-";
+}
+
+export default async function TaskDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
+  const { id } = await params;
+  const [task, executions] = await Promise.all([
+    gatewayGet<Task>(`tasks/${encodeURIComponent(id)}`),
+    gatewayGet<{ executions?: Execution[] }>(`tasks/${encodeURIComponent(id)}/executions`),
+  ]);
+  if (!task || !executions) redirect("/login");
+  if (!task.id) notFound();
+  const agentLabel = task.agentName || (task.agentId ? "Unnamed agent" : "-");
+  const rows = executions.executions ?? [];
+  const latestResponseExecution = [...rows].reverse().find((execution) => Boolean(execution.response?.trim()));
+  const taskResponse = latestResponseExecution?.response;
+  const hasTaskResponse = Boolean(taskResponse?.trim());
+  const terminalTask = new Set(["succeeded", "failed", "cancelled", "canceled", "budgetexceeded", "testtamperingdetected"]).has(task.status.trim().toLowerCase());
+  const workspaceLabel = task.workspaceName || "Scratch workspace";
+  const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
+  const costLabel = `$${((task.usedCostCents ?? 0) / 100).toFixed(4)}${task.maxCostCents ? ` / $${(task.maxCostCents / 100).toFixed(2)}` : ""}`;
+  const tokensLabel = `${totalTokens.toLocaleString()}${task.maxTotalTokens ? ` / ${task.maxTotalTokens.toLocaleString()}` : ""}`;
+  const turnsLabel = `${task.usedTurns ?? 0}${task.maxTurns ? ` / ${task.maxTurns}` : ""}`;
+  const breadcrumb = <Breadcrumb className="min-w-0"><BreadcrumbList className="flex-nowrap whitespace-nowrap"><BreadcrumbItem><BreadcrumbLink render={<Link href="/tasks"/>}>Tasks</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem className="min-w-0 flex-1"><BreadcrumbPage className="truncate">{workspaceLabel}</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
+
+  return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-7xl">
+    <header className="mb-6 flex flex-wrap items-start justify-between gap-4 border-b pb-5">
+      <div className="min-w-0"><h1 className="break-words text-3xl font-medium tracking-tight">{workspaceLabel}</h1><p className="mt-2 break-all font-mono text-xs text-muted-foreground">{task.id}</p></div>
+      <StatusBadge status={task.status}/>
+    </header>
+
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid min-w-0 gap-8">
+        <section className="min-w-0" aria-labelledby="prompt-heading">
+          <h2 id="prompt-heading" className="mb-4 text-base font-medium">Prompt</h2>
+          <Card className="min-w-0">
+            <CardContent><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
+          </Card>
+        </section>
+
+        {(latestResponseExecution || (rows.length > 0 && terminalTask)) && (
+          <section className="min-w-0" aria-labelledby="response-heading">
+            <h2 id="response-heading" className="mb-4 text-base font-medium">Response</h2>
+            <Card className="flex min-w-0 flex-col">
+              {hasTaskResponse && <CardHeader className="flex flex-row justify-end"><CopyResponseButton content={taskResponse!}/></CardHeader>}
+              <CardContent className="flex min-w-0 flex-col">
+                {hasTaskResponse ? (
+                  <div className="max-h-[70dvh] min-w-0 overflow-auto bg-muted p-2 sm:p-4">
+                    <MarkdownContent content={taskResponse!}/>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No structured response was returned. Check the execution logs in the attempts below.</p>
+                )}
+              </CardContent>
+            </Card>
+          </section>
+        )}
+
+        <section className="min-w-0" aria-labelledby="attempts-heading">
+          <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
+          {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[960px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Usage</TableHead><TableHead>Credential</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
+            const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
+            const execCost = `$${((execution.usedCostCents ?? 0) / 100).toFixed(4)}`;
+            return <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{execTokens.toLocaleString()} tok · {execCost} · {execution.usedTurns ?? 0}t</TableCell><TableCell className="max-w-36 break-all font-mono text-xs text-muted-foreground"><CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/></TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>;
+          })}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
+        </section>
+      </div>
+
+      <aside className="min-w-0" aria-label="Task information">
+        <Card>
+          <CardHeader><CardTitle>Task information</CardTitle><CardDescription>Run metadata and usage.</CardDescription></CardHeader>
+          <CardContent><Table className="table-fixed"><TableBody>
+            {[
+              ["Namespace", task.namespace],
+              ["Agent", agentLabel],
+              ["Provider credential", <CredentialName key="credential" binding={task} id={task.credentialId} fallback="-"/>],
+              ["Target branch", task.targetBranch || "-"],
+              ["Max attempts", String(task.maxAttempts)],
+              ["Total tokens", tokensLabel],
+              ["Cached tokens", String((task.usedCachedTokens ?? 0).toLocaleString())],
+              ["Turns", turnsLabel],
+              ["Cost", costLabel],
+              ["Test oracle", task.testOracle?.length ? task.testOracle.join(", ") : "-"],
+              ["Submitted", date(task.createdAt)],
+              ["Updated", date(task.updatedAt)],
+            ].map(([label, value]) => <TableRow key={String(label)}><TableCell className="w-1/2 whitespace-normal pl-0 text-muted-foreground">{label}</TableCell><TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</TableCell></TableRow>)}
+          </TableBody></Table></CardContent>
+        </Card>
+      </aside>
+
+    </div>
+  </div></ConsoleLayout>;
+}
