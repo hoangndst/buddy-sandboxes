@@ -70,6 +70,16 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		return fmt.Errorf("%w: system admin accounts cannot be self-deleted", ErrForbiddenNamespaceAction)
 	}
 
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET deleting_at = COALESCE(deleting_at, now()) WHERE id = $1`, userID); err != nil {
+		return fmt.Errorf("mark user deleting: %w", err)
+	}
+	userDeleted := false
+	defer func() {
+		if !userDeleted {
+			_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
+		}
+	}()
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT m.namespace,
 			EXISTS (SELECT 1 FROM tenant_memberships o WHERE o.namespace = m.namespace AND o.user_id <> $1) AS has_other_members
@@ -115,6 +125,7 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	}
 
 	if err := s.lockAndRevokeOwnedNamespaces(ctx, ownedNamespaces, userID); err != nil {
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
 		return err
 	}
 
@@ -123,6 +134,7 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 			if len(ownedNamespaces) > 0 {
 				_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
 			}
+			_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
 			return err
 		}
 	}
@@ -133,18 +145,8 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if len(ownedNamespaces) > 0 {
-		var concurrentShared bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM tenant_memberships
-				WHERE namespace = ANY($1) AND user_id <> $2
-			)`, ownedNamespaces, userID).Scan(&concurrentShared); err != nil {
-			return fmt.Errorf("verify owned namespace members: %w", err)
-		}
-		if concurrentShared {
-			return fmt.Errorf("%w: another user joined an owned namespace during deletion", ErrNamespaceConflict)
-		}
+	if err := verifyAccountDeletionNamespacesTx(ctx, tx, ownedNamespaces, userID); err != nil {
+		return err
 	}
 
 	for _, stmt := range []string{
@@ -173,7 +175,39 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		return fmt.Errorf("audit user deletion: %w", err)
 	}
 
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	userDeleted = true
+	return nil
+}
+
+func verifyAccountDeletionNamespacesTx(ctx context.Context, tx pgx.Tx, ownedNamespaces []string, userID string) error {
+	if len(ownedNamespaces) > 0 {
+		var concurrentShared bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM tenant_memberships
+				WHERE namespace = ANY($1) AND user_id <> $2
+			)`, ownedNamespaces, userID).Scan(&concurrentShared); err != nil {
+			return fmt.Errorf("verify owned namespace members: %w", err)
+		}
+		if concurrentShared {
+			return fmt.Errorf("%w: another user joined an owned namespace during deletion", ErrNamespaceConflict)
+		}
+	}
+	var unexpectedOwned bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tenant_memberships
+			WHERE user_id = $1 AND role = 'owner' AND NOT (namespace = ANY($2))
+		)`, userID, ownedNamespaces).Scan(&unexpectedOwned); err != nil {
+		return fmt.Errorf("verify no incoming ownership transfer: %w", err)
+	}
+	if unexpectedOwned {
+		return fmt.Errorf("%w: an ownership transfer occurred during account deletion", ErrNamespaceConflict)
+	}
+	return nil
 }
 
 func (s *Store) lockAndMarkNamespaceDeleting(ctx context.Context, ns, actorID string) error {

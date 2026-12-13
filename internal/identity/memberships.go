@@ -345,6 +345,13 @@ func (s *Store) UpdateNamespaceMemberRole(ctx context.Context, namespace, target
 	}
 
 	if nextRole == NamespaceRoleOwner && targetUserID != actorID {
+		var targetDeleting bool
+		if err := tx.QueryRow(ctx, `SELECT (deleting_at IS NOT NULL) FROM users WHERE id = $1 FOR SHARE`, targetUserID).Scan(&targetDeleting); err != nil {
+			return NamespaceMember{}, fmt.Errorf("check target user deletion state: %w", err)
+		}
+		if targetDeleting {
+			return NamespaceMember{}, fmt.Errorf("%w: target user is being deleted", ErrNamespaceConflict)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE tenant_memberships SET role = $3 WHERE namespace = $1 AND user_id = $2`,
 			namespace, actorID, NamespaceRoleAdmin); err != nil {
 			return NamespaceMember{}, fmt.Errorf("demote previous owner: %w", err)
@@ -600,18 +607,17 @@ func (s *Store) AcceptNamespaceInvitation(ctx context.Context, rawToken string, 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	now := s.now()
-	var invID, namespace, invitedEmail, role string
-	err = tx.QueryRow(ctx, `SELECT id, namespace, invited_email, role
+	var namespace string
+	err = tx.QueryRow(ctx, `SELECT namespace
 		FROM namespace_invitations
-		WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $2
-		FOR UPDATE`,
+		WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $2`,
 		hashToken(trimmed), now).
-		Scan(&invID, &namespace, &invitedEmail, &role)
+		Scan(&namespace)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NamespaceMembership{}, ErrInvitationNotFound
 	}
 	if err != nil {
-		return NamespaceMembership{}, fmt.Errorf("load invitation: %w", err)
+		return NamespaceMembership{}, fmt.Errorf("lookup invitation namespace: %w", err)
 	}
 	var deleting bool
 	if err := tx.QueryRow(ctx, `SELECT (deleting_at IS NOT NULL) FROM namespace_registry WHERE name = $1 FOR UPDATE`, namespace).Scan(&deleting); err != nil {
@@ -622,6 +628,19 @@ func (s *Store) AcceptNamespaceInvitation(ctx context.Context, rawToken string, 
 	}
 	if deleting {
 		return NamespaceMembership{}, fmt.Errorf("%w: namespace %q is being deleted", ErrNamespaceConflict, namespace)
+	}
+	var invID, invitedEmail, role string
+	err = tx.QueryRow(ctx, `SELECT id, invited_email, role
+		FROM namespace_invitations
+		WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $2
+		FOR UPDATE`,
+		hashToken(trimmed), now).
+		Scan(&invID, &invitedEmail, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NamespaceMembership{}, ErrInvitationNotFound
+	}
+	if err != nil {
+		return NamespaceMembership{}, fmt.Errorf("load invitation: %w", err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(principal.Email), strings.TrimSpace(invitedEmail)) {
 		return NamespaceMembership{}, ErrInvitationEmailMismatch
