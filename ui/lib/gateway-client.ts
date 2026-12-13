@@ -1,4 +1,9 @@
 const pendingGets = new Map<string, Promise<Response>>();
+let namespaceGeneration = 0;
+
+export function invalidatePendingGetsForNamespaceChange() {
+  namespaceGeneration += 1;
+}
 
 export function gatewayClientFetch(url: string, init: RequestInit = {}) {
   if ((init.method ?? "GET").toUpperCase() !== "GET" || init.signal) return fetch(url, init);
@@ -8,7 +13,7 @@ export function gatewayClientFetch(url: string, init: RequestInit = {}) {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, value]) => `${name}:${value}`)
     .join("\n");
-  const key = `${url}\n${headerKey}`;
+  const key = `${namespaceGeneration}\n${url}\n${headerKey}`;
   const current = pendingGets.get(key);
   if (current) return current.then((response) => response.clone());
 

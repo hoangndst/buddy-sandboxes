@@ -74,7 +74,7 @@ export function AgentForm({ agent, canManage = false, namespace = "", namespaceR
   }
   const choices = canManage ? (harnesses ?? []).filter((item) => item.enabled).map((item) => [item.id, item.name || harnessNames[item.id] || item.id] as const) : Object.entries(harnessNames).filter(([id]) => id !== "claude");
   const harnessKey = harnessId.toLowerCase();
-  const credentialService = harnessKey.includes("claude") ? "anthropic" : harnessKey.includes("opencode") || harnessKey.includes("hermes") ? "" : "openai";
+  const credentialService = harnesses?.find((item) => item.id === harnessId)?.provider || (harnessKey.includes("claude") ? "anthropic" : harnessKey.includes("opencode") || harnessKey.includes("hermes") ? "" : "openai");
   const compatibleCredentials = (credentials ?? []).filter((item) => ownerKind !== "platform" && ["openai", "anthropic"].includes(item.service) && (!credentialService || item.service === credentialService) && (ownerKind === "namespace" ? item.scope === "namespace" : item.scope !== "sandbox"));
   const canChooseNamespaceOwner = !agent && sharedNamespace && (namespaceRole === "owner" || namespaceRole === "admin");
   const ownerChoices = canChooseNamespaceOwner ? (canManage ? ["platform", "user", "namespace"] : ["user", "namespace"]) : [];

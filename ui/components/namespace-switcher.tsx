@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
 
 export function NamespaceSwitcher({
   pending,
@@ -46,6 +47,7 @@ export function NamespaceSwitcher({
       });
       if (!response.ok)
         throw new Error((await response.text()) || `Could not switch namespace (${response.status})`);
+      invalidatePendingGetsForNamespaceChange();
       const selected = items.find((item) => item.name === namespace);
       toast.add({
         title: `Switched to ${selected?.displayName || selected?.name || namespace}`,
