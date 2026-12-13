@@ -160,7 +160,7 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 	opID := "op_del_test_" + suffix
 	if _, err := store.pool.Exec(ctx, `
 		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status)
-		VALUES($1, $2, $3, $4, 'Dave', 'admin', 'create', decode('0102','hex'), decode('0304','hex'), 'v1', 'ready')`,
+		VALUES($1, $2, $3, $4, 'Dave', 'admin', 'create_user', decode('0102','hex'), decode('0304','hex'), 'v1', 'ready')`,
 		opID, dave.ID, dave.Email, nsDave); err != nil {
 		t.Fatal(err)
 	}
