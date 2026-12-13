@@ -212,8 +212,8 @@ func reassignDefaultNamespaceTx(ctx context.Context, tx pgx.Tx, ns string) error
 
 func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error {
 	for _, stmt := range []string{
-		`DELETE FROM tasks WHERE namespace = $1 OR agent_id IN (SELECT id FROM agents WHERE owner_kind = 'namespace' AND owner_namespace = $1)`,
-		`DELETE FROM agents WHERE owner_kind = 'namespace' AND owner_namespace = $1`,
+		`DELETE FROM tasks WHERE namespace = $1 OR agent_id IN (SELECT id FROM agents WHERE owner_kind IN ('user', 'namespace') AND owner_namespace = $1)`,
+		`DELETE FROM agents WHERE owner_kind IN ('user', 'namespace') AND owner_namespace = $1`,
 		`DELETE FROM sandbox_sessions WHERE namespace = $1`,
 		`DELETE FROM broker_capabilities WHERE namespace = $1`,
 		`DELETE FROM git_sandbox_bindings WHERE namespace = $1`,

@@ -43,6 +43,20 @@ DECLARE
     op_ids text[];
 BEGIN
     IF COALESCE(target_user_id, '') <> '' THEN
+        SELECT COALESCE(array_agg(op.id), ARRAY[]::text[])
+        INTO op_ids
+        FROM public.personal_tenant_operations op
+        JOIN public.tenant_memberships m
+          ON m.namespace = op.namespace AND m.role = 'owner' AND m.user_id <> target_user_id
+        WHERE op.user_id = target_user_id;
+
+        IF array_length(op_ids, 1) IS NOT NULL THEN
+            DELETE FROM public.browser_handoffs WHERE operation_id = ANY(op_ids);
+            DELETE FROM public.login_attempts WHERE operation_id = ANY(op_ids);
+            DELETE FROM public.external_identities WHERE operation_id = ANY(op_ids);
+            DELETE FROM public.provisioning_idempotency WHERE operation_id = ANY(op_ids);
+        END IF;
+
         UPDATE public.personal_tenant_operations op
         SET user_id = owner_info.user_id,
             email = owner_info.email,
