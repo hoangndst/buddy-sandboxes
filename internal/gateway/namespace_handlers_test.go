@@ -431,3 +431,52 @@ func TestNamespaceAndAccountDeletionHandlers(t *testing.T) {
 		t.Fatalf("expected Tenant ns-acct to be deleted, got err=%v", err)
 	}
 }
+
+func TestNamespaceDeletionCleansUpLegacySandboxesWithoutTenantCR(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := sandboxesv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&sandboxesv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sbx-legacy", Namespace: "ns-legacy"}},
+		&sandboxesv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sbx-keep", Namespace: "ns-other"}},
+		&sandboxesv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sbx-acct-legacy", Namespace: "ns-acct-legacy"}},
+	).Build()
+
+	store := newMemNamespaceStore()
+	store.memberships[membershipKey("ns-legacy", "usr-owner")] = identity.NamespaceMembership{
+		Namespace: "ns-legacy", UserID: "usr-owner", Role: identity.NamespaceRoleOwner,
+	}
+	nh := NewNamespaceHandlers(store)
+	nh.SetKubernetesClient(k8sClient, "buddy-sandboxes-system")
+
+	r := chi.NewRouter()
+	r.Delete("/api/v1/namespaces/{namespace}", nh.DeleteNamespace)
+
+	ownerCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr-owner", Namespace: "ns-legacy"})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/namespaces/ns-legacy", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for legacy namespace delete, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var sbx sandboxesv1alpha1.Sandbox
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sbx-legacy", Namespace: "ns-legacy"}, &sbx); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Sandbox sbx-legacy to be deleted, got err=%v", err)
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sbx-keep", Namespace: "ns-other"}, &sbx); err != nil {
+		t.Fatalf("expected Sandbox sbx-keep in other namespace to remain, got err=%v", err)
+	}
+
+	deleter := &stubAccountDeleter{owned: []string{"ns-acct-legacy"}}
+	ah := NewAuthSessionHandlers(nil)
+	ah.SetAccountDeletion(deleter, k8sClient, "buddy-sandboxes-system")
+	rec = httptest.NewRecorder()
+	ah.DeleteCurrentAccount(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for DeleteCurrentAccount on legacy namespace, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sbx-acct-legacy", Namespace: "ns-acct-legacy"}, &sbx); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Sandbox sbx-acct-legacy to be deleted, got err=%v", err)
+	}
+}

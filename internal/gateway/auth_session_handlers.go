@@ -100,7 +100,7 @@ func (h *AuthSessionHandlers) DeleteCurrentAccount(w http.ResponseWriter, r *htt
 	}
 	err := h.accountDeleter.DeleteUserAccount(r.Context(), p.ID, func(ctx context.Context, ownedNamespaces []string) error {
 		for _, ns := range ownedNamespaces {
-			if delErr := deleteTenantCR(ctx, h.kubeClient, h.systemNamespace, ns); delErr != nil {
+			if delErr := deleteNamespaceKubernetesResources(ctx, h.kubeClient, h.systemNamespace, ns); delErr != nil {
 				return delErr
 			}
 		}

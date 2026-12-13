@@ -331,7 +331,7 @@ func invitationToAPI(inv identity.NamespaceInvitation) apiv1.NamespaceInvitation
 	}
 }
 
-// DeleteNamespace deletes an owner's namespace, its Tenant CR, and its database records.
+// DeleteNamespace deletes an owner's namespace, its Kubernetes resources, and its database records.
 func (h *NamespaceHandlers) DeleteNamespace(w http.ResponseWriter, r *http.Request) {
 	if !h.requireStore(w) {
 		return
@@ -343,7 +343,7 @@ func (h *NamespaceHandlers) DeleteNamespace(w http.ResponseWriter, r *http.Reque
 	}
 	namespace := strings.TrimSpace(chi.URLParam(r, "namespace"))
 	err := h.store.DeleteNamespace(r.Context(), namespace, principal.ID, func(ctx context.Context) error {
-		return deleteTenantCR(ctx, h.kubeClient, h.systemNamespace, namespace)
+		return deleteNamespaceKubernetesResources(ctx, h.kubeClient, h.systemNamespace, namespace)
 	})
 	if err != nil {
 		writeNamespaceStoreError(w, err)
@@ -352,7 +352,7 @@ func (h *NamespaceHandlers) DeleteNamespace(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func deleteTenantCR(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {
+func deleteNamespaceKubernetesResources(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {
 	if kubeClient == nil || strings.TrimSpace(systemNamespace) == "" || strings.TrimSpace(namespace) == "" {
 		return nil
 	}
@@ -362,8 +362,23 @@ func deleteTenantCR(ctx context.Context, kubeClient client.Client, systemNamespa
 			Namespace: systemNamespace,
 		},
 	}
-	if err := kubeClient.Delete(ctx, tenant); err != nil && !apierrors.IsNotFound(err) {
+	err := kubeClient.Delete(ctx, tenant)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
 		return err
+	}
+	// Operator-enabled namespaces created outside Tenant provisioning have no Tenant CR;
+	// delete all Sandbox CRs in the namespace using buddy-api's namespace-scoped RoleBinding.
+	var sandboxes sandboxesv1alpha1.SandboxList
+	if listErr := kubeClient.List(ctx, &sandboxes, client.InNamespace(namespace)); listErr != nil {
+		return listErr
+	}
+	for i := range sandboxes.Items {
+		if delErr := kubeClient.Delete(ctx, &sandboxes.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
+		}
 	}
 	return nil
 }
