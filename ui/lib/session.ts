@@ -2,7 +2,14 @@ import "server-only";
 import { cookies } from "next/headers";
 import { getIronSession, type SessionOptions } from "iron-session";
 
-export type NamespaceSummary = { name: string; displayName?: string; role: string; isDefault: boolean };
+export type NamespaceSummary = {
+  name: string;
+  displayName?: string;
+  role: string;
+  isDefault: boolean;
+  memberCount?: number;
+  isShared?: boolean;
+};
 
 export type UserIdentity = {
   id?: string;
