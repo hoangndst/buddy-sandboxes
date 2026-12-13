@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { NamespaceSummary } from "@/lib/session";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { Copy, UserPlus, Trash, DotsThree, UserMinus, Crown, SignOut } from "@phosphor-icons/react";
@@ -57,7 +58,7 @@ type Invitation = {
   revokedAt?: string | null;
   createdAt: string;
 };
-type Namespace = { name: string; displayName?: string; role: string; isDefault: boolean };
+
 
 async function responseError(response: Response) {
   const body = await response.text();
@@ -72,10 +73,14 @@ async function responseError(response: Response) {
 
 export function NamespaceSettings({
   namespace,
+  namespaces,
+  savedName,
   role,
   userId,
 }: {
   namespace: string;
+  namespaces: NamespaceSummary[];
+  savedName: string;
   role: string;
   userId?: string;
 }) {
@@ -84,8 +89,7 @@ export function NamespaceSettings({
   const isOwner = role === "owner";
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
-  const [namespaces, setNamespaces] = useState<Namespace[]>([]);
-  const [displayName, setDisplayName] = useState("");
+  const [displayName, setDisplayName] = useState(savedName);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("member");
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -107,22 +111,18 @@ export function NamespaceSettings({
             cache: "no-store",
           })
         : null,
-      gatewayClientFetch("/api/gateway/namespaces", { cache: "no-store" }),
     ]);
     if (!responses[0].ok) throw new Error(await responseError(responses[0]));
-    if (!responses[2].ok) throw new Error(await responseError(responses[2]));
     if (responses[1] && !responses[1].ok) throw new Error(await responseError(responses[1]));
-    const [memberData, invitationData, namespaceData] = await Promise.all([
+    const [memberData, invitationData] = await Promise.all([
       responses[0].json() as Promise<{ items?: Member[] }>,
       responses[1]?.ok
         ? (responses[1].json() as Promise<{ items?: Invitation[] }>)
         : Promise.resolve({ items: [] as Invitation[] }),
-      responses[2].json() as Promise<{ items?: Namespace[] }>,
     ]);
     return {
       members: memberData.items ?? [],
       invitations: invitationData.items ?? [],
-      namespaces: namespaceData.items ?? [],
     };
   }, [canManage, namespace]);
 
@@ -134,8 +134,6 @@ export function NamespaceSettings({
         setStatus("ready");
         setMembers(data.members);
         setInvitations(data.invitations);
-        setNamespaces(data.namespaces);
-        setDisplayName(data.namespaces.find((item) => item.name === namespace)?.displayName ?? "");
       })
       .catch((cause: unknown) => {
         if (!current) return;
@@ -181,12 +179,9 @@ export function NamespaceSettings({
       { displayName: displayName.trim() },
     );
     if (result) {
-      const label = displayName.trim();
-      setDisplayName(label);
-      setNamespaces((items) =>
-        items.map((item) => (item.name === namespace ? { ...item, displayName: label } : item)),
-      );
-      window.dispatchEvent(new CustomEvent("buddy:namespace-label", { detail: { namespace, label } }));
+      const updated = await result.json() as NamespaceSummary;
+      setDisplayName(updated.displayName ?? "");
+      router.refresh();
       toast.add({ title: "Namespace name saved", type: "success" });
     }
   }
@@ -355,7 +350,6 @@ export function NamespaceSettings({
       </Empty>
     );
 
-  const savedName = namespaces.find((item) => item.name === namespace)?.displayName ?? "";
   const pendingInvitations = invitations.filter((item) => !item.acceptedAt && !item.revokedAt);
   const canRemove = (member: Member) =>
     member.role !== "owner" &&

@@ -84,6 +84,7 @@ export async function saveBuddySession(token: string, absoluteExpiresAt: unknown
       email: identity.email,
       namespace: identity.namespace,
       activeNamespace: identity.activeNamespace || identity.namespace,
+      activeNamespaceDisplayName: identity.activeNamespaceDisplayName,
       activeNamespaceRole: identity.activeNamespaceRole,
       role: identity.role,
       roles: identity.roles,

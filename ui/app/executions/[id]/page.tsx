@@ -1,3 +1,4 @@
+import { credentialLabel, type CredentialBinding } from "@/lib/credential-label";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -14,7 +15,7 @@ import { gatewayGet } from "@/lib/gateway";
 
 export const instant = false;
 
-type Execution = { id: string; taskId: string; attemptNumber: number; status: string; workspaceName: string; sandboxName?: string; resolvedCredentialId?: string; exitCode?: number; errorMessage?: string; verificationPassed?: boolean; verificationOutput?: string; diffStat?: string; response?: string; createdAt: string; startedAt?: string; completedAt?: string };
+type Execution = CredentialBinding & { id: string; taskId: string; attemptNumber: number; status: string; workspaceName: string; sandboxName?: string; resolvedCredentialId?: string; exitCode?: number; errorMessage?: string; verificationPassed?: boolean; verificationOutput?: string; diffStat?: string; response?: string; createdAt: string; startedAt?: string; completedAt?: string };
 
 export default async function ExecutionPage({ params }: { params: Promise<{ id: string }> }) {
   await connection();
@@ -40,7 +41,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
     { label: "Sandbox", value: execution.sandboxName ?? "-" },
-    { label: "Resolved credential", value: execution.resolvedCredentialId ?? "-" },
+    { label: "Resolved credential", value: credentialLabel(execution, execution.resolvedCredentialId) || "-" },
     { label: "Exit code", value: String(execution.exitCode ?? "-") },
     { label: "Verification", value: execution.verificationPassed === undefined ? "-" : execution.verificationPassed ? "Passed" : "Failed" },
     { label: "Created", value: new Date(execution.createdAt).toLocaleString() },

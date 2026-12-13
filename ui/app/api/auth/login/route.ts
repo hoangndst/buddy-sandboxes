@@ -1,4 +1,4 @@
-import { getSession } from "@/lib/session";
+import { getSession, type UserIdentity } from "@/lib/session";
 import { hasSameOrigin } from "@/lib/request-origin";
 
 export async function POST(request: Request) {
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     await revokeIssuedSession();
     return Response.json({ error: "Could not verify the new session" }, { status: 502 });
   }
-  const identity = await identityResponse.json().catch(() => null) as { id?: string; user?: string; email?: string; namespace?: string; activeNamespace?: string; activeNamespaceRole?: string; role?: string; roles?: string[]; authMode?: string; externalIdentities?: Array<{ provider: string; login?: string }> } | null;
+  const identity = await identityResponse.json().catch(() => null) as UserIdentity | null;
   if (!identity || typeof identity.user !== "string" || typeof identity.email !== "string") {
     await revokeIssuedSession();
     return Response.json({ error: "Buddy API returned an invalid identity" }, { status: 502 });
@@ -67,6 +67,7 @@ export async function POST(request: Request) {
       email: identity.email,
       namespace: identity.namespace,
       activeNamespace: identity.activeNamespace || identity.namespace,
+      activeNamespaceDisplayName: identity.activeNamespaceDisplayName,
       activeNamespaceRole: identity.activeNamespaceRole,
       role: identity.role,
       roles: identity.roles,

@@ -1,7 +1,8 @@
 "use client"
 
 import { usePathname } from "next/navigation";
-import { useState, type ComponentProps } from "react";
+import type { NamespaceSummary } from "@/lib/session";
+import type { ComponentProps } from "react";
 import { Cube, Gear, House, Key, ListChecks, Robot, UsersThree } from "@phosphor-icons/react";
 import { ConsoleUserMenu } from "@/app/console-nav";
 import { NamespaceSwitcher } from "@/components/namespace-switcher";
@@ -15,9 +16,8 @@ import {
   SidebarRail,
 } from "@/components/ui/sidebar";
 
-export function AppSidebar({ role, user, namespace, namespaceRole, ...props }: ComponentProps<typeof Sidebar> & { role?: string; user: string; namespace: string; namespaceRole?: string }) {
+export function AppSidebar({ role, user, namespace, namespaceRole, namespaceLabel, namespaces, ...props }: ComponentProps<typeof Sidebar> & { role?: string; user: string; namespace: string; namespaceRole?: string; namespaceLabel: string; namespaces: NamespaceSummary[] }) {
   const pathname = usePathname();
-  const [namespaceLabel, setNamespaceLabel] = useState<string | null>(null);
   const platformItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
     { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
@@ -35,7 +35,7 @@ export function AppSidebar({ role, user, namespace, namespaceRole, ...props }: C
   return (
     <Sidebar variant="inset" collapsible="icon" {...props}>
       <SidebarHeader>
-        <NamespaceSwitcher activeNamespace={namespace} label={namespaceLabel} activeRole={namespaceRole} onNamespaceLabelChange={setNamespaceLabel}/>
+        <NamespaceSwitcher activeNamespace={namespace} label={namespaceLabel} activeRole={namespaceRole} items={namespaces}/>
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={platformItems}/>

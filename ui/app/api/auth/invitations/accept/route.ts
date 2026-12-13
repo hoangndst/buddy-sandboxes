@@ -1,4 +1,4 @@
-import { buddyApiUrl, getSession } from "@/lib/session";
+import { buddyApiUrl, getSession, type UserIdentity } from "@/lib/session";
 import { hasSameOrigin } from "@/lib/request-origin";
 
 export async function POST(request: Request) {
@@ -38,12 +38,12 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ namespace: membership.namespace, switched: false }, { headers: { "cache-control": "no-store" } });
   }
-  const identity = await identityResponse.json().catch(() => null) as { activeNamespace?: string; activeNamespaceRole?: string; id?: string; user?: string; email?: string; namespace?: string; role?: string; roles?: string[]; authMode?: string; externalIdentities?: Array<{ provider: string; login?: string }> } | null;
+  const identity = await identityResponse.json().catch(() => null) as UserIdentity | null;
   if (!identityResponse.ok || typeof identity?.user !== "string" || typeof identity.email !== "string" || identity.activeNamespace !== membership.namespace || !identity.activeNamespaceRole) {
     return Response.json({ namespace: membership.namespace, switched: false }, { headers: { "cache-control": "no-store" } });
   }
   session.activeNamespace = identity.activeNamespace;
-  session.identity = { ...session.identity, ...identity, user: identity.user, email: identity.email, username: identity.user || identity.email };
+  session.identity = { ...session.identity, ...identity, namespaces: undefined, user: identity.user, email: identity.email, username: identity.user || identity.email };
   await session.save();
   return Response.json({ namespace: membership.namespace, switched: true }, { headers: { "cache-control": "no-store" } });
 }

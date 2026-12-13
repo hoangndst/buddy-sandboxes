@@ -1,3 +1,4 @@
+import { getConsoleIdentity, namespaceDisplayName } from "@/lib/console-identity";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { getSession } from "@/lib/session";
@@ -12,9 +13,19 @@ export async function ConsoleLayout({ children, breadcrumb, fullWidth = false }:
   await connection();
   const session = await getSession();
   if (!session.buddyToken || !session.expiresAt) redirect("/login");
-  const user = session.identity?.user || session.identity?.username || "Buddy user";
+  const identity = await getConsoleIdentity() ?? session.identity;
+  const namespace = identity?.activeNamespace || session.activeNamespace || identity?.namespace || "Namespace";
+  const user = identity?.user || identity?.username || "Buddy user";
   return <TooltipProvider><SidebarProvider>
-    <AppSidebar key={session.activeNamespace} role={session.identity?.role} user={user} namespace={session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace || "Namespace"} namespaceRole={session.identity?.activeNamespaceRole}/>
+    <AppSidebar
+      key={namespace}
+      role={identity?.role}
+      user={user}
+      namespace={namespace}
+      namespaceRole={identity?.activeNamespaceRole}
+      namespaceLabel={namespaceDisplayName(identity, namespace) || namespace}
+      namespaces={identity?.namespaces ?? []}
+    />
     <SidebarInset className={fullWidth ? "flex h-[calc(100svh-1rem)] min-h-0 min-w-0 flex-col overflow-hidden" : "flex min-h-svh min-w-0 flex-col"}>
       <Button nativeButton={false} variant="outline" size="sm" render={<a href="#main-content" />} className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4">Skip to content</Button>
       <header className="flex h-16 shrink-0 items-center gap-2"><div className="flex items-center gap-2 px-4"><SidebarTrigger className="-ml-1"/><Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto"/>{breadcrumb ?? <RouteBreadcrumb/>}</div></header>

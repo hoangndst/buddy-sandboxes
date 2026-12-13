@@ -2,6 +2,8 @@ import "server-only";
 import { cookies } from "next/headers";
 import { getIronSession, type SessionOptions } from "iron-session";
 
+export type NamespaceSummary = { name: string; displayName?: string; role: string; isDefault: boolean };
+
 export type UserIdentity = {
   id?: string;
   user: string;
@@ -9,6 +11,8 @@ export type UserIdentity = {
   email: string;
   namespace?: string;
   activeNamespace?: string;
+  activeNamespaceDisplayName?: string;
+  namespaces?: NamespaceSummary[];
   activeNamespaceRole?: "owner" | "admin" | "member" | string;
   role?: string;
   roles?: string[];

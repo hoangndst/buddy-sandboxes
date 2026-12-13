@@ -1,14 +1,14 @@
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { AccountSettings } from "@/app/settings/account-settings";
-import { gatewayGet } from "@/lib/gateway";
-import { getSession, type UserIdentity } from "@/lib/session";
+import { getConsoleIdentity } from "@/lib/console-identity";
+import { getSession } from "@/lib/session";
 
 export const instant = false;
 
 export default async function SettingsPage() {
   await connection();
-  const [identity, session] = await Promise.all([gatewayGet<UserIdentity>("auth/whoami"), getSession()]);
+  const [identity, session] = await Promise.all([getConsoleIdentity(), getSession()]);
   const account = identity ?? session.identity ?? { email: "", user: "" };
   return (
     <ConsoleLayout>

@@ -43,6 +43,7 @@ export async function POST(request: Request) {
     email: identity.email,
     namespace: identity.namespace,
     activeNamespace: identity.activeNamespace,
+    activeNamespaceDisplayName: identity.activeNamespaceDisplayName,
     activeNamespaceRole: identity.activeNamespaceRole,
     role: identity.role,
     roles: identity.roles,

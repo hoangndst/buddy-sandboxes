@@ -1,6 +1,6 @@
 import { getSession, buddyApiUrl } from "@/lib/session";
 import { hasSameOrigin } from "@/lib/request-origin";
-import { queuedGatewayRequest } from "@/lib/gateway-request-queue";
+import { gatewayFetch } from "@/lib/gateway-fetch";
 
 async function proxy(request: Request, context: RouteContext<"/api/gateway/[...path]">) {
   const session = await getSession();
@@ -26,7 +26,7 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
   const activeNamespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace;
   if (activeNamespace) headers.set("X-Buddy-Namespace", activeNamespace);
   try {
-    const response = await queuedGatewayRequest(session.identity?.id || session.buddyToken, () => fetch(target, {
+    const response = await gatewayFetch(target, {
       method: request.method,
       headers,
       body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
@@ -35,7 +35,8 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
       duplex: "half",
       cache: "no-store",
       redirect: "manual",
-    }));
+      signal: request.signal,
+    });
     const outgoing = new Headers();
     for (const name of ["content-type", "content-disposition", "content-length", "cache-control", "accept-ranges", "retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"]) {
       const value = response.headers.get(name);

@@ -9,14 +9,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { GithubMark } from "@/components/icons/github-mark";
 
 type Token = { id: string; kind: string; clientLabel?: string; createdAt: string; expiresAt?: string; absoluteExpiresAt?: string; lastUsedAt?: string; current?: boolean };
 type ExternalIdentity = { provider: string; login?: string };
-type WhoAmI = { externalIdentities?: ExternalIdentity[] };
 
 const githubErrors: Record<string, string> = {
   authorization_failed: "GitHub authorization was cancelled or failed.",
@@ -24,12 +22,10 @@ const githubErrors: Record<string, string> = {
   exchange_failed: "Could not finish linking GitHub. Try again.",
 };
 
-export function TokensConsole({ githubLinked, githubError }: { githubLinked?: string; githubError?: string }) {
+export function TokensConsole({ externalIdentities, githubLinked, githubError }: { externalIdentities: ExternalIdentity[] | null; githubLinked?: string; githubError?: string }) {
   const [tokens, setTokens] = useState<Token[]>([]);
   const [busy, setBusy] = useState("");
   const [linking, setLinking] = useState(false);
-  const [externalIdentities, setExternalIdentities] = useState<ExternalIdentity[]>([]);
-  const [identityStatus, setIdentityStatus] = useState<"loading" | "ready" | "error">("loading");
   const router = useRouter();
   const notificationShown = useRef(false);
 
@@ -45,19 +41,6 @@ export function TokensConsole({ githubLinked, githubError }: { githubLinked?: st
     if (githubLinked === "1") toast.add({ title: "GitHub account linked", type: "success" });
     if (githubError) toast.add({ title: "Could not link GitHub", description: githubErrors[githubError] ?? "GitHub account linking failed.", type: "error" });
   }, [githubLinked, githubError]);
-
-  useEffect(() => {
-    let current = true;
-    gatewayClientFetch("/api/gateway/auth/whoami", { cache: "no-store", headers: { accept: "application/json" } }).then(async (response) => {
-      if (!response.ok) throw new Error(`Could not load linked accounts (${response.status})`);
-      return response.json() as Promise<WhoAmI>;
-    }).then((identity) => {
-      if (!current) return;
-      setExternalIdentities(Array.isArray(identity.externalIdentities) ? identity.externalIdentities.filter((item) => typeof item.provider === "string" && item.provider.length > 0) : []);
-      setIdentityStatus("ready");
-    }).catch(() => { if (current) setIdentityStatus("error"); });
-    return () => { current = false; };
-  }, []);
 
   useEffect(() => {
     let current = true;
@@ -96,7 +79,7 @@ export function TokensConsole({ githubLinked, githubError }: { githubLinked?: st
     }
   }
 
-  const hasGitHubIdentity = externalIdentities.some((identity) => identity.provider.toLowerCase() === "github");
+  const hasGitHubIdentity = externalIdentities?.some((identity) => identity.provider.toLowerCase() === "github");
 
   return <div className="grid gap-8">
     <section className="grid gap-4" aria-labelledby="connected-accounts-title">
@@ -106,10 +89,7 @@ export function TokensConsole({ githubLinked, githubError }: { githubLinked?: st
       </header>
       <Card size="sm">
         <CardContent className="grid gap-4">
-          {identityStatus === "loading" ? <div className="flex items-center gap-3" aria-label="Loading connected accounts">
-            <Skeleton className="size-9" />
-            <div className="grid gap-2"><Skeleton className="h-4 w-28" /><Skeleton className="h-3 w-40" /></div>
-          </div> : identityStatus === "error" ? <div className="flex flex-wrap items-center justify-between gap-4">
+          {externalIdentities === null ? <div className="flex flex-wrap items-center justify-between gap-4">
             <p className="text-sm text-muted-foreground">Could not load connected accounts.</p>
             <Button size="sm" variant="outline" onClick={() => window.location.reload()}>Reload</Button>
           </div> : <div className="grid gap-4">

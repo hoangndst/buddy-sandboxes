@@ -1,13 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { gatewayClientFetch } from "@/lib/gateway-client";
-import { readGatewayError } from "@/lib/gateway-error";
+import type { NamespaceSummary } from "@/lib/session";
 import { CaretUpDown, Check, Gear } from "@phosphor-icons/react";
-import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import {
   DropdownMenu,
@@ -20,66 +18,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
-type Namespace = { name: string; displayName?: string; role: string; isDefault: boolean };
-
 export function NamespaceSwitcher({
   activeNamespace,
   label,
   activeRole,
-  onNamespaceLabelChange,
+  items,
 }: {
   activeNamespace: string;
-  label: string | null;
+  label: string;
   activeRole?: string;
-  onNamespaceLabelChange: (label: string) => void;
+  items: NamespaceSummary[];
 }) {
   const router = useRouter();
   const { isMobile } = useSidebar();
-  const [items, setItems] = useState<Namespace[]>([]);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let current = true;
-    gatewayClientFetch("/api/gateway/namespaces", { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await readGatewayError(response));
-        return response.json() as Promise<{ items?: Namespace[] }>;
-      })
-      .then((data) => {
-        if (!current) return;
-        const namespaces = data.items ?? [];
-        setItems(namespaces);
-        const selected = namespaces.find((item) => item.name === activeNamespace);
-        onNamespaceLabelChange(selected ? selected.displayName?.trim() || selected.name : "Namespace");
-      })
-      .catch((cause: unknown) => {
-        if (!current) return;
-        onNamespaceLabelChange("Namespace");
-        toast.add({
-          title: "Could not load namespaces",
-          description: cause instanceof Error ? cause.message : undefined,
-          type: "error",
-        });
-      });
-    return () => {
-      current = false;
-    };
-  }, [activeNamespace, activeRole, onNamespaceLabelChange]);
-
-  useEffect(() => {
-    const onNamespaceLabel = (event: Event) => {
-      const detail = (event as CustomEvent<{ namespace?: string; label?: string }>).detail;
-      if (detail?.namespace !== activeNamespace || !detail.label) return;
-      setItems((current) =>
-        current.map((item) =>
-          item.name === activeNamespace ? { ...item, displayName: detail.label } : item,
-        ),
-      );
-      onNamespaceLabelChange(detail.label);
-    };
-    window.addEventListener("buddy:namespace-label", onNamespaceLabel);
-    return () => window.removeEventListener("buddy:namespace-label", onNamespaceLabel);
-  }, [activeNamespace, onNamespaceLabelChange]);
 
   async function switchNamespace(namespace: string) {
     if (!namespace || namespace === activeNamespace) return;
@@ -120,8 +72,8 @@ export function NamespaceSwitcher({
             render={
               <SidebarMenuButton
                 size="lg"
-                tooltip={label ?? "Namespace"}
-                aria-label={label ? `Namespace: ${label}${role ? `, ${role}` : ""}` : "Loading namespace"}
+                tooltip={label}
+                aria-label={`Namespace: ${label}${role ? `, ${role}` : ""}`}
                 className="data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
               />
             }
@@ -137,11 +89,7 @@ export function NamespaceSwitcher({
               />
             </span>
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
-              {label === null ? (
-                <Skeleton className="h-4 w-24" />
-              ) : (
-                <span className="truncate font-medium">{label}</span>
-              )}
+              <span className="truncate font-medium">{label}</span>
               {role && <span className="truncate text-xs capitalize text-muted-foreground">{role}</span>}
             </div>
             <CaretUpDown className="ml-auto shrink-0 text-muted-foreground" aria-hidden="true" />
