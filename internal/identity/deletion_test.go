@@ -119,4 +119,13 @@ func TestDeleteNamespaceAndUserAccountPostgres(t *testing.T) {
 	if updatedCarol.Namespace != nsBob {
 		t.Fatalf("carol.Namespace = %q, want %q", updatedCarol.Namespace, nsBob)
 	}
+
+	// If Bob removes Carol's membership while Carol's default namespace is still nsBob,
+	// Bob's account deletion is blocked by ErrNamespaceConflict instead of failing mid-cleanup.
+	if err := store.RemoveNamespaceMember(ctx, nsBob, carol.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteUserAccount(ctx, bob.ID, nil); !errors.Is(err, ErrNamespaceConflict) {
+		t.Fatalf("expected ErrNamespaceConflict when external user still has default namespace=nsBob, got %v", err)
+	}
 }

@@ -35,18 +35,9 @@ func (s *Store) DeleteNamespace(ctx context.Context, namespace, actorID string, 
 		return fmt.Errorf("%w: only namespace owners can delete a namespace", ErrForbiddenNamespaceAction)
 	}
 
-	var hasOrphanedUser bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM users u
-			WHERE u.namespace = $1
-			  AND NOT EXISTS (
-				SELECT 1 FROM tenant_memberships m
-				JOIN namespace_registry nr ON nr.name = m.namespace
-				WHERE m.user_id = u.id AND m.namespace <> $1 AND nr.ready = true
-			  )
-		)`, ns).Scan(&hasOrphanedUser); err != nil {
-		return fmt.Errorf("check dependent users: %w", err)
+	hasOrphanedUser, err := s.hasOrphanedDependentUser(ctx, ns, "")
+	if err != nil {
+		return err
 	}
 	if hasOrphanedUser {
 		return fmt.Errorf("%w: cannot delete your only namespace; delete your account instead", ErrNamespaceConflict)
@@ -64,18 +55,8 @@ func (s *Store) DeleteNamespace(ctx context.Context, namespace, actorID string, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE users u
-		SET namespace = (
-			SELECT m.namespace
-			FROM tenant_memberships m
-			JOIN namespace_registry nr ON nr.name = m.namespace
-			WHERE m.user_id = u.id AND m.namespace <> $1 AND nr.ready = true
-			ORDER BY CASE WHEN m.role = 'owner' THEN 0 WHEN m.role = 'admin' THEN 1 ELSE 2 END, m.created_at ASC
-			LIMIT 1
-		)
-		WHERE u.namespace = $1`, ns); err != nil {
-		return fmt.Errorf("reassign default namespace: %w", err)
+	if err := reassignDefaultNamespaceTx(ctx, tx, ns); err != nil {
+		return err
 	}
 
 	if err := deleteNamespaceResourcesTx(ctx, tx, ns); err != nil {
@@ -137,6 +118,16 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 			ErrNamespaceConflict, strings.Join(sharedOwned, ", "))
 	}
 
+	for _, ns := range ownedNamespaces {
+		hasOrphaned, err := s.hasOrphanedDependentUser(ctx, ns, userID)
+		if err != nil {
+			return err
+		}
+		if hasOrphaned {
+			return fmt.Errorf("%w: other users still depend on namespace %q as their default namespace", ErrNamespaceConflict, ns)
+		}
+	}
+
 	if preDBCleanup != nil {
 		if err := preDBCleanup(ctx, ownedNamespaces); err != nil {
 			return err
@@ -163,6 +154,9 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	}
 
 	for _, ns := range ownedNamespaces {
+		if err := reassignDefaultNamespaceTx(ctx, tx, ns); err != nil {
+			return err
+		}
 		if err := deleteNamespaceResourcesTx(ctx, tx, ns); err != nil {
 			return err
 		}
@@ -175,10 +169,51 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	return tx.Commit(ctx)
 }
 
+func (s *Store) hasOrphanedDependentUser(ctx context.Context, ns, excludeUserID string) (bool, error) {
+	var hasOrphaned bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM users u
+			WHERE u.namespace = $1
+			  AND ($2 = '' OR u.id <> $2)
+			  AND NOT EXISTS (
+				SELECT 1 FROM tenant_memberships m
+				JOIN namespace_registry nr ON nr.name = m.namespace
+				WHERE m.user_id = u.id
+				  AND m.namespace <> $1
+				  AND nr.ready = true
+				  AND (nr.verified_until IS NULL OR nr.verified_until > now())
+			  )
+		)`, ns, excludeUserID).Scan(&hasOrphaned); err != nil {
+		return false, fmt.Errorf("check dependent users: %w", err)
+	}
+	return hasOrphaned, nil
+}
+
+func reassignDefaultNamespaceTx(ctx context.Context, tx pgx.Tx, ns string) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE users u
+		SET namespace = (
+			SELECT m.namespace
+			FROM tenant_memberships m
+			JOIN namespace_registry nr ON nr.name = m.namespace
+			WHERE m.user_id = u.id
+			  AND m.namespace <> $1
+			  AND nr.ready = true
+			  AND (nr.verified_until IS NULL OR nr.verified_until > now())
+			ORDER BY CASE WHEN m.role = 'owner' THEN 0 WHEN m.role = 'admin' THEN 1 ELSE 2 END, m.created_at ASC
+			LIMIT 1
+		)
+		WHERE u.namespace = $1`, ns); err != nil {
+		return fmt.Errorf("reassign default namespace: %w", err)
+	}
+	return nil
+}
+
 func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error {
 	for _, stmt := range []string{
+		`DELETE FROM tasks WHERE namespace = $1 OR agent_id IN (SELECT id FROM agents WHERE owner_kind = 'namespace' AND owner_namespace = $1)`,
 		`DELETE FROM agents WHERE owner_kind = 'namespace' AND owner_namespace = $1`,
-		`DELETE FROM tasks WHERE namespace = $1`,
 		`DELETE FROM sandbox_sessions WHERE namespace = $1`,
 		`DELETE FROM broker_capabilities WHERE namespace = $1`,
 		`DELETE FROM git_sandbox_bindings WHERE namespace = $1`,
