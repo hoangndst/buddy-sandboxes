@@ -217,12 +217,16 @@ export function NamespaceSettings({
         const next =
           namespaces.find((item) => item.name !== namespace && item.isDefault) ??
           namespaces.find((item) => item.name !== namespace);
-        if (next)
-          await fetch("/api/auth/namespace", {
+        if (next) {
+          const switchResponse = await fetch("/api/auth/namespace", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ namespace: next.name }),
           });
+          if (!switchResponse.ok) {
+            throw new Error(await responseError(switchResponse));
+          }
+        }
         toast.add({ title: "You left the namespace", type: "success" });
         router.replace("/");
         router.refresh();
