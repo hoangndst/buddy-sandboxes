@@ -305,6 +305,18 @@ func (s *Store) UpdateNamespaceMemberRole(ctx context.Context, namespace, target
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var deleting bool
+	err = tx.QueryRow(ctx, `SELECT (deleting_at IS NOT NULL) FROM namespace_registry WHERE name = $1 FOR UPDATE`, namespace).Scan(&deleting)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NamespaceMember{}, ErrMembershipNotFound
+	}
+	if err != nil {
+		return NamespaceMember{}, fmt.Errorf("lock namespace for role update: %w", err)
+	}
+	if deleting {
+		return NamespaceMember{}, fmt.Errorf("%w: namespace %q is being deleted", ErrNamespaceConflict, namespace)
+	}
+
 	var actorRole string
 	err = tx.QueryRow(ctx, `SELECT role FROM tenant_memberships WHERE namespace = $1 AND user_id = $2 FOR UPDATE`, namespace, actorID).
 		Scan(&actorRole)
@@ -600,6 +612,16 @@ func (s *Store) AcceptNamespaceInvitation(ctx context.Context, rawToken string, 
 	}
 	if err != nil {
 		return NamespaceMembership{}, fmt.Errorf("load invitation: %w", err)
+	}
+	var deleting bool
+	if err := tx.QueryRow(ctx, `SELECT (deleting_at IS NOT NULL) FROM namespace_registry WHERE name = $1 FOR UPDATE`, namespace).Scan(&deleting); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return NamespaceMembership{}, ErrInvitationNotFound
+		}
+		return NamespaceMembership{}, fmt.Errorf("lock namespace for invitation: %w", err)
+	}
+	if deleting {
+		return NamespaceMembership{}, fmt.Errorf("%w: namespace %q is being deleted", ErrNamespaceConflict, namespace)
 	}
 	if !strings.EqualFold(strings.TrimSpace(principal.Email), strings.TrimSpace(invitedEmail)) {
 		return NamespaceMembership{}, ErrInvitationEmailMismatch

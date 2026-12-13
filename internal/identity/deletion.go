@@ -24,27 +24,13 @@ func (s *Store) DeleteNamespace(ctx context.Context, namespace, actorID string, 
 		return fmt.Errorf("%w: cannot delete system namespace %q", ErrForbiddenNamespaceAction, ns)
 	}
 
-	var role string
-	if err := s.pool.QueryRow(ctx, `SELECT role FROM tenant_memberships WHERE namespace = $1 AND user_id = $2`, ns, actorID).Scan(&role); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrMembershipNotFound
-		}
-		return fmt.Errorf("check namespace ownership: %w", err)
-	}
-	if role != NamespaceRoleOwner {
-		return fmt.Errorf("%w: only namespace owners can delete a namespace", ErrForbiddenNamespaceAction)
-	}
-
-	hasOrphanedUser, err := s.hasOrphanedDependentUser(ctx, ns, "")
-	if err != nil {
+	if err := s.lockAndMarkNamespaceDeleting(ctx, ns, actorID); err != nil {
 		return err
-	}
-	if hasOrphanedUser {
-		return fmt.Errorf("%w: cannot delete your only namespace; delete your account instead", ErrNamespaceConflict)
 	}
 
 	if preDBCleanup != nil {
 		if err := preDBCleanup(ctx); err != nil {
+			_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = $1`, ns)
 			return err
 		}
 	}
@@ -134,6 +120,9 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 
 	if preDBCleanup != nil {
 		if err := preDBCleanup(ctx, ownedNamespaces); err != nil {
+			if len(ownedNamespaces) > 0 {
+				_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
+			}
 			return err
 		}
 	}
@@ -187,6 +176,54 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	return tx.Commit(ctx)
 }
 
+func (s *Store) lockAndMarkNamespaceDeleting(ctx context.Context, ns, actorID string) error {
+	prepTx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin namespace deletion prep tx: %w", err)
+	}
+	defer func() { _ = prepTx.Rollback(ctx) }()
+
+	var deleting bool
+	err = prepTx.QueryRow(ctx, `SELECT (deleting_at IS NOT NULL) FROM namespace_registry WHERE name = $1 FOR UPDATE`, ns).Scan(&deleting)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrMembershipNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock namespace for deletion: %w", err)
+	}
+	if deleting {
+		return fmt.Errorf("%w: namespace %q is already being deleted", ErrNamespaceConflict, ns)
+	}
+
+	var role string
+	err = prepTx.QueryRow(ctx, `SELECT role FROM tenant_memberships WHERE namespace = $1 AND user_id = $2 FOR UPDATE`, ns, actorID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrMembershipNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check namespace ownership: %w", err)
+	}
+	if role != NamespaceRoleOwner {
+		return fmt.Errorf("%w: only namespace owners can delete a namespace", ErrForbiddenNamespaceAction)
+	}
+
+	hasOrphanedUser, err := s.hasOrphanedDependentUser(ctx, ns, "")
+	if err != nil {
+		return err
+	}
+	if hasOrphanedUser {
+		return fmt.Errorf("%w: cannot delete your only namespace; delete your account instead", ErrNamespaceConflict)
+	}
+
+	if _, err := prepTx.Exec(ctx, `UPDATE namespace_registry SET deleting_at = now() WHERE name = $1`, ns); err != nil {
+		return fmt.Errorf("mark namespace deleting: %w", err)
+	}
+	if err := prepTx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit namespace deletion prep tx: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) lockAndRevokeOwnedNamespaces(ctx context.Context, ownedNamespaces []string, userID string) error {
 	if len(ownedNamespaces) == 0 {
 		return nil
@@ -197,6 +234,9 @@ func (s *Store) lockAndRevokeOwnedNamespaces(ctx context.Context, ownedNamespace
 	}
 	defer func() { _ = prepTx.Rollback(ctx) }()
 
+	if _, err := prepTx.Exec(ctx, `SELECT name FROM namespace_registry WHERE name = ANY($1) ORDER BY name FOR UPDATE`, ownedNamespaces); err != nil {
+		return fmt.Errorf("lock owned namespaces: %w", err)
+	}
 	if _, err := prepTx.Exec(ctx, `
 		UPDATE namespace_invitations
 		SET revoked_at = now()
@@ -213,6 +253,9 @@ func (s *Store) lockAndRevokeOwnedNamespaces(ctx context.Context, ownedNamespace
 	}
 	if concurrentShared {
 		return fmt.Errorf("%w: another user joined an owned namespace; transfer ownership or remove them before deleting your account", ErrNamespaceConflict)
+	}
+	if _, err := prepTx.Exec(ctx, `UPDATE namespace_registry SET deleting_at = now() WHERE name = ANY($1)`, ownedNamespaces); err != nil {
+		return fmt.Errorf("mark owned namespaces deleting: %w", err)
 	}
 	if err := prepTx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit account deletion prep tx: %w", err)

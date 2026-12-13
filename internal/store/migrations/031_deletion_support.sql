@@ -1,5 +1,8 @@
 DROP INDEX IF EXISTS users_namespace_unique;
 
+ALTER TABLE namespace_registry
+    ADD COLUMN IF NOT EXISTS deleting_at timestamptz;
+
 CREATE OR REPLACE FUNCTION public.buddy_cleanup_provisioning_records(target_user_id text, target_namespace text)
 RETURNS void
 LANGUAGE plpgsql

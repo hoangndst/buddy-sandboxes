@@ -143,6 +143,7 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace IN ($1,$2))", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE namespace IN ($1,$2)", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace IN ($1,$2)", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name IN ($1,$2)", nsBob, nsDave)
