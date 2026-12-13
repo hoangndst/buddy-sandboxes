@@ -24,6 +24,14 @@ BEGIN
             DELETE FROM public.login_attempts WHERE operation_id = ANY(op_ids);
             DELETE FROM public.external_identities WHERE operation_id = ANY(op_ids);
             DELETE FROM public.provisioning_idempotency WHERE operation_id = ANY(op_ids);
+
+            -- Keep capacity accounting intact for surviving transferred Tenants without
+            -- colliding with the new owner's existing personal_tenant_slots primary key.
+            UPDATE public.personal_tenant_slots s
+            SET user_id = 'ns:' || op.namespace
+            FROM public.personal_tenant_operations op
+            WHERE s.operation_id = op.id
+              AND s.operation_id = ANY(op_ids);
         END IF;
 
         -- Migrate provisioning ownership for namespaces retained by a new owner after ownership transfer.
