@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -89,10 +91,12 @@ func runAgentRun(args []string) error {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
 
-	harnessExitCode, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh)
+	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh)
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
+	} else if summary == "" && harnessExitCode == 0 && err == nil && stdoutFallback != "" {
+		summary = stdoutFallback
 	}
 	if err != nil {
 		resultSpec := agents.ResultSpec{
@@ -175,6 +179,59 @@ func readHarnessResultFields(path string) (string, []agents.ProposedMemory) {
 	return harnessRes.Summary, harnessRes.ProposedMemories
 }
 
+const maxResponseBytes = 1 << 20 // 1 MiB safety bound for structured responses
+
+type boundedResponseWriter struct {
+	mu        sync.Mutex
+	limit     int
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (w *boundedResponseWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.buf.Len() < w.limit {
+		remaining := w.limit - w.buf.Len()
+		if len(p) > remaining {
+			_, _ = w.buf.Write(p[:remaining])
+			w.truncated = true
+		} else {
+			_, _ = w.buf.Write(p)
+		}
+	} else {
+		w.truncated = true
+	}
+	return len(p), nil
+}
+
+func (w *boundedResponseWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return formatBoundedResponse(w.buf.Bytes(), w.truncated)
+}
+
+func formatBoundedResponse(data []byte, truncated bool) string {
+	if len(data) == 0 {
+		return ""
+	}
+	if truncated || len(data) > maxResponseBytes {
+		const marker = "\n[TRUNCATED]"
+		cut := maxResponseBytes - len(marker)
+		if cut > len(data) {
+			cut = len(data)
+		}
+		for cut > 0 && !utf8.RuneStart(data[cut]) {
+			cut--
+		}
+		return strings.TrimSpace(string(data[:cut])) + marker
+	}
+	return strings.TrimSpace(string(data))
+}
+
 func readResponseFile(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -182,20 +239,11 @@ func readResponseFile(path string) string {
 	}
 	defer func() { _ = f.Close() }()
 
-	const maxResponseBytes = 1 << 20 // 1 MiB safety bound for structured responses
 	data, err := io.ReadAll(io.LimitReader(f, maxResponseBytes+1))
 	if err != nil || len(data) == 0 {
 		return ""
 	}
-	if len(data) > maxResponseBytes {
-		const marker = "\n[TRUNCATED]"
-		cut := maxResponseBytes - len(marker)
-		for cut > 0 && !utf8.RuneStart(data[cut]) {
-			cut--
-		}
-		return strings.TrimSpace(string(data[:cut])) + marker
-	}
-	return strings.TrimSpace(string(data))
+	return formatBoundedResponse(data, len(data) > maxResponseBytes)
 }
 
 func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, taskSpec *agents.TaskSpec) {
@@ -240,24 +288,30 @@ func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, ta
 	}
 }
 
+var harnessStdoutWaitDelay = 2 * time.Second
+
 func executeHarnessSubprocess(
 	epBinary string,
 	epArgs []string,
 	workDir string,
 	sigCh <-chan os.Signal,
-) (int, error) {
+) (int, string, error) {
+	var stdoutCapture boundedResponseWriter
+	stdoutCapture.limit = maxResponseBytes
+
 	harnessCmd := exec.Command(epBinary, epArgs...)
 	harnessCmd.Dir = workDir
 	harnessCmd.Stdin = os.Stdin
-	harnessCmd.Stdout = os.Stdout
+	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
 	harnessCmd.Stderr = os.Stderr
+	harnessCmd.WaitDelay = harnessStdoutWaitDelay
 	harnessCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := harnessCmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return exitConfig, err
+			return exitConfig, "", err
 		}
-		return 1, err
+		return 1, "", err
 	}
 
 	harnessDone := make(chan error, 1)
@@ -279,21 +333,28 @@ func executeHarnessSubprocess(
 		if sig == syscall.SIGINT {
 			termCode = 130
 		}
-		return termCode, fmt.Errorf("interrupted by signal %v", sig)
+		return termCode, "", fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
 		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
 			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
 		}
 		if harnessErr != nil {
+			if errors.Is(harnessErr, exec.ErrWaitDelay) && harnessCmd.ProcessState != nil {
+				if code := harnessCmd.ProcessState.ExitCode(); code == 0 {
+					return 0, stdoutCapture.String(), nil
+				} else if code > 0 {
+					return code, "", nil
+				}
+			}
 			var exitErr *exec.ExitError
 			if errors.As(harnessErr, &exitErr) {
-				return exitErr.ExitCode(), nil
+				return exitErr.ExitCode(), "", nil
 			} else if errors.Is(harnessErr, exec.ErrNotFound) {
-				return exitConfig, nil
+				return exitConfig, "", nil
 			}
-			return 1, nil
+			return 1, "", nil
 		}
-		return 0, nil
+		return 0, stdoutCapture.String(), nil
 	}
 }
 

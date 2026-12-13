@@ -546,3 +546,126 @@ func TestReadResponseFilePreservesNormalAndBoundsHugeInput(t *testing.T) {
 		t.Fatalf("expected truncation marker suffix, got tail %q", got[len(got)-20:])
 	}
 }
+
+func TestAgentRunFallsBackToStdoutWhenResponseFileMissing(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	pristineDir := filepath.Join(dir, "pristine")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pristineDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	taskBytes, _ := json.Marshal(agents.TaskSpec{
+		SpecVersion:  agents.SpecVersion,
+		TaskID:       "task-stdout",
+		ExecutionID:  "exec-stdout",
+		ResponseFile: responseFile,
+		Prompt:       "review",
+	})
+	if err := os.WriteFile(taskFile, taskBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptPath := filepath.Join(dir, "run.sh")
+	script := "#!/bin/sh\necho 'stderr tool trace' >&2\necho '## Review Summary'\necho 'All checks look good.'\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--workdir", workDir,
+		"--pristine-dir", pristineDir,
+		"--entrypoint", scriptPath,
+	}); err != nil {
+		t.Fatalf("runAgentRun: %v", err)
+	}
+
+	resBytes, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("read result.json: %v", err)
+	}
+	var res agents.ResultSpec
+	if err := json.Unmarshal(resBytes, &res); err != nil {
+		t.Fatalf("unmarshal result.json: %v", err)
+	}
+	want := "## Review Summary\nAll checks look good."
+	if res.Summary != want {
+		t.Fatalf("Summary = %q, want %q", res.Summary, want)
+	}
+}
+
+func TestAgentRunDoesNotHangWhenBackgroundChildKeepsStdoutOpen(t *testing.T) {
+	origWaitDelay := harnessStdoutWaitDelay
+	harnessStdoutWaitDelay = 200 * time.Millisecond
+	t.Cleanup(func() { harnessStdoutWaitDelay = origWaitDelay })
+
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	pristineDir := filepath.Join(dir, "pristine")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pristineDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	taskBytes, _ := json.Marshal(agents.TaskSpec{
+		SpecVersion:  agents.SpecVersion,
+		TaskID:       "task-bg-stdout",
+		ExecutionID:  "exec-bg-stdout",
+		ResponseFile: responseFile,
+		Prompt:       "start server and reply",
+	})
+	if err := os.WriteFile(taskFile, taskBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptPath := filepath.Join(dir, "run.sh")
+	script := "#!/bin/sh\necho 'final answer'\nsleep 30 &\nexit 0\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--workdir", workDir,
+		"--pristine-dir", pristineDir,
+		"--entrypoint", scriptPath,
+	}); err != nil {
+		t.Fatalf("runAgentRun: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("runAgentRun hung waiting on background stdout, elapsed=%v", elapsed)
+	}
+
+	resBytes, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("read result.json: %v", err)
+	}
+	var res agents.ResultSpec
+	if err := json.Unmarshal(resBytes, &res); err != nil {
+		t.Fatalf("unmarshal result.json: %v", err)
+	}
+	if res.Status != statusSucceeded {
+		t.Fatalf("Status = %q, want %q", res.Status, statusSucceeded)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, want 0", res.ExitCode)
+	}
+	if res.Summary != "final answer" {
+		t.Fatalf("Summary = %q, want %q", res.Summary, "final answer")
+	}
+}
