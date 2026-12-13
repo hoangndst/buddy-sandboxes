@@ -79,7 +79,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   const costLabel = `$${((task.usedCostCents ?? 0) / 100).toFixed(4)}${task.maxCostCents ? ` / $${(task.maxCostCents / 100).toFixed(2)}` : ""}`;
   const tokensLabel = `${totalTokens.toLocaleString()}${task.maxTotalTokens ? ` / ${task.maxTotalTokens.toLocaleString()}` : ""}`;
   const turnsLabel = `${task.usedTurns ?? 0}${task.maxTurns ? ` / ${task.maxTurns}` : ""}`;
-  const breadcrumb = <Breadcrumb><BreadcrumbList><BreadcrumbItem><BreadcrumbLink render={<Link href="/tasks"/>}>Tasks</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>{workspaceLabel}</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
+  const breadcrumb = <Breadcrumb className="min-w-0"><BreadcrumbList className="flex-nowrap whitespace-nowrap"><BreadcrumbItem><BreadcrumbLink render={<Link href="/tasks"/>}>Tasks</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem className="min-w-0 flex-1"><BreadcrumbPage className="truncate">{workspaceLabel}</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
 
   return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-7xl">
     <header className="mb-6 flex flex-wrap items-start justify-between gap-4 border-b pb-5">
@@ -103,7 +103,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               {hasTaskResponse && <CardHeader className="flex flex-row justify-end"><CopyResponseButton content={taskResponse!}/></CardHeader>}
               <CardContent className="flex min-w-0 flex-col">
                 {hasTaskResponse ? (
-                  <div className="max-h-[70dvh] min-w-0 overflow-auto bg-muted p-4">
+                  <div className="max-h-[70dvh] min-w-0 overflow-auto bg-muted p-2 sm:p-4">
                     <MarkdownContent content={taskResponse!}/>
                   </div>
                 ) : (
@@ -141,7 +141,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               ["Test oracle", task.testOracle?.length ? task.testOracle.join(", ") : "-"],
               ["Submitted", date(task.createdAt)],
               ["Updated", date(task.updatedAt)],
-            ].map(([label, value]) => <TableRow key={label}><TableCell className="w-1/2 pl-0 text-muted-foreground">{label}</TableCell><TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</TableCell></TableRow>)}
+            ].map(([label, value]) => <TableRow key={label}><TableCell className="w-1/2 whitespace-normal pl-0 text-muted-foreground">{label}</TableCell><TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right">{label === "Agent" && task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</TableCell></TableRow>)}
           </TableBody></Table></CardContent>
         </Card>
       </aside>

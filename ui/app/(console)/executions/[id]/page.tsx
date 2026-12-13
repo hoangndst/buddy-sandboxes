@@ -24,11 +24,11 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   if (!execution) redirect("/login");
   if (!execution.id) notFound();
   const breadcrumb = (
-    <Breadcrumb>
-      <BreadcrumbList>
+    <Breadcrumb className="min-w-0">
+      <BreadcrumbList className="flex-nowrap whitespace-nowrap">
         <BreadcrumbItem><BreadcrumbLink render={<Link href="/tasks" />}>Tasks</BreadcrumbLink></BreadcrumbItem>
         <BreadcrumbSeparator />
-        <BreadcrumbItem><BreadcrumbLink render={<Link href={`/tasks/${encodeURIComponent(execution.taskId)}`} />}>{execution.workspaceName || "Scratch workspace"}</BreadcrumbLink></BreadcrumbItem>
+        <BreadcrumbItem className="min-w-0 flex-1"><BreadcrumbLink className="truncate" render={<Link href={`/tasks/${encodeURIComponent(execution.taskId)}`} />}>{execution.workspaceName || "Scratch workspace"}</BreadcrumbLink></BreadcrumbItem>
         <BreadcrumbSeparator />
         <BreadcrumbItem><BreadcrumbPage>Execution {execution.attemptNumber}</BreadcrumbPage></BreadcrumbItem>
       </BreadcrumbList>
@@ -61,7 +61,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
           {hasResponse && <CardHeader className="flex shrink-0 flex-row justify-end"><CopyResponseButton content={execution.response!}/></CardHeader>}
           <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
             {hasResponse ? (
-              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-muted p-4">
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-muted p-2 sm:p-4">
                 <MarkdownContent content={execution.response!} />
               </div>
             ) : (
