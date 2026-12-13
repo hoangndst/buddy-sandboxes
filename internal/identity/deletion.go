@@ -128,6 +128,10 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		}
 	}
 
+	if err := s.lockAndRevokeOwnedNamespaces(ctx, ownedNamespaces, userID); err != nil {
+		return err
+	}
+
 	if preDBCleanup != nil {
 		if err := preDBCleanup(ctx, ownedNamespaces); err != nil {
 			return err
@@ -139,6 +143,20 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		return fmt.Errorf("begin delete user tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if len(ownedNamespaces) > 0 {
+		var concurrentShared bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM tenant_memberships
+				WHERE namespace = ANY($1) AND user_id <> $2
+			)`, ownedNamespaces, userID).Scan(&concurrentShared); err != nil {
+			return fmt.Errorf("verify owned namespace members: %w", err)
+		}
+		if concurrentShared {
+			return fmt.Errorf("%w: another user joined an owned namespace during deletion", ErrNamespaceConflict)
+		}
+	}
 
 	for _, stmt := range []string{
 		`DELETE FROM external_identities WHERE user_id = $1`,
@@ -167,6 +185,39 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	}
 
 	return tx.Commit(ctx)
+}
+
+func (s *Store) lockAndRevokeOwnedNamespaces(ctx context.Context, ownedNamespaces []string, userID string) error {
+	if len(ownedNamespaces) == 0 {
+		return nil
+	}
+	prepTx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin account deletion prep tx: %w", err)
+	}
+	defer func() { _ = prepTx.Rollback(ctx) }()
+
+	if _, err := prepTx.Exec(ctx, `
+		UPDATE namespace_invitations
+		SET revoked_at = now()
+		WHERE namespace = ANY($1) AND accepted_at IS NULL AND revoked_at IS NULL`, ownedNamespaces); err != nil {
+		return fmt.Errorf("revoke pending namespace invitations: %w", err)
+	}
+	var concurrentShared bool
+	if err := prepTx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tenant_memberships
+			WHERE namespace = ANY($1) AND user_id <> $2
+		)`, ownedNamespaces, userID).Scan(&concurrentShared); err != nil {
+		return fmt.Errorf("recheck owned namespace members: %w", err)
+	}
+	if concurrentShared {
+		return fmt.Errorf("%w: another user joined an owned namespace; transfer ownership or remove them before deleting your account", ErrNamespaceConflict)
+	}
+	if err := prepTx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit account deletion prep tx: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) hasOrphanedDependentUser(ctx context.Context, ns, excludeUserID string) (bool, error) {
