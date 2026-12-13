@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { getConsoleIdentity } from "@/lib/console-identity";
 export const instant = false;
 
@@ -5,6 +6,7 @@ import { ConsoleLayout } from "@/app/console-layout";
 import { TokensConsole } from "@/app/tokens/tokens-console";
 
 export default async function TokensPage({ searchParams }: PageProps<"/tokens">) {
+  await connection();
   const [params, identity] = await Promise.all([searchParams, getConsoleIdentity()]);
   const githubLinked = typeof params.githubLinked === "string" ? params.githubLinked : undefined;
   const githubError = typeof params.githubError === "string" ? params.githubError : undefined;
