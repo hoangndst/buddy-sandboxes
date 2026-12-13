@@ -22,11 +22,15 @@ normalize_model_arg() {
     local raw="$1"
     NORMALIZED_MODEL="$raw"
     if [ -n "${OPENAI_BASE_URL:-}" ] && { [ -z "${ANTHROPIC_BASE_URL:-}" ] || [[ "$raw" != anthropic/* ]]; }; then
-        if [[ "$raw" != openai/* ]]; then
-            NORMALIZED_MODEL="openai/${raw}"
+        local stripped="$raw"
+        if [[ "$stripped" == openai/* ]]; then
+            stripped="${stripped#openai/}"
+        elif [[ "$stripped" == buddy-openai/* ]]; then
+            stripped="${stripped#buddy-openai/}"
         fi
-        MODEL_PROVIDER="openai"
-        MODEL_ID="${NORMALIZED_MODEL#openai/}"
+        MODEL_PROVIDER="buddy-openai"
+        MODEL_ID="$stripped"
+        NORMALIZED_MODEL="buddy-openai/${stripped}"
     elif [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -z "${OPENAI_BASE_URL:-}" ]; then
         if [[ "$raw" != anthropic/* ]]; then
             NORMALIZED_MODEL="anthropic/${raw}"
@@ -84,12 +88,17 @@ if [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROPIC_SDK_BASE_URL" ] || { [ -n "
         --arg model_id "$MODEL_ID" \
         '
         (if $openai_url != "" then
-            .provider.openai.npm = "@ai-sdk/openai-compatible"
-            | .provider.openai.options.baseURL = $openai_url
-            | .provider.openai.options.apiKey = "{env:OPENAI_API_KEY}"
+            .provider["buddy-openai"].npm = "@ai-sdk/openai-compatible"
+            | .provider["buddy-openai"].name = "Buddy OpenAI"
+            | .provider["buddy-openai"].options.baseURL = $openai_url
+            | .provider["buddy-openai"].options.apiKey = "{env:OPENAI_API_KEY}"
+            | del(.provider.openai)
          else . end)
         | (if $anthropic_url != "" then .provider.anthropic.options.baseURL = $anthropic_url else . end)
-        | (if $model_prov != "" and $model_id != "" then .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id, "tool_call": true}) else . end)
+        | (if $model_prov != "" and $model_id != "" then
+            .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id, "tool_call": true})
+            | .model = ($model_prov + "/" + $model_id)
+           else . end)
         ' <<< "$BASE_JSON" > "$CONFIG_FILE"
 fi
 

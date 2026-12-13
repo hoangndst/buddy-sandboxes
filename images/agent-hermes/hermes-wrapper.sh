@@ -12,6 +12,7 @@ if [ "$#" -gt 0 ] && [ "$1" = "sleep" ]; then
 fi
 
 # 3. Bootstrap Hermes provider config in a single pass for interactive and task executions
+export HERMES_DISABLE_LAZY_INSTALLS="${HERMES_DISABLE_LAZY_INSTALLS:-1}"
 HERMES_DIR="${HERMES_HOME:-$HOME/.hermes}"
 HERMES_PROVIDER_VAL="${HERMES_PROVIDER:-}"
 HERMES_BASE_URL_VAL=""

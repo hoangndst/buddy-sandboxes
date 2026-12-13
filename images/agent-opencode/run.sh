@@ -36,7 +36,16 @@ fi
 MODEL_PROVIDER=""
 MODEL_ID=""
 if [ -n "$MODEL" ]; then
-    if [ -n "$PROVIDER" ]; then
+    if [ -n "${OPENAI_BASE_URL:-}" ] && { [ -z "$PROVIDER" ] || [ "$PROVIDER" = "openai" ] || [ "$PROVIDER" = "buddy-openai" ]; }; then
+        MODEL_ID="$MODEL"
+        if [[ "$MODEL_ID" == openai/* ]]; then
+            MODEL_ID="${MODEL_ID#openai/}"
+        elif [[ "$MODEL_ID" == buddy-openai/* ]]; then
+            MODEL_ID="${MODEL_ID#buddy-openai/}"
+        fi
+        MODEL_PROVIDER="buddy-openai"
+        MODEL="buddy-openai/${MODEL_ID}"
+    elif [ -n "$PROVIDER" ]; then
         MODEL_PROVIDER="$PROVIDER"
         if [[ "$MODEL" == "${PROVIDER}/"* ]]; then
             MODEL_ID="${MODEL#${PROVIDER}/}"
@@ -85,12 +94,17 @@ if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROP
         '
         (if $instr != "" then .instructions = ((.instructions // []) + [$instr] | unique) else . end)
         | (if $openai_url != "" then
-            .provider.openai.npm = "@ai-sdk/openai-compatible"
-            | .provider.openai.options.baseURL = $openai_url
-            | .provider.openai.options.apiKey = "{env:OPENAI_API_KEY}"
+            .provider["buddy-openai"].npm = "@ai-sdk/openai-compatible"
+            | .provider["buddy-openai"].name = "Buddy OpenAI"
+            | .provider["buddy-openai"].options.baseURL = $openai_url
+            | .provider["buddy-openai"].options.apiKey = "{env:OPENAI_API_KEY}"
+            | del(.provider.openai)
            else . end)
         | (if $anthropic_url != "" then .provider.anthropic.options.baseURL = $anthropic_url else . end)
-        | (if $model_prov != "" and $model_id != "" then .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id, "tool_call": true}) else . end)
+        | (if $model_prov != "" and $model_id != "" then
+            .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id, "tool_call": true})
+            | .model = ($model_prov + "/" + $model_id)
+           else . end)
         | (if $max_steps != "" then .agent[(.default_agent // "build")].steps = ($max_steps | tonumber) else . end)
         ' <<< "$BASE_JSON" > "$CONFIG_FILE"
 fi
