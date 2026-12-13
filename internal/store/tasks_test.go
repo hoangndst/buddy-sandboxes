@@ -982,9 +982,16 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 		Prompt:         "check",
 		IdempotencyKey: "idem-enrich-" + suffix,
 	}
-	if _, _, err := db.CreateTask(ctx, task, execID); err != nil {
+	createdTask, isNew, err := db.CreateTask(ctx, task, execID)
+	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
+	if !isNew {
+		t.Fatal("CreateTask isNew = false, want true")
+	}
+	assertStringPtrEqual(t, "CreateTask AgentName", createdTask.AgentName, wantAgentName)
+	assertStringPtrEqual(t, "CreateTask CredentialName", createdTask.CredentialName, wantCredName)
+	assertStringPtrEqual(t, "CreateTask CredentialService", createdTask.CredentialService, wantCredService)
 	if _, err := db.Pool.Exec(ctx, `UPDATE executions SET resolved_credential_id = $2 WHERE id = $1`, execID, credID); err != nil {
 		t.Fatalf("set resolved_credential_id: %v", err)
 	}
@@ -1015,8 +1022,12 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 		Prompt:         "check",
 		IdempotencyKey: "idem-enrich-other-" + suffix,
 	}
-	if _, _, err := db.CreateTask(ctx, otherTask, otherExecID); err != nil {
+	createdOtherTask, _, err := db.CreateTask(ctx, otherTask, otherExecID)
+	if err != nil {
 		t.Fatalf("CreateTask cross-user: %v", err)
+	}
+	if createdOtherTask.CredentialName != nil || createdOtherTask.CredentialService != nil {
+		t.Fatalf("expected nil cross-user CreateTask credential metadata, got name=%v svc=%v", createdOtherTask.CredentialName, createdOtherTask.CredentialService)
 	}
 	if _, err := db.Pool.Exec(ctx, `UPDATE executions SET resolved_credential_id = $2 WHERE id = $1`, otherExecID, otherCredID); err != nil {
 		t.Fatalf("set cross-user resolved_credential_id: %v", err)

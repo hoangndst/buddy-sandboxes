@@ -319,12 +319,22 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 		return nil, false, fmt.Errorf("insert initial execution: %w", err)
 	}
 
+	enriched, err := scanEnrichedTask(tx.QueryRow(ctx, `
+		SELECT `+taskEnrichedSelectColumns+`
+		FROM tasks t
+		`+taskEnrichedJoins+`
+		WHERE t.id = $1
+	`, task.ID))
+	if err != nil {
+		return nil, false, fmt.Errorf("fetch enriched task: %w", err)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, false, fmt.Errorf("commit task creation: %w", err)
 	}
 
-	task.ActiveExecutionID = &initialExecutionID
-	return task, true, nil
+	*task = enriched
+	return &enriched, true, nil
 }
 
 func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
