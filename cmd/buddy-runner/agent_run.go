@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -181,6 +182,7 @@ func readHarnessResultFields(path string) (string, []agents.ProposedMemory) {
 const maxResponseBytes = 1 << 20 // 1 MiB safety bound for structured responses
 
 type boundedResponseWriter struct {
+	mu        sync.Mutex
 	limit     int
 	buf       bytes.Buffer
 	truncated bool
@@ -190,6 +192,8 @@ func (w *boundedResponseWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.buf.Len() < w.limit {
 		remaining := w.limit - w.buf.Len()
 		if len(p) > remaining {
@@ -205,6 +209,8 @@ func (w *boundedResponseWriter) Write(p []byte) (int, error) {
 }
 
 func (w *boundedResponseWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return formatBoundedResponse(w.buf.Bytes(), w.truncated)
 }
 
@@ -282,6 +288,8 @@ func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, ta
 	}
 }
 
+var harnessStdoutWaitDelay = 2 * time.Second
+
 func executeHarnessSubprocess(
 	epBinary string,
 	epArgs []string,
@@ -296,6 +304,7 @@ func executeHarnessSubprocess(
 	harnessCmd.Stdin = os.Stdin
 	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
 	harnessCmd.Stderr = os.Stderr
+	harnessCmd.WaitDelay = harnessStdoutWaitDelay
 	harnessCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := harnessCmd.Start(); err != nil {
@@ -330,6 +339,13 @@ func executeHarnessSubprocess(
 			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
 		}
 		if harnessErr != nil {
+			if errors.Is(harnessErr, exec.ErrWaitDelay) && harnessCmd.ProcessState != nil {
+				if code := harnessCmd.ProcessState.ExitCode(); code == 0 {
+					return 0, stdoutCapture.String(), nil
+				} else if code > 0 {
+					return code, "", nil
+				}
+			}
 			var exitErr *exec.ExitError
 			if errors.As(harnessErr, &exitErr) {
 				return exitErr.ExitCode(), "", nil
