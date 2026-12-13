@@ -39,7 +39,10 @@ type Task struct {
 	UserID                 string     `json:"userId"`
 	Namespace              string     `json:"namespace"`
 	AgentID                *string    `json:"agentId,omitempty"`
+	AgentName              *string    `json:"agentName,omitempty"`
 	CredentialID           *string    `json:"credentialId,omitempty"`
+	CredentialName         *string    `json:"credentialName,omitempty"`
+	CredentialService      *string    `json:"credentialService,omitempty"`
 	WorkspaceName          string     `json:"workspaceName"`
 	Prompt                 string     `json:"prompt"`
 	TargetBranch           *string    `json:"targetBranch,omitempty"`
@@ -88,6 +91,8 @@ type Execution struct {
 	ResolvedImage         *string    `json:"resolvedImage,omitempty"`
 	ResolvedModel         *string    `json:"resolvedModel,omitempty"`
 	ResolvedCredentialID  *string    `json:"resolvedCredentialId,omitempty"`
+	CredentialName        *string    `json:"credentialName,omitempty"`
+	CredentialService     *string    `json:"credentialService,omitempty"`
 	ResolvedCredentialKey *string    `json:"resolvedCredentialKey,omitempty"`
 	ResolvedWorkspace     *string    `json:"resolvedWorkspace,omitempty"`
 	ResolvedBaseRef       *string    `json:"resolvedBaseRef,omitempty"`
@@ -176,6 +181,17 @@ const taskSelectColumns = `
 	(SELECT id FROM executions WHERE task_id = t.id ORDER BY attempt_number DESC LIMIT 1)
 `
 
+const taskEnrichedSelectColumns = taskSelectColumns + `,
+	a.name, NULLIF(sc.target_key, ''), NULLIF(sc.service, '')
+`
+
+const taskEnrichedJoins = `
+	LEFT JOIN agents a ON a.id = t.agent_id
+	LEFT JOIN service_credentials sc ON sc.id = t.credential_id
+		AND sc.service <> 'github'
+		AND (sc.user_id = t.user_id OR (sc.scope = 'namespace' AND sc.namespace = t.namespace))
+`
+
 func scanTask(row pgx.Row) (Task, error) {
 	var t Task
 	var activeExecID *string
@@ -187,6 +203,27 @@ func scanTask(row pgx.Row) (Task, error) {
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
 		&t.UsedCostMicrocents, &t.ReservedTokens, &t.ReservedTurns, &t.ReservedCostMicrocents,
 		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
+	)
+	if err != nil {
+		return Task{}, err
+	}
+	t.TestOracle = decodeTestOracleJSON(oracleJSON)
+	t.ActiveExecutionID = activeExecID
+	return t, nil
+}
+
+func scanEnrichedTask(row pgx.Row) (Task, error) {
+	var t Task
+	var activeExecID *string
+	var oracleJSON []byte
+	err := row.Scan(
+		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.WorkspaceName,
+		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
+		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
+		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
+		&t.UsedCostMicrocents, &t.ReservedTokens, &t.ReservedTurns, &t.ReservedCostMicrocents,
+		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
+		&t.AgentName, &t.CredentialName, &t.CredentialService,
 	)
 	if err != nil {
 		return Task{}, err
@@ -217,9 +254,10 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Check if already exists for this idempotency key
-	existing, err := scanTask(tx.QueryRow(ctx, `
-		SELECT `+taskSelectColumns+`
+	existing, err := scanEnrichedTask(tx.QueryRow(ctx, `
+		SELECT `+taskEnrichedSelectColumns+`
 		FROM tasks t
+		`+taskEnrichedJoins+`
 		WHERE t.user_id = $1 AND t.idempotency_key = $2
 	`, task.UserID, task.IdempotencyKey))
 	if err == nil {
@@ -252,9 +290,10 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Row was inserted concurrently by another request with the same idempotency key
-			existing, err = scanTask(tx.QueryRow(ctx, `
-				SELECT `+taskSelectColumns+`
+			existing, err = scanEnrichedTask(tx.QueryRow(ctx, `
+				SELECT `+taskEnrichedSelectColumns+`
 				FROM tasks t
+				`+taskEnrichedJoins+`
 				WHERE t.user_id = $1 AND t.idempotency_key = $2
 			`, task.UserID, task.IdempotencyKey))
 			if err != nil {
@@ -290,11 +329,12 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 
 func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 	query := `
-		SELECT ` + taskSelectColumns + `
+		SELECT ` + taskEnrichedSelectColumns + `
 		FROM tasks t
+		` + taskEnrichedJoins + `
 		WHERE t.id = $1
 	`
-	t, err := scanTask(p.Pool.QueryRow(ctx, query, id))
+	t, err := scanEnrichedTask(p.Pool.QueryRow(ctx, query, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -306,8 +346,9 @@ func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 
 func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
 	query := `
-		SELECT ` + taskSelectColumns + `
+		SELECT ` + taskEnrichedSelectColumns + `
 		FROM tasks t
+		` + taskEnrichedJoins + `
 		WHERE ($1 = '' OR t.user_id = $1)
 		  AND ($2 = '' OR t.namespace = $2)
 		  AND ($3 = '' OR t.workspace_name = $3)
@@ -327,7 +368,7 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 
 	var tasks []Task
 	for rows.Next() {
-		t, err := scanTask(rows)
+		t, err := scanEnrichedTask(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan task: %w", err)
 		}
@@ -377,30 +418,41 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 	return tx.Commit(ctx)
 }
 
-func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, error) {
-	query := `
-		SELECT id, task_id, namespace, workspace_name, attempt_number, worker_id,
-		       lease_name, sandbox_name, resolved_agent_id, resolved_harness_id,
-		       resolved_harness_image, resolved_image, resolved_model,
-		       resolved_credential_id, resolved_credential_key, resolved_workspace, resolved_base_ref,
-		       status, exit_code, verification_passed,
-		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer, response,
-		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
-		       started_at, last_heartbeat_at, completed_at, created_at
-		FROM executions
-		WHERE id = $1
-	`
+const executionEnrichedSelect = `
+	SELECT e.id, e.task_id, e.namespace, e.workspace_name, e.attempt_number, e.worker_id,
+	       e.lease_name, e.sandbox_name, e.resolved_agent_id, e.resolved_harness_id,
+	       e.resolved_harness_image, e.resolved_image, e.resolved_model,
+	       e.resolved_credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''),
+	       e.resolved_credential_key, e.resolved_workspace, e.resolved_base_ref,
+	       e.status, e.exit_code, e.verification_passed,
+	       e.verification_output, e.tamper_detected, e.diff_stat, e.diff, e.error_message, e.log_buffer, e.response,
+	       e.used_input_tokens, e.used_output_tokens, e.used_cached_tokens, e.used_turns, e.used_cost_microcents,
+	       e.started_at, e.last_heartbeat_at, e.completed_at, e.created_at
+	FROM executions e
+	LEFT JOIN tasks t ON t.id = e.task_id
+	LEFT JOIN service_credentials sc ON sc.id = e.resolved_credential_id
+		AND sc.service <> 'github'
+		AND (sc.user_id = t.user_id OR (sc.scope = 'namespace' AND sc.namespace = e.namespace))
+`
+
+func scanExecution(row pgx.Row) (Execution, error) {
 	var e Execution
-	err := p.Pool.QueryRow(ctx, query, id).Scan(
+	err := row.Scan(
 		&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
 		&e.LeaseName, &e.SandboxName, &e.ResolvedAgentID, &e.ResolvedHarnessID,
 		&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
-		&e.ResolvedCredentialID, &e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
+		&e.ResolvedCredentialID, &e.CredentialName, &e.CredentialService,
+		&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
 		&e.Status, &e.ExitCode, &e.VerificationPassed,
 		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
 		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
 	)
+	return e, err
+}
+
+func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, error) {
+	e, err := scanExecution(p.Pool.QueryRow(ctx, executionEnrichedSelect+` WHERE e.id = $1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -411,20 +463,7 @@ func (p *Postgres) GetExecution(ctx context.Context, id string) (*Execution, err
 }
 
 func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]Execution, error) {
-	query := `
-		SELECT id, task_id, namespace, workspace_name, attempt_number, worker_id,
-		       lease_name, sandbox_name, resolved_agent_id, resolved_harness_id,
-		       resolved_harness_image, resolved_image, resolved_model,
-		       resolved_credential_id, resolved_credential_key, resolved_workspace, resolved_base_ref,
-		       status, exit_code, verification_passed,
-		       verification_output, tamper_detected, diff_stat, diff, error_message, log_buffer, response,
-		       used_input_tokens, used_output_tokens, used_cached_tokens, used_turns, used_cost_microcents,
-		       started_at, last_heartbeat_at, completed_at, created_at
-		FROM executions
-		WHERE task_id = $1
-		ORDER BY attempt_number ASC
-	`
-	rows, err := p.Pool.Query(ctx, query, taskID)
+	rows, err := p.Pool.Query(ctx, executionEnrichedSelect+` WHERE e.task_id = $1 ORDER BY e.attempt_number ASC`, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("list executions: %w", err)
 	}
@@ -432,17 +471,8 @@ func (p *Postgres) ListExecutionsByTask(ctx context.Context, taskID string) ([]E
 
 	var execs []Execution
 	for rows.Next() {
-		var e Execution
-		if err := rows.Scan(
-			&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
-			&e.LeaseName, &e.SandboxName, &e.ResolvedAgentID, &e.ResolvedHarnessID,
-			&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
-			&e.ResolvedCredentialID, &e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
-			&e.Status, &e.ExitCode, &e.VerificationPassed,
-			&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
-			&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
-			&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
-		); err != nil {
+		e, err := scanExecution(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan execution: %w", err)
 		}
 		execs = append(execs, e)

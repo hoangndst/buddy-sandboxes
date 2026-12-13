@@ -99,16 +99,18 @@ type ExternalIdentitySummary struct {
 
 // WhoAmIResponse represents the authenticated caller identity and assigned namespace.
 type WhoAmIResponse struct {
-	ID                  string                    `json:"id,omitempty"`
-	Email               string                    `json:"email,omitempty"`
-	User                string                    `json:"user"`
-	Namespace           string                    `json:"namespace"`
-	ActiveNamespace     string                    `json:"activeNamespace,omitempty"`
-	ActiveNamespaceRole string                    `json:"activeNamespaceRole,omitempty"`
-	Role                string                    `json:"role,omitempty"`
-	Roles               []string                  `json:"roles,omitempty"`
-	AuthMode            string                    `json:"authMode"`
-	ExternalIdentities  []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
+	ID                         string                    `json:"id,omitempty"`
+	Email                      string                    `json:"email,omitempty"`
+	User                       string                    `json:"user"`
+	Namespace                  string                    `json:"namespace"`
+	ActiveNamespace            string                    `json:"activeNamespace,omitempty"`
+	ActiveNamespaceDisplayName string                    `json:"activeNamespaceDisplayName,omitempty"`
+	ActiveNamespaceRole        string                    `json:"activeNamespaceRole,omitempty"`
+	Namespaces                 []NamespaceSummary        `json:"namespaces,omitempty"`
+	Role                       string                    `json:"role,omitempty"`
+	Roles                      []string                  `json:"roles,omitempty"`
+	AuthMode                   string                    `json:"authMode"`
+	ExternalIdentities         []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
 }
 
 // User represents a managed user identity.
@@ -332,7 +334,10 @@ type TaskResponse struct {
 	UserID            string     `json:"userId"`
 	Namespace         string     `json:"namespace"`
 	AgentID           *string    `json:"agentId,omitempty"`
+	AgentName         *string    `json:"agentName,omitempty"`
 	CredentialID      *string    `json:"credentialId,omitempty"`
+	CredentialName    *string    `json:"credentialName,omitempty"`
+	CredentialService *string    `json:"credentialService,omitempty"`
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
@@ -370,6 +375,8 @@ type ExecutionResponse struct {
 	LeaseName            *string        `json:"leaseName,omitempty"`
 	SandboxName          *string        `json:"sandboxName,omitempty"`
 	ResolvedCredentialID *string        `json:"resolvedCredentialId,omitempty"`
+	CredentialName       *string        `json:"credentialName,omitempty"`
+	CredentialService    *string        `json:"credentialService,omitempty"`
 	Status               ExecutionState `json:"status"`
 	ExitCode             *int           `json:"exitCode,omitempty"`
 	VerificationPassed   *bool          `json:"verificationPassed,omitempty"`
@@ -405,6 +412,8 @@ type AgentResponse struct {
 	OwnerKind                  string    `json:"ownerKind"`
 	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
 	CredentialID               *string   `json:"credentialId,omitempty"`
+	CredentialName             *string   `json:"credentialName,omitempty"`
+	CredentialService          *string   `json:"credentialService,omitempty"`
 	Enabled                    bool      `json:"enabled"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`

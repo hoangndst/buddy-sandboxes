@@ -105,6 +105,10 @@ type ExternalIdentityReader interface {
 	ListExternalIdentities(ctx context.Context, userID string) ([]identity.ExternalIdentityRecord, error)
 }
 
+type UserNamespacesReader interface {
+	ListUserNamespaces(ctx context.Context, userID string) ([]identity.NamespaceSummary, error)
+}
+
 type Handlers struct {
 	client              client.Client
 	kubeClient          kubernetes.Interface
@@ -117,10 +121,15 @@ type Handlers struct {
 	harnesses           HarnessReader
 	customHarnesses     CustomHarnessConfig
 	externalIdentities  ExternalIdentityReader
+	userNamespaces      UserNamespacesReader
 }
 
 func (h *Handlers) SetExternalIdentityReader(reader ExternalIdentityReader) {
 	h.externalIdentities = reader
+}
+
+func (h *Handlers) SetUserNamespacesReader(reader UserNamespacesReader) {
+	h.userNamespaces = reader
 }
 
 func (h *Handlers) SetGitCredentials(store credentials.GitSandboxCredentialService) {
@@ -1194,6 +1203,24 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 					Provider: item.Provider,
 					Login:    item.Login,
 				})
+			}
+		}
+		if principal.ID != "" && h.userNamespaces != nil {
+			namespaces, err := h.userNamespaces.ListUserNamespaces(r.Context(), principal.ID)
+			if err != nil {
+				http.Error(w, "Unable to load namespaces", http.StatusServiceUnavailable)
+				return
+			}
+			for _, item := range namespaces {
+				resp.Namespaces = append(resp.Namespaces, apiv1.NamespaceSummary{
+					Name:        item.Name,
+					DisplayName: item.DisplayName,
+					Role:        item.Role,
+					IsDefault:   item.IsDefault,
+				})
+				if item.Name == ns && item.DisplayName != "" {
+					resp.ActiveNamespaceDisplayName = item.DisplayName
+				}
 			}
 		}
 	}

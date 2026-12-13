@@ -99,6 +99,8 @@ type Server struct {
 	brokerCapabilities  *credentials.Capabilities
 	storageReady        func(context.Context) error
 	rateLimiter         *RateLimiter
+	readRateLimiter     *RateLimiter
+	writeRateLimiter    *RateLimiter
 	sessionIssueLimiter *RateLimiter
 	taskStore           TaskStore
 	taskHandlers        *TaskHandlers
@@ -191,8 +193,13 @@ func NewServer(cfg Config) *Server {
 		s.userGetter = cfg.IdentityStore
 	}
 
-	if s.rateLimiter == nil {
-		s.rateLimiter = NewRateLimiter(rate.Limit(1.0), 10) // 60 RPM, burst 10
+	if s.rateLimiter != nil {
+		s.readRateLimiter = s.rateLimiter
+		s.writeRateLimiter = s.rateLimiter
+	} else {
+		s.readRateLimiter = NewRateLimiter(rate.Limit(10.0), 40) // 600 RPM, burst 40
+		s.writeRateLimiter = NewRateLimiter(rate.Limit(2.0), 15) // 120 RPM, burst 15
+		s.rateLimiter = s.writeRateLimiter
 	}
 	s.sessionIssueLimiter = NewRateLimiter(rate.Every(6*time.Second), 1)
 
@@ -212,6 +219,7 @@ func NewServer(cfg Config) *Server {
 		s.identityHandlers.SetProvisioning(cfg.UserProvisioner, cfg.PersonalTenantAdmission)
 		if configuredNSStore, ok := cfg.IdentityStore.(NamespaceMembershipStore); ok {
 			nsStore = configuredNSStore
+			s.handlers.SetUserNamespacesReader(configuredNSStore)
 		}
 		s.authSessionHandlers = NewAuthSessionHandlers(cfg.IdentityStore)
 		if deleter, ok := cfg.IdentityStore.(accountDeletionStore); ok {
@@ -328,9 +336,13 @@ func NewServer(cfg Config) *Server {
 		r.Handle(gitbroker.RedeemPath, s.gitBrokerHandler)
 		r.Handle(gitbroker.CompletePath, s.gitBrokerHandler)
 	}
-	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
-	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
-	r.With(func(next http.Handler) http.Handler { return RateLimitMiddleware(s.rateLimiter, next) }).Get("/api/v1/invitations/verify", s.namespaceHandlers.VerifyInvitation)
+	trustedProxies, _ := ParseTrustedProxyCIDRs(cfg.TrustedProxyCIDRs)
+	unauthRateLimit := func(next http.Handler) http.Handler {
+		return RateLimitMiddlewareWithProxies(s.readRateLimiter, s.writeRateLimiter, trustedProxies, next)
+	}
+	r.With(unauthRateLimit).Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
+	r.With(unauthRateLimit).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
+	r.With(unauthRateLimit).Get("/api/v1/invitations/verify", s.namespaceHandlers.VerifyInvitation)
 	if s.githubOAuthHandlers != nil {
 		s.githubOAuthHandlers.Routes(r, s.rateLimiter)
 	} else {
@@ -407,7 +419,7 @@ func NewServer(cfg Config) *Server {
 	// API v1 routes wrapped in Auth and RateLimiter
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(func(next http.Handler) http.Handler {
-			handler := RateLimitMiddleware(s.rateLimiter, SessionRoutePolicy(s.identityStore, next))
+			handler := RateLimitMiddlewareWithProxies(s.readRateLimiter, s.writeRateLimiter, trustedProxies, SessionRoutePolicy(s.identityStore, next))
 			handler = AuthMiddleware(cfg.Auth, handler)
 			return wsTicketOriginMiddleware(s.wsHandler.checkOrigin, handler)
 		})

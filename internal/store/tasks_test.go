@@ -896,3 +896,143 @@ func verifyBudgetExceededCircuitBreaker(t *testing.T, db *Postgres, taskID, exec
 		t.Fatalf("final exec status = %q, want %q", finalExec.Status, statusBudgetExceeded)
 	}
 }
+
+func assertStringPtrEqual(t *testing.T, label string, got *string, want string) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("%s = %v, want %q", label, got, want)
+	}
+}
+
+func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	const (
+		wantCredName    = "Primary OpenAI"
+		wantCredService = "openai"
+		wantAgentName   = "Codex Reviewer"
+	)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	otherUserID := "usr_other_enrich_" + suffix
+	credID := "cred_enrich_" + suffix
+	otherCredID := "cred_other_enrich_" + suffix
+	agentID := "agent_enrich_" + suffix
+	taskID := "task_enrich_" + suffix
+	execID := "exec_enrich_" + suffix
+	otherTaskID := "task_other_enrich_" + suffix
+	otherExecID := "exec_other_enrich_" + suffix
+
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO users(id, email, display_name, role) VALUES($1, $2, 'Other', 'admin')`, otherUserID, strings.ToLower(otherUserID)+"@example.com"); err != nil {
+		t.Fatalf("insert other user: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanCtx := context.WithoutCancel(ctx)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM executions WHERE task_id IN ($1, $2)`, taskID, otherTaskID)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM tasks WHERE id IN ($1, $2)`, taskID, otherTaskID)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM agents WHERE id = $1`, agentID)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM service_credentials WHERE id IN ($1, $2)`, credID, otherCredID)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, otherUserID)
+	})
+
+	for _, c := range []struct {
+		id, uid, svc, name string
+	}{
+		{credID, userID, wantCredService, wantCredName},
+		{otherCredID, otherUserID, "anthropic", "Secret Anthropic"},
+	} {
+		if _, err := db.Pool.Exec(ctx, `
+			INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
+			VALUES($1, $2, $3, $4, 'user', NULL, NULL, '\x01'::bytea, '{}'::jsonb, 1)`,
+			c.id, c.uid, c.svc, c.name,
+		); err != nil {
+			t.Fatalf("insert credential %s: %v", c.id, err)
+		}
+	}
+
+	harness := "codex"
+	createdAgent := &Agent{
+		ID:           agentID,
+		Name:         wantAgentName,
+		HarnessID:    &harness,
+		CredentialID: &credID,
+		Enabled:      true,
+		ModelName:    "gpt-5",
+	}
+	if err := db.CreateAgent(ctx, createdAgent); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	assertStringPtrEqual(t, "CreateAgent CredentialName", createdAgent.CredentialName, wantCredName)
+	assertStringPtrEqual(t, "CreateAgent CredentialService", createdAgent.CredentialService, wantCredService)
+
+	gotAgent, err := db.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("GetAgent: %v", err)
+	}
+	assertStringPtrEqual(t, "GetAgent CredentialName", gotAgent.CredentialName, wantCredName)
+
+	task := &Task{
+		ID:             taskID,
+		UserID:         userID,
+		Namespace:      "default",
+		AgentID:        &agentID,
+		CredentialID:   &credID,
+		WorkspaceName:  "ws-enrich",
+		Prompt:         "check",
+		IdempotencyKey: "idem-enrich-" + suffix,
+	}
+	if _, _, err := db.CreateTask(ctx, task, execID); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE executions SET resolved_credential_id = $2 WHERE id = $1`, execID, credID); err != nil {
+		t.Fatalf("set resolved_credential_id: %v", err)
+	}
+
+	gotTask, err := db.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	assertStringPtrEqual(t, "GetTask AgentName", gotTask.AgentName, wantAgentName)
+	assertStringPtrEqual(t, "GetTask CredentialName", gotTask.CredentialName, wantCredName)
+	assertStringPtrEqual(t, "GetTask CredentialService", gotTask.CredentialService, wantCredService)
+
+	gotExec, err := db.GetExecution(ctx, execID)
+	if err != nil {
+		t.Fatalf("GetExecution: %v", err)
+	}
+	assertStringPtrEqual(t, "GetExecution CredentialName", gotExec.CredentialName, wantCredName)
+	assertStringPtrEqual(t, "GetExecution CredentialService", gotExec.CredentialService, wantCredService)
+
+	// Cross-user credential must not resolve metadata on task or execution.
+	otherTask := &Task{
+		ID:             otherTaskID,
+		UserID:         userID,
+		Namespace:      "default",
+		AgentID:        &agentID,
+		CredentialID:   &otherCredID,
+		WorkspaceName:  "ws-enrich-other",
+		Prompt:         "check",
+		IdempotencyKey: "idem-enrich-other-" + suffix,
+	}
+	if _, _, err := db.CreateTask(ctx, otherTask, otherExecID); err != nil {
+		t.Fatalf("CreateTask cross-user: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE executions SET resolved_credential_id = $2 WHERE id = $1`, otherExecID, otherCredID); err != nil {
+		t.Fatalf("set cross-user resolved_credential_id: %v", err)
+	}
+	gotOtherTask, err := db.GetTask(ctx, otherTaskID)
+	if err != nil {
+		t.Fatalf("GetTask cross-user: %v", err)
+	}
+	if gotOtherTask.CredentialName != nil || gotOtherTask.CredentialService != nil {
+		t.Fatalf("expected nil cross-user task credential metadata, got name=%v svc=%v", gotOtherTask.CredentialName, gotOtherTask.CredentialService)
+	}
+	gotOtherExec, err := db.GetExecution(ctx, otherExecID)
+	if err != nil {
+		t.Fatalf("GetExecution cross-user: %v", err)
+	}
+	if gotOtherExec.CredentialName != nil || gotOtherExec.CredentialService != nil {
+		t.Fatalf("expected nil cross-user exec credential metadata, got name=%v svc=%v", gotOtherExec.CredentialName, gotOtherExec.CredentialService)
+	}
+}

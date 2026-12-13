@@ -480,3 +480,47 @@ func TestNamespaceDeletionCleansUpLegacySandboxesWithoutTenantCR(t *testing.T) {
 		t.Fatalf("expected Sandbox sbx-acct-legacy to be deleted, got err=%v", err)
 	}
 }
+
+func TestWhoAmIHandlerIncludesNamespacesAndDisplayName(t *testing.T) {
+	store := newMemNamespaceStore()
+	store.namespaces["usr-1"] = []identity.NamespaceSummary{
+		{Name: "buddy-home", DisplayName: "Personal Workspace", Role: identity.NamespaceRoleOwner, IsDefault: true},
+		{Name: "buddy-team", DisplayName: "Team Alpha", Role: identity.NamespaceRoleAdmin, IsDefault: false},
+	}
+
+	h := NewHandlers(nil, nil, nil)
+	h.SetUserNamespacesReader(store)
+
+	ctx := WithPrincipal(context.Background(), identity.Principal{
+		ID:          "usr-1",
+		Email:       "alice@example.com",
+		DisplayName: "Alice",
+		Role:        identity.RoleUser,
+	})
+	ctx = WithTenantNamespace(ctx, "buddy-team")
+	ctx = WithNamespaceRole(ctx, identity.NamespaceRoleAdmin)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/whoami", nil).WithContext(ctx)
+	h.WhoAmIHandler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp apiv1.WhoAmIResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode WhoAmIResponse: %v", err)
+	}
+	if resp.ActiveNamespace != "buddy-team" {
+		t.Fatalf("ActiveNamespace = %q, want buddy-team", resp.ActiveNamespace)
+	}
+	if resp.ActiveNamespaceDisplayName != "Team Alpha" {
+		t.Fatalf("ActiveNamespaceDisplayName = %q, want Team Alpha", resp.ActiveNamespaceDisplayName)
+	}
+	if len(resp.Namespaces) != 2 {
+		t.Fatalf("len(Namespaces) = %d, want 2", len(resp.Namespaces))
+	}
+	if resp.Namespaces[0].DisplayName != "Personal Workspace" {
+		t.Fatalf("Namespaces[0].DisplayName = %q, want Personal Workspace", resp.Namespaces[0].DisplayName)
+	}
+}
