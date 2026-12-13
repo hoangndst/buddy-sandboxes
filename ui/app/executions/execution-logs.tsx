@@ -1,5 +1,6 @@
 "use client";
 
+import { TextSkeleton } from "@/components/loading-content";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowClockwise, MagnifyingGlass } from "@phosphor-icons/react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -89,7 +90,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
         </Button>
       </CardHeader>
       <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
+        {refreshing && !logs ? <TextSkeleton label="Loading execution logs" /> : <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
             {matchingLines === 0 ? "No matching log lines." : matchingLogs ? (
               matchingLogs.map((line, index) => (
                 <span key={index}>
@@ -98,7 +99,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
                 </span>
               ))
             ) : logs || "No logs returned."}
-        </pre>
+        </pre>}
       </CardContent>
     </Card>
   );

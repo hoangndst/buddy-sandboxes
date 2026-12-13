@@ -1,5 +1,6 @@
 "use client";
 
+import { TableSkeleton } from "@/components/loading-content";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -23,7 +24,7 @@ const githubErrors: Record<string, string> = {
 };
 
 export function TokensConsole({ externalIdentities, githubLinked, githubError }: { externalIdentities: ExternalIdentity[] | null; githubLinked?: string; githubError?: string }) {
-  const [tokens, setTokens] = useState<Token[]>([]);
+  const [tokens, setTokens] = useState<Token[] | null>();
   const [busy, setBusy] = useState("");
   const [linking, setLinking] = useState(false);
   const router = useRouter();
@@ -47,7 +48,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
     gatewayClientFetch("/api/gateway/auth/tokens", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load API tokens (${response.status})`);
       return response.json() as Promise<Token[]>;
-    }).then((data) => { if (current) setTokens(data); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load API tokens", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
+    }).then((data) => { if (current) setTokens(data); }).catch((cause: unknown) => { if (!current) return; setTokens(null); toast.add({ title: "Could not load API tokens", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
 
@@ -130,10 +131,10 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
         <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Tokens and sessions</h2>
         <p className="text-sm text-muted-foreground">Review active credentials and revoke ones you no longer use.</p>
       </header>
-      <Card><CardContent>{tokens.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{tokens.map((token) => {
+      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tokens</Button> : tokens.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{tokens.map((token) => {
       const canRevoke = token.kind === "session" || token.kind === "cli";
       return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void revoke(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
-    })}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No active credentials</EmptyTitle><EmptyDescription>There are no active tokens or sessions to manage.</EmptyDescription></EmptyHeader></Empty>}{tokens.some((token) => token.kind === "api") && <p className="mt-4 text-xs text-muted-foreground">API tokens cannot be revoked from a browser session. Use the CLI with an API token to revoke them.</p>}</CardContent></Card>
+    })}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No active credentials</EmptyTitle><EmptyDescription>There are no active tokens or sessions to manage.</EmptyDescription></EmptyHeader></Empty>}{tokens?.some((token) => token.kind === "api") && <p className="mt-4 text-xs text-muted-foreground">API tokens cannot be revoked from a browser session. Use the CLI with an API token to revoke them.</p>}</CardContent></Card>
     </section>
   </div>;
 }

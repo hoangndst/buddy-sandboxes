@@ -31,7 +31,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Skeleton } from "@/components/ui/skeleton";
+import { SettingsSkeleton } from "@/components/loading-content";
 import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -328,13 +328,7 @@ export function NamespaceSettings({
     }
   }
 
-  if (status === "loading")
-    return (
-      <div role="status" aria-label="Loading namespace settings" className="grid gap-5">
-        <Skeleton className="h-32" />
-        <Skeleton className="h-44" />
-      </div>
-    );
+  if (status === "loading") return <SettingsSkeleton />;
   if (status === "failed")
     return (
       <Empty>

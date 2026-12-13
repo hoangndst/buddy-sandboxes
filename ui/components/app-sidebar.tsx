@@ -1,5 +1,6 @@
 "use client"
 
+import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
@@ -16,7 +17,28 @@ import {
   SidebarRail,
 } from "@/components/ui/sidebar";
 
-export function AppSidebar({ role, user, namespace, namespaceRole, namespaceLabel, namespaces, ...props }: ComponentProps<typeof Sidebar> & { role?: string; user: string; namespace: string; namespaceRole?: string; namespaceLabel: string; namespaces: NamespaceSummary[] }) {
+type SidebarIdentity = {
+  role?: string;
+  user: string;
+  namespace: string;
+  namespaceRole?: string;
+  namespaceLabel: string;
+  namespaces: NamespaceSummary[];
+};
+
+function IdentitySkeleton() {
+  return (
+    <div className="flex h-12 items-center gap-2 p-2">
+      <Skeleton className="size-8 shrink-0" />
+      <div className="grid flex-1 gap-1 group-data-[collapsible=icon]:hidden">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-3 w-16" />
+      </div>
+    </div>
+  );
+}
+
+export function AppSidebar({ identity, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity }) {
   const pathname = usePathname();
   const platformItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
@@ -28,14 +50,17 @@ export function AppSidebar({ role, user, namespace, namespaceRole, namespaceLabe
   const namespaceItems = [
     { title: "Settings", url: "/settings/namespace", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/settings/namespace" },
   ];
-  const adminItems = role === "admin" ? [
+  const adminItems = identity?.role === "admin" ? [
     { title: "Users", url: "/admin/users", icon: <UsersThree weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/users" },
   ] : [];
 
   return (
     <Sidebar variant="inset" collapsible="icon" {...props}>
       <SidebarHeader>
-        <NamespaceSwitcher activeNamespace={namespace} label={namespaceLabel} activeRole={namespaceRole} items={namespaces}/>
+        {identity ? (
+          <NamespaceSwitcher activeNamespace={identity.namespace} label={identity.namespaceLabel}
+            activeRole={identity.namespaceRole} items={identity.namespaces} />
+        ) : <IdentitySkeleton />}
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={platformItems}/>
@@ -43,7 +68,7 @@ export function AppSidebar({ role, user, namespace, namespaceRole, namespaceLabe
         {adminItems.length > 0 && <NavSecondary label="Administration" items={adminItems} className="mt-auto"/>}
       </SidebarContent>
       <SidebarFooter>
-        <ConsoleUserMenu user={user} namespace={namespaceLabel}/>
+        {identity ? <ConsoleUserMenu user={identity.user} namespace={identity.namespaceLabel}/> : <IdentitySkeleton />}
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

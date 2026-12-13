@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { ConsoleLoading } from "@/app/console-loading";
 import { StatusBadge } from "@/components/status-badge";
 export const instant = false;
 
@@ -15,7 +17,11 @@ import { ToastOnMount } from "@/components/toast-on-mount";
 
 type Sandbox = { name: string; phase?: string; image?: string; createdAt?: string; namespace?: string };
 
-export default async function Home() {
+export default function Home() {
+  return <Suspense fallback={<ConsoleLoading view="overview" label="Loading overview" />}><Overview /></Suspense>;
+}
+
+async function Overview() {
   await connection();
   let sandboxes: Sandbox[] = [];
   let taskCount = 0;

@@ -1,5 +1,6 @@
 "use client";
 
+import { TextSkeleton } from "@/components/loading-content";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
@@ -376,13 +377,15 @@ export function SandboxLogs({
 
           {logsError ? (
             null
+          ) : active && !hasLoaded && !logs ? (
+            <TextSkeleton label="Loading logs" />
           ) : selectedDiag?.state?.toLowerCase() === "waiting" && !previous ? (
             <Empty><EmptyHeader><EmptyTitle>Container {selectedDiag.name} is waiting</EmptyTitle><EmptyDescription>{waitingReason ? `${waitingReason}. Logs will appear once the container starts.` : "Logs will appear once the container starts."}</EmptyDescription></EmptyHeader></Empty>
           ) : hasLoaded && !logs ? (
             <Empty><EmptyHeader><EmptyTitle>No log output</EmptyTitle><EmptyDescription>{emptyMessage}</EmptyDescription></EmptyHeader></Empty>
           ) : (
             <pre className="max-h-[60vh] min-h-48 overflow-auto bg-muted p-4 font-mono text-xs leading-5">
-              {logs || (loading ? "Loading logs…" : "Select Runtime to load logs.")}
+              {logs || "Select Runtime to load logs."}
             </pre>
           )}
         </CardContent>
@@ -400,6 +403,8 @@ export function SandboxLogs({
         <CardContent>
           {diagnosticsError ? (
             null
+          ) : active && !hasLoaded && !diagnostics ? (
+            <TextSkeleton label="Loading pod events" />
           ) : diagnostics?.events?.length ? (
             <div className="overflow-x-auto">
               <Table>
@@ -444,9 +449,7 @@ export function SandboxLogs({
                 <EmptyDescription>
                   {diagnostics
                     ? "No recent Kubernetes events (Kubernetes expires pod events after ~1 hour)."
-                    : loading
-                      ? "Loading pod events…"
-                      : "Open the Runtime tab to load pod events."}
+                    : "Open the Runtime tab to load pod events."}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>

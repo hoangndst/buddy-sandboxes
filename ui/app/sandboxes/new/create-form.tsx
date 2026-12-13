@@ -1,5 +1,6 @@
 "use client";
 
+import { ControlSkeleton } from "@/components/loading-content";
 import { useEffect, useState } from "react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -64,7 +65,7 @@ export function CreateSandboxForm() {
   const [imageChoice, setImageChoice] = useState("codex");
   const [customImage, setCustomImage] = useState("");
   const [provider, setProvider] = useState("openai");
-  const [providerCredentials, setProviderCredentials] = useState<ProviderCredential[]>([]);
+  const [providerCredentials, setProviderCredentials] = useState<ProviderCredential[]>();
   const [credentialId, setCredentialId] = useState("");
   const [gitUrl, setGitUrl] = useState("");
   const [revision, setRevision] = useState("");
@@ -91,14 +92,14 @@ export function CreateSandboxForm() {
   const [busy, setBusy] = useState(false);
   const router = useRouter();
   const image = imageChoice === "custom" ? customImage : images[imageChoice as keyof typeof images];
-  const availableCredentials = providerCredentials.filter((item) => item.service === provider && item.scope !== "sandbox" && Boolean(item.id));
+  const availableCredentials = (providerCredentials ?? []).filter((item) => item.service === provider && item.scope !== "sandbox" && Boolean(item.id));
 
   useEffect(() => {
     let current = true;
     gatewayClientFetch("/api/gateway/credentials", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ items?: ProviderCredential[] }>;
-    }).then((data) => { if (current) setProviderCredentials(data.items ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load provider credentials", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
+    }).then((data) => { if (current) setProviderCredentials(data.items ?? []); }).catch((cause: unknown) => { if (!current) return; setProviderCredentials([]); toast.add({ title: "Could not load provider credentials", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
   function updateNetwork(key: keyof typeof network, value: string) {
@@ -201,7 +202,7 @@ export function CreateSandboxForm() {
             <FieldDescription>{imageChoice === "codex" ? "Buddy Codex image · 0.173.0" : imageChoice === "claude" ? "Buddy Claude Code image · 2.1.335" : imageChoice === "opencode" ? "Buddy OpenCode image · 1.19.6" : imageChoice === "hermes" ? "Buddy Hermes image · 0.19.0" : "Provide an image reference from your registry."}</FieldDescription>
             {imageChoice === "custom" && <Field><FieldLabel htmlFor="image">Container image reference</FieldLabel><Input id="image" autoComplete="off" required value={customImage} onChange={(event) => setCustomImage(event.target.value)} placeholder="registry.example.com/team/image:tag"/></Field>}
             <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialId(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Codex, OpenCode, and Hermes default to OpenAI; Claude Code defaults to Anthropic. Change this for another supported provider. Custom defaults to None.</FieldDescription></Field>
-            {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel><Select value={credentialId || null} onValueChange={(value) => setCredentialId(typeof value === "string" ? value : "")}><SelectTrigger id="credential-id" disabled={!availableCredentials.length} className="w-full sm:max-w-sm"><SelectValue placeholder={availableCredentials.length ? "Select a credential" : "No credentials available"}/></SelectTrigger><SelectContent><SelectGroup>{availableCredentials.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}{item.defaultModel ? ` · ${item.defaultModel}` : ""}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>A provider credential is required. Add one under Credentials if none are available.</FieldDescription></Field>}
+            {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel>{providerCredentials === undefined ? <ControlSkeleton label="Loading credentials" /> : <><Select value={credentialId || null} onValueChange={(value) => setCredentialId(typeof value === "string" ? value : "")}><SelectTrigger id="credential-id" disabled={!availableCredentials.length} className="w-full sm:max-w-sm"><SelectValue placeholder={availableCredentials.length ? "Select a credential" : "No credentials available"}/></SelectTrigger><SelectContent><SelectGroup>{availableCredentials.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}{item.defaultModel ? ` · ${item.defaultModel}` : ""}</SelectItem>)}</SelectGroup></SelectContent></Select></>}<FieldDescription>A provider credential is required. Add one under Credentials if none are available.</FieldDescription></Field>}
           </FieldSet>
 
           <Separator/>

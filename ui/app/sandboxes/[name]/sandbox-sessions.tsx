@@ -1,5 +1,6 @@
 "use client";
 
+import { TableSkeleton } from "@/components/loading-content";
 import { StatusBadge } from "@/components/status-badge";
 
 import { useCallback, useEffect, useState } from "react";
@@ -22,7 +23,7 @@ type Session = { id: string; command: string[]; workingDir: string; tty: boolean
 const shellCommands = ["/bin/sh", "/bin/bash", "/bin/ash", "/bin/zsh"];
 
 export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir = "/workspace" }: { name: string; enabled: boolean; workingDir?: string }) {
-  const [sessions, setSessions] = useState<Session[]>([]);
+  const [sessions, setSessions] = useState<Session[] | null>();
   const [command, setCommand] = useState("/bin/sh");
   const [args, setArgs] = useState("");
   const [workingDir, setWorkingDir] = useState(defaultWorkingDir);
@@ -45,7 +46,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
         return response.json() as Promise<{ sessions?: Session[] }>;
       })
       .then((data) => { if (current) setSessions(data.sessions ?? []); })
-      .catch((cause: unknown) => { if (current) toast.add({ title: "Could not load sessions", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
+      .catch((cause: unknown) => { if (!current) return; setSessions(null); toast.add({ title: "Could not load sessions", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, [name]);
 
@@ -89,7 +90,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
     <Card>
       <CardHeader><CardTitle>Process sessions</CardTitle><CardDescription>Inspect output or stop a running process.</CardDescription></CardHeader>
       <CardContent>
-        {sessions.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Command</TableHead><TableHead>State</TableHead><TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{sessions.map((session) => <TableRow key={session.id}>
+        {sessions === undefined ? <TableSkeleton label="Loading sessions" /> : sessions === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading sessions</Button> : sessions.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Command</TableHead><TableHead>State</TableHead><TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{sessions.map((session) => <TableRow key={session.id}>
           <TableCell><span className="block max-w-96 truncate font-mono text-xs">{session.command.join(" ")}</span><span className="text-xs text-muted-foreground">{session.workingDir} · {session.id}</span></TableCell>
           <TableCell><div className="flex items-center gap-2"><StatusBadge status={session.state}/>{session.exitCode !== undefined && <span className="text-xs text-muted-foreground">Exit {session.exitCode}</span>}</div></TableCell>
           <TableCell className="text-muted-foreground">{new Date(session.createdAt).toLocaleString()}</TableCell>

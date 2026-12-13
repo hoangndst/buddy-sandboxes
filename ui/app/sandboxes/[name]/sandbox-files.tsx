@@ -1,5 +1,6 @@
 "use client";
 
+import { TextSkeleton } from "@/components/loading-content";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -260,7 +261,7 @@ export function SandboxFiles({
                 <CollapsibleContent>
                   <div className="ml-4 border-l pl-2">
                     {directories[entry.path]?.error ? null : directories[entry.path]?.loading && !directories[entry.path]?.entries.length ? (
-                      <p role="status" className="px-3 py-2 text-xs text-muted-foreground">Loading…</p>
+                      <TextSkeleton label="Loading folder" />
                     ) : directories[entry.path]?.entries.length ? (
                       renderTree(entry.path)
                     ) : (
@@ -491,7 +492,7 @@ export function SandboxFiles({
             {root?.error ? (
               <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Workspace unavailable</EmptyTitle></EmptyHeader></Empty>
             ) : loading ? (
-              <p role="status" className="p-4 text-xs text-muted-foreground">Loading files…</p>
+              <TextSkeleton label="Loading files" />
             ) : (directories["."]?.entries.length ?? 0) > 0 ? (
               renderTree(".")
             ) : (
@@ -523,7 +524,7 @@ export function SandboxFiles({
             {previewError ? (
               <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Preview unavailable</EmptyTitle></EmptyHeader></Empty>
             ) : previewLoading ? (
-              <p role="status" className="p-4 text-xs text-muted-foreground">Loading preview…</p>
+              <TextSkeleton label="Loading preview" />
             ) : preview?.isBinary ? (
               <Empty className="min-h-0 flex-1">
                 <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType}</EmptyDescription></EmptyHeader>
