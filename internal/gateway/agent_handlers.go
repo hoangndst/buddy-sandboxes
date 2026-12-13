@@ -434,6 +434,8 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		OwnerKind:                  a.OwnerKind,
 		OwnerNamespace:             a.OwnerNamespace,
 		CredentialID:               a.CredentialID,
+		CredentialName:             a.CredentialName,
+		CredentialService:          a.CredentialService,
 		Enabled:                    a.Enabled,
 		ModelName:                  a.ModelName,
 		SystemPrompt:               a.SystemPrompt,

@@ -1599,3 +1599,44 @@ func TestReadProbeWithIdleTimeout(t *testing.T) {
 		t.Fatalf("capped data=%q err=%v, want 'abcd', nil", string(data), err)
 	}
 }
+
+func TestParseProviderAcceptHeader(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers []string
+		want    string
+		wantErr bool
+	}{
+		{name: "missing", want: "application/json"},
+		{name: "empty", headers: []string{""}, want: "application/json"},
+		{name: "json", headers: []string{"application/json"}, want: "application/json"},
+		{name: "sse", headers: []string{"text/event-stream"}, want: "text/event-stream"},
+		{name: "wildcard", headers: []string{"*/*"}, want: "*/*"},
+		{name: "multi-value json first", headers: []string{"application/json, text/event-stream;q=0.9, */*;q=0.8"}, want: "application/json"},
+		{name: "multi-value sse first", headers: []string{"text/event-stream, application/json;q=0.8, */*;q=0.1"}, want: "text/event-stream"},
+		{name: "multiple headers", headers: []string{"application/json", "*/*"}, want: "application/json"},
+		{name: "unsupported html", headers: []string{"text/html"}, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions", nil)
+			for _, h := range tc.headers {
+				req.Header.Add("Accept", h)
+			}
+			got, err := parseProviderAcceptHeader(req)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for Accept=%v, got %q", tc.headers, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for Accept=%v: %v", tc.headers, err)
+			}
+			if got != tc.want {
+				t.Fatalf("parseProviderAcceptHeader(%v) = %q, want %q", tc.headers, got, tc.want)
+			}
+		})
+	}
+}

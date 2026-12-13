@@ -71,14 +71,20 @@ func (h *NamespaceHandlers) ListNamespaces(w http.ResponseWriter, r *http.Reques
 	}
 	resp := make([]apiv1.NamespaceSummary, 0, len(items))
 	for _, item := range items {
-		resp = append(resp, apiv1.NamespaceSummary{
-			Name:        item.Name,
-			DisplayName: item.DisplayName,
-			Role:        item.Role,
-			IsDefault:   item.IsDefault,
-		})
+		resp = append(resp, namespaceSummaryToAPI(item))
 	}
 	writeJSON(w, http.StatusOK, apiv1.ListNamespacesResponse{Items: resp})
+}
+
+func namespaceSummaryToAPI(item identity.NamespaceSummary) apiv1.NamespaceSummary {
+	return apiv1.NamespaceSummary{
+		Name:        item.Name,
+		DisplayName: item.DisplayName,
+		Role:        item.Role,
+		IsDefault:   item.IsDefault,
+		MemberCount: item.MemberCount,
+		IsShared:    item.IsShared || item.MemberCount > 1,
+	}
 }
 
 func (h *NamespaceHandlers) UpdateNamespace(w http.ResponseWriter, r *http.Request) {

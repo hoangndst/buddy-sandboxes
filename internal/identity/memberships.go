@@ -47,6 +47,8 @@ type NamespaceSummary struct {
 	DisplayName string `json:"displayName,omitempty"`
 	Role        string `json:"role"`
 	IsDefault   bool   `json:"isDefault"`
+	MemberCount int    `json:"memberCount,omitempty"`
+	IsShared    bool   `json:"isShared,omitempty"`
 }
 
 type NamespaceMember struct {
@@ -192,7 +194,8 @@ func (s *Store) ResolveActiveNamespaceMembership(ctx context.Context, namespace,
 }
 
 func (s *Store) ListUserNamespaces(ctx context.Context, userID string) ([]NamespaceSummary, error) {
-	rows, err := s.pool.Query(ctx, `SELECT m.namespace, COALESCE(nr.display_name, ''), m.role, (COALESCE(u.namespace, '') = m.namespace) AS is_default
+	rows, err := s.pool.Query(ctx, `SELECT m.namespace, COALESCE(nr.display_name, ''), m.role, (COALESCE(u.namespace, '') = m.namespace) AS is_default,
+			(SELECT COUNT(*) FROM tenant_memberships m2 WHERE m2.namespace = m.namespace) AS member_count
 		FROM tenant_memberships m
 		JOIN namespace_registry nr ON nr.name = m.namespace
 		JOIN users u ON u.id = m.user_id
@@ -205,9 +208,10 @@ func (s *Store) ListUserNamespaces(ctx context.Context, userID string) ([]Namesp
 	items := make([]NamespaceSummary, 0)
 	for rows.Next() {
 		var item NamespaceSummary
-		if err := rows.Scan(&item.Name, &item.DisplayName, &item.Role, &item.IsDefault); err != nil {
+		if err := rows.Scan(&item.Name, &item.DisplayName, &item.Role, &item.IsDefault, &item.MemberCount); err != nil {
 			return nil, fmt.Errorf("scan user namespace: %w", err)
 		}
+		item.IsShared = item.MemberCount > 1
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {

@@ -107,6 +107,12 @@
           "credentialId": {
             "type": "string"
           },
+          "credentialName": {
+            "type": "string"
+          },
+          "credentialService": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -731,6 +737,12 @@
           },
           "createdAt": {
             "format": "date-time",
+            "type": "string"
+          },
+          "credentialName": {
+            "type": "string"
+          },
+          "credentialService": {
             "type": "string"
           },
           "diff": {
@@ -1431,6 +1443,13 @@
           "isDefault": {
             "type": "boolean"
           },
+          "isShared": {
+            "type": "boolean"
+          },
+          "memberCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -2066,6 +2085,9 @@
           "agentId": {
             "type": "string"
           },
+          "agentName": {
+            "type": "string"
+          },
           "completedAt": {
             "format": "date-time",
             "type": "string"
@@ -2075,6 +2097,12 @@
             "type": "string"
           },
           "credentialId": {
+            "type": "string"
+          },
+          "credentialName": {
+            "type": "string"
+          },
+          "credentialService": {
             "type": "string"
           },
           "id": {
@@ -2449,6 +2477,9 @@
           "activeNamespace": {
             "type": "string"
           },
+          "activeNamespaceDisplayName": {
+            "type": "string"
+          },
           "activeNamespaceRole": {
             "type": "string"
           },
@@ -2472,6 +2503,15 @@
           },
           "namespace": {
             "type": "string"
+          },
+          "namespaces": {
+            "items": {
+              "$ref": "#/components/schemas/NamespaceSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "role": {
             "type": "string"

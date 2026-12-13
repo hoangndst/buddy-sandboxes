@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -49,6 +51,13 @@ func (rl *RateLimiter) cleanupLocked(now time.Time) {
 
 // Allow reports whether an event may happen now for key.
 func (rl *RateLimiter) Allow(key string) bool {
+	allowed, _ := rl.AllowWithRetry(key)
+	return allowed
+}
+
+// AllowWithRetry reports whether an event may happen now for key, and if not,
+// returns the duration until the next token is available without consuming future capacity.
+func (rl *RateLimiter) AllowWithRetry(key string) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -59,13 +68,21 @@ func (rl *RateLimiter) Allow(key string) bool {
 
 	v, exists := rl.visitors[key]
 	if !exists {
-		limiter := rate.NewLimiter(rl.limit, rl.burst)
-		rl.visitors[key] = &visitor{limiter: limiter, lastSeen: now}
-		return limiter.Allow()
+		v = &visitor{limiter: rate.NewLimiter(rl.limit, rl.burst), lastSeen: now}
+		rl.visitors[key] = v
+	} else {
+		v.lastSeen = now
 	}
 
-	v.lastSeen = now
-	return v.limiter.Allow()
+	res := v.limiter.ReserveN(now, 1)
+	if !res.OK() {
+		return false, time.Minute
+	}
+	if delay := res.DelayFrom(now); delay > 0 {
+		res.CancelAt(now)
+		return false, delay
+	}
+	return true, 0
 }
 
 // Cleanup removes stale visitor records whose last access exceeds ttl.
@@ -77,13 +94,29 @@ func (rl *RateLimiter) Cleanup() {
 
 // RateLimitMiddleware returns an HTTP middleware enforcing per-principal token-bucket limits.
 func RateLimitMiddleware(limiter *RateLimiter, next http.Handler) http.Handler {
-	if limiter == nil {
-		return next
-	}
+	return RateLimitMiddlewareWithProxies(limiter, limiter, nil, next)
+}
+
+// RateLimitMiddlewareWithProxies enforces separate read and write rate limiters per client key,
+// resolving unauthenticated client IPs through trustedProxies when configured.
+func RateLimitMiddlewareWithProxies(readLimiter, writeLimiter *RateLimiter, trustedProxies []*net.IPNet, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := resolveClientKey(r)
-		if !limiter.Allow(key) {
-			w.Header().Set("Retry-After", "60")
+		limiter := writeLimiter
+		if isReadMethod(r.Method) {
+			limiter = readLimiter
+		}
+		if limiter == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		key := resolveClientKey(r, trustedProxies)
+		allowed, retryAfter := limiter.AllowWithRetry(key)
+		if !allowed {
+			retrySeconds := int(math.Ceil(retryAfter.Seconds()))
+			if retrySeconds < 1 {
+				retrySeconds = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
 			http.Error(w, "rate limit exceeded: please slow down your requests", http.StatusTooManyRequests)
 			return
 		}
@@ -91,14 +124,27 @@ func RateLimitMiddleware(limiter *RateLimiter, next http.Handler) http.Handler {
 	})
 }
 
-func resolveClientKey(r *http.Request) string {
+func isReadMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveClientKey(r *http.Request, trustedProxies []*net.IPNet) string {
 	if principal, ok := PrincipalFromContext(r.Context()); ok && principal.ID != "" {
 		return "user:" + principal.ID
 	}
-	// Fall back to client IP address
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return "ip:" + r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if len(trustedProxies) > 0 {
+		if resolved := deviceRequestSource(host, r.Header.Get("X-Forwarded-For"), trustedProxies); resolved != "" {
+			return "ip:" + resolved
+		}
 	}
 	return "ip:" + host
 }

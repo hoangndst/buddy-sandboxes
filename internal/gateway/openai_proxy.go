@@ -499,17 +499,43 @@ func cloneURLValues(src url.Values) url.Values {
 
 func parseProviderAcceptHeader(r *http.Request) (string, error) {
 	acceptValues := r.Header.Values("Accept")
-	if len(acceptValues) > 1 {
-		return "", fmt.Errorf("multiple Accept headers")
+	if len(acceptValues) == 0 {
+		return providerJSONContentType, nil
 	}
-	accept := r.Header.Get("Accept")
-	if accept == "" {
-		accept = providerJSONContentType
+	var firstExplicit string
+	var hasWildcard bool
+	var sawAny bool
+	for _, raw := range acceptValues {
+		for _, part := range strings.Split(raw, ",") {
+			mediaType := strings.TrimSpace(part)
+			if semi := strings.IndexByte(mediaType, ';'); semi >= 0 {
+				mediaType = strings.TrimSpace(mediaType[:semi])
+			}
+			mediaType = strings.ToLower(mediaType)
+			if mediaType == "" {
+				continue
+			}
+			sawAny = true
+			switch mediaType {
+			case providerJSONContentType, "text/event-stream":
+				if firstExplicit == "" {
+					firstExplicit = mediaType
+				}
+			case "*/*", "application/*", "text/*":
+				hasWildcard = true
+			}
+		}
 	}
-	if accept != providerJSONContentType && accept != "text/event-stream" {
-		return "", fmt.Errorf("unsupported Accept header")
+	if !sawAny {
+		return providerJSONContentType, nil
 	}
-	return accept, nil
+	if firstExplicit != "" {
+		return firstExplicit, nil
+	}
+	if hasWildcard {
+		return "*/*", nil
+	}
+	return "", fmt.Errorf("unsupported Accept header")
 }
 
 func isBodyEmpty(r *http.Request) bool {

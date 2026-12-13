@@ -15,6 +15,7 @@ RUN chmod 0755 /usr/local/bin/hermes /etc/buddy/agent/run.sh
 
 USER sandbox
 WORKDIR /workspace
+ENV HERMES_DISABLE_LAZY_INSTALLS=1
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "-s", "--", "/usr/local/bin/hermes"]
 CMD ["--yolo"]

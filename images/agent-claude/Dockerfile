@@ -1,7 +1,7 @@
 ARG BASE_IMAGE=buddy-sandboxes-base:local
 FROM ${BASE_IMAGE}
 
-ARG CLAUDE_VERSION=2.1.335
+ARG CLAUDE_VERSION=2.1.346
 
 USER root
 RUN mkdir -p /opt/claude \
@@ -16,4 +16,4 @@ USER sandbox
 WORKDIR /workspace
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "-s", "--", "/usr/local/bin/claude"]
-CMD ["claude", "--dangerously-skip-permissions"]
+CMD ["--dangerously-skip-permissions"]

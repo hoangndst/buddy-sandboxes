@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,8 +79,8 @@ func TestRateLimitMiddleware(t *testing.T) {
 	if rec2.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected status 429, got %d", rec2.Code)
 	}
-	if rec2.Header().Get("Retry-After") != "60" {
-		t.Fatalf("expected Retry-After header 60, got %s", rec2.Header().Get("Retry-After"))
+	if rec2.Header().Get("Retry-After") != "1" {
+		t.Fatalf("expected Retry-After header 1, got %s", rec2.Header().Get("Retry-After"))
 	}
 	if ct := rec2.Header().Get("Content-Type"); !strings.Contains(ct, "text/plain") {
 		t.Fatalf("expected text/plain Content-Type, got %s", ct)
@@ -148,5 +149,84 @@ func TestRateLimiter_OpportunisticCleanup(t *testing.T) {
 	}
 	if !existsActive {
 		t.Fatal("expected active-user to be registered")
+	}
+}
+
+func TestRateLimitMiddleware_SeparateReadWriteAndTrustedProxies(t *testing.T) {
+	readLimiter := NewRateLimiter(rate.Limit(1), 2)
+	writeLimiter := NewRateLimiter(rate.Limit(1), 1)
+	_, trustedNet, err := net.ParseCIDR("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := RateLimitMiddlewareWithProxies(readLimiter, writeLimiter, []*net.IPNet{trustedNet}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Exhaust write bucket for user-1 without affecting read bucket.
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+	postReq = postReq.WithContext(context.WithValue(postReq.Context(), principalKey, identity.Principal{ID: "user-1"}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected first POST 200, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, postReq)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected second POST 429, got %d", rec.Code)
+	}
+
+	// Reads for user-1 still have full burst 2.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+	getReq = getReq.WithContext(context.WithValue(getReq.Context(), principalKey, identity.Principal{ID: "user-1"}))
+	for i := 0; i < 2; i++ {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, getReq)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected GET %d to be 200, got %d", i+1, rec.Code)
+		}
+	}
+
+	// Trusted proxy resolves client IP from X-Forwarded-For independently.
+	proxyReq1 := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/verify", nil)
+	proxyReq1.RemoteAddr = "10.1.2.3:4000"
+	proxyReq1.Header.Set("X-Forwarded-For", "198.51.100.10")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, proxyReq1)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected first proxied client 200, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, proxyReq1)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected second proxied client 429, got %d", rec.Code)
+	}
+
+	proxyReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/verify", nil)
+	proxyReq2.RemoteAddr = "10.1.2.3:4000"
+	proxyReq2.Header.Set("X-Forwarded-For", "198.51.100.11")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, proxyReq2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected distinct proxied client 200, got %d", rec.Code)
+	}
+
+	// Untrusted RemoteAddr ignores spoofed X-Forwarded-For.
+	untrusted1 := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/verify", nil)
+	untrusted1.RemoteAddr = "203.0.113.5:5000"
+	untrusted1.Header.Set("X-Forwarded-For", "198.51.100.20")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, untrusted1)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected first untrusted client 200, got %d", rec.Code)
+	}
+	untrusted2 := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/verify", nil)
+	untrusted2.RemoteAddr = "203.0.113.5:5001"
+	untrusted2.Header.Set("X-Forwarded-For", "198.51.100.21")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, untrusted2)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected untrusted spoofed header to share RemoteAddr bucket and return 429, got %d", rec.Code)
 	}
 }

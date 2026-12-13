@@ -21,6 +21,8 @@ type Agent struct {
 	OwnerKind                  string    `json:"ownerKind,omitempty"`
 	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
 	CredentialID               *string   `json:"credentialId,omitempty"`
+	CredentialName             *string   `json:"credentialName,omitempty"`
+	CredentialService          *string   `json:"credentialService,omitempty"`
 	Enabled                    bool      `json:"enabled"`
 	ModelName                  string    `json:"modelName"`
 	SystemPrompt               string    `json:"systemPrompt,omitempty"`
@@ -49,6 +51,10 @@ type AgentUpdate struct {
 
 const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at`
 
+const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, a.created_at, a.updated_at`
+
+const agentEnrichedJoin = `LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github'`
+
 func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
 		return strings.TrimSpace(*harnessID)
@@ -63,18 +69,7 @@ func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	}
 }
 
-func scanAgent(row pgx.Row) (*Agent, error) {
-	var agent Agent
-	var harnessID string
-	var desc, sysPrompt, verifyCmd, credID *string
-	err := row.Scan(
-		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &agent.Enabled,
-		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
-		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
+func populateAgentFields(agent *Agent, harnessID string, desc, sysPrompt, verifyCmd, credID *string) {
 	agent.HarnessID = &harnessID
 	agent.HarnessType = harnessID
 	if credID != nil && strings.TrimSpace(*credID) != "" {
@@ -90,6 +85,39 @@ func scanAgent(row pgx.Row) (*Agent, error) {
 	if verifyCmd != nil {
 		agent.VerificationCommand = *verifyCmd
 	}
+}
+
+func scanAgent(row pgx.Row) (*Agent, error) {
+	var agent Agent
+	var harnessID string
+	var desc, sysPrompt, verifyCmd, credID *string
+	err := row.Scan(
+		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &agent.Enabled,
+		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
+		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	populateAgentFields(&agent, harnessID, desc, sysPrompt, verifyCmd, credID)
+	return &agent, nil
+}
+
+func scanEnrichedAgent(row pgx.Row) (*Agent, error) {
+	var agent Agent
+	var harnessID string
+	var desc, sysPrompt, verifyCmd, credID, credName, credService *string
+	err := row.Scan(
+		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &credName, &credService, &agent.Enabled,
+		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
+		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	populateAgentFields(&agent, harnessID, desc, sysPrompt, verifyCmd, credID)
+	agent.CredentialName = credName
+	agent.CredentialService = credService
 	return &agent, nil
 }
 
@@ -131,13 +159,16 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 		credID = &trimmed
 	}
 
-	created, err := scanAgent(p.Pool.QueryRow(ctx, `
-		INSERT INTO agents (
-			id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled,
-			model_name, system_prompt, verification_command, max_steps,
-			timeout_seconds, verification_timeout_seconds, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
-		RETURNING `+agentSelectCols,
+	created, err := scanEnrichedAgent(p.Pool.QueryRow(ctx, `
+		WITH a AS (
+			INSERT INTO agents (
+				id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled,
+				model_name, system_prompt, verification_command, max_steps,
+				timeout_seconds, verification_timeout_seconds, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
+			RETURNING `+agentSelectCols+`
+		)
+		SELECT `+agentEnrichedCols+` FROM a `+agentEnrichedJoin,
 		agent.ID, agent.Name, agent.Description, harnessID, ownerKind, agent.OwnerNamespace, credID, agent.Enabled,
 		agent.ModelName, agent.SystemPrompt, agent.VerificationCommand, agent.MaxSteps,
 		agent.TimeoutSeconds, agent.VerificationTimeoutSeconds,
@@ -160,7 +191,7 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 
 // GetAgent retrieves an agent by ID.
 func (p *Postgres) GetAgent(ctx context.Context, id string) (*Agent, error) {
-	agent, err := scanAgent(p.Pool.QueryRow(ctx, `SELECT `+agentSelectCols+` FROM agents WHERE id = $1`, id))
+	agent, err := scanEnrichedAgent(p.Pool.QueryRow(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+agentEnrichedJoin+` WHERE a.id = $1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -172,7 +203,7 @@ func (p *Postgres) GetAgent(ctx context.Context, id string) (*Agent, error) {
 
 // ListAgents returns all agents ordered by creation time.
 func (p *Postgres) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := p.Pool.Query(ctx, `SELECT `+agentSelectCols+` FROM agents ORDER BY created_at ASC, id ASC`)
+	rows, err := p.Pool.Query(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+agentEnrichedJoin+` ORDER BY a.created_at ASC, a.id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}
@@ -180,7 +211,7 @@ func (p *Postgres) ListAgents(ctx context.Context) ([]Agent, error) {
 
 	var items []Agent
 	for rows.Next() {
-		agent, err := scanAgent(rows)
+		agent, err := scanEnrichedAgent(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan agent: %w", err)
 		}
@@ -333,22 +364,25 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 		return nil, err
 	}
 
-	updated, err := scanAgent(tx.QueryRow(ctx, `
-		UPDATE agents
-		SET name = $2,
-		    description = $3,
-		    harness_id = $4,
-		    credential_id = $5,
-		    model_name = $6,
-		    system_prompt = $7,
-		    verification_command = $8,
-		    max_steps = $9,
-		    timeout_seconds = $10,
-		    verification_timeout_seconds = $11,
-		    enabled = $12,
-		    updated_at = NOW()
-		WHERE id = $1
-		RETURNING `+agentSelectCols,
+	updated, err := scanEnrichedAgent(tx.QueryRow(ctx, `
+		WITH a AS (
+			UPDATE agents
+			SET name = $2,
+			    description = $3,
+			    harness_id = $4,
+			    credential_id = $5,
+			    model_name = $6,
+			    system_prompt = $7,
+			    verification_command = $8,
+			    max_steps = $9,
+			    timeout_seconds = $10,
+			    verification_timeout_seconds = $11,
+			    enabled = $12,
+			    updated_at = NOW()
+			WHERE id = $1
+			RETURNING `+agentSelectCols+`
+		)
+		SELECT `+agentEnrichedCols+` FROM a `+agentEnrichedJoin,
 		id, vals.name, vals.description, vals.harnessID, vals.credentialID, vals.modelName, vals.systemPrompt,
 		vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled,
 	))

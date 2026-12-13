@@ -42,22 +42,16 @@ fi
 HERMES_PROVIDER="$PROVIDER"
 if [ "$PROVIDER" = "anthropic" ] || { [ -z "$PROVIDER" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -z "${OPENAI_BASE_URL:-}" ]; }; then
     HERMES_PROVIDER="anthropic"
-    if [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
-        /usr/local/bin/hermes config set model.provider anthropic >/dev/null
-        /usr/local/bin/hermes config set model.base_url "$ANTHROPIC_BASE_URL" >/dev/null
-    fi
 elif [ -n "${OPENAI_BASE_URL:-}" ]; then
     export CUSTOM_BASE_URL="${CUSTOM_BASE_URL:-$OPENAI_BASE_URL}"
     if [ -z "$HERMES_PROVIDER" ] || [ "$HERMES_PROVIDER" = "openai" ]; then
         HERMES_PROVIDER="custom"
     fi
-    /usr/local/bin/hermes config set model.provider "$HERMES_PROVIDER" >/dev/null
-    /usr/local/bin/hermes config set model.base_url "$OPENAI_BASE_URL" >/dev/null
     if [ -n "${OPENAI_API_KEY:-}" ]; then
         export CUSTOM_API_KEY="${CUSTOM_API_KEY:-$OPENAI_API_KEY}"
-        /usr/local/bin/hermes config set model.api_key "$OPENAI_API_KEY" >/dev/null
     fi
 fi
+export HERMES_PROVIDER
 
 HERMES_ARGS=(chat --yolo --quiet --source tool)
 if [ -n "$HERMES_PROVIDER" ]; then

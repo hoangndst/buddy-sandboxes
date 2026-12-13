@@ -1,7 +1,7 @@
 ARG BASE_IMAGE=buddy-sandboxes-base:local
 FROM ${BASE_IMAGE}
 
-ARG CODEX_VERSION=0.173.0
+ARG CODEX_VERSION=0.177.4
 
 USER root
 RUN mkdir -p /opt/codex /etc/buddy/codex \
@@ -17,4 +17,4 @@ USER sandbox
 WORKDIR /workspace
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "-s", "--", "/usr/local/bin/codex"]
-CMD ["codex"]
+CMD ["--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
