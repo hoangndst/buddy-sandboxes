@@ -22,6 +22,7 @@ import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { readGatewayError } from "@/lib/gateway-error";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/toast";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 
 type FileEntry = {
   name: string;
@@ -68,7 +69,7 @@ function codeLanguage(name: string) {
 
 async function fetchDirectory(url: string, path: string, signal?: AbortSignal): Promise<ListFilesResponse> {
   const params = new URLSearchParams({ path });
-  const response = await fetch(`${url}?${params}`, { cache: "no-store", signal });
+  const response = await gatewayClientFetch(`${url}?${params}`, { cache: "no-store", signal });
   if (!response.ok) throw new Error(await readGatewayError(response));
   return response.json() as Promise<ListFilesResponse>;
 }
@@ -138,7 +139,7 @@ export function SandboxFiles({
     if (!active || !enabled || !selected || selected.type !== "file") return;
     const controller = new AbortController();
     const params = new URLSearchParams({ path: selected.path });
-    void fetch(`${sandboxPath}/content?${params}`, { cache: "no-store", signal: controller.signal })
+    void gatewayClientFetch(`${sandboxPath}/content?${params}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(await readGatewayError(response));
         return response.json() as Promise<ReadFileResponse>;

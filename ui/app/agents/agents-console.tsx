@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 import { HarnessesConsole, type Harness } from "@/app/agents/harnesses-console";
 import type { Agent } from "@/app/agents/agent-types";
 import { HarnessIcon } from "@/app/agents/harness-icon";
@@ -15,27 +17,27 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 
-export function AgentsConsole({ canManage = false, namespace = "" }: { canManage?: boolean; namespace?: string }) {
+export function AgentsConsole({ canManage = false, canManageNamespace = false, namespace = "" }: { canManage?: boolean; canManageNamespace?: boolean; namespace?: string }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [harnesses, setHarnesses] = useState<Harness[]>([]);
   const [busy, setBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const refresh = useCallback(async () => {
-    const response = await fetch("/api/gateway/agents", { cache: "no-store" });
-    if (!response.ok) throw new Error(`Could not load agents (${response.status})`);
+    const response = await gatewayClientFetch("/api/gateway/agents", { cache: "no-store" });
+    if (!response.ok) throw new Error(await readGatewayError(response));
     const data = await response.json() as { agents?: Agent[]; items?: Agent[] };
     setAgents(data.agents ?? data.items ?? []);
   }, []);
   const refreshHarnesses = useCallback(async () => {
-    const response = await fetch("/api/gateway/admin/harnesses", { cache: "no-store" });
-    if (!response.ok) throw new Error(`Could not load harnesses (${response.status})`);
+    const response = await gatewayClientFetch("/api/gateway/admin/harnesses", { cache: "no-store" });
+    if (!response.ok) throw new Error(await readGatewayError(response));
     const data = await response.json() as { items?: Harness[] };
     setHarnesses(data.items ?? []);
   }, []);
   useEffect(() => {
     let current = true;
-    fetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error(`Could not load agents (${response.status})`);
+    gatewayClientFetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ agents?: Agent[]; items?: Agent[] }>;
     }).then((data) => { if (current) setAgents(data.agents ?? data.items ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
@@ -43,8 +45,8 @@ export function AgentsConsole({ canManage = false, namespace = "" }: { canManage
   useEffect(() => {
     if (!canManage) return;
     let current = true;
-    fetch("/api/gateway/admin/harnesses", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error(`Could not load harnesses (${response.status})`);
+    gatewayClientFetch("/api/gateway/admin/harnesses", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ items?: Harness[] }>;
     }).then((data) => { if (current) setHarnesses(data.items ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load harnesses", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
@@ -59,7 +61,7 @@ export function AgentsConsole({ canManage = false, namespace = "" }: { canManage
     } catch (cause) { toast.add({ title: "Could not delete agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
-  const canManageAgent = (agent: Agent) => canManage || (agent.ownerKind !== "platform" && Boolean(namespace) && agent.ownerNamespace === namespace);
+  const canManageAgent = (agent: Agent) => canManage || (agent.ownerKind === "namespace" && canManageNamespace && agent.ownerNamespace === namespace) || (agent.ownerKind === "user" && Boolean(namespace) && agent.ownerNamespace === namespace);
   return <div className="grid gap-8">
     <Card>
       <CardHeader className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:gap-4">

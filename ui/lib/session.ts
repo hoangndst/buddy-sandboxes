@@ -4,15 +4,19 @@ import { getIronSession, type SessionOptions } from "iron-session";
 
 export type UserIdentity = {
   id?: string;
-  user?: string;
+  user: string;
   username?: string;
-  email?: string;
+  email: string;
   namespace?: string;
+  activeNamespace?: string;
+  activeNamespaceRole?: "owner" | "admin" | "member" | string;
   role?: string;
   roles?: string[];
+  authMode?: string;
+  externalIdentities?: Array<{ provider: string; login?: string }>;
 };
 
-type BuddySession = { buddyToken?: string; identity?: UserIdentity; expiresAt?: number };
+type BuddySession = { buddyToken?: string; identity?: UserIdentity; activeNamespace?: string; expiresAt?: number };
 
 function options(): SessionOptions {
   const password = process.env.SESSION_PASSWORD;
@@ -28,6 +32,8 @@ function options(): SessionOptions {
 export async function getSession() {
   return getIronSession<BuddySession>(await cookies(), options());
 }
+
+export type { BuddySession };
 
 export function buddyApiUrl(path: string) {
   const base = process.env.BUDDY_API_URL;

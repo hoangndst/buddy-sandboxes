@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowClockwise, MagnifyingGlass } from "@phosphor-icons/react";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -26,7 +27,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
 
   useEffect(() => {
     let current = true;
-    fetch(`/api/gateway/executions/${encodeURIComponent(id)}/logs`, { cache: "no-store" })
+    gatewayClientFetch(`/api/gateway/executions/${encodeURIComponent(id)}/logs`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(await readGatewayError(response));

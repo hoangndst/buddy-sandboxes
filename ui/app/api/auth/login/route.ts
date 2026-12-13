@@ -52,15 +52,28 @@ export async function POST(request: Request) {
     await revokeIssuedSession();
     return Response.json({ error: "Could not verify the new session" }, { status: 502 });
   }
-  const identity = await identityResponse.json().catch(() => null);
-  if (!identity || typeof identity.user !== "string") {
+  const identity = await identityResponse.json().catch(() => null) as { id?: string; user?: string; email?: string; namespace?: string; activeNamespace?: string; activeNamespaceRole?: string; role?: string; roles?: string[]; authMode?: string; externalIdentities?: Array<{ provider: string; login?: string }> } | null;
+  if (!identity || typeof identity.user !== "string" || typeof identity.email !== "string") {
     await revokeIssuedSession();
     return Response.json({ error: "Buddy API returned an invalid identity" }, { status: 502 });
   }
   try {
     const session = await getSession();
     session.buddyToken = buddyToken;
-    session.identity = { id: identity.id, user: identity.user, username: identity.user, namespace: identity.namespace, role: identity.role, roles: identity.roles };
+    session.identity = {
+      id: identity.id,
+      user: identity.user || identity.email,
+      username: identity.user || identity.email,
+      email: identity.email,
+      namespace: identity.namespace,
+      activeNamespace: identity.activeNamespace || identity.namespace,
+      activeNamespaceRole: identity.activeNamespaceRole,
+      role: identity.role,
+      roles: identity.roles,
+      authMode: identity.authMode,
+      externalIdentities: identity.externalIdentities,
+    };
+    session.activeNamespace = identity.activeNamespace || identity.namespace;
     session.expiresAt = expiresAt;
     await session.save();
     return Response.json({ identity: session.identity });

@@ -4,6 +4,8 @@ import { StatusBadge } from "@/components/status-badge";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -24,6 +26,7 @@ type Task = {
   status: string;
   createdAt: string;
   agentId?: string;
+  credentialId?: string;
   usedInputTokens?: number;
   usedOutputTokens?: number;
   usedCachedTokens?: number;
@@ -33,7 +36,8 @@ type Task = {
   maxCostCents?: number;
   maxTurns?: number;
 };
-type Agent = { id: string; name: string; enabled?: boolean };
+type Agent = { id: string; name: string; harnessId?: string; credentialId?: string | null; ownerKind?: string; enabled?: boolean };
+type ProviderCredential = { id: string; service: string; name: string; scope: string; defaultModel?: string };
 const activeStatuses = new Set(["pending", "running", "queued"]);
 
 function formatTaskTokens(task: Task): string {
@@ -52,10 +56,12 @@ function formatTaskCost(task: Task): string {
 export function TasksConsole() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [credentials, setCredentials] = useState<ProviderCredential[]>([]);
   const [workspaceName, setWorkspaceName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [promptMode, setPromptMode] = useState("edit");
   const [agentId, setAgentId] = useState("");
+  const [credentialId, setCredentialId] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
   const [namespace, setNamespace] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("");
@@ -68,24 +74,34 @@ export function TasksConsole() {
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
 
   const refresh = useCallback(async () => {
-    const response = await fetch("/api/gateway/tasks", { cache: "no-store" });
-    if (!response.ok) throw new Error(`Could not load tasks (${response.status})`);
+    const response = await gatewayClientFetch("/api/gateway/tasks", { cache: "no-store" });
+    if (!response.ok) throw new Error(await readGatewayError(response));
     const data = await response.json() as { tasks?: Task[] };
     setTasks(data.tasks ?? []);
   }, []);
 
   useEffect(() => {
     let current = true;
-    fetch("/api/gateway/tasks", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error(`Could not load tasks (${response.status})`);
+    gatewayClientFetch("/api/gateway/tasks", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ tasks?: Task[] }>;
     }).then((data) => { if (current) setTasks(data.tasks ?? []); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
   }, []);
   useEffect(() => {
     let current = true;
-    fetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error(`Could not load agents (${response.status})`);
+    gatewayClientFetch("/api/gateway/credentials", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      return response.json() as Promise<{ items?: ProviderCredential[] }>;
+    }).then((data) => { if (current) setCredentials(data.items ?? []); }).catch((cause: unknown) => {
+      if (current) toast.add({ title: "Could not load provider credentials", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    });
+    return () => { current = false; };
+  }, []);
+  useEffect(() => {
+    let current = true;
+    gatewayClientFetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ agents?: Agent[]; items?: Agent[] }>;
     }).then((data) => { if (current) { const items = data.agents ?? data.items ?? []; setAgents(items); setAgentId((id) => id || items.find((agent) => agent.enabled !== false)?.id || ""); } }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
@@ -104,6 +120,7 @@ export function TasksConsole() {
         workspaceName: workspaceName.trim(),
         prompt,
         agentId,
+        ...(credentialId ? { credentialId } : {}),
         ...(targetBranch ? { targetBranch } : {}),
         ...(namespace ? { namespace } : {}),
         ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}),
@@ -117,7 +134,7 @@ export function TasksConsole() {
       const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
       if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
       submissionRef.current = null;
-      setWorkspaceName(""); setPrompt(""); setPromptMode("edit"); setAgentId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); await refresh(); toast.add({ title: "Task submitted", type: "success" });
+      setWorkspaceName(""); setPrompt(""); setPromptMode("edit"); setAgentId(""); setCredentialId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); await refresh(); toast.add({ title: "Task submitted", type: "success" });
     } catch (cause) { toast.add({ title: "Could not submit task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -134,6 +151,12 @@ export function TasksConsole() {
   }
 
   const agentNames = new Map(agents.map((agent) => [agent.id, agent.name]));
+  const selectedAgent = agents.find((agent) => agent.id === agentId);
+  const selectedHarness = selectedAgent?.harnessId?.toLowerCase() ?? "";
+  const agentProvider = selectedHarness.includes("claude") ? "anthropic" : selectedHarness && !selectedHarness.includes("opencode") && !selectedHarness.includes("hermes") ? "openai" : "";
+  const taskCredentials = credentials.filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && (selectedAgent?.ownerKind === "namespace" ? item.scope === "namespace" : item.scope !== "sandbox") && (!agentProvider || item.service === agentProvider));
+  const knownProviderHarness = ["codex", "claude", "opencode", "hermes"].some((name) => selectedHarness.includes(name));
+  const needsCredential = Boolean(selectedAgent && !selectedAgent.credentialId && knownProviderHarness);
   const activeTasks = tasks.filter((task) => activeStatuses.has(task.status.toLowerCase()));
   const finishedTasks = tasks.filter((task) => !activeStatuses.has(task.status.toLowerCase()));
   function taskTable(rows: Task[], allowCancel: boolean, emptyTitle: string, emptyDescription: string) {
@@ -149,10 +172,11 @@ export function TasksConsole() {
     <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Submit a task</DialogTitle><DialogDescription>Submit a prompt to run in a workspace or scratch environment.</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={create}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="task-workspace">Workspace name (optional)</FieldLabel><Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Leave blank for scratch workspace"/></Field>
       <Field><FieldLabel htmlFor="task-prompt">Prompt</FieldLabel><ToggleGroup aria-label="Prompt view" value={[promptMode]} onValueChange={(value) => { if (value[0]) setPromptMode(value[0]); }} variant="outline" size="sm" spacing={0}><ToggleGroupItem value="edit">Edit</ToggleGroupItem><ToggleGroupItem value="preview">Preview</ToggleGroupItem></ToggleGroup><div hidden={promptMode !== "edit"}><Textarea id="task-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} required={promptMode === "edit"} className="field-sizing-fixed resize-y font-sans text-sm md:text-sm leading-6"/></div><div hidden={promptMode !== "preview"}><Card className="max-h-80 min-h-40 overflow-y-auto"><CardContent className="py-3"><MarkdownContent content={prompt}/></CardContent></Card></div></Field>
-      <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent</FieldLabel><Select value={agentId} onValueChange={(value) => { if (value) setAgentId(value); }}><SelectTrigger id="task-agent" className="w-full"><SelectValue placeholder="Choose an agent">{(value) => (value ? agentNames.get(String(value)) || String(value) : "Choose an agent")}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{agents.filter((agent) => agent.enabled !== false).map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{agents.length ? "Select the agent for this task." : "Create an agent before submitting a task."}</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
+      <FieldSet><FieldLegend>Task options</FieldLegend><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="task-agent">Agent</FieldLabel><Select value={agentId} onValueChange={(value) => { if (value) { setAgentId(value); setCredentialId(""); } }}><SelectTrigger id="task-agent" className="w-full"><SelectValue placeholder="Choose an agent">{(value) => (value ? agentNames.get(String(value)) || String(value) : "Choose an agent")}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{agents.filter((agent) => agent.enabled !== false).map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{agents.length ? "Select the agent for this task." : "Create an agent before submitting a task."}</FieldDescription></Field><Field><FieldLabel htmlFor="task-branch">Target branch (optional)</FieldLabel><Input id="task-branch" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)}/></Field>
+      {selectedAgent && (knownProviderHarness || selectedAgent.credentialId) && <Field><FieldLabel htmlFor="task-credential">Provider credential{needsCredential ? "" : " override (optional)"}</FieldLabel><Select value={credentialId || (selectedAgent.credentialId ? "__agent__" : "")} onValueChange={(value) => setCredentialId(value === "__agent__" ? "" : value ?? "")}><SelectTrigger id="task-credential" className="w-full" aria-required={needsCredential}><SelectValue placeholder={needsCredential ? "Choose a provider credential" : "Use agent credential"}/></SelectTrigger><SelectContent><SelectGroup>{selectedAgent.credentialId && <SelectItem value="__agent__">Use agent credential</SelectItem>}{taskCredentials.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}{item.defaultModel ? ` · ${item.defaultModel}` : ""}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{needsCredential ? taskCredentials.length ? "Select a credential to run this task." : "Add a compatible provider credential under Credentials." : "Choose a different credential for this task, or keep the agent setting."}</FieldDescription></Field>}
       <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>
-      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents.some((agent) => agent.enabled !== false)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
+      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
     <section className="min-w-0">
       {tasks.length ? <div className="grid min-w-0 gap-8">
         <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="active-tasks-heading" className="text-sm font-medium">Active runs</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(activeTasks, true, "No active runs", "Submitted tasks will appear here until they finish.")}</section>

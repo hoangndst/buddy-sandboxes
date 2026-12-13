@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 import { LinkSimple } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,7 +34,7 @@ export function TokensConsole({ githubLinked, githubError }: { githubLinked?: st
   const notificationShown = useRef(false);
 
   async function refresh() {
-    const response = await fetch("/api/gateway/auth/tokens", { cache: "no-store" });
+    const response = await gatewayClientFetch("/api/gateway/auth/tokens", { cache: "no-store" });
     if (!response.ok) throw new Error(`Could not load API tokens (${response.status})`);
     setTokens(await response.json() as Token[]);
   }
@@ -47,7 +48,7 @@ export function TokensConsole({ githubLinked, githubError }: { githubLinked?: st
 
   useEffect(() => {
     let current = true;
-    fetch("/api/gateway/auth/whoami", { cache: "no-store", headers: { accept: "application/json" } }).then(async (response) => {
+    gatewayClientFetch("/api/gateway/auth/whoami", { cache: "no-store", headers: { accept: "application/json" } }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load linked accounts (${response.status})`);
       return response.json() as Promise<WhoAmI>;
     }).then((identity) => {
@@ -60,7 +61,7 @@ export function TokensConsole({ githubLinked, githubError }: { githubLinked?: st
 
   useEffect(() => {
     let current = true;
-    fetch("/api/gateway/auth/tokens", { cache: "no-store" }).then(async (response) => {
+    gatewayClientFetch("/api/gateway/auth/tokens", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(`Could not load API tokens (${response.status})`);
       return response.json() as Promise<Token[]>;
     }).then((data) => { if (current) setTokens(data); }).catch((cause: unknown) => { if (current) toast.add({ title: "Could not load API tokens", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });

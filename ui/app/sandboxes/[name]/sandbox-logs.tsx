@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isHtmlResponse, readGatewayError } from "@/lib/gateway-error";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 import { toast } from "@/components/ui/toast";
 
 export type ContainerDiagnostic = {
@@ -126,7 +127,7 @@ export function SandboxLogs({
       const targetUrl = `${logsUrl}${separator}${params.toString()}`;
 
       try {
-        const response = await fetch(targetUrl, { cache: "no-store" });
+        const response = await gatewayClientFetch(targetUrl, { cache: "no-store" });
         if (requestIdRef.current !== requestId) return;
 
         if (!response.ok) {
@@ -170,7 +171,7 @@ export function SandboxLogs({
       setLoading(true);
       try {
         const diagnosticsUrl = `/api/gateway/sandboxes/${encodeURIComponent(name)}/diagnostics`;
-        const diagnosticsPromise = fetch(diagnosticsUrl, { cache: "no-store" })
+        const diagnosticsPromise = gatewayClientFetch(diagnosticsUrl, { cache: "no-store" })
           .then(async (response) => {
             if (!response.ok) {
               throw new Error(await readGatewayError(response));

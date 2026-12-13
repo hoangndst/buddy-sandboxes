@@ -20,6 +20,7 @@ type Task = {
   status: string;
   namespace: string;
   agentId?: string;
+  credentialId?: string;
   targetBranch?: string;
   maxAttempts: number;
   maxTotalTokens?: number;
@@ -39,6 +40,7 @@ type Execution = {
   attemptNumber: number;
   status: string;
   sandboxName?: string;
+  resolvedCredentialId?: string;
   usedInputTokens?: number;
   usedOutputTokens?: number;
   usedCachedTokens?: number;
@@ -113,10 +115,10 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
         <section className="min-w-0" aria-labelledby="attempts-heading">
           <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
-          {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[840px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Usage</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
+          {rows.length ? <div className="overflow-x-auto border-y"><Table className="min-w-[960px]"><TableHeader><TableRow><TableHead>Attempt</TableHead><TableHead>Status</TableHead><TableHead>Usage</TableHead><TableHead>Credential</TableHead><TableHead>Sandbox</TableHead><TableHead>Created</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
             const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
             const execCost = `$${((execution.usedCostCents ?? 0) / 100).toFixed(4)}`;
-            return <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{execTokens.toLocaleString()} tok · {execCost} · {execution.usedTurns ?? 0}t</TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>;
+            return <TableRow key={execution.id}><TableCell><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>{execution.attemptNumber}</Link><span className="block font-mono text-xs text-muted-foreground">{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">{execTokens.toLocaleString()} tok · {execCost} · {execution.usedTurns ?? 0}t</TableCell><TableCell className="max-w-36 break-all font-mono text-xs text-muted-foreground">{execution.resolvedCredentialId || "-"}</TableCell><TableCell>{execution.sandboxName ? <Link className="hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="text-muted-foreground">{date(execution.createdAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.startedAt)}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{date(execution.completedAt)}</TableCell></TableRow>;
           })}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
         </section>
       </div>
@@ -128,6 +130,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             {[
               ["Namespace", task.namespace],
               ["Agent", agentLabel],
+              ["Provider credential", task.credentialId || "Inherited from agent"],
               ["Target branch", task.targetBranch || "-"],
               ["Max attempts", String(task.maxAttempts)],
               ["Total tokens", tokensLabel],

@@ -5,6 +5,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,7 +31,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
   const router = useRouter();
 
   const refresh = useCallback(async () => {
-    const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { cache: "no-store" });
+    const response = await gatewayClientFetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { cache: "no-store" });
     if (!response.ok) throw new Error(`Could not load sessions (${response.status})`);
     const data = await response.json() as { sessions?: Session[] };
     setSessions(data.sessions ?? []);
@@ -38,7 +39,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
 
   useEffect(() => {
     let current = true;
-    fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { cache: "no-store" })
+    gatewayClientFetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Could not load sessions (${response.status})`);
         return response.json() as Promise<{ sessions?: Session[] }>;

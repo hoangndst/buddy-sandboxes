@@ -70,14 +70,27 @@ export async function saveBuddySession(token: string, absoluteExpiresAt: unknown
     logSessionDiagnostic("whoami response parsing", { status: identityResponse.status, body: responseBody.slice(0, 1000) });
     return false;
   }
-  if (!identity || typeof identity.user !== "string") {
+  if (!identity || typeof identity.user !== "string" || typeof identity.email !== "string") {
     logSessionDiagnostic("whoami response validation", { status: identityResponse.status, body: responseBody.slice(0, 1000) });
     return false;
   }
   try {
     const session = await getSession();
     session.buddyToken = token;
-    session.identity = { id: identity.id, user: identity.user, username: identity.user, email: identity.email, namespace: identity.namespace, role: identity.role, roles: identity.roles };
+    session.identity = {
+      id: identity.id,
+      user: identity.user || identity.email,
+      username: identity.user || identity.email,
+      email: identity.email,
+      namespace: identity.namespace,
+      activeNamespace: identity.activeNamespace || identity.namespace,
+      activeNamespaceRole: identity.activeNamespaceRole,
+      role: identity.role,
+      roles: identity.roles,
+      authMode: identity.authMode,
+      externalIdentities: identity.externalIdentities,
+    };
+    session.activeNamespace = identity.activeNamespace || identity.namespace;
     session.expiresAt = expiry;
     await session.save();
   } catch (cause) {
