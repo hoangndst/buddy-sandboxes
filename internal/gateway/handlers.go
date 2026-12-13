@@ -1212,12 +1212,7 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, item := range namespaces {
-				resp.Namespaces = append(resp.Namespaces, apiv1.NamespaceSummary{
-					Name:        item.Name,
-					DisplayName: item.DisplayName,
-					Role:        item.Role,
-					IsDefault:   item.IsDefault,
-				})
+				resp.Namespaces = append(resp.Namespaces, namespaceSummaryToAPI(item))
 				if item.Name == ns && item.DisplayName != "" {
 					resp.ActiveNamespaceDisplayName = item.DisplayName
 				}

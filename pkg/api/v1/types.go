@@ -545,6 +545,8 @@ type NamespaceSummary struct {
 	DisplayName string `json:"displayName,omitempty"`
 	Role        string `json:"role"`
 	IsDefault   bool   `json:"isDefault"`
+	MemberCount int    `json:"memberCount,omitempty"`
+	IsShared    bool   `json:"isShared,omitempty"`
 }
 
 // ListNamespacesResponse represents namespaces accessible to the user.

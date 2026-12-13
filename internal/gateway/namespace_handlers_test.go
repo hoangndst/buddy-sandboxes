@@ -484,8 +484,8 @@ func TestNamespaceDeletionCleansUpLegacySandboxesWithoutTenantCR(t *testing.T) {
 func TestWhoAmIHandlerIncludesNamespacesAndDisplayName(t *testing.T) {
 	store := newMemNamespaceStore()
 	store.namespaces["usr-1"] = []identity.NamespaceSummary{
-		{Name: "buddy-home", DisplayName: "Personal Workspace", Role: identity.NamespaceRoleOwner, IsDefault: true},
-		{Name: "buddy-team", DisplayName: "Team Alpha", Role: identity.NamespaceRoleAdmin, IsDefault: false},
+		{Name: "buddy-home", DisplayName: "Personal Workspace", Role: identity.NamespaceRoleOwner, IsDefault: true, MemberCount: 1, IsShared: false},
+		{Name: "buddy-team", DisplayName: "Team Alpha", Role: identity.NamespaceRoleAdmin, IsDefault: false, MemberCount: 3, IsShared: true},
 	}
 
 	h := NewHandlers(nil, nil, nil)
@@ -522,5 +522,11 @@ func TestWhoAmIHandlerIncludesNamespacesAndDisplayName(t *testing.T) {
 	}
 	if resp.Namespaces[0].DisplayName != "Personal Workspace" {
 		t.Fatalf("Namespaces[0].DisplayName = %q, want Personal Workspace", resp.Namespaces[0].DisplayName)
+	}
+	if resp.Namespaces[0].MemberCount != 1 || resp.Namespaces[0].IsShared {
+		t.Fatalf("Namespaces[0] sharing = (%d, %v), want (1, false)", resp.Namespaces[0].MemberCount, resp.Namespaces[0].IsShared)
+	}
+	if resp.Namespaces[1].MemberCount != 3 || !resp.Namespaces[1].IsShared {
+		t.Fatalf("Namespaces[1] sharing = (%d, %v), want (3, true)", resp.Namespaces[1].MemberCount, resp.Namespaces[1].IsShared)
 	}
 }

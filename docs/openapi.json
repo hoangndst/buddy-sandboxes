@@ -1443,6 +1443,13 @@
           "isDefault": {
             "type": "boolean"
           },
+          "isShared": {
+            "type": "boolean"
+          },
+          "memberCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
