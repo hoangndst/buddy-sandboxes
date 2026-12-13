@@ -4,6 +4,7 @@ import { ConsoleLayout } from "@/app/console-layout";
 import { AgentForm } from "@/app/(console)/agents/agent-form";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { getConsoleIdentity } from "@/lib/console-identity";
+import { gatewayGet } from "@/lib/gateway";
 import { getSession } from "@/lib/session";
 
 export const instant = false;
@@ -14,7 +15,12 @@ export default async function NewAgentPage() {
   const namespace = identity?.activeNamespace || identity?.namespace || "";
   const active = identity?.namespaces?.find((item) => item.name === namespace);
   const namespaceRole = identity?.activeNamespaceRole ?? active?.role ?? "member";
-  const sharedNamespace = active?.isShared ?? (active?.memberCount ?? 0) > 1;
+  const members = namespace
+    ? await gatewayGet<{ items?: unknown[] }>(`namespaces/${encodeURIComponent(namespace)}/members`)
+    : null;
+  const sharedNamespace = active?.isShared ?? (active?.memberCount !== undefined
+    ? active.memberCount > 1
+    : (members?.items?.length ?? 0) > 1);
   const breadcrumb = <Breadcrumb><BreadcrumbList><BreadcrumbItem><BreadcrumbLink render={<Link href="/agents"/>}>Agents</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>Create agent</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
   return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-3xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Create an agent</h1><p className="mt-2 text-sm text-muted-foreground">Set the runtime, model, and instructions for this agent.</p></header><AgentForm canManage={identity?.role === "admin"} namespace={namespace} namespaceRole={namespaceRole} sharedNamespace={sharedNamespace}/></div></ConsoleLayout>;
 }

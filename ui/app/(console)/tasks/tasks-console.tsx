@@ -166,7 +166,7 @@ export function TasksConsole() {
         credentialService: selectedAgent.credentialService || inherited?.service,
       })].filter(Boolean).join(" · ")
     : undefined;
-  const taskCredentials = (credentials ?? []).filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && (selectedAgent?.ownerKind === "namespace" ? item.scope === "namespace" : item.scope !== "sandbox") && (!agentProvider || item.service === agentProvider));
+  const taskCredentials = (credentials ?? []).filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && item.scope !== "sandbox" && (!agentProvider || item.service === agentProvider));
   const knownProviderHarness = ["codex", "claude", "opencode", "hermes"].some((name) => selectedHarness.includes(name));
   const needsCredential = Boolean(selectedAgent && !selectedAgent.credentialId && knownProviderHarness);
   const activeTasks = (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase()));

@@ -14,7 +14,10 @@ export const requireConsoleSession = cache(async () => {
 // Share one fresh identity per render. Membership lists can exceed the session cookie limit.
 export const getConsoleIdentity = cache(async () => {
   try {
-    return await gatewayGet<UserIdentity>("auth/whoami");
+    const identity = await gatewayGet<UserIdentity>("auth/whoami");
+    if (!identity) return null;
+    const namespaces = await gatewayGet<{ items?: UserIdentity["namespaces"] }>("namespaces");
+    return namespaces ? { ...identity, namespaces: namespaces.items ?? [] } : identity;
   } catch {
     // A temporarily unavailable identity endpoint should not block resource pages.
     return null;
