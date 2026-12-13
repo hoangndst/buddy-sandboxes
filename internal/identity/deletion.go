@@ -80,48 +80,9 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		}
 	}()
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT m.namespace,
-			EXISTS (SELECT 1 FROM tenant_memberships o WHERE o.namespace = m.namespace AND o.user_id <> $1) AS has_other_members
-		FROM tenant_memberships m
-		WHERE m.user_id = $1 AND m.role = 'owner'`, userID)
+	ownedNamespaces, err := s.collectSolelyOwnedNamespaces(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("list owned namespaces: %w", err)
-	}
-	var ownedNamespaces []string
-	var sharedOwned []string
-	for rows.Next() {
-		var ns string
-		var hasOthers bool
-		if scanErr := rows.Scan(&ns, &hasOthers); scanErr != nil {
-			rows.Close()
-			return fmt.Errorf("scan owned namespace: %w", scanErr)
-		}
-		if hasOthers {
-			sharedOwned = append(sharedOwned, ns)
-		} else if ns != "" && ns != "default" {
-			ownedNamespaces = append(ownedNamespaces, ns)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate owned namespaces: %w", err)
-	}
-	rows.Close()
-
-	if len(sharedOwned) > 0 {
-		return fmt.Errorf("%w: transfer ownership or remove other members from %s before deleting your account",
-			ErrNamespaceConflict, strings.Join(sharedOwned, ", "))
-	}
-
-	for _, ns := range ownedNamespaces {
-		hasOrphaned, err := s.hasOrphanedDependentUser(ctx, ns, userID)
-		if err != nil {
-			return err
-		}
-		if hasOrphaned {
-			return fmt.Errorf("%w: other users still depend on namespace %q as their default namespace", ErrNamespaceConflict, ns)
-		}
+		return err
 	}
 
 	if err := s.lockAndRevokeOwnedNamespaces(ctx, ownedNamespaces, userID); err != nil {
@@ -182,6 +143,59 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 	return nil
 }
 
+func (s *Store) collectSolelyOwnedNamespaces(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.namespace,
+			EXISTS (SELECT 1 FROM tenant_memberships o WHERE o.namespace = m.namespace AND o.user_id <> $1) AS has_other_members
+		FROM tenant_memberships m
+		WHERE m.user_id = $1 AND m.role = 'owner'`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list owned namespaces: %w", err)
+	}
+	var ownedNamespaces []string
+	var sharedOwned []string
+	for rows.Next() {
+		var ns string
+		var hasOthers bool
+		if scanErr := rows.Scan(&ns, &hasOthers); scanErr != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan owned namespace: %w", scanErr)
+		}
+		if hasOthers {
+			sharedOwned = append(sharedOwned, ns)
+		} else if ns != "" && ns != "default" {
+			ownedNamespaces = append(ownedNamespaces, ns)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate owned namespaces: %w", err)
+	}
+	rows.Close()
+
+	if len(sharedOwned) > 0 {
+		return nil, fmt.Errorf("%w: transfer ownership or remove other members from %s before deleting your account",
+			ErrNamespaceConflict, strings.Join(sharedOwned, ", "))
+	}
+	for _, ns := range ownedNamespaces {
+		hasOrphaned, err := s.hasOrphanedDependentUser(ctx, ns, userID)
+		if err != nil {
+			return nil, err
+		}
+		if hasOrphaned {
+			return nil, fmt.Errorf("%w: other users still depend on namespace %q as their default namespace", ErrNamespaceConflict, ns)
+		}
+	}
+	hasActiveTasks, err := hasActiveExternalTasks(ctx, s.pool, userID, ownedNamespaces)
+	if err != nil {
+		return nil, err
+	}
+	if hasActiveTasks {
+		return nil, fmt.Errorf("%w: cancel or wait for active tasks in shared namespaces before deleting your account", ErrNamespaceConflict)
+	}
+	return ownedNamespaces, nil
+}
+
 func verifyAccountDeletionNamespacesTx(ctx context.Context, tx pgx.Tx, ownedNamespaces []string, userID string) error {
 	if len(ownedNamespaces) > 0 {
 		var concurrentShared bool
@@ -207,7 +221,30 @@ func verifyAccountDeletionNamespacesTx(ctx context.Context, tx pgx.Tx, ownedName
 	if unexpectedOwned {
 		return fmt.Errorf("%w: an ownership transfer occurred during account deletion", ErrNamespaceConflict)
 	}
+	hasActiveTasks, err := hasActiveExternalTasks(ctx, tx, userID, ownedNamespaces)
+	if err != nil {
+		return err
+	}
+	if hasActiveTasks {
+		return fmt.Errorf("%w: cancel or wait for active tasks in shared namespaces before deleting your account", ErrNamespaceConflict)
+	}
 	return nil
+}
+
+func hasActiveExternalTasks(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, userID string, ownedNamespaces []string) (bool, error) {
+	var hasActive bool
+	if err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tasks
+			WHERE user_id = $1
+			  AND status IN ('pending', 'running')
+			  AND NOT (namespace = ANY($2))
+		)`, userID, ownedNamespaces).Scan(&hasActive); err != nil {
+		return false, fmt.Errorf("check active tasks: %w", err)
+	}
+	return hasActive, nil
 }
 
 func (s *Store) lockAndMarkNamespaceDeleting(ctx context.Context, ns, actorID string) error {
