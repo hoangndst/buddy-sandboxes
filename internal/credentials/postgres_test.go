@@ -2,6 +2,7 @@ package credentials
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -214,5 +215,92 @@ func TestCapabilitiesCredentialKeyPostgres(t *testing.T) {
 	}
 	if cap.CredentialKey != "xai" {
 		t.Fatalf("CredentialKey = %q, want xai", cap.CredentialKey)
+	}
+}
+
+func TestPostgresUpdateByIDAuditedAndBatchLookup(t *testing.T) {
+	db, userID, keys := newCredentialTestDatabase(t)
+	store := NewStore(db.Pool, keys)
+	ctx := t.Context()
+
+	if err := store.SetAudited(ctx, userID, ServiceOpenAI, ScopeUser, "", "sk-old-1", Options{
+		Name:         "primary",
+		BaseURL:      "https://api.example.com/v1",
+		DefaultModel: "gpt-4.1",
+	}); err != nil {
+		t.Fatalf("SetAudited primary: %v", err)
+	}
+	if err := store.SetAudited(ctx, userID, ServiceOpenAI, ScopeUser, "", "sk-old-2", Options{
+		Name: "secondary",
+	}); err != nil {
+		t.Fatalf("SetAudited secondary: %v", err)
+	}
+
+	listed, err := store.List(ctx, userID)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("List: err=%v len=%d", err, len(listed))
+	}
+	var primaryID string
+	for _, item := range listed {
+		if item.Name == "primary" {
+			primaryID = item.ID
+		}
+	}
+	if primaryID == "" {
+		t.Fatal("primary credential ID not found")
+	}
+
+	// 1. Update metadata without touching key; clear baseUrl; rotate nothing.
+	const renamedCred = "prod"
+	newName := renamedCred
+	emptyURL := ""
+	newModel := "gpt-5"
+	updated, err := store.UpdateByIDAudited(ctx, userID, "default", primaryID, false, UpdatePatch{
+		Name:         &newName,
+		BaseURL:      &emptyURL,
+		DefaultModel: &newModel,
+	})
+	if err != nil {
+		t.Fatalf("UpdateByIDAudited metadata: %v", err)
+	}
+	if updated.ID != primaryID || updated.Name != renamedCred || updated.BaseURL != "" || updated.DefaultModel != "gpt-5" {
+		t.Fatalf("unexpected updated metadata: %+v", updated)
+	}
+	rec, _, err := store.GetRecordByIDInNamespace(ctx, primaryID, userID, "default", "")
+	if err != nil {
+		t.Fatalf("GetRecordByIDInNamespace: %v", err)
+	}
+	if rec.Key != "sk-old-1" {
+		t.Fatalf("expected existing key preserved, got %q", rec.Key)
+	}
+
+	// 2. Rotate key while preserving ID.
+	newKey := "sk-rotated-99"
+	if _, err := store.UpdateByIDAudited(ctx, userID, "default", primaryID, false, UpdatePatch{Value: &newKey}); err != nil {
+		t.Fatalf("UpdateByIDAudited rotate: %v", err)
+	}
+	rec, _, err = store.GetRecordByIDInNamespace(ctx, primaryID, userID, "default", "")
+	if err != nil || rec.Key != "sk-rotated-99" {
+		t.Fatalf("rotated key not persisted: err=%v key=%q", err, rec.Key)
+	}
+
+	// 3. Name collision returns ErrCredentialNameConflict.
+	dupName := "secondary"
+	if _, err := store.UpdateByIDAudited(ctx, userID, "default", primaryID, false, UpdatePatch{Name: &dupName}); !errors.Is(err, ErrCredentialNameConflict) {
+		t.Fatalf("expected ErrCredentialNameConflict, got %v", err)
+	}
+
+	// 4. Cross-user update returns ErrCredentialNotFound.
+	if _, err := store.UpdateByIDAudited(ctx, "other-user", "default", primaryID, false, UpdatePatch{DefaultModel: &newModel}); !errors.Is(err, ErrCredentialNotFound) {
+		t.Fatalf("expected ErrCredentialNotFound for other user, got %v", err)
+	}
+
+	// 5. Batch lookup returns updated metadata.
+	metaMap, err := store.GetMetadataByIDsInNamespace(ctx, []string{primaryID, "missing"}, userID, "default")
+	if err != nil {
+		t.Fatalf("GetMetadataByIDsInNamespace: %v", err)
+	}
+	if got, ok := metaMap[primaryID]; !ok || got.Name != renamedCred {
+		t.Fatalf("unexpected batch metadata: %+v", metaMap)
 	}
 }

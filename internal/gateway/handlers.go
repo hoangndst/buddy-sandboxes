@@ -41,6 +41,7 @@ var dnsSubdomainRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 const (
 	sandboxCreationIDAnnotation       = "sandboxes.buddy.io/creation-id"
+	sandboxCredentialIDAnnotation     = "sandboxes.buddy.io/credential-id"
 	gitCredentialRedemptionAnnotation = "sandboxes.buddy.io/git-credential-redemption"
 	workspaceMountPath                = "/workspace"
 	queryTrue                         = "true"
@@ -530,6 +531,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	resp := mapSandboxToResponse(&sbx)
+	h.enrichSandboxResponse(r.Context(), ns, &resp)
 	if interactivePlan != nil {
 		resp.InteractiveCommand = interactivePlan.InteractiveCommand
 		resp.TaskPromptArgs = interactivePlan.TaskPromptArgs
@@ -783,6 +785,7 @@ func (h *Handlers) ListSandboxesHandler(w http.ResponseWriter, r *http.Request) 
 	for i := range sbxList.Items {
 		resp.Items = append(resp.Items, mapSandboxToResponse(&sbxList.Items[i]))
 	}
+	h.enrichSandboxResponses(r.Context(), ns, resp.Items)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -819,6 +822,7 @@ func (h *Handlers) GetSandboxHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := mapSandboxToResponse(&sbx)
+	h.enrichSandboxResponse(r.Context(), ns, &resp)
 	mountPath, readOnly, err := h.resolveEffectiveWorkspace(r.Context(), ns, &sbx)
 	if err == nil {
 		resp.EffectiveWorkspace = &apiv1.EffectiveWorkspace{MountPath: mountPath, ReadOnly: readOnly}
@@ -921,7 +925,9 @@ func (h *Handlers) SetSandboxSuspensionHandler(w http.ResponseWriter, r *http.Re
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(mapSandboxToResponse(&sbx))
+	resp := mapSandboxToResponse(&sbx)
+	h.enrichSandboxResponse(r.Context(), ns, &resp)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (h *Handlers) revokeProviderCapabilities(ctx context.Context, namespace, name, creationID string) {
@@ -1539,6 +1545,11 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		}
 	}
 
+	var credentialID *string
+	if rawCredID := strings.TrimSpace(sbx.Annotations[sandboxCredentialIDAnnotation]); rawCredID != "" {
+		credentialID = &rawCredID
+	}
+
 	return apiv1.SandboxResponse{
 		ID:                    sbx.Name,
 		Name:                  sbx.Name,
@@ -1554,6 +1565,7 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		PodName:               sbx.Status.PodName,
 		PodUID:                sbx.Status.PodUID,
 		Labels:                sbx.Labels,
+		CredentialID:          credentialID,
 		Workspace:             wsSpec,
 		WorkspaceRef:          workspaceReferenceName(sbx),
 		MCPServers:            mcpServers,
@@ -1570,6 +1582,62 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		ExitCode:       sbx.Status.ExitCode,
 		CreatedAt:      sbx.CreationTimestamp.Time,
 		CreationID:     sbx.Annotations[sandboxCreationIDAnnotation],
+	}
+}
+
+func (h *Handlers) enrichSandboxResponse(ctx context.Context, namespace string, item *apiv1.SandboxResponse) {
+	if item == nil {
+		return
+	}
+	items := []apiv1.SandboxResponse{*item}
+	h.enrichSandboxResponses(ctx, namespace, items)
+	*item = items[0]
+}
+
+func (h *Handlers) enrichSandboxResponses(ctx context.Context, namespace string, items []apiv1.SandboxResponse) {
+	if len(items) == 0 || h.providerCredentials == nil {
+		return
+	}
+	principal, ok := PrincipalFromContext(ctx)
+	if !ok || principal.ID == "" {
+		return
+	}
+	type batchMetadataLookup interface {
+		GetMetadataByIDsInNamespace(context.Context, []string, string, string) (map[string]credentials.Metadata, error)
+	}
+	lookup, ok := h.providerCredentials.(batchMetadataLookup)
+	if !ok {
+		return
+	}
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		if items[i].CredentialID != nil && *items[i].CredentialID != "" {
+			ids = append(ids, *items[i].CredentialID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	metaByID, err := lookup.GetMetadataByIDsInNamespace(ctx, ids, principal.ID, namespace)
+	if err != nil {
+		return
+	}
+	for i := range items {
+		if items[i].CredentialID == nil {
+			continue
+		}
+		meta, found := metaByID[*items[i].CredentialID]
+		if !found {
+			continue
+		}
+		if meta.Name != "" {
+			name := meta.Name
+			items[i].CredentialName = &name
+		}
+		if meta.Service != "" {
+			svc := meta.Service
+			items[i].CredentialService = &svc
+		}
 	}
 }
 

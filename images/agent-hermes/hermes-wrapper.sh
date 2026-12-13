@@ -17,10 +17,12 @@ HERMES_DIR="${HERMES_HOME:-$HOME/.hermes}"
 HERMES_PROVIDER_VAL="${HERMES_PROVIDER:-}"
 HERMES_BASE_URL_VAL=""
 HERMES_API_KEY_VAL=""
+HERMES_MODEL_VAL=""
 
 if [ "$HERMES_PROVIDER_VAL" = "anthropic" ] || { [ -z "$HERMES_PROVIDER_VAL" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -z "${OPENAI_BASE_URL:-}" ]; }; then
     HERMES_PROVIDER_VAL="anthropic"
     HERMES_BASE_URL_VAL="${ANTHROPIC_BASE_URL:-}"
+    HERMES_MODEL_VAL="${ANTHROPIC_MODEL:-}"
 elif [ -n "${OPENAI_BASE_URL:-}" ]; then
     export CUSTOM_BASE_URL="${CUSTOM_BASE_URL:-$OPENAI_BASE_URL}"
     if [ -n "${OPENAI_API_KEY:-}" ]; then
@@ -31,6 +33,7 @@ elif [ -n "${OPENAI_BASE_URL:-}" ]; then
         HERMES_PROVIDER_VAL="custom"
     fi
     HERMES_BASE_URL_VAL="$OPENAI_BASE_URL"
+    HERMES_MODEL_VAL="${OPENAI_MODEL:-}"
 fi
 
 if [ -n "$HERMES_BASE_URL_VAL" ]; then
@@ -39,6 +42,7 @@ if [ -n "$HERMES_BASE_URL_VAL" ]; then
     HERMES_CFG_PROVIDER="$HERMES_PROVIDER_VAL" \
     HERMES_CFG_BASE_URL="$HERMES_BASE_URL_VAL" \
     HERMES_CFG_API_KEY="$HERMES_API_KEY_VAL" \
+    HERMES_CFG_MODEL="$HERMES_MODEL_VAL" \
     /opt/hermes/venv/bin/python -c '
 import os, yaml
 path = os.environ["HERMES_CFG_PATH"]
@@ -58,6 +62,8 @@ if os.environ.get("HERMES_CFG_BASE_URL"):
     model["base_url"] = os.environ["HERMES_CFG_BASE_URL"]
 if os.environ.get("HERMES_CFG_API_KEY"):
     model["api_key"] = os.environ["HERMES_CFG_API_KEY"]
+if os.environ.get("HERMES_CFG_MODEL"):
+    model["default"] = os.environ["HERMES_CFG_MODEL"]
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
 '

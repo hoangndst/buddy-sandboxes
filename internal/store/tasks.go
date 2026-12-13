@@ -1130,3 +1130,18 @@ func decodeTestOracleJSON(raw []byte) []string {
 	}
 	return out
 }
+
+// CountOverview returns aggregate task and agent counts for a namespace.
+func (p *Postgres) CountOverview(ctx context.Context, namespace string) (tasksTotal, tasksActive, agentsTotal int, err error) {
+	ns := strings.TrimSpace(namespace)
+	err = p.Pool.QueryRow(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM tasks WHERE namespace = $1),
+			(SELECT COUNT(*) FROM tasks WHERE namespace = $1 AND status IN ('pending', 'running')),
+			(SELECT COUNT(*) FROM agents WHERE owner_kind = 'platform' OR owner_namespace = $1)
+	`, ns).Scan(&tasksTotal, &tasksActive, &agentsTotal)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("count overview for namespace %s: %w", ns, err)
+	}
+	return tasksTotal, tasksActive, agentsTotal, nil
+}

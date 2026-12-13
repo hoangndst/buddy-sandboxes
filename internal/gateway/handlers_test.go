@@ -1911,3 +1911,111 @@ func TestCreateSandboxWithAnthropicAgent(t *testing.T) {
 		t.Fatalf("unexpected InteractiveCommand: %v", resp.InteractiveCommand)
 	}
 }
+
+type mockSandboxEnrichCredStore struct {
+	namedProviderRecordResolverStub
+	byID map[string]credentials.Metadata
+	list []credentials.Metadata
+}
+
+func (m *mockSandboxEnrichCredStore) GetMetadataByIDsInNamespace(_ context.Context, ids []string, _, _ string) (map[string]credentials.Metadata, error) {
+	out := make(map[string]credentials.Metadata, len(ids))
+	for _, id := range ids {
+		if item, ok := m.byID[id]; ok {
+			out[id] = item
+		}
+	}
+	return out, nil
+}
+
+func (m *mockSandboxEnrichCredStore) ListInNamespace(_ context.Context, _, _ string) ([]credentials.Metadata, error) {
+	return m.list, nil
+}
+
+func TestSandboxCredentialEnrichmentAndOverview(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+
+	sbxRunning := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sbx-run",
+			Namespace: "test-tenant",
+			Annotations: map[string]string{
+				sandboxCredentialIDAnnotation: "cred-1",
+			},
+			CreationTimestamp: metav1.Now(),
+		},
+		Spec:   sandboxesv1alpha1.SandboxSpec{Image: "img:1"},
+		Status: sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseRunning},
+	}
+	sbxSucceeded := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "sbx-done",
+			Namespace:         "test-tenant",
+			CreationTimestamp: metav1.Time{Time: time.Now().Add(-time.Minute)},
+		},
+		Spec:   sandboxesv1alpha1.SandboxSpec{Image: "img:1"},
+		Status: sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseSucceeded},
+	}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbxRunning, sbxSucceeded).Build()
+	credStore := &mockSandboxEnrichCredStore{
+		byID: map[string]credentials.Metadata{
+			"cred-1": {ID: "cred-1", Name: "prod-openai", Service: credentials.ServiceOpenAI},
+		},
+		list: []credentials.Metadata{
+			{ID: "cred-1", Name: "prod-openai", Service: credentials.ServiceOpenAI},
+		},
+	}
+	handlers := NewHandlers(k8sClient, nil, nil)
+	handlers.SetProviderServices(credStore, &recordingCapabilityLifecycleStub{})
+	ctx := WithTenantNamespace(context.Background(), "test-tenant")
+	ctx = WithPrincipal(ctx, identity.Principal{ID: "user-1", Namespace: "test-tenant", Role: identity.RoleUser})
+
+	// 1. ListSandboxesHandler enriches credentialId, credentialName, credentialService
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes", nil).WithContext(ctx)
+	listRes := httptest.NewRecorder()
+	handlers.ListSandboxesHandler(listRes, listReq)
+	if listRes.Code != http.StatusOK {
+		t.Fatalf("ListSandboxes status = %d", listRes.Code)
+	}
+	var listBody apiv1.ListSandboxesResponse
+	if err := json.NewDecoder(listRes.Body).Decode(&listBody); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	var found bool
+	for _, item := range listBody.Items {
+		if item.Name == "sbx-run" {
+			found = true
+			if item.CredentialID == nil || *item.CredentialID != "cred-1" ||
+				item.CredentialName == nil || *item.CredentialName != "prod-openai" ||
+				item.CredentialService == nil || *item.CredentialService != credentials.ServiceOpenAI {
+				t.Fatalf("unexpected enriched sandbox: %+v", item)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("sbx-run missing from ListSandboxes response")
+	}
+
+	// 2. OverviewHandler returns counts + enriched recentSandboxes
+	srv := &Server{
+		handlers: handlers,
+	}
+	ovReq := httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil).WithContext(ctx)
+	ovRes := httptest.NewRecorder()
+	srv.OverviewHandler(ovRes, ovReq)
+	if ovRes.Code != http.StatusOK {
+		t.Fatalf("OverviewHandler status = %d: %s", ovRes.Code, ovRes.Body.String())
+	}
+	var ov apiv1.OverviewResponse
+	if err := json.NewDecoder(ovRes.Body).Decode(&ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if ov.SandboxesTotal != 2 || ov.SandboxesRunning != 1 || ov.CredentialsTotal != 1 || len(ov.RecentSandboxes) != 2 {
+		t.Fatalf("unexpected overview counts: %+v", ov)
+	}
+	if ov.RecentSandboxes[0].Name != "sbx-run" || ov.RecentSandboxes[0].CredentialName == nil || *ov.RecentSandboxes[0].CredentialName != "prod-openai" {
+		t.Fatalf("unexpected recent sandboxes order/enrichment: %+v", ov.RecentSandboxes)
+	}
+}

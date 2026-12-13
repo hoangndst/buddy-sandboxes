@@ -14,7 +14,13 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	ErrCredentialNotFound     = errors.New("credential not found")
+	ErrCredentialNameConflict = errors.New("credential name already exists")
 )
 
 const (
@@ -48,6 +54,18 @@ type Options struct {
 	RequestsPerMinute int
 	MaxConcurrent     int
 	TokensPerMinute   int64
+}
+
+// UpdatePatch describes partial updates to an existing provider credential.
+type UpdatePatch struct {
+	Name              *string
+	Value             *string
+	BaseURL           *string
+	DefaultModel      *string
+	AuthType          *string
+	RequestsPerMinute *int
+	MaxConcurrent     *int
+	TokensPerMinute   *int64
 }
 
 type Record struct {
@@ -480,6 +498,183 @@ func (s *Store) DeleteByIDAudited(ctx context.Context, actorUserID, namespace, i
 		return false, fmt.Errorf("commit credential removal")
 	}
 	return true, nil
+}
+
+// GetMetadataByIDsInNamespace returns provider credential metadata keyed by ID for accessible credentials.
+func (s *Store) GetMetadataByIDsInNamespace(ctx context.Context, ids []string, userID, namespace string) (map[string]Metadata, error) {
+	cleaned := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		cleaned = append(cleaned, trimmed)
+	}
+	result := make(map[string]Metadata, len(cleaned))
+	if len(cleaned) == 0 {
+		return result, nil
+	}
+	ns := strings.TrimSpace(namespace)
+	rows, err := s.pool.Query(ctx, `SELECT id,service,target_key,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),COALESCE((options->>'requestsPerMinute')::int,0),COALESCE((options->>'maxConcurrent')::int,0),COALESCE((options->>'tokensPerMinute')::bigint,0),updated_at
+		FROM service_credentials
+		WHERE id = ANY($1) AND service <> $2 AND (
+			(user_id=$3 AND (scope='user' OR (scope='sandbox' AND ($4='' OR namespace=$4 OR namespace IS NULL))))
+			OR ($4 <> '' AND scope='namespace' AND namespace=$4)
+		)`, cleaned, ServiceGitHub, userID, ns)
+	if err != nil {
+		return nil, fmt.Errorf("list provider credentials by id: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item Metadata
+		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName,
+			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan provider credential metadata: %w", err)
+		}
+		result[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate provider credential metadata: %w", err)
+	}
+	return result, nil
+}
+
+// UpdateByIDAudited updates a provider credential by ID if owned by actorUserID or (for namespace scope) managed by them.
+func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, id string, canManageNamespace bool, patch UpdatePatch) (Metadata, error) {
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return Metadata{}, ErrCredentialNotFound
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("begin credential update")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var item Metadata
+	var ciphertext []byte
+	var version int
+	err = tx.QueryRow(ctx, `SELECT id,service,target_key,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),ciphertext,key_version,
+		COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),
+		COALESCE((options->>'requestsPerMinute')::int,0),COALESCE((options->>'maxConcurrent')::int,0),COALESCE((options->>'tokensPerMinute')::bigint,0),updated_at
+		FROM service_credentials
+		WHERE id=$1 AND service <> $2 AND ((scope IN ('user','sandbox') AND user_id=$3) OR ($4=true AND scope='namespace' AND namespace=$5))
+		FOR UPDATE`,
+		trimmedID, ServiceGitHub, actorUserID, canManageNamespace, strings.TrimSpace(namespace)).
+		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &ciphertext, &version,
+			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Metadata{}, ErrCredentialNotFound
+	}
+	if err != nil {
+		return Metadata{}, fmt.Errorf("load credential for update: %w", err)
+	}
+
+	descriptor, registered := LookupService(item.Service)
+	if !registered || descriptor.Kind != ServiceKindProvider {
+		return Metadata{}, fmt.Errorf("invalid provider credential")
+	}
+
+	merged := Options{
+		Name:              item.Name,
+		BaseURL:           item.BaseURL,
+		DefaultModel:      item.DefaultModel,
+		AuthType:          item.AuthType,
+		RequestsPerMinute: item.RequestsPerMinute,
+		MaxConcurrent:     item.MaxConcurrent,
+		TokensPerMinute:   item.TokensPerMinute,
+	}
+	if patch.Name != nil {
+		merged.Name = strings.TrimSpace(*patch.Name)
+	}
+	if patch.BaseURL != nil {
+		merged.BaseURL = strings.TrimSpace(*patch.BaseURL)
+	}
+	if patch.DefaultModel != nil {
+		merged.DefaultModel = strings.TrimSpace(*patch.DefaultModel)
+	}
+	if patch.AuthType != nil {
+		merged.AuthType = strings.TrimSpace(*patch.AuthType)
+	}
+	if patch.RequestsPerMinute != nil {
+		if *patch.RequestsPerMinute < 0 {
+			return Metadata{}, fmt.Errorf("requestsPerMinute cannot be negative")
+		}
+		merged.RequestsPerMinute = *patch.RequestsPerMinute
+	}
+	if patch.MaxConcurrent != nil {
+		if *patch.MaxConcurrent < 0 {
+			return Metadata{}, fmt.Errorf("maxConcurrent cannot be negative")
+		}
+		merged.MaxConcurrent = *patch.MaxConcurrent
+	}
+	if patch.TokensPerMinute != nil {
+		if *patch.TokensPerMinute < 0 {
+			return Metadata{}, fmt.Errorf("tokensPerMinute cannot be negative")
+		}
+		merged.TokensPerMinute = *patch.TokensPerMinute
+	}
+	if err := validateProviderOptions(descriptor, merged); err != nil {
+		return Metadata{}, err
+	}
+
+	if patch.Value != nil {
+		if err := validateKey(*patch.Value); err != nil {
+			return Metadata{}, err
+		}
+		ciphertext, version, err = s.keys.Encrypt([]byte(*patch.Value))
+		if err != nil {
+			return Metadata{}, fmt.Errorf("encrypt provider credential: %w", err)
+		}
+	}
+
+	err = tx.QueryRow(ctx, `UPDATE service_credentials
+		SET target_key=$1,
+			ciphertext=$2,
+			key_version=$3,
+			options=jsonb_strip_nulls(jsonb_build_object(
+				'baseUrl',$4::text,
+				'defaultModel',$5::text,
+				'authType',$6::text,
+				'requestsPerMinute',$7::int,
+				'maxConcurrent',$8::int,
+				'tokensPerMinute',$9::bigint
+			)),
+			updated_at=now()
+		WHERE id=$10
+		RETURNING updated_at`,
+		merged.Name, ciphertext, version,
+		nullIfEmpty(merged.BaseURL), nullIfEmpty(merged.DefaultModel), nullIfEmpty(merged.AuthType),
+		nullIfZeroInt(merged.RequestsPerMinute), nullIfZeroInt(merged.MaxConcurrent), nullIfZeroInt64(merged.TokensPerMinute),
+		trimmedID).Scan(&item.UpdatedAt)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return Metadata{}, ErrCredentialNameConflict
+		}
+		return Metadata{}, fmt.Errorf("update provider credential: %w", err)
+	}
+
+	if err := writeCredentialAudit(ctx, tx, actorUserID, "update_service_credential", "id/"+trimmedID); err != nil {
+		return Metadata{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Metadata{}, fmt.Errorf("commit credential update")
+	}
+
+	item.Name = merged.Name
+	item.BaseURL = merged.BaseURL
+	item.DefaultModel = merged.DefaultModel
+	item.AuthType = merged.AuthType
+	item.RequestsPerMinute = merged.RequestsPerMinute
+	item.MaxConcurrent = merged.MaxConcurrent
+	item.TokensPerMinute = merged.TokensPerMinute
+	return item, nil
 }
 
 func validService(service string) bool {

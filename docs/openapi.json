@@ -1500,6 +1500,58 @@
         ],
         "type": "object"
       },
+      "OverviewResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "agentsTotal": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "credentialsTotal": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "recentSandboxes": {
+            "items": {
+              "$ref": "#/components/schemas/SandboxResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sandboxesRunning": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sandboxesTotal": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tasksActive": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tasksTotal": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "namespace",
+          "sandboxesTotal",
+          "sandboxesRunning",
+          "tasksTotal",
+          "tasksActive",
+          "agentsTotal",
+          "credentialsTotal",
+          "recentSandboxes"
+        ],
+        "type": "object"
+      },
       "PersistentVolumeClaimWorkspace": {
         "additionalProperties": false,
         "properties": {
@@ -1745,6 +1797,15 @@
             "type": "string"
           },
           "creationID": {
+            "type": "string"
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "credentialName": {
+            "type": "string"
+          },
+          "credentialService": {
             "type": "string"
           },
           "effectiveWorkspace": {
@@ -2325,6 +2386,39 @@
           "verificationTimeoutSeconds": {
             "format": "int64",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateCredentialRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "authType": {
+            "type": "string"
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "defaultModel": {
+            "type": "string"
+          },
+          "maxConcurrent": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requestsPerMinute": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tokensPerMinute": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -4115,6 +4209,59 @@
         "tags": [
           "Credentials"
         ]
+      },
+      "patch": {
+        "description": "Updates metadata or rotates the secret value of an existing provider credential by its credential ID.",
+        "operationId": "updateCredentialByID",
+        "parameters": [
+          {
+            "description": "Credential ID",
+            "explode": false,
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "description": "Credential ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialMetadata"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update credential by ID",
+        "tags": [
+          "Credentials"
+        ]
       }
     },
     "/api/v1/credentials/{service}": {
@@ -4925,6 +5072,39 @@
         "summary": "Update namespace member role",
         "tags": [
           "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/overview": {
+      "get": {
+        "description": "Returns aggregate resource counts and recent sandboxes for the active namespace.",
+        "operationId": "getOverview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get workspace overview",
+        "tags": [
+          "Sandboxes"
         ]
       }
     },

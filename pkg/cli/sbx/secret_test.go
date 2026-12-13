@@ -262,3 +262,57 @@ func TestNamedSecretSetGetDeleteFlags(t *testing.T) {
 		t.Fatal("expected error for provider credential without --name")
 	}
 }
+
+func TestSetSecretCommand(t *testing.T) {
+	const testCredentialsPath = "/api/v1/credentials"
+	var gotID string
+	var gotPatch apiv1.UpdateCredentialRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != testCredentialsPath {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		gotID = r.URL.Query().Get("id")
+		if err := json.NewDecoder(r.Body).Decode(&gotPatch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(apiv1.CredentialMetadata{
+			ID:           gotID,
+			Service:      "openai",
+			Name:         "prod",
+			DefaultModel: "gpt-5",
+		})
+	}))
+	defer server.Close()
+
+	prevEndpoint := flagEndpoint
+	prevToken := flagToken
+	flagEndpoint = server.URL
+	flagToken = "test-token"
+	defer func() {
+		flagEndpoint = prevEndpoint
+		flagToken = prevToken
+	}()
+
+	cmd := newSetSecretCmd()
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetErr(out)
+	cmd.SetArgs([]string{"--credential-id", "cred-123", "--name", "prod", "--model", "gpt-5", "--url", ""})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("set secret failed: %v", err)
+	}
+	if gotID != "cred-123" {
+		t.Fatalf("gotID = %q, want cred-123", gotID)
+	}
+	if gotPatch.Name == nil || *gotPatch.Name != "prod" ||
+		gotPatch.DefaultModel == nil || *gotPatch.DefaultModel != "gpt-5" ||
+		gotPatch.BaseURL == nil || *gotPatch.BaseURL != "" {
+		t.Fatalf("unexpected patch payload: %+v", gotPatch)
+	}
+	if !strings.Contains(out.String(), "cred-123") || !strings.Contains(out.String(), "openai/prod") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+}

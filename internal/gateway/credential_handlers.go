@@ -77,6 +77,7 @@ func NewCredentialHandlers(store providerCredentialStore, kubeClient client.Clie
 func (h *CredentialHandlers) CredentialRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/", h.ListCredentialsHandler)
+	r.Patch("/", h.UpdateCredentialByIDHandler)
 	r.Delete("/", h.DeleteCredentialByIDHandler)
 	r.Route("/{service}", func(srv chi.Router) {
 		srv.Put("/", h.SetCredentialHandler)
@@ -119,6 +120,82 @@ func (h *CredentialHandlers) DeleteCredentialByIDHandler(w http.ResponseWriter, 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *CredentialHandlers) UpdateCredentialByIDHandler(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	credID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if credID == "" {
+		http.Error(w, "Credential id is required", http.StatusBadRequest)
+		return
+	}
+	type idUpdater interface {
+		UpdateByIDAudited(context.Context, string, string, string, bool, credentials.UpdatePatch) (credentials.Metadata, error)
+	}
+	updater, ok := h.store.(idUpdater)
+	if !ok {
+		http.Error(w, "Credential update by id is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var request apiv1.UpdateCredentialRequest
+	if !decodeIdentityRequest(w, r, &request) {
+		return
+	}
+	activeNS := activeNamespaceOrPrincipal(r, principal)
+	updated, err := updater.UpdateByIDAudited(
+		r.Context(),
+		principal.ID,
+		activeNS,
+		credID,
+		canManageActiveNamespace(r.Context(), principal),
+		credentials.UpdatePatch{
+			Name:              request.Name,
+			Value:             request.Value,
+			BaseURL:           request.BaseURL,
+			DefaultModel:      request.DefaultModel,
+			AuthType:          request.AuthType,
+			RequestsPerMinute: request.RequestsPerMinute,
+			MaxConcurrent:     request.MaxConcurrent,
+			TokensPerMinute:   request.TokensPerMinute,
+		},
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, credentials.ErrAuditUnavailable):
+			slog.Error("credential update rolled back because its audit event could not be stored", "id", credID, "operation", "update")
+			http.Error(w, "Credential change was not saved because audit storage is unavailable", http.StatusServiceUnavailable)
+		case errors.Is(err, credentials.ErrCredentialNotFound):
+			http.Error(w, "Credential not found", http.StatusNotFound)
+		case errors.Is(err, credentials.ErrCredentialNameConflict):
+			http.Error(w, "Credential name already exists in this scope", http.StatusConflict)
+		default:
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, credentialMetadataToAPI(updated))
+}
+
+func credentialMetadataToAPI(item credentials.Metadata) apiv1.CredentialMetadata {
+	return apiv1.CredentialMetadata{
+		ID:                item.ID,
+		Service:           item.Service,
+		Name:              item.Name,
+		Scope:             item.Scope,
+		Namespace:         item.Namespace,
+		SandboxName:       item.SandboxName,
+		BaseURL:           item.BaseURL,
+		DefaultModel:      item.DefaultModel,
+		AuthType:          item.AuthType,
+		RequestsPerMinute: item.RequestsPerMinute,
+		MaxConcurrent:     item.MaxConcurrent,
+		TokensPerMinute:   item.TokensPerMinute,
+		UpdatedAt:         item.UpdatedAt,
+	}
 }
 
 // GitCredentialRouter returns a Chi router for git credentials.
@@ -359,21 +436,7 @@ func (h *CredentialHandlers) listCredentials(w http.ResponseWriter, r *http.Requ
 	for _, item := range items {
 		descriptor, ok := credentials.LookupService(item.Service)
 		if ok && descriptor.Kind == credentials.ServiceKindProvider {
-			combined = append(combined, apiv1.CredentialMetadata{
-				ID:                item.ID,
-				Service:           item.Service,
-				Name:              item.Name,
-				Scope:             item.Scope,
-				Namespace:         item.Namespace,
-				SandboxName:       item.SandboxName,
-				BaseURL:           item.BaseURL,
-				DefaultModel:      item.DefaultModel,
-				AuthType:          item.AuthType,
-				RequestsPerMinute: item.RequestsPerMinute,
-				MaxConcurrent:     item.MaxConcurrent,
-				TokensPerMinute:   item.TokensPerMinute,
-				UpdatedAt:         item.UpdatedAt,
-			})
+			combined = append(combined, credentialMetadataToAPI(item))
 		}
 	}
 	if h.git != nil {

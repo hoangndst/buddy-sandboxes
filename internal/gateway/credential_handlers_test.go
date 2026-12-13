@@ -186,3 +186,64 @@ func TestNamedProviderCredentialPutAndDelete(t *testing.T) {
 		t.Fatalf("named credential not deleted: values=%+v deleted=%+v", store.values, store.deleted)
 	}
 }
+
+type mockCredentialUpdaterStore struct {
+	memoryCredentialStore
+	updatedID string
+	patch     credentials.UpdatePatch
+	resp      credentials.Metadata
+	err       error
+}
+
+func (m *mockCredentialUpdaterStore) UpdateByIDAudited(_ context.Context, _ string, _ string, id string, _ bool, patch credentials.UpdatePatch) (credentials.Metadata, error) {
+	m.updatedID = id
+	m.patch = patch
+	if m.err != nil {
+		return credentials.Metadata{}, m.err
+	}
+	return m.resp, nil
+}
+
+func TestUpdateCredentialByIDHandler(t *testing.T) {
+	store := &mockCredentialUpdaterStore{
+		memoryCredentialStore: memoryCredentialStore{values: make(map[credentialTestKey]bool)},
+		resp: credentials.Metadata{
+			ID:           "cred-123",
+			Service:      credentials.ServiceOpenAI,
+			Name:         "prod",
+			Scope:        credentials.ScopeUser,
+			DefaultModel: "gpt-5",
+		},
+	}
+	handler := NewCredentialHandlers(store, nil, credentialAuditStub{})
+
+	req := httptest.NewRequest(http.MethodPatch, "/?id=cred-123", strings.NewReader(`{"name":"prod","defaultModel":"gpt-5"}`))
+	req = req.WithContext(WithPrincipal(req.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	res := httptest.NewRecorder()
+	handler.CredentialRouter().ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("PATCH status = %d, want 200 (body=%q)", res.Code, res.Body.String())
+	}
+	if store.updatedID != "cred-123" || store.patch.Name == nil || *store.patch.Name != "prod" {
+		t.Fatalf("unexpected patch forwarded to store: id=%q patch=%+v", store.updatedID, store.patch)
+	}
+
+	// Missing id -> 400
+	missingIDReq := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"name":"prod"}`))
+	missingIDReq = missingIDReq.WithContext(WithPrincipal(missingIDReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	missingIDRes := httptest.NewRecorder()
+	handler.CredentialRouter().ServeHTTP(missingIDRes, missingIDReq)
+	if missingIDRes.Code != http.StatusBadRequest {
+		t.Fatalf("missing id status = %d, want 400", missingIDRes.Code)
+	}
+
+	// Conflict -> 409
+	store.err = credentials.ErrCredentialNameConflict
+	conflictReq := httptest.NewRequest(http.MethodPatch, "/?id=cred-123", strings.NewReader(`{"name":"dup"}`))
+	conflictReq = conflictReq.WithContext(WithPrincipal(conflictReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	conflictRes := httptest.NewRecorder()
+	handler.CredentialRouter().ServeHTTP(conflictRes, conflictReq)
+	if conflictRes.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want 409", conflictRes.Code)
+	}
+}
