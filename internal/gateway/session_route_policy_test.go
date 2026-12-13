@@ -41,6 +41,8 @@ func TestSessionRoutePolicyCoverage(t *testing.T) {
 		{http.MethodGet, "/api/v1/auth/whoami", true},
 		{http.MethodGet, "/api/v1/auth/tokens", true},
 		{http.MethodDelete, "/api/v1/auth/sessions/current", true},
+		{http.MethodDelete, "/api/v1/auth/me", true},
+		{http.MethodDelete, "/api/v1/namespaces/buddy-abc", true},
 		{http.MethodPost, "/api/v1/ws-tickets", true},
 		{http.MethodGet, "/api/v1/credentials", true},
 		{http.MethodGet, "/api/v1/credentials/", true},

@@ -25,7 +25,7 @@ metadata:
 rules:
 - apiGroups: ["sandboxes.buddy.io"]
   resources: ["tenants"]
-  verbs: ["get","create","list"]
+  verbs: ["get","create","list","delete"]
 - apiGroups: [""]
   resources: ["resourcequotas"]
   resourceNames: ["buddy-personal-tenants"]

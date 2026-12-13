@@ -18,6 +18,7 @@ func newDeleteCmd(opts ...*RootOptions) *cobra.Command {
 		flagRepo         string
 		flagName         string
 		flagCredentialID string
+		flagYes          bool
 	)
 
 	cmd := &cobra.Command{
@@ -30,8 +31,10 @@ Supported resource types:
   - sessions  (aliases: session, sess)
   - secrets   (aliases: secret)
   - tokens    (aliases: token)
-  - tasks     (aliases: task)
-  - agents    (aliases: agent)`,
+  - tasks      (aliases: task)
+  - agents     (aliases: agent)
+  - namespaces (aliases: namespace, ns)
+  - account    (aliases: me)`,
 		Example: `  # Delete a single sandbox
   buddy-sbx delete sandbox my-box
 
@@ -57,7 +60,13 @@ Supported resource types:
   buddy-sbx delete token tok_abc --user usr_alice
 
   # Delete an agent
-  buddy-sbx delete agent agent-go`,
+  buddy-sbx delete agent agent-go
+
+  # Delete an owned namespace
+  buddy-sbx delete namespace buddy-xyz
+
+  # Delete your own account and solely-owned namespaces
+  buddy-sbx delete account --yes`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer func() {
@@ -66,12 +75,14 @@ Supported resource types:
 				flagRepo = ""
 				flagName = ""
 				flagCredentialID = ""
+				flagYes = false
 			}()
 
 			resourceType := strings.ToLower(args[0])
 			names := args[1:]
 
-			if resourceType != resourceSecrets && resourceType != resourceSecret && len(names) == 0 {
+			if resourceType != resourceSecrets && resourceType != resourceSecret &&
+				resourceType != "account" && resourceType != "me" && len(names) == 0 {
 				return fmt.Errorf("requires at least 1 resource name for %q", args[0])
 			}
 
@@ -102,9 +113,22 @@ Supported resource types:
 			case resourceAgents, resourceAgent:
 				return runDeleteAgents(cmd, c, names)
 
+			case "namespaces", "namespace", "ns":
+				return runDeleteNamespaces(cmd, c, names)
+
+			case "account", "me":
+				if !flagYes {
+					return fmt.Errorf("deleting your account requires --yes")
+				}
+				if err := c.DeleteCurrentUser(cmd.Context()); err != nil {
+					return fmt.Errorf("error deleting account: %w", err)
+				}
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "account deleted")
+				return nil
+
 			default:
 				return fmt.Errorf("unknown resource type %q; "+
-					"choose from: sandboxes (sbx), sessions (sess), secrets, tokens, tasks, agents", args[0])
+					"choose from: sandboxes (sbx), sessions (sess), secrets, tokens, tasks, agents, namespaces (ns), account", args[0])
 			}
 		},
 	}
@@ -114,6 +138,7 @@ Supported resource types:
 	cmd.Flags().StringVar(&flagRepo, "repo", "", "Repository URL for Git credentials")
 	cmd.Flags().StringVar(&flagName, "name", "", "Named credential key (for secrets)")
 	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "", "Credential ID to delete (for secrets)")
+	cmd.Flags().BoolVarP(&flagYes, "yes", "y", false, "Confirm destructive account deletion")
 
 	return cmd
 }
@@ -310,6 +335,25 @@ func runDeleteTasks(cmd *cobra.Command, c *client.Client, taskIDs []string) erro
 
 	if hasErrors {
 		return fmt.Errorf("one or more task cancellations failed")
+	}
+	return nil
+}
+
+func runDeleteNamespaces(cmd *cobra.Command, c *client.Client, names []string) error {
+	ctx := cmd.Context()
+	var hasErrors bool
+
+	for _, ns := range names {
+		if err := c.DeleteNamespace(ctx, ns); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error deleting namespace %q: %v\n", ns, err)
+			hasErrors = true
+		} else {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "namespace %q deleted\n", ns)
+		}
+	}
+
+	if hasErrors {
+		return fmt.Errorf("one or more namespace deletions failed")
 	}
 	return nil
 }

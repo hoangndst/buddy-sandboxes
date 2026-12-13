@@ -10,10 +10,16 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	pkgstore "github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 type memNamespaceStore struct {
@@ -155,6 +161,23 @@ func (m *memNamespaceStore) AcceptNamespaceInvitation(_ context.Context, rawToke
 	mem := identity.NamespaceMembership{Namespace: p.Namespace, UserID: principal.ID, Role: p.Role, CreatedAt: time.Now()}
 	m.memberships[membershipKey(p.Namespace, principal.ID)] = mem
 	return mem, nil
+}
+
+func (m *memNamespaceStore) DeleteNamespace(ctx context.Context, namespace, actorID string, preDBCleanup func(context.Context) error) error {
+	mem, ok := m.memberships[membershipKey(namespace, actorID)]
+	if !ok {
+		return identity.ErrMembershipNotFound
+	}
+	if mem.Role != identity.NamespaceRoleOwner {
+		return identity.ErrForbiddenNamespaceAction
+	}
+	if preDBCleanup != nil {
+		if err := preDBCleanup(ctx); err != nil {
+			return err
+		}
+	}
+	delete(m.namespaces, namespace)
+	return nil
 }
 
 type membershipResolverAuth struct {
@@ -327,5 +350,133 @@ func TestListTasksRejectsForeignNamespaceQuery(t *testing.T) {
 	th.CreateTaskHandler(recCreate, reqCreate)
 	if recCreate.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden when non-admin has empty active namespace, got %d: %s", recCreate.Code, recCreate.Body.String())
+	}
+}
+
+type stubAccountDeleter struct {
+	deletedUsers []string
+	owned        []string
+	err          error
+}
+
+func (s *stubAccountDeleter) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error {
+	if s.err != nil {
+		return s.err
+	}
+	if preDBCleanup != nil {
+		if err := preDBCleanup(ctx, s.owned); err != nil {
+			return err
+		}
+	}
+	s.deletedUsers = append(s.deletedUsers, userID)
+	return nil
+}
+
+func TestNamespaceAndAccountDeletionHandlers(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := sandboxesv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&sandboxesv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "ns-owned", Namespace: "buddy-sandboxes-system"}},
+		&sandboxesv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "ns-acct", Namespace: "buddy-sandboxes-system"}},
+	).Build()
+
+	store := newMemNamespaceStore()
+	store.memberships[membershipKey("ns-owned", "usr-owner")] = identity.NamespaceMembership{
+		Namespace: "ns-owned", UserID: "usr-owner", Role: identity.NamespaceRoleOwner,
+	}
+	store.memberships[membershipKey("ns-owned", "usr-member")] = identity.NamespaceMembership{
+		Namespace: "ns-owned", UserID: "usr-member", Role: identity.NamespaceRoleMember,
+	}
+	nh := NewNamespaceHandlers(store)
+	nh.SetKubernetesClient(k8sClient, "buddy-sandboxes-system")
+
+	r := chi.NewRouter()
+	r.Delete("/api/v1/namespaces/{namespace}", nh.DeleteNamespace)
+
+	// Non-owner cannot delete namespace.
+	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr-member", Namespace: "ns-owned"})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/namespaces/ns-owned", nil).WithContext(memberCtx))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Owner deletes namespace and Tenant CR is removed.
+	ownerCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr-owner", Namespace: "ns-owned"})
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/namespaces/ns-owned", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for owner delete namespace, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var deletedTenant sandboxesv1alpha1.Tenant
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "ns-owned", Namespace: "buddy-sandboxes-system"}, &deletedTenant); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Tenant ns-owned to be deleted, got err=%v", err)
+	}
+
+	// Account deletion deletes owned Tenant CR and clears session cookie.
+	deleter := &stubAccountDeleter{owned: []string{"ns-acct"}}
+	ah := NewAuthSessionHandlers(nil)
+	ah.SetAccountDeletion(deleter, k8sClient, "buddy-sandboxes-system")
+	rec = httptest.NewRecorder()
+	ah.DeleteCurrentAccount(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for DeleteCurrentAccount, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(deleter.deletedUsers) != 1 || deleter.deletedUsers[0] != "usr-owner" {
+		t.Fatalf("deletedUsers = %v, want [usr-owner]", deleter.deletedUsers)
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "ns-acct", Namespace: "buddy-sandboxes-system"}, &deletedTenant); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Tenant ns-acct to be deleted, got err=%v", err)
+	}
+}
+
+func TestNamespaceDeletionCleansUpLegacySandboxesWithoutTenantCR(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := sandboxesv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&sandboxesv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sbx-legacy", Namespace: "ns-legacy"}},
+		&sandboxesv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sbx-keep", Namespace: "ns-other"}},
+		&sandboxesv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sbx-acct-legacy", Namespace: "ns-acct-legacy"}},
+	).Build()
+
+	store := newMemNamespaceStore()
+	store.memberships[membershipKey("ns-legacy", "usr-owner")] = identity.NamespaceMembership{
+		Namespace: "ns-legacy", UserID: "usr-owner", Role: identity.NamespaceRoleOwner,
+	}
+	nh := NewNamespaceHandlers(store)
+	nh.SetKubernetesClient(k8sClient, "buddy-sandboxes-system")
+
+	r := chi.NewRouter()
+	r.Delete("/api/v1/namespaces/{namespace}", nh.DeleteNamespace)
+
+	ownerCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr-owner", Namespace: "ns-legacy"})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/namespaces/ns-legacy", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for legacy namespace delete, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var sbx sandboxesv1alpha1.Sandbox
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sbx-legacy", Namespace: "ns-legacy"}, &sbx); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Sandbox sbx-legacy to be deleted, got err=%v", err)
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sbx-keep", Namespace: "ns-other"}, &sbx); err != nil {
+		t.Fatalf("expected Sandbox sbx-keep in other namespace to remain, got err=%v", err)
+	}
+
+	deleter := &stubAccountDeleter{owned: []string{"ns-acct-legacy"}}
+	ah := NewAuthSessionHandlers(nil)
+	ah.SetAccountDeletion(deleter, k8sClient, "buddy-sandboxes-system")
+	rec = httptest.NewRecorder()
+	ah.DeleteCurrentAccount(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/auth/me", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for DeleteCurrentAccount on legacy namespace, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sbx-acct-legacy", Namespace: "ns-acct-legacy"}, &sbx); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Sandbox sbx-acct-legacy to be deleted, got err=%v", err)
 	}
 }

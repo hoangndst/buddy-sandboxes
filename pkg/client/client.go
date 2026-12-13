@@ -391,6 +391,53 @@ func (c *Client) DeleteCredentialByID(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeleteNamespace deletes an owner's namespace and its associated resources.
+func (c *Client) DeleteNamespace(ctx context.Context, namespace string) error {
+	if err := c.validateCredentialEndpoint(); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(namespace)
+	if trimmed == "" {
+		return fmt.Errorf("namespace is required")
+	}
+	targetURL := c.endpoint + "/api/v1/namespaces/" + url.PathEscape(trimmed)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	c.setHeaders(req)
+	resp, err := clientWithoutRedirects(c.httpClient).Do(req)
+	if err != nil {
+		return fmt.Errorf("delete namespace: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("delete namespace failed with status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// DeleteCurrentUser deletes the authenticated user's account and solely-owned namespaces.
+func (c *Client) DeleteCurrentUser(ctx context.Context) error {
+	if err := c.validateCredentialEndpoint(); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.endpoint+"/api/v1/auth/me", nil)
+	if err != nil {
+		return err
+	}
+	c.setHeaders(req)
+	resp, err := clientWithoutRedirects(c.httpClient).Do(req)
+	if err != nil {
+		return fmt.Errorf("delete account: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("delete account failed with status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // SetGitCredential stores a GitHub token for one exact repository.
 func (c *Client) SetGitCredential(ctx context.Context, repository, sandbox, value string) error {
 	if err := c.validateCredentialEndpoint(); err != nil {

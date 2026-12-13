@@ -8,8 +8,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type NamespaceMembershipStore interface {
@@ -24,14 +28,23 @@ type NamespaceMembershipStore interface {
 	RevokeNamespaceInvitation(ctx context.Context, namespace, invitationID, actorID string) error
 	VerifyNamespaceInvitation(ctx context.Context, rawToken string) (identity.NamespaceInvitationPreview, error)
 	AcceptNamespaceInvitation(ctx context.Context, rawToken string, principal identity.Principal) (identity.NamespaceMembership, error)
+	DeleteNamespace(ctx context.Context, namespace, actorID string, preDBCleanup func(context.Context) error) error
 }
 
 type NamespaceHandlers struct {
-	store NamespaceMembershipStore
+	store           NamespaceMembershipStore
+	kubeClient      client.Client
+	systemNamespace string
 }
 
 func NewNamespaceHandlers(store NamespaceMembershipStore) *NamespaceHandlers {
 	return &NamespaceHandlers{store: store}
+}
+
+// SetKubernetesClient configures the Kubernetes client and system namespace used to delete Tenant CRs.
+func (h *NamespaceHandlers) SetKubernetesClient(kubeClient client.Client, systemNamespace string) {
+	h.kubeClient = kubeClient
+	h.systemNamespace = strings.TrimSpace(systemNamespace)
 }
 
 func (h *NamespaceHandlers) requireStore(w http.ResponseWriter) bool {
@@ -318,14 +331,66 @@ func invitationToAPI(inv identity.NamespaceInvitation) apiv1.NamespaceInvitation
 	}
 }
 
+// DeleteNamespace deletes an owner's namespace, its Kubernetes resources, and its database records.
+func (h *NamespaceHandlers) DeleteNamespace(w http.ResponseWriter, r *http.Request) {
+	if !h.requireStore(w) {
+		return
+	}
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	namespace := strings.TrimSpace(chi.URLParam(r, "namespace"))
+	err := h.store.DeleteNamespace(r.Context(), namespace, principal.ID, func(ctx context.Context) error {
+		return deleteNamespaceKubernetesResources(ctx, h.kubeClient, h.systemNamespace, namespace)
+	})
+	if err != nil {
+		writeNamespaceStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func deleteNamespaceKubernetesResources(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {
+	if kubeClient == nil || strings.TrimSpace(systemNamespace) == "" || strings.TrimSpace(namespace) == "" {
+		return nil
+	}
+	tenant := &sandboxesv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      namespace,
+			Namespace: systemNamespace,
+		},
+	}
+	err := kubeClient.Delete(ctx, tenant)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	// Operator-enabled namespaces created outside Tenant provisioning have no Tenant CR;
+	// delete all Sandbox CRs in the namespace using buddy-api's namespace-scoped RoleBinding.
+	var sandboxes sandboxesv1alpha1.SandboxList
+	if listErr := kubeClient.List(ctx, &sandboxes, client.InNamespace(namespace)); listErr != nil {
+		return listErr
+	}
+	for i := range sandboxes.Items {
+		if delErr := kubeClient.Delete(ctx, &sandboxes.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
+		}
+	}
+	return nil
+}
+
 func writeNamespaceStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, identity.ErrMembershipNotFound), errors.Is(err, identity.ErrForbiddenNamespaceAction),
 		errors.Is(err, identity.ErrCannotRemoveOwner), errors.Is(err, identity.ErrInvitationEmailMismatch):
 		http.Error(w, err.Error(), http.StatusForbidden)
-	case errors.Is(err, identity.ErrInvitationNotFound):
-		http.Error(w, "This invitation link is invalid or has expired", http.StatusNotFound)
-	case errors.Is(err, identity.ErrAlreadyMember):
+	case errors.Is(err, identity.ErrInvitationNotFound), errors.Is(err, identity.ErrUserNotFound):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, identity.ErrAlreadyMember), errors.Is(err, identity.ErrNamespaceConflict):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, identity.ErrInvalidEmail), errors.Is(err, identity.ErrInvalidNamespaceDisplayName), errors.Is(err, identity.ErrInvalidNamespaceRole):
 		http.Error(w, err.Error(), http.StatusBadRequest)

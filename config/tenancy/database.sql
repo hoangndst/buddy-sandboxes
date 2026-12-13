@@ -33,6 +33,79 @@ RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
       AND o.status = 'conflict'
 $$;
 REVOKE ALL ON FUNCTION public.buddy_release_failed_tenant_slot(text) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION public.buddy_cleanup_provisioning_records(target_user_id text, target_namespace text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    op_ids text[];
+BEGIN
+    IF COALESCE(target_user_id, '') <> '' THEN
+        SELECT COALESCE(array_agg(op.id), ARRAY[]::text[])
+        INTO op_ids
+        FROM public.personal_tenant_operations op
+        JOIN public.tenant_memberships m
+          ON m.namespace = op.namespace AND m.role = 'owner' AND m.user_id <> target_user_id
+        WHERE op.user_id = target_user_id;
+
+        IF array_length(op_ids, 1) IS NOT NULL THEN
+            DELETE FROM public.browser_handoffs WHERE operation_id = ANY(op_ids);
+            DELETE FROM public.login_attempts WHERE operation_id = ANY(op_ids);
+            DELETE FROM public.external_identities WHERE operation_id = ANY(op_ids);
+            DELETE FROM public.provisioning_idempotency WHERE operation_id = ANY(op_ids);
+
+            UPDATE public.personal_tenant_slots s
+            SET user_id = 'ns:' || op.namespace
+            FROM public.personal_tenant_operations op
+            WHERE s.operation_id = op.id
+              AND s.operation_id = ANY(op_ids);
+        END IF;
+
+        UPDATE public.personal_tenant_operations op
+        SET user_id = owner_info.user_id,
+            email = owner_info.email,
+            display_name = owner_info.display_name,
+            issuer = NULL,
+            subject = NULL,
+            updated_at = now()
+        FROM (
+            SELECT DISTINCT ON (m.namespace) m.namespace, u.id AS user_id, u.email, u.display_name
+            FROM public.tenant_memberships m
+            JOIN public.users u ON u.id = m.user_id
+            WHERE m.role = 'owner'
+              AND m.user_id <> target_user_id
+        ) owner_info
+        WHERE op.user_id = target_user_id
+          AND op.namespace = owner_info.namespace;
+
+        DELETE FROM public.personal_tenant_slots WHERE user_id = target_user_id;
+    END IF;
+
+    SELECT COALESCE(array_agg(op.id), ARRAY[]::text[])
+    INTO op_ids
+    FROM public.personal_tenant_operations op
+    WHERE (
+        COALESCE(target_user_id, '') <> ''
+        AND op.user_id = target_user_id
+        AND NOT EXISTS (
+            SELECT 1 FROM public.tenant_memberships m
+            WHERE m.namespace = op.namespace AND m.user_id <> target_user_id
+        )
+    ) OR (COALESCE(target_namespace, '') <> '' AND op.namespace = target_namespace);
+
+    IF array_length(op_ids, 1) IS NOT NULL THEN
+        DELETE FROM public.browser_handoffs WHERE operation_id = ANY(op_ids);
+        DELETE FROM public.login_attempts WHERE operation_id = ANY(op_ids);
+        DELETE FROM public.external_identities WHERE operation_id = ANY(op_ids);
+        DELETE FROM public.personal_tenant_slots WHERE operation_id = ANY(op_ids);
+        DELETE FROM public.provisioning_idempotency WHERE operation_id = ANY(op_ids);
+        DELETE FROM public.personal_tenant_operations WHERE id = ANY(op_ids);
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.buddy_cleanup_provisioning_records(text, text) FROM PUBLIC;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='buddy_runtime') THEN
@@ -47,7 +120,8 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON public.users, public.auth_tokens,
     public.git_sandbox_bindings, public.executions, public.git_clone_claims, public.agent_memories,
     public.harnesses, public.sandbox_sessions, public.cli_device_rate_limits, public.tasks,
     public.cli_device_authorizations, public.agents, public.external_identities,
-    public.github_oauth_transactions, public.browser_handoffs, public.login_attempts TO buddy_runtime;
+    public.github_oauth_transactions, public.browser_handoffs, public.login_attempts,
+    public.tenant_memberships, public.namespace_invitations TO buddy_runtime;
 GRANT SELECT,UPDATE ON public.personal_tenant_capacity TO buddy_runtime;
 GRANT SELECT,INSERT ON public.audit_events TO buddy_runtime;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO buddy_runtime;
@@ -56,5 +130,5 @@ REVOKE INSERT,UPDATE,DELETE ON public.schema_migrations,public.personal_tenant_s
 GRANT INSERT ON public.personal_tenant_slots,public.personal_tenant_operations,public.provisioning_idempotency TO buddy_runtime;
 GRANT UPDATE(status,stage,attempts,retry_at,lease_owner,lease_id,lease_generation,lease_expires_at,
     failure_code,updated_at,tenant_uid,namespace_uid) ON public.personal_tenant_operations TO buddy_runtime;
-GRANT EXECUTE ON FUNCTION public.buddy_tenant_proof(text,text), public.buddy_release_failed_tenant_slot(text) TO buddy_runtime;
+GRANT EXECUTE ON FUNCTION public.buddy_tenant_proof(text,text), public.buddy_release_failed_tenant_slot(text), public.buddy_cleanup_provisioning_records(text,text) TO buddy_runtime;
 COMMIT;
