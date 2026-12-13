@@ -103,6 +103,8 @@ func sessionAuthRouteAllowed(method, path string) bool {
 		return true
 	case method == http.MethodDelete && path == "/api/v1/auth/sessions/current":
 		return true
+	case method == http.MethodDelete && path == "/api/v1/auth/me":
+		return true
 	case method == http.MethodPost && (path == "/api/v1/auth/device/authorizations/inspect" || path == "/api/v1/auth/device/authorizations/approve" || path == "/api/v1/auth/device/authorizations/deny"):
 		return true
 	case method == http.MethodPost && path == "/api/v1/ws-tickets":
@@ -145,7 +147,7 @@ func sessionNamespaceRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	// /api/v1/namespaces/{namespace}
 	if len(parts) == 4 && parts[3] != "" {
-		return method == http.MethodPatch
+		return method == http.MethodPatch || method == http.MethodDelete
 	}
 	// /api/v1/namespaces/{namespace}/members or /invitations
 	if len(parts) == 5 && parts[3] != "" {

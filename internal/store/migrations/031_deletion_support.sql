@@ -9,11 +9,39 @@ AS $$
 DECLARE
     op_ids text[];
 BEGIN
-    SELECT COALESCE(array_agg(id), ARRAY[]::text[])
+    IF COALESCE(target_user_id, '') <> '' THEN
+        -- Migrate provisioning ownership for namespaces retained by a new owner after ownership transfer.
+        UPDATE public.personal_tenant_operations op
+        SET user_id = owner_info.user_id,
+            email = owner_info.email,
+            display_name = owner_info.display_name,
+            issuer = NULL,
+            subject = NULL,
+            updated_at = now()
+        FROM (
+            SELECT DISTINCT ON (m.namespace) m.namespace, u.id AS user_id, u.email, u.display_name
+            FROM public.tenant_memberships m
+            JOIN public.users u ON u.id = m.user_id
+            WHERE m.role = 'owner'
+              AND m.user_id <> target_user_id
+        ) owner_info
+        WHERE op.user_id = target_user_id
+          AND op.namespace = owner_info.namespace;
+
+        DELETE FROM public.personal_tenant_slots WHERE user_id = target_user_id;
+    END IF;
+
+    SELECT COALESCE(array_agg(op.id), ARRAY[]::text[])
     INTO op_ids
-    FROM public.personal_tenant_operations
-    WHERE (COALESCE(target_user_id, '') <> '' AND user_id = target_user_id)
-       OR (COALESCE(target_namespace, '') <> '' AND namespace = target_namespace);
+    FROM public.personal_tenant_operations op
+    WHERE (
+        COALESCE(target_user_id, '') <> ''
+        AND op.user_id = target_user_id
+        AND NOT EXISTS (
+            SELECT 1 FROM public.tenant_memberships m
+            WHERE m.namespace = op.namespace AND m.user_id <> target_user_id
+        )
+    ) OR (COALESCE(target_namespace, '') <> '' AND op.namespace = target_namespace);
 
     IF array_length(op_ids, 1) IS NOT NULL THEN
         DELETE FROM public.browser_handoffs WHERE operation_id = ANY(op_ids);
@@ -22,10 +50,6 @@ BEGIN
         DELETE FROM public.personal_tenant_slots WHERE operation_id = ANY(op_ids);
         DELETE FROM public.provisioning_idempotency WHERE operation_id = ANY(op_ids);
         DELETE FROM public.personal_tenant_operations WHERE id = ANY(op_ids);
-    END IF;
-
-    IF COALESCE(target_user_id, '') <> '' THEN
-        DELETE FROM public.personal_tenant_slots WHERE user_id = target_user_id;
     END IF;
 END;
 $$;

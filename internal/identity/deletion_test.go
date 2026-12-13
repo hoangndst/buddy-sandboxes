@@ -129,3 +129,58 @@ func TestDeleteNamespaceAndUserAccountPostgres(t *testing.T) {
 		t.Fatalf("expected ErrNamespaceConflict when external user still has default namespace=nsBob, got %v", err)
 	}
 }
+
+func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
+	store, _ := identityTestStore(t)
+	ctx := t.Context()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	nsBob := "buddy-tr-b-" + suffix
+	nsDave := "buddy-tr-d-" + suffix
+	for _, ns := range []string{nsBob, nsDave} {
+		if err := store.EnableNamespace(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE namespace IN ($1,$2)", nsBob, nsDave)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace IN ($1,$2)", nsBob, nsDave)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name IN ($1,$2)", nsBob, nsDave)
+	})
+
+	bob, err := store.CreateUser(ctx, "bob.tr."+suffix+"@example.com", "Bob", nsBob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave, err := store.CreateUser(ctx, "dave.tr."+suffix+"@example.com", "Dave", nsDave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opID := "op_del_test_" + suffix
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status)
+		VALUES($1, $2, $3, $4, 'Dave', 'admin', 'create', decode('0102','hex'), decode('0304','hex'), 'v1', 'ready')`,
+		opID, dave.ID, dave.Email, nsDave); err != nil {
+		t.Fatal(err)
+	}
+	_, rawInvBob, err := store.CreateNamespaceInvitation(ctx, nsDave, bob.Email, NamespaceRoleAdmin, dave.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcceptNamespaceInvitation(ctx, rawInvBob, Principal{ID: bob.ID, Email: bob.Email}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateNamespaceMemberRole(ctx, nsDave, bob.ID, NamespaceRoleOwner, dave.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteUserAccount(ctx, dave.ID, nil); err != nil {
+		t.Fatalf("DeleteUserAccount after ownership transfer: %v", err)
+	}
+	var opOwner string
+	if err := store.pool.QueryRow(ctx, `SELECT user_id FROM personal_tenant_operations WHERE id = $1`, opID).Scan(&opOwner); err != nil {
+		t.Fatalf("expected provisioning op to be preserved after ownership transfer: %v", err)
+	}
+	if opOwner != bob.ID {
+		t.Fatalf("opOwner = %q, want %q", opOwner, bob.ID)
+	}
+}
