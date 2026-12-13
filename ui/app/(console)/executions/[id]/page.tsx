@@ -1,4 +1,5 @@
-import { credentialLabel, type CredentialBinding } from "@/lib/credential-label";
+import { CredentialName } from "@/components/credential-name";
+import type { CredentialBinding } from "@/lib/credential-label";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -41,7 +42,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
     { label: "Sandbox", value: execution.sandboxName ?? "-" },
-    { label: "Resolved credential", value: credentialLabel(execution, execution.resolvedCredentialId) || "-" },
+    { label: "Resolved credential", value: <CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/> },
     { label: "Exit code", value: String(execution.exitCode ?? "-") },
     { label: "Verification", value: execution.verificationPassed === undefined ? "-" : execution.verificationPassed ? "Passed" : "Failed" },
     { label: "Created", value: new Date(execution.createdAt).toLocaleString() },

@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "cn";
 
-type Detail = { label: string; value: string; wide?: boolean };
+type Detail = { label: string; value: ReactNode; wide?: boolean };
 type ExecutionTab = "response" | "logs" | "verification";
 
 export function ExecutionWorkspace({
