@@ -5,7 +5,7 @@ ARG OPENCODE_VERSION=1.19.6
 
 USER root
 RUN mkdir -p /opt/opencode \
-    && npm install --prefix /opt/opencode --omit=dev "opencode-ai@${OPENCODE_VERSION}" \
+    && npm install --prefix /opt/opencode --omit=dev "opencode-ai@${OPENCODE_VERSION}" "@ai-sdk/openai-compatible" \
     && chown -R sandbox:sandbox /opt/opencode /home/sandbox
 
 COPY images/agent-opencode/opencode-wrapper.sh /usr/local/bin/opencode

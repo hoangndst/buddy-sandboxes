@@ -84,9 +84,13 @@ if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROP
         --arg max_steps "$MAX_STEPS" \
         '
         (if $instr != "" then .instructions = ((.instructions // []) + [$instr] | unique) else . end)
-        | (if $openai_url != "" then .provider.openai.options.baseURL = $openai_url else . end)
+        | (if $openai_url != "" then
+            .provider.openai.npm = "@ai-sdk/openai-compatible"
+            | .provider.openai.options.baseURL = $openai_url
+            | .provider.openai.options.apiKey = "{env:OPENAI_API_KEY}"
+           else . end)
         | (if $anthropic_url != "" then .provider.anthropic.options.baseURL = $anthropic_url else . end)
-        | (if $model_prov != "" and $model_id != "" then .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id}) else . end)
+        | (if $model_prov != "" and $model_id != "" then .provider[$model_prov].models[$model_id] = (.provider[$model_prov].models[$model_id] // {"name": $model_id, "tool_call": true}) else . end)
         | (if $max_steps != "" then .agent[(.default_agent // "build")].steps = ($max_steps | tonumber) else . end)
         ' <<< "$BASE_JSON" > "$CONFIG_FILE"
 fi
