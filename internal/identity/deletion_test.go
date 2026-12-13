@@ -88,4 +88,35 @@ func TestDeleteNamespaceAndUserAccountPostgres(t *testing.T) {
 	if _, err := store.GetUser(ctx, bob.ID); err != nil {
 		t.Fatalf("expected bob to remain intact: %v", err)
 	}
+
+	// Shared default namespace reassignment: Carol owns nsCarol, joins nsBob, and deletes nsCarol.
+	nsCarol := "buddy-del-c-" + suffix
+	if err := store.EnableNamespace(ctx, nsCarol); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace = $1", nsCarol)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name = $1", nsCarol)
+	})
+	carol, err := store.CreateUser(ctx, "carol.del."+suffix+"@example.com", "Carol", nsCarol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rawInvCarol, err := store.CreateNamespaceInvitation(ctx, nsBob, carol.Email, NamespaceRoleMember, bob.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcceptNamespaceInvitation(ctx, rawInvCarol, Principal{ID: carol.ID, Email: carol.Email}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteNamespace(ctx, nsCarol, carol.ID, nil); err != nil {
+		t.Fatalf("DeleteNamespace with shared fallback nsBob: %v", err)
+	}
+	updatedCarol, err := store.GetUser(ctx, carol.ID)
+	if err != nil {
+		t.Fatalf("GetUser carol after namespace delete: %v", err)
+	}
+	if updatedCarol.Namespace != nsBob {
+		t.Fatalf("carol.Namespace = %q, want %q", updatedCarol.Namespace, nsBob)
+	}
 }

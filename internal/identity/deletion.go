@@ -154,9 +154,7 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		`DELETE FROM ws_tickets WHERE user_id = $1`,
 		`DELETE FROM auth_tokens WHERE user_id = $1`,
 		`DELETE FROM cli_device_authorizations WHERE approved_user_id = $1`,
-		`DELETE FROM personal_tenant_slots WHERE user_id = $1 OR operation_id IN (SELECT id FROM personal_tenant_operations WHERE user_id = $1)`,
-		`DELETE FROM provisioning_idempotency WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE user_id = $1)`,
-		`DELETE FROM personal_tenant_operations WHERE user_id = $1`,
+		`SELECT public.buddy_cleanup_provisioning_records($1::text, ''::text)`,
 		`DELETE FROM users WHERE id = $1`,
 	} {
 		if _, err := tx.Exec(ctx, stmt, userID); err != nil {
@@ -185,10 +183,7 @@ func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error
 		`DELETE FROM broker_capabilities WHERE namespace = $1`,
 		`DELETE FROM git_sandbox_bindings WHERE namespace = $1`,
 		`DELETE FROM service_credentials WHERE namespace = $1`,
-		`DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace = $1)`,
-		`DELETE FROM provisioning_idempotency WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace = $1)`,
-		`DELETE FROM external_identities WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace = $1)`,
-		`DELETE FROM personal_tenant_operations WHERE namespace = $1`,
+		`SELECT public.buddy_cleanup_provisioning_records(''::text, $1::text)`,
 		`DELETE FROM namespace_registry WHERE name = $1`,
 	} {
 		if _, err := tx.Exec(ctx, stmt, ns); err != nil {

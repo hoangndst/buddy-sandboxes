@@ -82,7 +82,8 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='027_user_email')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='028_namespace_memberships')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='029_credential_ids')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='030_membership_runtime_grants')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='030_membership_runtime_grants')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='031_deletion_support')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}
