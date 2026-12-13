@@ -47,7 +47,8 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON public.users, public.auth_tokens,
     public.git_sandbox_bindings, public.executions, public.git_clone_claims, public.agent_memories,
     public.harnesses, public.sandbox_sessions, public.cli_device_rate_limits, public.tasks,
     public.cli_device_authorizations, public.agents, public.external_identities,
-    public.github_oauth_transactions, public.browser_handoffs, public.login_attempts TO buddy_runtime;
+    public.github_oauth_transactions, public.browser_handoffs, public.login_attempts,
+    public.tenant_memberships, public.namespace_invitations TO buddy_runtime;
 GRANT SELECT,UPDATE ON public.personal_tenant_capacity TO buddy_runtime;
 GRANT SELECT,INSERT ON public.audit_events TO buddy_runtime;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO buddy_runtime;
