@@ -1,6 +1,7 @@
 package provisioning
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -11,6 +12,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -29,7 +31,7 @@ var ErrProvisioningConflict = errors.New("namespace resource is owned by another
 func tenantObjects(claim Claim, uid types.UID, systemNamespace string) ([]client.Object, error) {
 	labels := map[string]string{
 		ManagedByLabel: ManagedByValue, TenantNamespaceLabel: "enabled",
-		"buddy.io/user-id": claim.UserID, "buddy.io/provisioning-operation": claim.ID,
+		"buddy.io/user-id": userIDLabelValue(claim.UserID), "buddy.io/provisioning-operation": claim.ID,
 		"buddy.io/tenant-policy-version": claim.PolicyVersion,
 	}
 	annotations := map[string]string{
@@ -172,6 +174,14 @@ func applyManagedResourceState(actual, desired client.Object) error {
 	default:
 		return fmt.Errorf("unsupported namespace policy resource %T", actual)
 	}
+}
+
+func userIDLabelValue(userID string) string {
+	if userID != "" && len(validation.IsValidLabelValue(userID)) == 0 {
+		return userID
+	}
+	sum := sha256.Sum256([]byte(userID))
+	return fmt.Sprintf("u-%x", sum[:12])
 }
 
 func copyStringMap(source map[string]string) map[string]string {

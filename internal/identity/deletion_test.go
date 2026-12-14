@@ -221,3 +221,51 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		t.Fatalf("expected pending namespace %q in preDBCleanup targets %v", pendingNS, cleaned)
 	}
 }
+
+func TestCollectPendingProvisioningNamespacesExcludesTransferred(t *testing.T) {
+	store, _ := identityTestStore(t)
+	ctx := t.Context()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	nsAlice := "buddy-xfer-a-" + suffix
+	nsBob := "buddy-xfer-b-" + suffix
+	if err := store.EnableNamespace(ctx, nsAlice); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnableNamespace(ctx, nsBob); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE id = $1", "op_xfer_"+suffix)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace IN ($1,$2)", nsAlice, nsBob)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name IN ($1,$2)", nsAlice, nsBob)
+	})
+	alice, err := store.CreateUser(ctx, "alice-xfer-"+suffix+"@example.com", "Alice", nsAlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := store.CreateUser(ctx, "bob-xfer-"+suffix+"@example.com", "Bob", nsBob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE tenant_memberships SET role = 'member' WHERE namespace = $1 AND user_id = $2`, nsAlice, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner')`, nsAlice, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status)
+		VALUES($1, $2, $3, $4, 'Transferred NS', 'user', 'create_namespace', decode('1112','hex'), decode('1314','hex'), 'v1', 'repair_required')`,
+		"op_xfer_"+suffix, alice.ID, alice.Email, nsAlice); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.collectPendingProvisioningNamespaces(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range got {
+		if ns == nsAlice {
+			t.Fatalf("expected transferred namespace %q to be excluded from %v", nsAlice, got)
+		}
+	}
+}

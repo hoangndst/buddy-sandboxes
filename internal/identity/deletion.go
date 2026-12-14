@@ -415,8 +415,12 @@ func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error
 }
 
 func (s *Store) collectPendingProvisioningNamespaces(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT namespace FROM personal_tenant_operations
-		WHERE user_id = $1 AND status IN ('pending', 'retry_backoff', 'repair_required')`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT p.namespace FROM personal_tenant_operations p
+		WHERE p.user_id = $1 AND p.status IN ('pending', 'retry_backoff', 'repair_required')
+		AND NOT EXISTS (
+			SELECT 1 FROM tenant_memberships tm
+			WHERE tm.namespace = p.namespace AND tm.role = 'owner' AND tm.user_id <> $1
+		)`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list pending provisioning namespaces: %w", err)
 	}

@@ -399,15 +399,13 @@ func main() {
 
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if !runtimeCfg.personalTenantAdmission.Enabled {
-		syncCtx, cancelSync := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := userProvisioner.SyncStartupEnabled(syncCtx, false); err != nil {
-			cancelSync()
-			log.Error(err, "failed to sync disabled provisioning startup state")
-			os.Exit(1)
-		}
+	syncCtx, cancelSync := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := userProvisioner.SyncStartupEnabled(syncCtx, runtimeCfg.personalTenantAdmission.Enabled); err != nil {
 		cancelSync()
+		log.Error(err, "failed to sync provisioning startup state")
+		os.Exit(1)
 	}
+	cancelSync()
 	go publisher.Run(stopCtx, true)
 	go sandboxState.Run(stopCtx)
 	go controller.RunGitBindingSweeper(stopCtx, gitCredentials, k8sClient)

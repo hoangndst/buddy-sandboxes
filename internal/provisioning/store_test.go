@@ -322,3 +322,47 @@ func TestSelfServiceNamespaceProvisioningQuotaAndComplete(t *testing.T) {
 		t.Fatalf("expected owner membership for %s, got role=%q err=%v", op.Namespace, role, err)
 	}
 }
+
+func TestSyncStartupEnabledRestoresAndRespectsOverride(t *testing.T) {
+	s, adminID := provisioningTestStore(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE system_settings SET value = 'true'::jsonb, updated_by = NULL WHERE key = 'provisioning.enabled'`)
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE personal_tenant_capacity SET enabled = true WHERE id = true`)
+	})
+
+	if err := s.SyncStartupEnabled(ctx, false); err != nil {
+		t.Fatalf("SyncStartupEnabled(false): %v", err)
+	}
+	var enabled bool
+	if err := s.pool.QueryRow(ctx, `SELECT enabled FROM personal_tenant_capacity WHERE id=true`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if enabled {
+		t.Fatal("expected enabled=false after SyncStartupEnabled(false)")
+	}
+
+	if err := s.SyncStartupEnabled(ctx, true); err != nil {
+		t.Fatalf("SyncStartupEnabled(true): %v", err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT enabled FROM personal_tenant_capacity WHERE id=true`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled {
+		t.Fatal("expected enabled=true after SyncStartupEnabled(true)")
+	}
+
+	// Admin runtime override (updated_by IS NOT NULL) takes precedence over startup flag.
+	if _, err := s.pool.Exec(ctx, `UPDATE system_settings SET value = 'false'::jsonb, updated_by = $1 WHERE key = 'provisioning.enabled'`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncStartupEnabled(ctx, true); err != nil {
+		t.Fatalf("SyncStartupEnabled(true) with override: %v", err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT enabled FROM personal_tenant_capacity WHERE id=true`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if enabled {
+		t.Fatal("expected admin override enabled=false to be preserved")
+	}
+}

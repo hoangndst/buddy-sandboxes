@@ -101,13 +101,22 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, now: time.N
 
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
-// SyncStartupEnabled updates personal_tenant_capacity.enabled when startup configuration disables provisioning.
+// SyncStartupEnabled synchronizes personal_tenant_capacity.enabled with startup config while respecting runtime admin overrides.
 func (s *Store) SyncStartupEnabled(ctx context.Context, enabled bool) error {
-	if enabled {
-		return nil
+	effective := enabled
+	var raw []byte
+	var adminSet bool
+	err := s.pool.QueryRow(ctx, `SELECT value, (updated_by IS NOT NULL) FROM system_settings WHERE key = 'provisioning.enabled'`).Scan(&raw, &adminSet)
+	if err == nil && adminSet {
+		var override bool
+		if json.Unmarshal(raw, &override) == nil {
+			effective = override
+		}
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read provisioning.enabled setting: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled = false, updated_at = $1 WHERE id = true`, s.now()); err != nil {
-		return fmt.Errorf("sync startup provisioning disabled state: %w", err)
+	if _, err := s.pool.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled = $1, updated_at = $2 WHERE id = true`, effective, s.now()); err != nil {
+		return fmt.Errorf("sync startup provisioning enabled state: %w", err)
 	}
 	return nil
 }
