@@ -30,19 +30,19 @@ func TestAgentAuthz(t *testing.T) {
 	}
 	aliceUserAgent := &store.Agent{
 		ID:             "agent-alice-user",
-		OwnerKind:      OwnerKindUser,
+		OwnerKind:      OwnerKindNamespace,
 		OwnerNamespace: "ns-alice",
 		Enabled:        true,
 	}
 	aliceDisabledAgent := &store.Agent{
 		ID:             "agent-alice-disabled",
-		OwnerKind:      OwnerKindUser,
+		OwnerKind:      OwnerKindNamespace,
 		OwnerNamespace: "ns-alice",
 		Enabled:        false,
 	}
 	emptyNSUserAgent := &store.Agent{
 		ID:        "agent-empty-ns",
-		OwnerKind: OwnerKindUser,
+		OwnerKind: OwnerKindNamespace,
 		Enabled:   true,
 	}
 

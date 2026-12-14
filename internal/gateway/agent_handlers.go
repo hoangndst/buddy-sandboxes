@@ -136,8 +136,9 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ns, _ := TenantNamespaceFromContext(r.Context())
-	if ns == "" {
-		ns = defaultTenantNamespace
+	if ns == "" && principal.Role != roleAdmin {
+		http.Error(w, "Forbidden: no active namespace", http.StatusForbidden)
+		return
 	}
 
 	var req apiv1.CreateAgentRequest
@@ -148,9 +149,15 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 
 	req.Name = strings.TrimSpace(req.Name)
 	req.ModelName = strings.TrimSpace(req.ModelName)
-	if req.Name == "" || strings.TrimSpace(req.HarnessID) == "" || req.ModelName == "" {
-		http.Error(w, "name, harnessId, and modelName are required", http.StatusBadRequest)
+	if req.Name == "" || strings.TrimSpace(req.HarnessID) == "" {
+		http.Error(w, "name and harnessId are required", http.StatusBadRequest)
 		return
+	}
+	if req.ModelName != "" {
+		if err := credentials.ValidateModelName(req.ModelName); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 
 	ownerKind := agents.NormalizeOwnerKind(req.OwnerKind)
@@ -160,7 +167,7 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	ownerNamespace := strings.TrimSpace(req.OwnerNamespace)
-	if ownerKind != agents.OwnerKindPlatform && ownerNamespace == "" {
+	if ownerKind == agents.OwnerKindNamespace && (ownerNamespace == "" || principal.Role != roleAdmin) {
 		ownerNamespace = ns
 	}
 
@@ -185,25 +192,14 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		agentID = generateID("agent")
 	}
 
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	maxSteps := 30
-	if req.MaxSteps != nil && *req.MaxSteps > 0 {
-		maxSteps = *req.MaxSteps
-	}
-	timeout := 3600
-	if req.TimeoutSeconds != nil && *req.TimeoutSeconds > 0 {
-		timeout = *req.TimeoutSeconds
-	}
-	verifyTimeout := 300
-	if req.VerificationTimeoutSeconds != nil && *req.VerificationTimeoutSeconds > 0 {
-		verifyTimeout = *req.VerificationTimeoutSeconds
-	}
+	enabled, maxSteps, timeout, verifyTimeout := applyCreateAgentDefaults(req)
 
 	var credID *string
 	if req.CredentialID != nil && strings.TrimSpace(*req.CredentialID) != "" {
+		if ownerKind == agents.OwnerKindPlatform {
+			http.Error(w, "Platform agents cannot bind a credentialId", http.StatusBadRequest)
+			return
+		}
 		trimmed := strings.TrimSpace(*req.CredentialID)
 		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ownerNamespace, harnessID, trimmed, ownerKind == agents.OwnerKindNamespace); status != 0 {
 			http.Error(w, errMsg, status)
@@ -358,8 +354,18 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 		credToValidate = strings.TrimSpace(*existing.CredentialID)
 	}
 	if credToValidate != "" {
+		if existing.OwnerKind == agents.OwnerKindPlatform {
+			http.Error(w, "Platform agents cannot bind a credentialId", http.StatusBadRequest)
+			return
+		}
 		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, existing.OwnerNamespace, effectiveHarnessID, credToValidate, existing.OwnerKind == agents.OwnerKindNamespace); status != 0 {
 			http.Error(w, errMsg, status)
+			return
+		}
+	}
+	if req.ModelName != nil && strings.TrimSpace(*req.ModelName) != "" {
+		if err := credentials.ValidateModelName(strings.TrimSpace(*req.ModelName)); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
@@ -446,4 +452,24 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		CreatedAt:                  a.CreatedAt,
 		UpdatedAt:                  a.UpdatedAt,
 	}
+}
+
+func applyCreateAgentDefaults(req apiv1.CreateAgentRequest) (enabled bool, maxSteps, timeout, verifyTimeout int) {
+	enabled = true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	maxSteps = 30
+	if req.MaxSteps != nil && *req.MaxSteps > 0 {
+		maxSteps = *req.MaxSteps
+	}
+	timeout = 3600
+	if req.TimeoutSeconds != nil && *req.TimeoutSeconds > 0 {
+		timeout = *req.TimeoutSeconds
+	}
+	verifyTimeout = 300
+	if req.VerificationTimeoutSeconds != nil && *req.VerificationTimeoutSeconds > 0 {
+		verifyTimeout = *req.VerificationTimeoutSeconds
+	}
+	return enabled, maxSteps, timeout, verifyTimeout
 }

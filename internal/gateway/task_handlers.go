@@ -242,13 +242,10 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	ns, hasNS := TenantNamespaceFromContext(r.Context())
-	if ns == "" {
-		if hasNS && principal.Role != roleAdmin {
-			http.Error(w, "Forbidden: no active namespace", http.StatusForbidden)
-			return
-		}
-		ns = defaultTenantNamespace
+	ns, _ := TenantNamespaceFromContext(r.Context())
+	if ns == "" && principal.Role != roleAdmin {
+		http.Error(w, "Forbidden: no active namespace", http.StatusForbidden)
+		return
 	}
 
 	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
@@ -317,6 +314,16 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	var modelName *string
+	if req.ModelName != nil && strings.TrimSpace(*req.ModelName) != "" {
+		trimmedModel := strings.TrimSpace(*req.ModelName)
+		if err := credentials.ValidateModelName(trimmedModel); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		modelName = &trimmedModel
+	}
+
 	taskID := generateID("task")
 	execID := generateID("exec")
 
@@ -332,6 +339,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		Namespace:         ns,
 		AgentID:           &trimmedAgentID,
 		CredentialID:      credID,
+		ModelName:         modelName,
 		WorkspaceName:     req.WorkspaceName,
 		Prompt:            req.Prompt,
 		TargetBranch:      req.TargetBranch,
@@ -366,6 +374,19 @@ func authorizeTask(task *store.Task, principal identity.Principal, ns string) bo
 	return ns != "" && task.Namespace == ns
 }
 
+func authorizeTaskCancel(ctx context.Context, task *store.Task, principal identity.Principal, ns string) bool {
+	if principal.Role == roleAdmin {
+		return true
+	}
+	if ns == "" || task.Namespace != ns {
+		return false
+	}
+	if task.UserID == principal.ID {
+		return true
+	}
+	return identity.CanManageNamespaceResources(effectiveNamespaceRole(ctx, principal, ns))
+}
+
 func (h *TaskHandlers) GetTaskHandler(w http.ResponseWriter, r *http.Request, id string) {
 	principal, _ := PrincipalFromContext(r.Context())
 	ns, _ := TenantNamespaceFromContext(r.Context())
@@ -382,6 +403,10 @@ func (h *TaskHandlers) GetTaskHandler(w http.ResponseWriter, r *http.Request, id
 
 	if !authorizeTask(task, principal, ns) {
 		http.Error(w, "Task not found", http.StatusNotFound)
+		return
+	}
+	if !authorizeTaskCancel(r.Context(), task, principal, ns) {
+		http.Error(w, "Forbidden: you can only cancel your own tasks", http.StatusForbidden)
 		return
 	}
 
@@ -453,6 +478,10 @@ func (h *TaskHandlers) CancelTaskHandler(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "Task not found", http.StatusNotFound)
 		return
 	}
+	if !authorizeTaskCancel(r.Context(), task, principal, ns) {
+		http.Error(w, "Forbidden: you can only cancel your own tasks", http.StatusForbidden)
+		return
+	}
 
 	err = h.store.CancelTask(r.Context(), id)
 	if err != nil {
@@ -491,6 +520,10 @@ func (h *TaskHandlers) ListTaskExecutionsHandler(w http.ResponseWriter, r *http.
 
 	if !authorizeTask(task, principal, ns) {
 		http.Error(w, "Task not found", http.StatusNotFound)
+		return
+	}
+	if !authorizeTaskCancel(r.Context(), task, principal, ns) {
+		http.Error(w, "Forbidden: you can only cancel your own tasks", http.StatusForbidden)
 		return
 	}
 
@@ -587,6 +620,7 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		CredentialID:      t.CredentialID,
 		CredentialName:    t.CredentialName,
 		CredentialService: t.CredentialService,
+		ModelName:         t.ModelName,
 		WorkspaceName:     t.WorkspaceName,
 		Prompt:            t.Prompt,
 		TargetBranch:      t.TargetBranch,

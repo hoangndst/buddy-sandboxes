@@ -1693,7 +1693,7 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 		ID:             "agent-shell-1",
 		Name:           "my-shell",
 		HarnessID:      &shellHarness,
-		OwnerKind:      agents.OwnerKindUser,
+		OwnerKind:      agents.OwnerKindNamespace,
 		OwnerNamespace: "test-tenant",
 		Enabled:        true,
 	})
@@ -1701,7 +1701,7 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 		ID:             "agent-codex-1",
 		Name:           "my-codex",
 		HarnessID:      &codexHarness,
-		OwnerKind:      agents.OwnerKindUser,
+		OwnerKind:      agents.OwnerKindNamespace,
 		OwnerNamespace: "test-tenant",
 		ModelName:      "gpt-4o",
 		Enabled:        true,
@@ -1710,7 +1710,7 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 		ID:             "agent-other-ns",
 		Name:           "other-agent",
 		HarnessID:      &shellHarness,
-		OwnerKind:      agents.OwnerKindUser,
+		OwnerKind:      agents.OwnerKindNamespace,
 		OwnerNamespace: "other-tenant",
 		Enabled:        true,
 	})
@@ -1718,7 +1718,7 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 		ID:             "agent-disabled",
 		Name:           "disabled-agent",
 		HarnessID:      &shellHarness,
-		OwnerKind:      agents.OwnerKindUser,
+		OwnerKind:      agents.OwnerKindNamespace,
 		OwnerNamespace: "test-tenant",
 		Enabled:        false,
 	})
@@ -1726,7 +1726,7 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 		ID:             "agent-custom-1",
 		Name:           "my-custom",
 		HarnessID:      &customHarnessID,
-		OwnerKind:      agents.OwnerKindUser,
+		OwnerKind:      agents.OwnerKindNamespace,
 		OwnerNamespace: "test-tenant",
 		Enabled:        true,
 	})
@@ -1875,7 +1875,7 @@ func TestCreateSandboxWithAnthropicAgent(t *testing.T) {
 		ID:             "agent-claude-1",
 		Name:           "my-claude",
 		HarnessID:      &claudeHarness,
-		OwnerKind:      agents.OwnerKindUser,
+		OwnerKind:      agents.OwnerKindNamespace,
 		OwnerNamespace: "test-tenant",
 		CredentialID:   &claudeCredID,
 		ModelName:      "claude-sonnet-4-5",

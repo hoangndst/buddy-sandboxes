@@ -10,22 +10,21 @@ import (
 const (
 	OwnerKindPlatform  = "platform"
 	OwnerKindNamespace = "namespace"
-	OwnerKindUser      = "user"
 )
 
-// NormalizeOwnerKind trims, lowercases, and defaults an empty owner kind to "user".
+// NormalizeOwnerKind trims, lowercases, and defaults an empty owner kind to "namespace".
 func NormalizeOwnerKind(kind string) string {
 	norm := strings.ToLower(strings.TrimSpace(kind))
 	if norm == "" {
-		return OwnerKindUser
+		return OwnerKindNamespace
 	}
 	return norm
 }
 
-// IsValidOwnerKind reports whether kind is one of platform, namespace, or user.
+// IsValidOwnerKind reports whether kind is one of platform or namespace.
 func IsValidOwnerKind(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case OwnerKindPlatform, OwnerKindNamespace, OwnerKindUser:
+	case OwnerKindPlatform, OwnerKindNamespace:
 		return true
 	default:
 		return false
@@ -54,7 +53,7 @@ func CanViewAgent(principal identity.Principal, namespace string, agent *store.A
 	switch strings.ToLower(strings.TrimSpace(agent.OwnerKind)) {
 	case OwnerKindPlatform:
 		return ownerNS == "" || (effNS != "" && ownerNS == effNS)
-	case OwnerKindNamespace, OwnerKindUser:
+	case OwnerKindNamespace:
 		return effNS != "" && ownerNS == effNS
 	default:
 		return false
@@ -88,7 +87,7 @@ func CanManageAgentWithRole(principal identity.Principal, namespace, namespaceRo
 	switch strings.ToLower(strings.TrimSpace(agent.OwnerKind)) {
 	case OwnerKindPlatform:
 		return false
-	case OwnerKindNamespace, OwnerKindUser:
+	case OwnerKindNamespace:
 		return effNS != "" && ownerNS == effNS && identity.CanManageNamespaceResources(namespaceRole)
 	default:
 		return false

@@ -340,8 +340,7 @@
         },
         "required": [
           "name",
-          "harnessId",
-          "modelName"
+          "harnessId"
         ],
         "type": "object"
       },
@@ -526,6 +525,9 @@
           "maxTurns": {
             "format": "int64",
             "type": "integer"
+          },
+          "modelName": {
+            "type": "string"
           },
           "namespace": {
             "type": "string"
@@ -2187,6 +2189,9 @@
           "maxTurns": {
             "format": "int64",
             "type": "integer"
+          },
+          "modelName": {
+            "type": "string"
           },
           "namespace": {
             "type": "string"

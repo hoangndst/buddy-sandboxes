@@ -346,6 +346,7 @@ type CreateTaskRequest struct {
 	WorkspaceName  string   `json:"workspaceName,omitempty"`
 	AgentID        string   `json:"agentId"`
 	CredentialID   *string  `json:"credentialId,omitempty"`
+	ModelName      *string  `json:"modelName,omitempty"`
 	Prompt         string   `json:"prompt"`
 	TargetBranch   *string  `json:"targetBranch,omitempty"`
 	MaxAttempts    *int     `json:"maxAttempts,omitempty"`
@@ -365,6 +366,7 @@ type TaskResponse struct {
 	CredentialID      *string    `json:"credentialId,omitempty"`
 	CredentialName    *string    `json:"credentialName,omitempty"`
 	CredentialService *string    `json:"credentialService,omitempty"`
+	ModelName         *string    `json:"modelName,omitempty"`
 	WorkspaceName     string     `json:"workspaceName"`
 	Prompt            string     `json:"prompt"`
 	TargetBranch      *string    `json:"targetBranch,omitempty"`
@@ -462,7 +464,7 @@ type CreateAgentRequest struct {
 	OwnerNamespace             string  `json:"ownerNamespace,omitempty"`
 	CredentialID               *string `json:"credentialId,omitempty"`
 	Enabled                    *bool   `json:"enabled,omitempty"`
-	ModelName                  string  `json:"modelName"`
+	ModelName                  string  `json:"modelName,omitempty"`
 	SystemPrompt               string  `json:"systemPrompt,omitempty"`
 	VerificationCommand        string  `json:"verificationCommand,omitempty"`
 	MaxSteps                   *int    `json:"maxSteps,omitempty"`
