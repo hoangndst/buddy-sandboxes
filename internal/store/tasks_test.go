@@ -1111,6 +1111,8 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 		INSERT INTO users(id, email, display_name, role, namespace) VALUES
 			('u1', 'u1@example.com', 'User 1', 'user', 'ns-a'),
 			('u2', 'u2@example.com', 'User 2', 'user', 'ns-a');
+		INSERT INTO service_credentials(id, user_id, namespace, service, scope, sandbox_name, target_key, ciphertext, key_version, updated_at) VALUES
+			('cred_sbx_cross_existing', 'u1', 'ns-b', 'openai', 'sandbox', 'sbx-cross', 'shared', '\x09', 1, now() - interval '3 hours');
 		-- Existing namespace openai credential named 'shared' + colliding user credential for u1
 		INSERT INTO service_credentials(id, user_id, namespace, service, scope, target_key, ciphertext, key_version, updated_at) VALUES
 			('cred_ns_openai', NULL, 'ns-a', 'openai', 'namespace', 'shared', '\x01', 1, now() - interval '2 hours'),
@@ -1202,19 +1204,19 @@ func assertMigratedCredentialState(t *testing.T, ctx context.Context, conn *pgxp
 		t.Fatalf("expected task_u1_gh credential_id migrated to cred_u2_gh, got %q", taskGHCred)
 	}
 
-	var crossCapScope, crossCapNS, crossCapSandbox string
+	var crossCapScope, crossCapNS, crossCapSandbox, crossCapCredID string
 	if err := conn.QueryRow(ctx, `
-		SELECT sc.scope, sc.namespace, sc.sandbox_name
+		SELECT sc.scope, sc.namespace, sc.sandbox_name, sc.id
 		FROM broker_capabilities bc
 		JOIN service_credentials sc ON sc.id = bc.credential_id
 		WHERE bc.token_hash = '\xbb'::bytea
-	`).Scan(&crossCapScope, &crossCapNS, &crossCapSandbox); err != nil {
+	`).Scan(&crossCapScope, &crossCapNS, &crossCapSandbox, &crossCapCredID); err != nil {
 		t.Fatalf("query cross-namespace capability: %v", err)
 	}
 	const wantSandboxScope = "sandbox"
 	const wantCrossNS = "ns-b"
-	if crossCapScope != wantSandboxScope || crossCapNS != wantCrossNS || crossCapSandbox != "sbx-cross" {
-		t.Fatalf("expected cross-namespace capability preserved as sandbox in ns-b/sbx-cross, got (%q, %q, %q)", crossCapScope, crossCapNS, crossCapSandbox)
+	if crossCapScope != wantSandboxScope || crossCapNS != wantCrossNS || crossCapSandbox != "sbx-cross" || crossCapCredID == "cred_sbx_cross_existing" {
+		t.Fatalf("expected cross-namespace capability preserved as own sandbox copy in ns-b/sbx-cross, got (%q, %q, %q, %q)", crossCapScope, crossCapNS, crossCapSandbox, crossCapCredID)
 	}
 
 	var crossGSBScope, crossCredScope, crossCredNS string

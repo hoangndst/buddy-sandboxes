@@ -9,7 +9,18 @@ SELECT DISTINCT ON (sc.user_id, bc.namespace, sc.service, sc.target_key, bc.sand
     sc.service,
     'sandbox',
     bc.sandbox_name,
-    sc.target_key,
+    CASE
+        WHEN sc.service <> 'github' AND EXISTS (
+            SELECT 1 FROM service_credentials existing
+            WHERE existing.scope = 'sandbox'
+              AND existing.user_id = sc.user_id
+              AND COALESCE(existing.namespace, '') = bc.namespace
+              AND existing.service = sc.service
+              AND existing.target_key = sc.target_key
+              AND existing.sandbox_name = bc.sandbox_name
+        ) THEN left(sc.target_key, 50) || '-' || substr(md5(sc.id || ':' || bc.namespace || ':' || bc.sandbox_name), 1, 12)
+        ELSE sc.target_key
+    END,
     sc.ciphertext,
     sc.key_version,
     sc.options,
@@ -27,7 +38,8 @@ ORDER BY sc.user_id, bc.namespace, sc.service, sc.target_key, bc.sandbox_name, b
 ON CONFLICT DO NOTHING;
 
 UPDATE broker_capabilities bc
-SET credential_id = sbx.id
+SET credential_id = sbx.id,
+    credential_key = sbx.target_key
 FROM service_credentials sc
 LEFT JOIN users u ON u.id = sc.user_id,
 service_credentials sbx
@@ -36,12 +48,8 @@ WHERE bc.credential_id = sc.id
   AND bc.state IN ('pending', 'active')
   AND bc.namespace <> ''
   AND bc.namespace <> COALESCE(u.namespace, '')
-  AND sbx.scope = 'sandbox'
-  AND sbx.user_id = sc.user_id
-  AND COALESCE(sbx.namespace, '') = bc.namespace
-  AND sbx.service = sc.service
-  AND sbx.target_key = sc.target_key
-  AND sbx.sandbox_name = bc.sandbox_name;
+  AND sbx.id = 'sbx_' || substr(md5(sc.id || ':' || bc.namespace || ':' || bc.sandbox_name), 1, 24)
+  AND sbx.scope = 'sandbox';
 
 INSERT INTO service_credentials (
     id, user_id, namespace, service, scope, sandbox_name, target_key,
