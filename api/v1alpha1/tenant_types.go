@@ -11,7 +11,7 @@ type TenantSpec struct {
 	Kind string `json:"kind,omitempty"`
 	// +kubebuilder:validation:Pattern="^op_[a-z2-7]{26}$"
 	OperationID string `json:"operationID"`
-	// +kubebuilder:validation:Pattern="^usr_[a-z2-7]{26}$"
+	// +kubebuilder:validation:Pattern="^[A-Za-z0-9_-]{16,64}$"
 	UserID string `json:"userID"`
 	// +kubebuilder:validation:Pattern="^[a-zA-Z0-9]([-_.a-zA-Z0-9]{0,61}[a-zA-Z0-9])?$"
 	PolicyVersion string `json:"policyVersion"`

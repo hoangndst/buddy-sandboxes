@@ -101,6 +101,17 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, now: time.N
 
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
+// SyncStartupEnabled updates personal_tenant_capacity.enabled when startup configuration disables provisioning.
+func (s *Store) SyncStartupEnabled(ctx context.Context, enabled bool) error {
+	if enabled {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled = false, updated_at = $1 WHERE id = true`, s.now()); err != nil {
+		return fmt.Errorf("sync startup provisioning disabled state: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config AdmissionConfig) (Operation, bool, error) {
 	if err := config.Policy.Validate(); err != nil {
 		return Operation{}, false, fmt.Errorf("invalid personal tenant policy: %w", err)

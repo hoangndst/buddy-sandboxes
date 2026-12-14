@@ -500,7 +500,7 @@ _Appears in:_
 | :--- | :--- | :--- | :--- |
 | `kind` _string_ |  | personal | Enum: [personal org]<br /> |
 | `operationID` _string_ |  |  | Pattern: `^op_[a-z2-7]\{26\}$`<br /> |
-| `userID` _string_ |  |  | Pattern: `^usr_[a-z2-7]\{26\}$`<br /> |
+| `userID` _string_ |  |  | Pattern: `^[A-Za-z0-9_-]\{16,64\}$`<br /> |
 | `policyVersion` _string_ |  |  | Pattern: `^[a-zA-Z0-9]([-_.a-zA-Z0-9]\{0,61\}[a-zA-Z0-9])?$`<br /> |
 | `policyDigest` _string_ |  |  | Pattern: `^[0-9a-f]\{64\}$`<br /> |
 | `proof` _string_ |  |  | Pattern: `^[0-9a-f]\{64\}$`<br /> |

@@ -64,7 +64,7 @@ spec:
                 pattern: ^[0-9a-f]{64}$
                 type: string
               userID:
-                pattern: ^usr_[a-z2-7]{26}$
+                pattern: ^[A-Za-z0-9_-]{16,64}$
                 type: string
             required:
             - operationID
