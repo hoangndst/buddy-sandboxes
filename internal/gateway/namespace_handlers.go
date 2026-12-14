@@ -473,6 +473,22 @@ func (h *NamespaceHandlers) DeleteNamespace(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func deletePendingTenantResource(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {
+	if kubeClient == nil || strings.TrimSpace(systemNamespace) == "" || strings.TrimSpace(namespace) == "" {
+		return nil
+	}
+	tenant := &sandboxesv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      namespace,
+			Namespace: systemNamespace,
+		},
+	}
+	if err := kubeClient.Delete(ctx, tenant); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
 func deleteNamespaceKubernetesResources(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {
 	if kubeClient == nil || strings.TrimSpace(systemNamespace) == "" || strings.TrimSpace(namespace) == "" {
 		return nil

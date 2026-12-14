@@ -57,8 +57,8 @@ func (s *Store) DeleteNamespace(ctx context.Context, namespace, actorID string, 
 }
 
 // DeleteUserAccount verifies the caller can self-delete, cleans up solely-owned Kubernetes namespaces
-// via preDBCleanup, and removes the user, tokens, identities, provisioning slots, and owned namespaces.
-func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error {
+// and pending provisioning reservations via preDBCleanup, and removes the user, tokens, identities, provisioning slots, and owned namespaces.
+func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string, []string) error) error {
 	var userRole Role
 	if err := s.pool.QueryRow(ctx, `SELECT role FROM users WHERE id = $1`, userID).Scan(&userRole); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -95,10 +95,10 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
 		return err
 	}
-	cleanupNamespaces := mergeUniqueStrings(ownedNamespaces, pendingNamespaces)
+	pendingNamespaces = excludeStrings(pendingNamespaces, ownedNamespaces)
 
 	if preDBCleanup != nil {
-		if err := preDBCleanup(ctx, cleanupNamespaces); err != nil {
+		if err := preDBCleanup(ctx, ownedNamespaces, pendingNamespaces); err != nil {
 			if len(ownedNamespaces) > 0 {
 				_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
 			}
@@ -438,11 +438,20 @@ func (s *Store) collectPendingProvisioningNamespaces(ctx context.Context, userID
 	return namespaces, rows.Err()
 }
 
-func mergeUniqueStrings(a, b []string) []string {
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, s := range append(append([]string(nil), a...), b...) {
+func excludeStrings(items, exclude []string) []string {
+	excluded := make(map[string]struct{}, len(exclude))
+	for _, s := range exclude {
+		if s != "" {
+			excluded[s] = struct{}{}
+		}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
 		if s == "" {
+			continue
+		}
+		if _, skip := excluded[s]; skip {
 			continue
 		}
 		if _, ok := seen[s]; ok {

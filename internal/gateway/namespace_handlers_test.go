@@ -361,12 +361,12 @@ type stubAccountDeleter struct {
 	err          error
 }
 
-func (s *stubAccountDeleter) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error {
+func (s *stubAccountDeleter) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string, []string) error) error {
 	if s.err != nil {
 		return s.err
 	}
 	if preDBCleanup != nil {
-		if err := preDBCleanup(ctx, s.owned); err != nil {
+		if err := preDBCleanup(ctx, s.owned, nil); err != nil {
 			return err
 		}
 	}

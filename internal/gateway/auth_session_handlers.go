@@ -17,7 +17,7 @@ type authSessionStore interface {
 }
 
 type accountDeletionStore interface {
-	DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error
+	DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string, []string) error) error
 }
 
 type AuthSessionHandlers struct {
@@ -98,9 +98,14 @@ func (h *AuthSessionHandlers) DeleteCurrentAccount(w http.ResponseWriter, r *htt
 		http.Error(w, "Account deletion is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	err := h.accountDeleter.DeleteUserAccount(r.Context(), p.ID, func(ctx context.Context, ownedNamespaces []string) error {
+	err := h.accountDeleter.DeleteUserAccount(r.Context(), p.ID, func(ctx context.Context, ownedNamespaces, pendingNamespaces []string) error {
 		for _, ns := range ownedNamespaces {
 			if delErr := deleteNamespaceKubernetesResources(ctx, h.kubeClient, h.systemNamespace, ns); delErr != nil {
+				return delErr
+			}
+		}
+		for _, ns := range pendingNamespaces {
+			if delErr := deletePendingTenantResource(ctx, h.kubeClient, h.systemNamespace, ns); delErr != nil {
 				return delErr
 			}
 		}

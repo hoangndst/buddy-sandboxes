@@ -68,7 +68,7 @@ func TestDeleteNamespaceAndUserAccountPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cleaned []string
-	if err := store.DeleteUserAccount(ctx, alice.ID, func(_ context.Context, owned []string) error {
+	if err := store.DeleteUserAccount(ctx, alice.ID, func(_ context.Context, owned, _ []string) error {
 		cleaned = append(cleaned, owned...)
 		return nil
 	}); err != nil {
@@ -204,21 +204,22 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		pendingOpID, bob.ID, bob.Email, pendingNS); err != nil {
 		t.Fatal(err)
 	}
-	var cleaned []string
-	if err := store.DeleteUserAccount(ctx, bob.ID, func(_ context.Context, namespaces []string) error {
-		cleaned = append(cleaned, namespaces...)
+	var cleanedOwned, cleanedPending []string
+	if err := store.DeleteUserAccount(ctx, bob.ID, func(_ context.Context, owned, pending []string) error {
+		cleanedOwned = append(cleanedOwned, owned...)
+		cleanedPending = append(cleanedPending, pending...)
 		return nil
 	}); err != nil {
 		t.Fatalf("DeleteUserAccount with pending op: %v", err)
 	}
 	foundPending := false
-	for _, ns := range cleaned {
+	for _, ns := range cleanedPending {
 		if ns == pendingNS {
 			foundPending = true
 		}
 	}
 	if !foundPending {
-		t.Fatalf("expected pending namespace %q in preDBCleanup targets %v", pendingNS, cleaned)
+		t.Fatalf("expected pending namespace %q in pending cleanup targets %v (owned=%v)", pendingNS, cleanedPending, cleanedOwned)
 	}
 }
 
