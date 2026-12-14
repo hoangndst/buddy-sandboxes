@@ -20,7 +20,7 @@ RETURNS text LANGUAGE sql SECURITY DEFINER STABLE SET search_path = pg_catalog, 
     WHERE snapshot::jsonb=o.policy_template AND o.id=operation AND o.status IN ('pending','retry_backoff','ready','repair_required')
       AND o.policy_version ~ '^[a-zA-Z0-9][-_.a-zA-Z0-9]{0,62}$'
       AND o.namespace ~ '^buddy-[a-z2-7]{26}$'
-      AND o.id ~ '^op_[a-z2-7]{26}$' AND o.user_id ~ '^usr_[a-z2-7]{26}$'
+      AND o.id ~ '^op_[a-z2-7]{26}$' AND o.user_id ~ '^[A-Za-z0-9_-]{16,64}$'
 $$;
 REVOKE ALL ON FUNCTION public.buddy_tenant_proof(text,text) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION public.buddy_release_failed_tenant_slot(operation text)
@@ -55,13 +55,21 @@ BEGIN
             DELETE FROM public.login_attempts WHERE operation_id = ANY(op_ids);
             DELETE FROM public.external_identities WHERE operation_id = ANY(op_ids);
             DELETE FROM public.provisioning_idempotency WHERE operation_id = ANY(op_ids);
-
-            UPDATE public.personal_tenant_slots s
-            SET user_id = 'ns:' || op.namespace
-            FROM public.personal_tenant_operations op
-            WHERE s.operation_id = op.id
-              AND s.operation_id = ANY(op_ids);
         END IF;
+
+        UPDATE public.personal_tenant_slots s
+        SET user_id = owner_info.user_id
+        FROM public.personal_tenant_operations op
+        JOIN (
+            SELECT DISTINCT ON (m.namespace) m.namespace, u.id AS user_id
+            FROM public.tenant_memberships m
+            JOIN public.users u ON u.id = m.user_id
+            WHERE m.role = 'owner'
+              AND m.user_id <> target_user_id
+            ORDER BY m.namespace, u.id ASC
+        ) owner_info ON owner_info.namespace = op.namespace
+        WHERE s.operation_id = op.id
+          AND op.user_id = target_user_id;
 
         UPDATE public.personal_tenant_operations op
         SET user_id = owner_info.user_id,
@@ -122,6 +130,7 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON public.users, public.auth_tokens,
     public.cli_device_authorizations, public.agents, public.external_identities,
     public.github_oauth_transactions, public.browser_handoffs, public.login_attempts,
     public.tenant_memberships, public.namespace_invitations TO buddy_runtime;
+GRANT SELECT,INSERT,UPDATE ON public.system_settings TO buddy_runtime;
 GRANT SELECT,UPDATE ON public.personal_tenant_capacity TO buddy_runtime;
 GRANT SELECT,INSERT ON public.audit_events TO buddy_runtime;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO buddy_runtime;

@@ -39,6 +39,7 @@ Supported resource types:
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
   - agents     (aliases: agent)
+  - namespaces (aliases: namespace, ns)
   - provisioning (administrator user operation)`,
 		Example: `  # List all sandboxes
   buddy-sbx get sandboxes
@@ -141,9 +142,11 @@ Supported resource types:
 				return runGetExecutions(cmd, c, flagTask, resourceName, flagOutput)
 			case resourceAgents, resourceAgent:
 				return runGetAgents(cmd, c, resourceName, flagOutput)
+			case "namespaces", "namespace", "ns":
+				return runGetNamespaces(cmd, c, resourceName, flagOutput)
 			default:
-				return fmt.Errorf("unknown resource type %q; "+
-					"choose from: sandboxes (sbx), sessions (sess), secrets, users, tasks, executions, agents, provisioning", args[0])
+				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
+					"secrets, users, tasks, executions, agents, namespaces (ns), provisioning", args[0])
 			}
 		},
 	}
@@ -769,6 +772,50 @@ func runGetAgents(cmd *cobra.Command, c *client.Client, agentID, output string) 
 	}
 	for _, a := range agentList {
 		formatAgentRow(w, a, isWide)
+	}
+	return w.Flush()
+}
+
+func runGetNamespaces(cmd *cobra.Command, c *client.Client, name, output string) error {
+	items, err := c.ListNamespaces(cmd.Context())
+	if err != nil {
+		return err
+	}
+	if name != "" {
+		for _, item := range items {
+			if item.Name == name {
+				items = items[:1]
+				items[0] = item
+				goto render
+			}
+		}
+		return fmt.Errorf("namespace %q not found", name)
+	}
+render:
+	if output == outputJSON {
+		data, err := json.MarshalIndent(items, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+		return err
+	}
+	if len(items) == 0 {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No namespaces found.")
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+	if output == outputWide {
+		_, _ = fmt.Fprintln(w, "NAME\tDISPLAY NAME\tROLE\tMEMBERS\tSHARED")
+		for _, item := range items {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%v\n",
+				item.Name, item.DisplayName, item.Role, item.MemberCount, item.IsShared)
+		}
+	} else {
+		_, _ = fmt.Fprintln(w, "NAME\tDISPLAY NAME\tROLE")
+		for _, item := range items {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", item.Name, item.DisplayName, item.Role)
+		}
 	}
 	return w.Flush()
 }

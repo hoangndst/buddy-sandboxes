@@ -399,7 +399,7 @@ func main() {
 
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go publisher.Run(stopCtx, runtimeCfg.personalTenantAdmission.Enabled)
+	go publisher.Run(stopCtx, true)
 	go sandboxState.Run(stopCtx)
 	go controller.RunGitBindingSweeper(stopCtx, gitCredentials, k8sClient)
 

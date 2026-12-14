@@ -129,6 +129,25 @@ REVOKE ALL ON FUNCTION public.buddy_cleanup_provisioning_records(text, text) FRO
 
 DO $$
 BEGIN
+    IF to_regclass('tenant_private.signing_key') IS NOT NULL THEN
+        CREATE OR REPLACE FUNCTION public.buddy_tenant_proof(operation text, snapshot text)
+        RETURNS text LANGUAGE sql SECURITY DEFINER STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+            SELECT encode(public.hmac(convert_to('buddy-tenant-v1|buddy-sandboxes-system|' ||
+                o.namespace || '|' || o.id || '|' || o.user_id || '|' || o.policy_version || '|' || encode(sha256(convert_to(snapshot,'UTF8')),'hex'),'UTF8'),
+                k.secret,'sha256'),'hex')
+            FROM public.personal_tenant_operations o
+            JOIN public.personal_tenant_slots s ON s.operation_id=o.id AND s.user_id=o.user_id
+            CROSS JOIN tenant_private.signing_key k
+            WHERE snapshot::jsonb=o.policy_template AND o.id=operation AND o.status IN ('pending','retry_backoff','ready','repair_required')
+              AND o.policy_version ~ '^[a-zA-Z0-9][-_.a-zA-Z0-9]{0,62}$'
+              AND o.namespace ~ '^buddy-[a-z2-7]{26}$'
+              AND o.id ~ '^op_[a-z2-7]{26}$' AND o.user_id ~ '^[A-Za-z0-9_-]{16,64}$'
+        $fn$;
+        REVOKE ALL ON FUNCTION public.buddy_tenant_proof(text,text) FROM PUBLIC;
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'buddy_runtime') THEN
+            GRANT EXECUTE ON FUNCTION public.buddy_tenant_proof(text,text) TO buddy_runtime;
+        END IF;
+    END IF;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'buddy_runtime') THEN
         GRANT EXECUTE ON FUNCTION public.buddy_cleanup_provisioning_records(text, text) TO buddy_runtime;
         GRANT SELECT, INSERT, UPDATE ON TABLE public.system_settings TO buddy_runtime;
