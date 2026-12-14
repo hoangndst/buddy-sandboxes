@@ -90,10 +90,17 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		return err
 	}
 
-	pendingNamespaces, err := s.collectPendingProvisioningNamespaces(ctx, userID)
+	pendingNamespaces, activeLease, err := s.fencePendingProvisioningNamespaces(ctx, userID)
 	if err != nil {
 		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
 		return err
+	}
+	if activeLease {
+		if len(ownedNamespaces) > 0 {
+			_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
+		}
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
+		return fmt.Errorf("%w: namespace provisioning is currently in progress; please retry shortly", ErrNamespaceConflict)
 	}
 	pendingNamespaces = excludeStrings(pendingNamespaces, ownedNamespaces)
 
@@ -414,28 +421,48 @@ func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error
 	return nil
 }
 
-func (s *Store) collectPendingProvisioningNamespaces(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT p.namespace FROM personal_tenant_operations p
-		WHERE p.user_id = $1 AND p.status IN ('pending', 'retry_backoff', 'repair_required')
-		AND NOT EXISTS (
-			SELECT 1 FROM tenant_memberships tm
-			WHERE tm.namespace = p.namespace AND tm.role = 'owner' AND tm.user_id <> $1
-		)`, userID)
+func (s *Store) fencePendingProvisioningNamespaces(ctx context.Context, userID string) ([]string, bool, error) {
+	rows, err := s.pool.Query(ctx, `WITH target AS (
+			SELECT p.id, p.lease_expires_at
+			FROM personal_tenant_operations p
+			WHERE p.user_id = $1 AND p.status IN ('pending', 'retry_backoff', 'repair_required')
+			AND NOT EXISTS (
+				SELECT 1 FROM tenant_memberships tm
+				WHERE tm.namespace = p.namespace AND tm.role = 'owner' AND tm.user_id <> $1
+			)
+			FOR UPDATE
+		)
+		UPDATE personal_tenant_operations p
+		SET status = 'cancelled',
+			stage = 'cancelled',
+			failure_code = 'account_deleted',
+			lease_owner = NULL,
+			lease_id = NULL,
+			lease_expires_at = NULL,
+			updated_at = now()
+		FROM target
+		WHERE p.id = target.id
+		RETURNING p.namespace, COALESCE(target.lease_expires_at > now(), false)`, userID)
 	if err != nil {
-		return nil, fmt.Errorf("list pending provisioning namespaces: %w", err)
+		return nil, false, fmt.Errorf("fence pending provisioning namespaces: %w", err)
 	}
 	defer rows.Close()
 	var namespaces []string
+	activeLease := false
 	for rows.Next() {
 		var ns string
-		if err := rows.Scan(&ns); err != nil {
-			return nil, fmt.Errorf("scan pending provisioning namespace: %w", err)
+		var leased bool
+		if err := rows.Scan(&ns, &leased); err != nil {
+			return nil, false, fmt.Errorf("scan fenced provisioning namespace: %w", err)
+		}
+		if leased {
+			activeLease = true
 		}
 		if ns != "" {
 			namespaces = append(namespaces, ns)
 		}
 	}
-	return namespaces, rows.Err()
+	return namespaces, activeLease, rows.Err()
 }
 
 func excludeStrings(items, exclude []string) []string {

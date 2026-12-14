@@ -143,8 +143,8 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace IN ($1,$2))", nsBob, nsDave)
-		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE namespace IN ($1,$2)", nsBob, nsDave)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace IN ($1,$2) OR id LIKE 'op_pend_test_%')", nsBob, nsDave)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE namespace IN ($1,$2) OR id LIKE 'op_pend_test_%'", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace IN ($1,$2)", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name IN ($1,$2)", nsBob, nsDave)
 	})
@@ -260,7 +260,7 @@ func TestCollectPendingProvisioningNamespacesExcludesTransferred(t *testing.T) {
 		"op_xfer_"+suffix, alice.ID, alice.Email, nsAlice); err != nil {
 		t.Fatal(err)
 	}
-	got, err := store.collectPendingProvisioningNamespaces(ctx, alice.ID)
+	got, _, err := store.fencePendingProvisioningNamespaces(ctx, alice.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -101,24 +101,78 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, now: time.N
 
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
-// SyncStartupEnabled synchronizes personal_tenant_capacity.enabled with startup config while respecting runtime admin overrides.
-func (s *Store) SyncStartupEnabled(ctx context.Context, enabled bool) error {
-	effective := enabled
-	var raw []byte
-	var adminSet bool
-	err := s.pool.QueryRow(ctx, `SELECT value, (updated_by IS NOT NULL) FROM system_settings WHERE key = 'provisioning.enabled'`).Scan(&raw, &adminSet)
-	if err == nil && adminSet {
-		var override bool
-		if json.Unmarshal(raw, &override) == nil {
-			effective = override
+// SyncStartupConfig persists environment admission defaults for non-overridden system_settings
+// and synchronizes personal_tenant_capacity with the effective configuration.
+func (s *Store) SyncStartupConfig(ctx context.Context, config AdmissionConfig) error {
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin startup provisioning sync: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	enabledJSON, _ := json.Marshal(config.Enabled)
+	tenantLimitJSON, _ := json.Marshal(config.TenantLimit)
+	concurrentLimitJSON, _ := json.Marshal(config.ConcurrentLimit)
+	for _, item := range []struct {
+		key string
+		val []byte
+	}{
+		{"provisioning.enabled", enabledJSON},
+		{"provisioning.tenantLimit", tenantLimitJSON},
+		{"provisioning.concurrentLimit", concurrentLimitJSON},
+	} {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO system_settings(key, value, updated_at) VALUES($1, $2::jsonb, $3)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+			WHERE system_settings.updated_by IS NULL`,
+			item.key, string(item.val), now); err != nil {
+			return fmt.Errorf("sync startup setting %s: %w", item.key, err)
 		}
-	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read provisioning.enabled setting: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled = $1, updated_at = $2 WHERE id = true`, effective, s.now()); err != nil {
-		return fmt.Errorf("sync startup provisioning enabled state: %w", err)
+
+	effective := config
+	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
+	if err != nil {
+		return fmt.Errorf("read provisioning settings: %w", err)
 	}
-	return nil
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var adminSet bool
+		if scanErr := rows.Scan(&key, &raw, &adminSet); scanErr != nil {
+			return fmt.Errorf("scan provisioning setting: %w", scanErr)
+		}
+		if !adminSet {
+			continue
+		}
+		switch key {
+		case "provisioning.enabled":
+			var v bool
+			if json.Unmarshal(raw, &v) == nil {
+				effective.Enabled = v
+			}
+		case "provisioning.tenantLimit":
+			var v int
+			if json.Unmarshal(raw, &v) == nil && v >= 0 {
+				effective.TenantLimit = v
+			}
+		case "provisioning.concurrentLimit":
+			var v int
+			if json.Unmarshal(raw, &v) == nil && v >= 0 {
+				effective.ConcurrentLimit = v
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate provisioning settings: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled = $1, tenant_limit = $2, concurrent_limit = $3, policy_version = $4, updated_at = $5 WHERE id = true`,
+		effective.Enabled, effective.TenantLimit, effective.ConcurrentLimit, effective.PolicyVersion, now); err != nil {
+		return fmt.Errorf("sync startup provisioning capacity: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config AdmissionConfig) (Operation, bool, error) {
@@ -283,12 +337,12 @@ func resolveEffectiveAdmissionTx(ctx context.Context, tx pgx.Tx, config Admissio
 				}
 			case "provisioning.tenantLimit":
 				var v int
-				if json.Unmarshal(raw, &v) == nil && (adminSet || v > 0) && v >= 0 {
+				if json.Unmarshal(raw, &v) == nil && adminSet && v >= 0 {
 					effective.TenantLimit = v
 				}
 			case "provisioning.concurrentLimit":
 				var v int
-				if json.Unmarshal(raw, &v) == nil && (adminSet || v > 0) && v >= 0 {
+				if json.Unmarshal(raw, &v) == nil && adminSet && v >= 0 {
 					effective.ConcurrentLimit = v
 				}
 			}

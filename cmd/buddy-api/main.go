@@ -400,7 +400,7 @@ func main() {
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	syncCtx, cancelSync := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := userProvisioner.SyncStartupEnabled(syncCtx, runtimeCfg.personalTenantAdmission.Enabled); err != nil {
+	if err := userProvisioner.SyncStartupConfig(syncCtx, runtimeCfg.personalTenantAdmission); err != nil {
 		cancelSync()
 		log.Error(err, "failed to sync provisioning startup state")
 		os.Exit(1)

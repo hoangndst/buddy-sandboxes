@@ -123,6 +123,13 @@ func (p *Publisher) publishNext(ctx context.Context) error {
 		if c.TenantUID != "" {
 			return p.Store.Fail(ctx, *c, "tenant_lost", nil, false)
 		}
+		var stillActive bool
+		if checkErr := p.Store.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM personal_tenant_operations WHERE id=$1 AND lease_id=$2 AND lease_generation=$3 AND lease_expires_at>now() AND status='pending')`, c.ID, c.LeaseID, c.LeaseGeneration).Scan(&stillActive); checkErr != nil {
+			return checkErr
+		}
+		if !stillActive {
+			return ErrClaimLost
+		}
 		t = api.Tenant{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Spec: expected}
 		err = p.Client.Create(ctx, &t)
 	}
