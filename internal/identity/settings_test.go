@@ -82,4 +82,21 @@ func TestSystemSettingsAndUserQuotaPostgres(t *testing.T) {
 	if uCleared.MaxOwnedNamespaces != nil || uCleared.EffectiveMaxOwnedNamespaces != 5 {
 		t.Fatalf("unexpected user after clearing quota override: %+v", uCleared)
 	}
+
+	// Partial update of provisioningTenantLimit must preserve existing enabled=true/concurrent_limit=3 in personal_tenant_capacity.
+	if _, err := store.pool.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled=true, tenant_limit=10, concurrent_limit=3 WHERE id=true`); err != nil {
+		t.Fatalf("seed personal_tenant_capacity: %v", err)
+	}
+	newLimit := 25
+	if _, err := store.UpdateSystemSettings(ctx, userID, SystemSettingsPatch{ProvisioningTenantLimit: &newLimit}); err != nil {
+		t.Fatalf("partial UpdateSystemSettings(ProvisioningTenantLimit): %v", err)
+	}
+	var capEnabled bool
+	var capLimit, capConcurrent int
+	if err := store.pool.QueryRow(ctx, `SELECT enabled, tenant_limit, concurrent_limit FROM personal_tenant_capacity WHERE id=true`).Scan(&capEnabled, &capLimit, &capConcurrent); err != nil {
+		t.Fatalf("read personal_tenant_capacity: %v", err)
+	}
+	if !capEnabled || capLimit != 25 || capConcurrent != 3 {
+		t.Fatalf("personal_tenant_capacity = (%v, %d, %d), want (true, 25, 3)", capEnabled, capLimit, capConcurrent)
+	}
 }

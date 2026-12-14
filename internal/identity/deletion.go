@@ -90,8 +90,15 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		return err
 	}
 
+	pendingNamespaces, err := s.collectPendingProvisioningNamespaces(ctx, userID)
+	if err != nil {
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
+		return err
+	}
+	cleanupNamespaces := mergeUniqueStrings(ownedNamespaces, pendingNamespaces)
+
 	if preDBCleanup != nil {
-		if err := preDBCleanup(ctx, ownedNamespaces); err != nil {
+		if err := preDBCleanup(ctx, cleanupNamespaces); err != nil {
 			if len(ownedNamespaces) > 0 {
 				_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
 			}
@@ -405,4 +412,40 @@ func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error
 		}
 	}
 	return nil
+}
+
+func (s *Store) collectPendingProvisioningNamespaces(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT namespace FROM personal_tenant_operations
+		WHERE user_id = $1 AND status IN ('pending', 'retry_backoff', 'repair_required')`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list pending provisioning namespaces: %w", err)
+	}
+	defer rows.Close()
+	var namespaces []string
+	for rows.Next() {
+		var ns string
+		if err := rows.Scan(&ns); err != nil {
+			return nil, fmt.Errorf("scan pending provisioning namespace: %w", err)
+		}
+		if ns != "" {
+			namespaces = append(namespaces, ns)
+		}
+	}
+	return namespaces, rows.Err()
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, s := range append(append([]string(nil), a...), b...) {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }

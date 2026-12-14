@@ -194,4 +194,30 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 	if slotOwner != bob.ID {
 		t.Fatalf("slotOwner = %q, want %q", slotOwner, bob.ID)
 	}
+
+	// Deleting a user with a pending self-service namespace passes that pending namespace to preDBCleanup.
+	pendingNS := "buddy-pend-" + suffix
+	pendingOpID := "op_pend_test_" + suffix
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status)
+		VALUES($1, $2, $3, $4, 'Pending NS', 'user', 'create_namespace', decode('0506','hex'), decode('0708','hex'), 'v1', 'pending')`,
+		pendingOpID, bob.ID, bob.Email, pendingNS); err != nil {
+		t.Fatal(err)
+	}
+	var cleaned []string
+	if err := store.DeleteUserAccount(ctx, bob.ID, func(_ context.Context, namespaces []string) error {
+		cleaned = append(cleaned, namespaces...)
+		return nil
+	}); err != nil {
+		t.Fatalf("DeleteUserAccount with pending op: %v", err)
+	}
+	foundPending := false
+	for _, ns := range cleaned {
+		if ns == pendingNS {
+			foundPending = true
+		}
+	}
+	if !foundPending {
+		t.Fatalf("expected pending namespace %q in preDBCleanup targets %v", pendingNS, cleaned)
+	}
 }

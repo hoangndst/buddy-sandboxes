@@ -159,9 +159,12 @@ func (s *Store) UpdateSystemSettings(ctx context.Context, actorID string, patch 
 
 	if patch.ProvisioningEnabled != nil || patch.ProvisioningTenantLimit != nil || patch.ProvisioningConcurrentLimit != nil {
 		if _, err := tx.Exec(ctx, `UPDATE personal_tenant_capacity
-			SET enabled = $1, tenant_limit = $2, concurrent_limit = $3, updated_at = now()
+			SET enabled = COALESCE($1, enabled),
+				tenant_limit = COALESCE($2, tenant_limit),
+				concurrent_limit = COALESCE($3, concurrent_limit),
+				updated_at = now()
 			WHERE id = true`,
-			updated.ProvisioningEnabled, updated.ProvisioningTenantLimit, updated.ProvisioningConcurrentLimit); err != nil {
+			patch.ProvisioningEnabled, patch.ProvisioningTenantLimit, patch.ProvisioningConcurrentLimit); err != nil {
 			return SystemSettings{}, fmt.Errorf("sync personal_tenant_capacity: %w", err)
 		}
 	}
