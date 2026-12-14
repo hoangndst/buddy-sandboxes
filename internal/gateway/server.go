@@ -3,7 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,12 +16,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	"golang.org/x/time/rate"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -594,8 +600,9 @@ func NewServer(cfg Config) *Server {
 			sub.Mount("/agents", s.taskHandlers.AgentRouter())
 		}
 
-		// 5. Sandboxes
+		// 5. Sandboxes & Overview
 		sub.Mount("/sandboxes", sandboxRouter)
+		sub.Get("/overview", s.OverviewHandler)
 
 		// 6. Namespaces, Memberships & Invitations
 		sub.Route("/namespaces", func(nsRouter chi.Router) {
@@ -620,6 +627,114 @@ func NewServer(cfg Config) *Server {
 	}
 
 	return s
+}
+
+func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ns, ok := TenantNamespaceFromContext(r.Context())
+	if !ok || ns == "" {
+		http.Error(w, "Tenant namespace not resolved", http.StatusUnauthorized)
+		return
+	}
+
+	resp := apiv1.OverviewResponse{
+		Namespace:       ns,
+		RecentSandboxes: []apiv1.SandboxResponse{},
+	}
+
+	if s.handlers != nil && s.handlers.client != nil {
+		var sbxList sandboxesv1alpha1.SandboxList
+		if err := s.handlers.client.List(r.Context(), &sbxList, client.InNamespace(ns)); err != nil {
+			http.Error(w, fmt.Sprintf("Failed to list sandboxes: %v", err), http.StatusInternalServerError)
+			return
+		}
+		resp.SandboxesTotal = len(sbxList.Items)
+		mapped := make([]apiv1.SandboxResponse, 0, len(sbxList.Items))
+		for i := range sbxList.Items {
+			item := mapSandboxToResponse(&sbxList.Items[i])
+			if strings.EqualFold(item.Phase, string(sandboxesv1alpha1.SandboxPhaseRunning)) {
+				resp.SandboxesRunning++
+			}
+			mapped = append(mapped, item)
+		}
+		sort.Slice(mapped, func(i, j int) bool {
+			return mapped[i].CreatedAt.After(mapped[j].CreatedAt)
+		})
+		const maxRecentSandboxes = 8
+		if len(mapped) > maxRecentSandboxes {
+			mapped = mapped[:maxRecentSandboxes]
+		}
+		s.handlers.enrichSandboxResponses(r.Context(), ns, mapped)
+		resp.RecentSandboxes = mapped
+	}
+
+	if s.taskStore != nil {
+		tasksTotal, tasksActive, agentsTotal, err := s.countOverviewTasksAndAgents(r.Context(), ns)
+		if err != nil {
+			http.Error(w, "Unable to load overview counts", http.StatusInternalServerError)
+			return
+		}
+		resp.TasksTotal = tasksTotal
+		resp.TasksActive = tasksActive
+		resp.AgentsTotal = agentsTotal
+	}
+
+	type nsCredLister interface {
+		ListInNamespace(context.Context, string, string) ([]credentials.Metadata, error)
+	}
+	var credLister nsCredLister
+	if s.providerCredentials != nil {
+		credLister = s.providerCredentials
+	} else if s.handlers != nil && s.handlers.providerCredentials != nil {
+		if lister, ok := s.handlers.providerCredentials.(nsCredLister); ok {
+			credLister = lister
+		}
+	}
+	if credLister != nil {
+		creds, err := credLister.ListInNamespace(r.Context(), principal.ID, ns)
+		if err != nil {
+			http.Error(w, "Unable to load overview credential count", http.StatusInternalServerError)
+			return
+		}
+		resp.CredentialsTotal = len(creds)
+	}
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) countOverviewTasksAndAgents(ctx context.Context, ns string) (tasksTotal, tasksActive, agentsTotal int, err error) {
+	type overviewCounter interface {
+		CountOverview(context.Context, string) (int, int, int, error)
+	}
+	if counter, ok := s.taskStore.(overviewCounter); ok {
+		return counter.CountOverview(ctx, ns)
+	}
+	tasks, err := s.taskStore.ListTasks(ctx, store.TaskFilter{Namespace: ns})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	tasksTotal = len(tasks)
+	const statusPending = "pending"
+	for i := range tasks {
+		if tasks[i].Status == statusPending || tasks[i].Status == "running" {
+			tasksActive++
+		}
+	}
+	agentList, err := s.taskStore.ListAgents(ctx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	viewer := identity.Principal{ID: "overview", Role: identity.RoleUser}
+	for i := range agentList {
+		if agents.CanViewAgent(viewer, ns, &agentList[i]) {
+			agentsTotal++
+		}
+	}
+	return tasksTotal, tasksActive, agentsTotal, nil
 }
 
 func (s *Server) adminUserSandboxesHandler(w http.ResponseWriter, r *http.Request) {

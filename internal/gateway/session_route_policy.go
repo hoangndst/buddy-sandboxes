@@ -116,7 +116,7 @@ func sessionAuthRouteAllowed(method, path string) bool {
 
 func sessionManagementRouteAllowed(method, path string) bool {
 	switch {
-	case (method == http.MethodGet || method == http.MethodDelete) && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
+	case (method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete) && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
 		return true
 	case routeInGroup(path, "/api/v1/admin/users"):
 		return sessionAdminUserRouteAllowed(method, path)
@@ -177,6 +177,8 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case path == "/api/v1/sandboxes" || path == "/api/v1/sandboxes/":
 		return method == http.MethodGet || method == http.MethodPost
+	case path == "/api/v1/overview" || path == "/api/v1/overview/":
+		return method == http.MethodGet
 	default:
 		return false
 	}
@@ -244,6 +246,8 @@ func sessionRouteIsClassified(method, route string) bool {
 		return true
 	case routeInGroup(route, "/api/v1/sandboxes"):
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
+	case routeInGroup(route, "/api/v1/overview"):
+		return method == http.MethodGet
 	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"):
 		return true
 	case routeInGroup(route, "/api/v1/namespaces"), routeInGroup(route, "/api/v1/invitations"):

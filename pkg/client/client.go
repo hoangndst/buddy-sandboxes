@@ -391,6 +391,52 @@ func (c *Client) DeleteCredentialByID(ctx context.Context, id string) error {
 	return nil
 }
 
+// UpdateCredentialByID updates an existing provider credential by its stable ID.
+func (c *Client) UpdateCredentialByID(
+	ctx context.Context,
+	id string,
+	reqBody apiv1.UpdateCredentialRequest,
+) (*apiv1.CredentialMetadata, error) {
+	if err := c.validateCredentialEndpoint(); err != nil {
+		return nil, err
+	}
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return nil, fmt.Errorf("credential ID is required")
+	}
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("marshal update credential request: %w", err)
+	}
+	query := url.Values{}
+	query.Set("id", trimmedID)
+	targetURL := c.endpoint + "/api/v1/credentials?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	c.setHeaders(req)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := clientWithoutRedirects(c.httpClient).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("update credential by id: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf(
+			"update credential by id failed with status %d: %s",
+			resp.StatusCode,
+			strings.TrimSpace(string(respBody)),
+		)
+	}
+	var updated apiv1.CredentialMetadata
+	if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
+		return nil, fmt.Errorf("decode updated credential: %w", err)
+	}
+	return &updated, nil
+}
+
 // DeleteNamespace deletes an owner's namespace and its associated resources.
 func (c *Client) DeleteNamespace(ctx context.Context, namespace string) error {
 	if err := c.validateCredentialEndpoint(); err != nil {

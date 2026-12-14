@@ -65,6 +65,14 @@ for arg in "$@"; do
     esac
 done
 
+if [ -z "$MODEL_ID" ]; then
+    if [ -n "${OPENAI_BASE_URL:-}" ] && [ -n "${OPENAI_MODEL:-}" ]; then
+        normalize_model_arg "$OPENAI_MODEL"
+    elif [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -n "${ANTHROPIC_MODEL:-}" ]; then
+        normalize_model_arg "$ANTHROPIC_MODEL"
+    fi
+fi
+
 ANTHROPIC_SDK_BASE_URL="${ANTHROPIC_BASE_URL:-}"
 if [ -n "$ANTHROPIC_SDK_BASE_URL" ]; then
     ANTHROPIC_SDK_BASE_URL="${ANTHROPIC_SDK_BASE_URL%/}"

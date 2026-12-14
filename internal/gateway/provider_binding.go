@@ -195,6 +195,12 @@ func BuildProviderBinding(
 		corev1.EnvVar{Name: "BUDDY_PROVIDER_MODE", Value: "broker"},
 	)
 	sbx.Spec.Network.AllowAPIBroker = true
+	if params.CredentialID != "" {
+		if sbx.Annotations == nil {
+			sbx.Annotations = make(map[string]string)
+		}
+		sbx.Annotations[sandboxCredentialIDAnnotation] = params.CredentialID
+	}
 
 	return hash, nil
 }

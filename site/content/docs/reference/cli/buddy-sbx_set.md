@@ -54,5 +54,6 @@ Supported subcommands:
 
 * [buddy-sbx](../)	 - buddy-sbx is a developer CLI for managing isolated AI coding-agent sandboxes
 * [buddy-sbx set role](../buddy-sbx_set_role/)	 - Update a user's role
+* [buddy-sbx set secret](../buddy-sbx_set_secret/)	 - Update or rotate a provider credential by ID
 * [buddy-sbx set user](../buddy-sbx_set_user/)	 - Enable or disable a user account
 

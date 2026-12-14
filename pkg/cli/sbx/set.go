@@ -6,6 +6,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 func newSetCmd(opts ...*RootOptions) *cobra.Command {
@@ -33,6 +36,7 @@ Supported subcommands:
 
 	cmd.AddCommand(newSetRoleCmd(opt))
 	cmd.AddCommand(newSetUserCmd(opt))
+	cmd.AddCommand(newSetSecretCmd(opt))
 
 	return cmd
 }
@@ -98,6 +102,117 @@ func newSetUserCmd(opts ...*RootOptions) *cobra.Command {
 
 	cmd.Flags().BoolVar(&flagDisable, "disable", false, "Disable the user account")
 	cmd.Flags().BoolVar(&flagEnable, "enable", false, "Enable the user account")
+	return cmd
+}
 
+func newSetSecretCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	var (
+		credID        string
+		name          string
+		baseURL       string
+		model         string
+		authType      string
+		rpm           int
+		maxConcurrent int
+		tpm           int64
+		rotateKey     bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "secret",
+		Short: "Update or rotate a provider credential by ID",
+		Args:  cobra.NoArgs,
+		Example: `  # Rename or update the default model on an existing credential
+  buddy-sbx set secret --credential-id cred-123 --name prod --model gpt-5
+
+  # Rotate the API key while keeping existing agent and task bindings
+  buddy-sbx set secret --credential-id cred-123 --rotate-key`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(credID) == "" {
+				return fmt.Errorf("--credential-id is required")
+			}
+			var patch apiv1.UpdateCredentialRequest
+			changed := false
+			if cmd.Flags().Changed("name") {
+				if err := credentials.ValidateCredentialName(name); err != nil {
+					return err
+				}
+				v := strings.TrimSpace(name)
+				patch.Name = &v
+				changed = true
+			}
+			if cmd.Flags().Changed("url") {
+				v := strings.TrimSpace(baseURL)
+				patch.BaseURL = &v
+				changed = true
+			}
+			if cmd.Flags().Changed("model") {
+				v := strings.TrimSpace(model)
+				patch.DefaultModel = &v
+				changed = true
+			}
+			if cmd.Flags().Changed("auth-type") {
+				v := strings.TrimSpace(authType)
+				patch.AuthType = &v
+				changed = true
+			}
+			if cmd.Flags().Changed("rpm") {
+				if rpm < 0 {
+					return fmt.Errorf("--rpm cannot be negative")
+				}
+				patch.RequestsPerMinute = &rpm
+				changed = true
+			}
+			if cmd.Flags().Changed("max-concurrent") {
+				if maxConcurrent < 0 {
+					return fmt.Errorf("--max-concurrent cannot be negative")
+				}
+				patch.MaxConcurrent = &maxConcurrent
+				changed = true
+			}
+			if cmd.Flags().Changed("tpm") {
+				if tpm < 0 {
+					return fmt.Errorf("--tpm cannot be negative")
+				}
+				patch.TokensPerMinute = &tpm
+				changed = true
+			}
+			if rotateKey {
+				key, err := readSecretValue(credentials.ServiceDescriptor{
+					DisplayName: "Provider",
+					Kind:        credentials.ServiceKindProvider,
+				})
+				if err != nil {
+					return err
+				}
+				patch.Value = &key
+				changed = true
+			}
+			if !changed {
+				return fmt.Errorf("specify at least one field to update or --rotate-key")
+			}
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			updated, err := c.UpdateCredentialByID(cmd.Context(), credID, patch)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Updated credential %s (%s/%s)\n", updated.ID, updated.Service, updated.Name)
+			return err
+		},
+	}
+
+	cmd.Flags().StringVar(&credID, "credential-id", "", "Credential ID to update")
+	cmd.Flags().StringVar(&name, "name", "", "Updated credential name")
+	cmd.Flags().StringVar(&baseURL, "url", "", "Updated custom endpoint URL (empty to clear)")
+	cmd.Flags().StringVar(&model, "model", "", "Updated default model (empty to clear)")
+	cmd.Flags().StringVar(&authType, "auth-type", "", "Updated auth type (empty to clear)")
+	cmd.Flags().IntVar(&rpm, "rpm", 0, "Updated requests per minute limit (0 to clear)")
+	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "Updated max concurrent requests limit (0 to clear)")
+	cmd.Flags().Int64Var(&tpm, "tpm", 0, "Updated tokens per minute limit (0 to clear)")
+	cmd.Flags().BoolVar(&rotateKey, "rotate-key", false, "Prompt or read stdin to rotate the API key")
 	return cmd
 }

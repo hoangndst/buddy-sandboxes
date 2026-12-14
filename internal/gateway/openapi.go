@@ -1643,6 +1643,37 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "updateCredentialByID",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/credentials",
+		Summary:       "Update credential by ID",
+		Description:   "Updates metadata or rotates the secret value of an existing provider credential by its credential ID.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Credentials"},
+	}, func(ctx context.Context, input *struct {
+		ID   string                        `query:"id" doc:"Credential ID"`
+		Body apiv1.UpdateCredentialRequest `json:"body"`
+	}) (*struct {
+		Body apiv1.CredentialMetadata
+	}, error) {
+		return &struct{ Body apiv1.CredentialMetadata }{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getOverview",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/overview",
+		Summary:       "Get workspace overview",
+		Description:   "Returns aggregate resource counts and recent sandboxes for the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Sandboxes"},
+	}, func(ctx context.Context, input *struct{}) (*struct {
+		Body apiv1.OverviewResponse
+	}, error) {
+		return &struct{ Body apiv1.OverviewResponse }{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "deleteCredentialByID",
 		Method:        http.MethodDelete,
 		Path:          "/api/v1/credentials",

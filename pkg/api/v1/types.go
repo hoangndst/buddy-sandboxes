@@ -182,6 +182,18 @@ type SetCredentialRequest struct {
 	TokensPerMinute   int64  `json:"tokensPerMinute,omitempty"`
 }
 
+// UpdateCredentialRequest defines partial updates for an existing provider credential.
+type UpdateCredentialRequest struct {
+	Name              *string `json:"name,omitempty"`
+	Value             *string `json:"value,omitempty"`
+	BaseURL           *string `json:"baseUrl,omitempty"`
+	DefaultModel      *string `json:"defaultModel,omitempty"`
+	AuthType          *string `json:"authType,omitempty"`
+	RequestsPerMinute *int    `json:"requestsPerMinute,omitempty"`
+	MaxConcurrent     *int    `json:"maxConcurrent,omitempty"`
+	TokensPerMinute   *int64  `json:"tokensPerMinute,omitempty"`
+}
+
 // NetworkSpec configures sandbox network boundaries.
 type NetworkSpec struct {
 	AllowAPIBroker       bool     `json:"allowAPIBroker,omitempty"`
@@ -210,6 +222,9 @@ type SandboxResponse struct {
 	PodUID                  string              `json:"podUID,omitempty"`
 	PodIP                   string              `json:"podIP,omitempty"`
 	Labels                  map[string]string   `json:"labels,omitempty"`
+	CredentialID            *string             `json:"credentialId,omitempty"`
+	CredentialName          *string             `json:"credentialName,omitempty"`
+	CredentialService       *string             `json:"credentialService,omitempty"`
 	Workspace               *WorkspaceSpec      `json:"workspace,omitempty"`
 	WorkspaceRef            string              `json:"workspaceRef,omitempty"`
 	EffectiveWorkspace      *EffectiveWorkspace `json:"effectiveWorkspace,omitempty"`
@@ -229,6 +244,18 @@ type SandboxResponse struct {
 type ListSandboxesResponse struct {
 	Items []SandboxResponse `json:"items"`
 	Total int               `json:"total"`
+}
+
+// OverviewResponse summarizes active namespace counts and recent sandboxes.
+type OverviewResponse struct {
+	Namespace        string            `json:"namespace"`
+	SandboxesTotal   int               `json:"sandboxesTotal"`
+	SandboxesRunning int               `json:"sandboxesRunning"`
+	TasksTotal       int               `json:"tasksTotal"`
+	TasksActive      int               `json:"tasksActive"`
+	AgentsTotal      int               `json:"agentsTotal"`
+	CredentialsTotal int               `json:"credentialsTotal"`
+	RecentSandboxes  []SandboxResponse `json:"recentSandboxes"`
 }
 
 // ResizeMessage communicates terminal dimension changes across Channel 4.
