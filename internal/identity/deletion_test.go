@@ -269,4 +269,50 @@ func TestCollectPendingProvisioningNamespacesExcludesTransferred(t *testing.T) {
 			t.Fatalf("expected transferred namespace %q to be excluded from %v", nsAlice, got)
 		}
 	}
+
+	// Active-lease cancellation rejects deletion with ErrNamespaceConflict while preserving the
+	// cleanup target for subsequent retries once the lease expires.
+	nsCarol := "buddy-xfer-c-" + suffix
+	if err := store.EnableNamespace(ctx, nsCarol); err != nil {
+		t.Fatal(err)
+	}
+	retryNS := "buddy-retry-" + suffix
+	retryOpID := "op_retry_" + suffix
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE id = $1", retryOpID)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace = $1", nsCarol)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name = $1", nsCarol)
+	})
+	carol, err := store.CreateUser(ctx, "carol-xfer-"+suffix+"@example.com", "Carol", nsCarol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status, lease_owner, lease_id, lease_expires_at)
+		VALUES($1, $2, $3, $4, 'Retry NS', 'user', 'create_namespace', decode('2122','hex'), decode('2324','hex'), 'v1', 'pending', 'worker-1', 'lease-1', now() + interval '10 seconds')`,
+		retryOpID, carol.ID, carol.Email, retryNS); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteUserAccount(ctx, carol.ID, nil); !errors.Is(err, ErrNamespaceConflict) {
+		t.Fatalf("expected ErrNamespaceConflict while lease active, got %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE personal_tenant_operations SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, retryOpID); err != nil {
+		t.Fatal(err)
+	}
+	var retriedPending []string
+	if err := store.DeleteUserAccount(ctx, carol.ID, func(_ context.Context, _, pending []string) error {
+		retriedPending = append(retriedPending, pending...)
+		return nil
+	}); err != nil {
+		t.Fatalf("retry DeleteUserAccount after lease expiry: %v", err)
+	}
+	foundRetry := false
+	for _, ns := range retriedPending {
+		if ns == retryNS {
+			foundRetry = true
+		}
+	}
+	if !foundRetry {
+		t.Fatalf("expected cancelled namespace %q to be retained in retry pending targets %v", retryNS, retriedPending)
+	}
 }

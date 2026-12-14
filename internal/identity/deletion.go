@@ -425,7 +425,8 @@ func (s *Store) fencePendingProvisioningNamespaces(ctx context.Context, userID s
 	rows, err := s.pool.Query(ctx, `WITH target AS (
 			SELECT p.id, p.lease_expires_at
 			FROM personal_tenant_operations p
-			WHERE p.user_id = $1 AND p.status IN ('pending', 'retry_backoff', 'repair_required')
+			WHERE p.user_id = $1
+			AND (p.status IN ('pending', 'retry_backoff', 'repair_required') OR (p.status = 'cancelled' AND p.failure_code = 'account_deleted'))
 			AND NOT EXISTS (
 				SELECT 1 FROM tenant_memberships tm
 				WHERE tm.namespace = p.namespace AND tm.role = 'owner' AND tm.user_id <> $1
@@ -436,9 +437,6 @@ func (s *Store) fencePendingProvisioningNamespaces(ctx context.Context, userID s
 		SET status = 'cancelled',
 			stage = 'cancelled',
 			failure_code = 'account_deleted',
-			lease_owner = NULL,
-			lease_id = NULL,
-			lease_expires_at = NULL,
 			updated_at = now()
 		FROM target
 		WHERE p.id = target.id
