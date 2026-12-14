@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -1058,5 +1060,127 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 	}
 	if gotOtherExec.CredentialName != nil || gotOtherExec.CredentialService != nil {
 		t.Fatalf("expected nil cross-user exec credential metadata, got name=%v svc=%v", gotOtherExec.CredentialName, gotOtherExec.CredentialService)
+	}
+}
+
+func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
+	db, _ := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	schema := fmt.Sprintf("test_mig_033_%d", time.Now().UnixNano())
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire conn: %v", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SET search_path TO public")
+		_, _ = conn.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		conn.Release()
+	}()
+
+	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "SET search_path TO "+schema); err != nil {
+		t.Fatalf("set search_path: %v", err)
+	}
+
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		if entry.Name() >= "033_namespace_only_credentials.sql" {
+			break
+		}
+		sqlBytes, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		if _, err := conn.Exec(ctx, string(sqlBytes)); err != nil {
+			t.Fatalf("apply %s: %v", entry.Name(), err)
+		}
+	}
+
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO namespace_registry(name, display_name) VALUES ('ns-a', 'Namespace A');
+		INSERT INTO users(id, email, display_name, role, namespace) VALUES
+			('u1', 'u1@example.com', 'User 1', 'user', 'ns-a'),
+			('u2', 'u2@example.com', 'User 2', 'user', 'ns-a');
+		-- Existing namespace openai credential named 'shared' + colliding user credential for u1
+		INSERT INTO service_credentials(id, user_id, namespace, service, scope, target_key, ciphertext, key_version, updated_at) VALUES
+			('cred_ns_openai', NULL, 'ns-a', 'openai', 'namespace', 'shared', '\x01', 1, now() - interval '2 hours'),
+			('cred_u1_openai', 'u1', NULL, 'openai', 'user', 'shared', '\x02', 1, now() - interval '1 hour'),
+			-- Two colliding user github credentials (u2 is newer so u2 wins promotion)
+			('cred_u1_gh', 'u1', NULL, 'github', 'user', 'github.com/org/repo', '\x03', 1, now() - interval '2 hours'),
+			('cred_u2_gh', 'u2', NULL, 'github', 'user', 'github.com/org/repo', '\x04', 1, now() - interval '1 hour');
+		INSERT INTO broker_capabilities(token_hash, user_id, namespace, sandbox_name, creation_id, service, credential_id, credential_key, allowed_routes, state, expires_at) VALUES
+			('\xaa'::bytea, 'u1', 'ns-a', 'sbx-1', 'cr-1', 'openai', 'cred_u1_openai', 'shared', ARRAY['/v1/chat/completions']::text[], 'active', now() + interval '1 hour');
+		INSERT INTO git_sandbox_bindings(id, user_id, credential_id, namespace, sandbox_name, creation_id, host, repository_path, scope, state, expires_at) VALUES
+			('gsb_u1', 'u1', 'cred_u1_gh', 'ns-a', 'sbx-1', 'cr-1', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour');
+		INSERT INTO tasks(id, user_id, namespace, workspace_name, prompt, status, idempotency_key, credential_id) VALUES
+			('task_u1_openai', 'u1', 'ns-a', 'ws-1', 'p1', 'pending', 'idem-1', 'cred_u1_openai'),
+			('task_u1_gh', 'u1', 'ns-a', 'ws-1', 'p2', 'pending', 'idem-2', 'cred_u1_gh');
+	`); err != nil {
+		t.Fatalf("seed pre-033 data: %v", err)
+	}
+
+	mig033, err := migrationFiles.ReadFile("migrations/033_namespace_only_credentials.sql")
+	if err != nil {
+		t.Fatalf("read 033: %v", err)
+	}
+	if _, err := conn.Exec(ctx, string(mig033)); err != nil {
+		t.Fatalf("apply 033: %v", err)
+	}
+
+	var userScopedCount int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM service_credentials WHERE scope = 'user'`).Scan(&userScopedCount); err != nil {
+		t.Fatalf("count user scope: %v", err)
+	}
+	if userScopedCount != 0 {
+		t.Fatalf("expected 0 user-scoped credentials after 033, got %d", userScopedCount)
+	}
+
+	const wantNamespaceScope = "namespace"
+	var openaiScope, openaiTarget string
+	if err := conn.QueryRow(ctx, `SELECT scope, target_key FROM service_credentials WHERE id = 'cred_u1_openai'`).Scan(&openaiScope, &openaiTarget); err != nil {
+		t.Fatalf("query preserved openai cred: %v", err)
+	}
+	if openaiScope != wantNamespaceScope || openaiTarget != "shared-cred_u1_open" {
+		t.Fatalf("unexpected preserved openai cred: scope=%q target_key=%q", openaiScope, openaiTarget)
+	}
+
+	var capOpenAIKey string
+	if err := conn.QueryRow(ctx, `SELECT credential_key FROM broker_capabilities WHERE token_hash = '\xaa'::bytea`).Scan(&capOpenAIKey); err != nil {
+		t.Fatalf("query openai capability: %v", err)
+	}
+	if capOpenAIKey != openaiTarget {
+		t.Fatalf("expected openai capability key %q, got %q", openaiTarget, capOpenAIKey)
+	}
+
+	var gsbCredID, gsbScope string
+	if err := conn.QueryRow(ctx, `SELECT credential_id, scope FROM git_sandbox_bindings WHERE id = 'gsb_u1'`).Scan(&gsbCredID, &gsbScope); err != nil {
+		t.Fatalf("query git_sandbox_bindings: %v", err)
+	}
+	if gsbCredID != "cred_u2_gh" || gsbScope != wantNamespaceScope {
+		t.Fatalf("expected git_sandbox_bindings migrated to (cred_u2_gh, namespace), got (%q, %q)", gsbCredID, gsbScope)
+	}
+
+	var taskOpenAICred, taskGHCred string
+	if err := conn.QueryRow(ctx, `SELECT credential_id FROM tasks WHERE id = 'task_u1_openai'`).Scan(&taskOpenAICred); err != nil {
+		t.Fatalf("query task_u1_openai: %v", err)
+	}
+	if taskOpenAICred != "cred_u1_openai" {
+		t.Fatalf("expected task_u1_openai credential_id cred_u1_openai, got %q", taskOpenAICred)
+	}
+	if err := conn.QueryRow(ctx, `SELECT credential_id FROM tasks WHERE id = 'task_u1_gh'`).Scan(&taskGHCred); err != nil {
+		t.Fatalf("query task_u1_gh: %v", err)
+	}
+	if taskGHCred != "cred_u2_gh" {
+		t.Fatalf("expected task_u1_gh credential_id migrated to cred_u2_gh, got %q", taskGHCred)
 	}
 }

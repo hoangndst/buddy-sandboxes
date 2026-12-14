@@ -20,6 +20,73 @@ FROM (
 ) chosen
 WHERE sc.id = chosen.id;
 
+UPDATE service_credentials sc
+SET scope = 'namespace',
+    namespace = u.namespace,
+    user_id = NULL,
+    target_key = sc.target_key || '-' || substr(sc.id, 1, 12)
+FROM users u
+JOIN namespace_registry nr ON nr.name = u.namespace
+WHERE sc.scope = 'user'
+  AND sc.service <> 'github'
+  AND u.id = sc.user_id
+  AND NOT EXISTS (
+      SELECT 1 FROM service_credentials existing
+      WHERE existing.scope = 'namespace'
+        AND existing.namespace = u.namespace
+        AND existing.service = sc.service
+        AND existing.target_key = sc.target_key || '-' || substr(sc.id, 1, 12)
+  );
+
+UPDATE broker_capabilities bc
+SET credential_key = sc.target_key
+FROM service_credentials sc
+WHERE bc.credential_id = sc.id
+  AND bc.credential_key <> sc.target_key;
+
+UPDATE git_sandbox_bindings gsb
+SET credential_id = winner.id,
+    scope = 'namespace'
+FROM service_credentials loser
+JOIN users u ON u.id = loser.user_id
+JOIN service_credentials winner
+  ON winner.scope = 'namespace'
+ AND winner.namespace = u.namespace
+ AND winner.service = loser.service
+ AND winner.target_key = loser.target_key
+WHERE loser.scope = 'user'
+  AND gsb.credential_id = loser.id;
+
+UPDATE broker_capabilities bc
+SET credential_id = winner.id
+FROM service_credentials loser
+JOIN users u ON u.id = loser.user_id
+JOIN service_credentials winner
+  ON winner.scope = 'namespace'
+ AND winner.namespace = u.namespace
+ AND winner.service = loser.service
+ AND winner.target_key = loser.target_key
+WHERE loser.scope = 'user'
+  AND bc.credential_id = loser.id;
+
+UPDATE tasks t
+SET credential_id = winner.id
+FROM service_credentials loser
+JOIN users u ON u.id = loser.user_id
+JOIN service_credentials winner
+  ON winner.scope = 'namespace'
+ AND winner.namespace = u.namespace
+ AND winner.service = loser.service
+ AND winner.target_key = loser.target_key
+WHERE loser.scope = 'user'
+  AND t.credential_id = loser.id;
+
+UPDATE tasks t
+SET credential_id = NULL
+FROM service_credentials loser
+WHERE loser.scope = 'user'
+  AND t.credential_id = loser.id;
+
 DELETE FROM service_credentials
 WHERE scope = 'user';
 
