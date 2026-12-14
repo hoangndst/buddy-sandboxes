@@ -27,11 +27,12 @@ func newCreateCmd(opts ...*RootOptions) *cobra.Command {
 		Long: `Create provisions new platform resources.
 
 Supported resource types:
-  - agent   (register an autonomous agent configuration)
-  - task    (create and dispatch an autonomous agent task)
-  - secret  (store a provider credential or Git token)
-  - user    (create a platform user with a dedicated namespace)
-  - token   (issue a login token for a user)`,
+  - agent     (register an autonomous agent configuration)
+  - task      (create and dispatch an autonomous agent task)
+  - secret    (store a provider credential or Git token)
+  - namespace (provision a new namespace owned by your account)
+  - user      (create a platform user with a dedicated namespace)
+  - token     (issue a login token for a user)`,
 		Example: `  # Create an agent configuration
   buddy-sbx create agent "Go Reviewer" --harness codex --model gpt-5
 
@@ -57,6 +58,7 @@ Supported resource types:
 	cmd.AddCommand(newCreateAgentCmd(opt))
 	cmd.AddCommand(newCreateTaskCmd(opt))
 	cmd.AddCommand(newCreateSecretCmd(opt))
+	cmd.AddCommand(newCreateNamespaceCmd(opt))
 	cmd.AddCommand(newCreateUserCmd(opt))
 	cmd.AddCommand(newCreateTokenCmd(opt))
 
@@ -349,6 +351,64 @@ func newCreateUserCmd(opts ...*RootOptions) *cobra.Command {
 
 	cmd.Flags().StringVar(&email, "email", "", "User email address (required)")
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Unsupported: Buddy assigns a personal namespace")
+	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 2*time.Minute, "Maximum time to wait for namespace readiness")
+
+	return cmd
+}
+
+func newCreateNamespaceCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	var waitTimeout time.Duration
+
+	cmd := &cobra.Command{
+		Use:     "namespace <display-name>",
+		Aliases: []string{"ns"},
+		Short:   "Provision a new namespace owned by your account",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if waitTimeout <= 0 {
+				return fmt.Errorf("--wait-timeout must be greater than 0")
+			}
+			displayName := strings.TrimSpace(args[0])
+			if displayName == "" {
+				return fmt.Errorf("namespace display name is required")
+			}
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			op, err := c.CreateNamespace(cmd.Context(), displayName, uuid.NewString())
+			if err != nil {
+				return err
+			}
+			deadline := time.Now().Add(waitTimeout)
+			for !isTerminalProvisioningStatus(op.Status) && time.Now().Before(deadline) {
+				select {
+				case <-cmd.Context().Done():
+					return cmd.Context().Err()
+				case <-time.After(time.Second):
+				}
+				op, err = c.GetNamespaceProvisioningStatus(cmd.Context(), op.OperationID)
+				if err != nil {
+					return err
+				}
+			}
+			if !isTerminalProvisioningStatus(op.Status) {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(),
+					"Namespace provisioning %s remains %s (Namespace: %s).\n",
+					op.OperationID, op.Status, op.Namespace)
+				return err
+			}
+			if op.Status != provisioningStatusReady {
+				return fmt.Errorf("namespace provisioning %s ended in %s (code: %s)",
+					op.OperationID, op.Status, op.FailureCode)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created namespace %s (Display Name: %s, Status: %s)\n",
+				op.Namespace, op.DisplayName, provisioningStatusReady)
+			return err
+		},
+	}
+
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 2*time.Minute, "Maximum time to wait for namespace readiness")
 
 	return cmd

@@ -124,6 +124,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return sessionAdminProvisioningRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/harnesses"):
 		return sessionAdminHarnessRouteAllowed(method, path)
+	case routeInGroup(path, "/api/v1/admin/settings"):
+		return path == "/api/v1/admin/settings" && (method == http.MethodGet || method == http.MethodPatch)
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
 		return true
 	case strings.HasPrefix(path, "/api/v1/credentials/"):
@@ -139,12 +141,15 @@ func sessionNamespaceRouteAllowed(method, path string) bool {
 		return method == http.MethodPost
 	}
 	if path == "/api/v1/namespaces" || path == "/api/v1/namespaces/" {
-		return method == http.MethodGet
+		return method == http.MethodGet || method == http.MethodPost
 	}
 	if !strings.HasPrefix(path, "/api/v1/namespaces/") {
 		return false
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 5 && parts[3] == "provisioning" && operationIDPattern.MatchString(parts[4]) {
+		return method == http.MethodGet
+	}
 	// /api/v1/namespaces/{namespace}
 	if len(parts) == 4 && parts[3] != "" {
 		return method == http.MethodPatch || method == http.MethodDelete
@@ -187,7 +192,8 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 func sessionRouteRequiresAdmin(path string) bool {
 	return routeInGroup(path, "/api/v1/admin/users") ||
 		routeInGroup(path, "/api/v1/admin/provisioning") ||
-		routeInGroup(path, "/api/v1/admin/harnesses")
+		routeInGroup(path, "/api/v1/admin/harnesses") ||
+		routeInGroup(path, "/api/v1/admin/settings")
 }
 
 func sessionAdminProvisioningRouteAllowed(method, path string) bool {
@@ -221,7 +227,7 @@ func sessionAdminUserRouteAllowed(method, path string) bool {
 	case 5:
 		return method == http.MethodPatch
 	case 6:
-		return parts[5] == "role" && method == http.MethodPatch || parts[5] == pathSegmentTokens && method == http.MethodPost || parts[5] == pathSegmentSandboxes && method == http.MethodGet
+		return (parts[5] == "role" || parts[5] == "quota") && method == http.MethodPatch || parts[5] == pathSegmentTokens && method == http.MethodPost || parts[5] == pathSegmentSandboxes && method == http.MethodGet
 	case 7:
 		return (parts[5] == pathSegmentTokens || parts[5] == pathSegmentSandboxes) && method == http.MethodDelete
 	default:
@@ -236,7 +242,7 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/settings"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true

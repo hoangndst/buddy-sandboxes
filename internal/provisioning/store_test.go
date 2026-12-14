@@ -242,3 +242,83 @@ func TestFailReleasesSlotAndPendingIdentityPostgres(t *testing.T) {
 		t.Fatalf("replacement reservation=%+v replayed=%v err=%v", next, replayed, err)
 	}
 }
+
+func TestSelfServiceNamespaceProvisioningQuotaAndComplete(t *testing.T) {
+	s, actorID := provisioningTestStore(t)
+	config := AdmissionConfig{Enabled: true, TenantLimit: 10, ConcurrentLimit: 5, PolicyVersion: "v1", Policy: testTenantPolicy()}
+	ctx := t.Context()
+
+	userNS := "ns-self-" + actorID
+	if _, err := s.pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name, ready) VALUES($1, 'Home', true)`, userNS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET namespace=$2, max_owned_namespaces=2 WHERE id=$1`,
+		actorID, userNS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner')`, userNS, actorID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM personal_tenant_slots WHERE user_id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM provisioning_idempotency WHERE actor_user_id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM personal_tenant_operations WHERE user_id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name=$1`, userNS)
+	})
+
+	op, replayed, err := s.Reserve(ctx, ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         ReservationSourceUser,
+		Action:         ReservationActionCreateNS,
+		DisplayName:    "Project Two",
+		IdempotencyKey: actorID + "-ns-2",
+	}, config)
+	if err != nil || replayed {
+		t.Fatalf("Reserve create_namespace: op=%+v replayed=%v err=%v", op, replayed, err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name=$1`, op.Namespace)
+	})
+
+	// Second in-flight reservation exceeds quota (1 owned + 1 in-flight == 2)
+	if _, _, err := s.Reserve(ctx, ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         ReservationSourceUser,
+		Action:         ReservationActionCreateNS,
+		DisplayName:    "Project Three",
+		IdempotencyKey: actorID + "-ns-3",
+	}, config); !errors.Is(err, ErrNamespaceQuotaExceeded) {
+		t.Fatalf("expected ErrNamespaceQuotaExceeded, got %v", err)
+	}
+
+	if _, err := s.GetUserOperation(ctx, "usr_other", op.ID); !errors.Is(err, ErrOperation) {
+		t.Fatalf("expected ErrOperation for other user, got %v", err)
+	}
+	got, err := s.GetUserOperation(ctx, actorID, op.ID)
+	if err != nil || got.ID != op.ID {
+		t.Fatalf("GetUserOperation: got=%+v err=%v", got, err)
+	}
+
+	claim, err := s.Claim(ctx, "worker-ns")
+	if err != nil || claim == nil {
+		t.Fatalf("Claim: claim=%+v err=%v", claim, err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE personal_tenant_operations SET tenant_uid=$1 WHERE id=$2`, "tenant-uid-ns", claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	verifiedUntil := s.now().Add(30 * time.Second)
+	claim.TenantUID = "tenant-uid-ns"
+	claim.NamespaceUID = "ns-uid-ns"
+	claim.VerifiedUntil = &verifiedUntil
+	readyOp, err := s.Complete(ctx, *claim)
+	const wantReadyStatus = "ready"
+	if err != nil || readyOp.Status != wantReadyStatus {
+		t.Fatalf("Complete: op=%+v err=%v", readyOp, err)
+	}
+
+	var role string
+	if err := s.pool.QueryRow(ctx, `SELECT role FROM tenant_memberships WHERE namespace=$1 AND user_id=$2`, op.Namespace, actorID).Scan(&role); err != nil || role != "owner" {
+		t.Fatalf("expected owner membership for %s, got role=%q err=%v", op.Namespace, role, err)
+	}
+}

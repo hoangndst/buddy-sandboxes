@@ -164,7 +164,7 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		opID, dave.ID, dave.Email, nsDave); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.pool.Exec(ctx, `INSERT INTO personal_tenant_slots(user_id, operation_id) VALUES($1, $2)`, dave.ID, opID); err != nil {
+	if _, err := store.pool.Exec(ctx, `INSERT INTO personal_tenant_slots(namespace, user_id, operation_id) VALUES($1, $2, $3)`, nsDave, dave.ID, opID); err != nil {
 		t.Fatal(err)
 	}
 	_, rawInvBob, err := store.CreateNamespaceInvitation(ctx, nsDave, bob.Email, NamespaceRoleAdmin, dave.ID, time.Hour)
@@ -191,7 +191,7 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 	if err := store.pool.QueryRow(ctx, `SELECT user_id FROM personal_tenant_slots WHERE operation_id = $1`, opID).Scan(&slotOwner); err != nil {
 		t.Fatalf("expected capacity slot to be preserved after ownership transfer: %v", err)
 	}
-	if slotOwner != "ns:"+nsDave {
-		t.Fatalf("slotOwner = %q, want %q", slotOwner, "ns:"+nsDave)
+	if slotOwner != bob.ID {
+		t.Fatalf("slotOwner = %q, want %q", slotOwner, bob.ID)
 	}
 }

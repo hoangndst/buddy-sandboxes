@@ -99,29 +99,75 @@ type ExternalIdentitySummary struct {
 
 // WhoAmIResponse represents the authenticated caller identity and assigned namespace.
 type WhoAmIResponse struct {
-	ID                         string                    `json:"id,omitempty"`
-	Email                      string                    `json:"email,omitempty"`
-	User                       string                    `json:"user"`
-	Namespace                  string                    `json:"namespace"`
-	ActiveNamespace            string                    `json:"activeNamespace,omitempty"`
-	ActiveNamespaceDisplayName string                    `json:"activeNamespaceDisplayName,omitempty"`
-	ActiveNamespaceRole        string                    `json:"activeNamespaceRole,omitempty"`
-	Namespaces                 []NamespaceSummary        `json:"namespaces,omitempty"`
-	Role                       string                    `json:"role,omitempty"`
-	Roles                      []string                  `json:"roles,omitempty"`
-	AuthMode                   string                    `json:"authMode"`
-	ExternalIdentities         []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
+	ID                          string                    `json:"id,omitempty"`
+	Email                       string                    `json:"email,omitempty"`
+	User                        string                    `json:"user"`
+	Namespace                   string                    `json:"namespace"`
+	ActiveNamespace             string                    `json:"activeNamespace,omitempty"`
+	ActiveNamespaceDisplayName  string                    `json:"activeNamespaceDisplayName,omitempty"`
+	ActiveNamespaceRole         string                    `json:"activeNamespaceRole,omitempty"`
+	Namespaces                  []NamespaceSummary        `json:"namespaces,omitempty"`
+	OwnedNamespaces             int                       `json:"ownedNamespaces"`
+	MaxOwnedNamespaces          *int                      `json:"maxOwnedNamespaces,omitempty"`
+	EffectiveMaxOwnedNamespaces int                       `json:"effectiveMaxOwnedNamespaces,omitempty"`
+	Role                        string                    `json:"role,omitempty"`
+	Roles                       []string                  `json:"roles,omitempty"`
+	AuthMode                    string                    `json:"authMode"`
+	ExternalIdentities          []ExternalIdentitySummary `json:"externalIdentities,omitempty"`
 }
 
 // User represents a managed user identity.
 type User struct {
-	ID          string    `json:"id"`
-	Email       string    `json:"email"`
-	DisplayName string    `json:"displayName,omitempty"`
-	Namespace   string    `json:"namespace"`
-	Role        string    `json:"role"`
-	Disabled    bool      `json:"disabled"`
-	Created     time.Time `json:"created"`
+	ID                          string    `json:"id"`
+	Email                       string    `json:"email"`
+	DisplayName                 string    `json:"displayName,omitempty"`
+	Namespace                   string    `json:"namespace"`
+	Role                        string    `json:"role"`
+	Disabled                    bool      `json:"disabled"`
+	Created                     time.Time `json:"created"`
+	MaxOwnedNamespaces          *int      `json:"maxOwnedNamespaces,omitempty"`
+	EffectiveMaxOwnedNamespaces int       `json:"effectiveMaxOwnedNamespaces,omitempty"`
+	OwnedNamespaces             int       `json:"ownedNamespaces"`
+}
+
+// SystemSettingsResponse represents runtime-configurable platform settings.
+type SystemSettingsResponse struct {
+	DefaultMaxOwnedNamespaces   int  `json:"defaultMaxOwnedNamespaces"`
+	ProvisioningEnabled         bool `json:"provisioningEnabled"`
+	ProvisioningTenantLimit     int  `json:"provisioningTenantLimit"`
+	ProvisioningConcurrentLimit int  `json:"provisioningConcurrentLimit"`
+}
+
+// UpdateSystemSettingsRequest updates runtime-configurable platform settings.
+type UpdateSystemSettingsRequest struct {
+	DefaultMaxOwnedNamespaces   *int  `json:"defaultMaxOwnedNamespaces,omitempty"`
+	ProvisioningEnabled         *bool `json:"provisioningEnabled,omitempty"`
+	ProvisioningTenantLimit     *int  `json:"provisioningTenantLimit,omitempty"`
+	ProvisioningConcurrentLimit *int  `json:"provisioningConcurrentLimit,omitempty"`
+}
+
+// UpdateUserQuotaRequest sets or clears a user's owned-namespace quota override.
+type UpdateUserQuotaRequest struct {
+	MaxOwnedNamespaces *int `json:"maxOwnedNamespaces"`
+}
+
+// CreateNamespaceRequest requests provisioning of a new user-owned namespace.
+type CreateNamespaceRequest struct {
+	DisplayName    string `json:"displayName"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+}
+
+// NamespaceProvisioningResponse describes an asynchronous namespace provisioning operation.
+type NamespaceProvisioningResponse struct {
+	OperationID string     `json:"operationId"`
+	Namespace   string     `json:"namespace"`
+	DisplayName string     `json:"displayName,omitempty"`
+	Status      string     `json:"status"`
+	Stage       string     `json:"stage"`
+	FailureCode string     `json:"failureCode,omitempty"`
+	RetryAt     *time.Time `json:"retryAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
 }
 
 // ProvisioningOperation describes an asynchronous personal namespace request.

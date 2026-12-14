@@ -75,8 +75,11 @@ type Principal struct {
 
 type User struct {
 	Principal
-	Disabled bool      `json:"disabled"`
-	Created  time.Time `json:"created"`
+	Disabled                    bool      `json:"disabled"`
+	Created                     time.Time `json:"created"`
+	MaxOwnedNamespaces          *int      `json:"maxOwnedNamespaces,omitempty"`
+	EffectiveMaxOwnedNamespaces int       `json:"effectiveMaxOwnedNamespaces"`
+	OwnedNamespaces             int       `json:"ownedNamespaces"`
 }
 
 type IssuedToken struct {
@@ -637,7 +640,15 @@ func (s *Store) CreateUser(ctx context.Context, email, displayName, namespace st
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, email, display_name, COALESCE(namespace,''), role, disabled, created_at FROM users ORDER BY created_at, id`)
+	settings, err := s.GetSystemSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT
+		u.id, u.email, u.display_name, COALESCE(u.namespace,''), u.role, u.disabled, u.created_at,
+		u.max_owned_namespaces,
+		COALESCE((SELECT count(*) FROM tenant_memberships m WHERE m.user_id = u.id AND m.role = 'owner'), 0)
+		FROM users u ORDER BY u.created_at, u.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -645,8 +656,12 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	users := make([]User, 0)
 	for rows.Next() {
 		var user User
-		if err := rows.Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created); err != nil {
+		if err := rows.Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created, &user.MaxOwnedNamespaces, &user.OwnedNamespaces); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
+		}
+		user.EffectiveMaxOwnedNamespaces = settings.DefaultMaxOwnedNamespaces
+		if user.MaxOwnedNamespaces != nil {
+			user.EffectiveMaxOwnedNamespaces = *user.MaxOwnedNamespaces
 		}
 		users = append(users, user)
 	}
@@ -657,11 +672,23 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) GetUser(ctx context.Context, userID string) (User, error) {
+	settings, err := s.GetSystemSettings(ctx)
+	if err != nil {
+		return User{}, err
+	}
 	var user User
-	err := s.pool.QueryRow(ctx, `SELECT id,email,display_name,COALESCE(namespace,''),role,disabled,created_at FROM users WHERE id=$1`, userID).
-		Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created)
+	err = s.pool.QueryRow(ctx, `SELECT
+		u.id, u.email, u.display_name, COALESCE(u.namespace,''), u.role, u.disabled, u.created_at,
+		u.max_owned_namespaces,
+		COALESCE((SELECT count(*) FROM tenant_memberships m WHERE m.user_id = u.id AND m.role = 'owner'), 0)
+		FROM users u WHERE u.id=$1`, userID).
+		Scan(&user.ID, &user.Email, &user.DisplayName, &user.Namespace, &user.Role, &user.Disabled, &user.Created, &user.MaxOwnedNamespaces, &user.OwnedNamespaces)
 	if err != nil {
 		return User{}, fmt.Errorf("get user")
+	}
+	user.EffectiveMaxOwnedNamespaces = settings.DefaultMaxOwnedNamespaces
+	if user.MaxOwnedNamespaces != nil {
+		user.EffectiveMaxOwnedNamespaces = *user.MaxOwnedNamespaces
 	}
 	return user, nil
 }

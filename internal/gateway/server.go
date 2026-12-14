@@ -235,6 +235,7 @@ func NewServer(cfg Config) *Server {
 	}
 	s.namespaceHandlers = NewNamespaceHandlers(nsStore)
 	s.namespaceHandlers.SetKubernetesClient(cfg.Client, provisioning.SystemNamespace)
+	s.namespaceHandlers.SetProvisioner(cfg.UserProvisioner, cfg.PersonalTenantAdmission)
 	var deviceStore deviceAuthorizationStore
 	if configuredDeviceStore, ok := cfg.IdentityStore.(deviceAuthorizationStore); ok {
 		deviceStore = configuredDeviceStore
@@ -502,6 +503,14 @@ func NewServer(cfg Config) *Server {
 					actor, _ := PrincipalFromContext(r.Context())
 					s.identityHandlers.UpdateRole(w, r, actor.ID, chi.URLParam(r, "id"))
 				})
+				user.Patch("/quota", func(w http.ResponseWriter, r *http.Request) {
+					if s.identityHandlers == nil {
+						http.NotFound(w, r)
+						return
+					}
+					actor, _ := PrincipalFromContext(r.Context())
+					s.identityHandlers.UpdateQuota(w, r, actor.ID, chi.URLParam(r, "id"))
+				})
 				user.Post("/tokens", func(w http.ResponseWriter, r *http.Request) {
 					if s.identityHandlers == nil {
 						http.NotFound(w, r)
@@ -528,6 +537,34 @@ func NewServer(cfg Config) *Server {
 				return
 			}
 			s.identityHandlers.ProvisioningStatus(w, req)
+		})
+
+		sub.Route("/admin/settings", func(settings chi.Router) {
+			settings.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					actor, ok := PrincipalFromContext(r.Context())
+					if !ok || actor.Role != roleAdmin {
+						http.Error(w, "Forbidden", http.StatusForbidden)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			settings.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				if s.identityHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				s.identityHandlers.GetSystemSettings(w, r)
+			})
+			settings.Patch("/", func(w http.ResponseWriter, r *http.Request) {
+				if s.identityHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				actor, _ := PrincipalFromContext(r.Context())
+				s.identityHandlers.UpdateSystemSettings(w, r, actor.ID)
+			})
 		})
 
 		// 2b. Admin harnesses
@@ -607,6 +644,8 @@ func NewServer(cfg Config) *Server {
 		// 6. Namespaces, Memberships & Invitations
 		sub.Route("/namespaces", func(nsRouter chi.Router) {
 			nsRouter.Get("/", s.namespaceHandlers.ListNamespaces)
+			nsRouter.Post("/", s.namespaceHandlers.CreateNamespace)
+			nsRouter.Get("/provisioning/{operationID}", s.namespaceHandlers.GetProvisioningStatus)
 			nsRouter.Route("/{namespace}", func(singleNS chi.Router) {
 				singleNS.Patch("/", s.namespaceHandlers.UpdateNamespace)
 				singleNS.Delete("/", s.namespaceHandlers.DeleteNamespace)

@@ -522,6 +522,23 @@ type UpdateUserRoleOutput struct {
 	Status int
 }
 
+type UpdateUserQuotaInput struct {
+	ID   string `path:"id" doc:"Target user identifier"`
+	Body apiv1.UpdateUserQuotaRequest
+}
+
+type UpdateUserQuotaOutput struct {
+	Body apiv1.User
+}
+
+type SystemSettingsOutput struct {
+	Body apiv1.SystemSettingsResponse
+}
+
+type UpdateSystemSettingsInput struct {
+	Body apiv1.UpdateSystemSettingsRequest
+}
+
 type IssueUserTokenInput struct {
 	ID string `path:"id" doc:"Target user identifier"`
 }
@@ -1302,6 +1319,39 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "updateUserQuota",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/admin/users/{id}/quota",
+		Summary:     "Update user namespace quota (Admin)",
+		Description: "Sets or clears a per-user owned-namespace quota override.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *UpdateUserQuotaInput) (*UpdateUserQuotaOutput, error) {
+		return &UpdateUserQuotaOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getSystemSettings",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/admin/settings",
+		Summary:     "Get runtime system settings (Admin)",
+		Description: "Returns runtime-configurable platform defaults and provisioning limits.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *struct{}) (*SystemSettingsOutput, error) {
+		return &SystemSettingsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "updateSystemSettings",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/admin/settings",
+		Summary:     "Update runtime system settings (Admin)",
+		Description: "Updates runtime-configurable platform defaults and provisioning limits.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *UpdateSystemSettingsInput) (*SystemSettingsOutput, error) {
+		return &SystemSettingsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "issueUserToken",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/admin/users/{id}/tokens",
@@ -1481,6 +1531,41 @@ func RegisterOpenAPIOperations(api huma.API) {
 	}, error) {
 		return &struct {
 			Body apiv1.ListNamespacesResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createNamespace",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/namespaces",
+		Summary:       "Create a new namespace",
+		Description:   "Reserves and provisions a new namespace owned by the authenticated user within their namespace quota.",
+		DefaultStatus: http.StatusAccepted,
+		Tags:          []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Body apiv1.CreateNamespaceRequest
+	}) (*struct {
+		Body apiv1.NamespaceProvisioningResponse
+	}, error) {
+		return &struct {
+			Body apiv1.NamespaceProvisioningResponse
+		}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getNamespaceProvisioningStatus",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/provisioning/{operationID}",
+		Summary:     "Get namespace provisioning status",
+		Description: "Returns the status of an asynchronous self-service namespace provisioning operation.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		OperationID string `path:"operationID" doc:"Provisioning operation identifier"`
+	}) (*struct {
+		Body apiv1.NamespaceProvisioningResponse
+	}, error) {
+		return &struct {
+			Body apiv1.NamespaceProvisioningResponse
 		}{}, nil
 	})
 

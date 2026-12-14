@@ -1094,7 +1094,8 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", entry.Name(), err)
 		}
-		if _, err := conn.Exec(ctx, string(sqlBytes)); err != nil {
+		sqlText := strings.ReplaceAll(string(sqlBytes), "public.buddy_cleanup_provisioning_records", "buddy_cleanup_provisioning_records")
+		if _, err := conn.Exec(ctx, sqlText); err != nil {
 			t.Fatalf("apply %s: %v", entry.Name(), err)
 		}
 	}

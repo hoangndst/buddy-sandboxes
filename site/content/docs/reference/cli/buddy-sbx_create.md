@@ -16,11 +16,12 @@ Create a resource from flags or standard input
 Create provisions new platform resources.
 
 Supported resource types:
-  - agent   (register an autonomous agent configuration)
-  - task    (create and dispatch an autonomous agent task)
-  - secret  (store a provider credential or Git token)
-  - user    (create a platform user with a dedicated namespace)
-  - token   (issue a login token for a user)
+  - agent     (register an autonomous agent configuration)
+  - task      (create and dispatch an autonomous agent task)
+  - secret    (store a provider credential or Git token)
+  - namespace (provision a new namespace owned by your account)
+  - user      (create a platform user with a dedicated namespace)
+  - token     (issue a login token for a user)
 
 ### Examples
 
@@ -66,6 +67,7 @@ Supported resource types:
 
 * [buddy-sbx](../)	 - buddy-sbx is a developer CLI for managing isolated AI coding-agent sandboxes
 * [buddy-sbx create agent](../buddy-sbx_create_agent/)	 - Register a new agent configuration
+* [buddy-sbx create namespace](../buddy-sbx_create_namespace/)	 - Provision a new namespace owned by your account
 * [buddy-sbx create secret](../buddy-sbx_create_secret/)	 - Store a credential for a supported service
 * [buddy-sbx create task](../buddy-sbx_create_task/)	 - Create and dispatch an autonomous agent task
 * [buddy-sbx create token](../buddy-sbx_create_token/)	 - Issue a new login token for a user
