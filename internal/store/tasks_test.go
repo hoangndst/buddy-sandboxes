@@ -937,17 +937,27 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 	})
 
 	for _, c := range []struct {
-		id, uid, svc, name string
+		id, uid, svc, name, scope, sbx string
 	}{
-		{credID, userID, wantCredService, wantCredName},
-		{otherCredID, otherUserID, "anthropic", "Secret Anthropic"},
+		{credID, userID, wantCredService, wantCredName, "namespace", ""},
+		{otherCredID, otherUserID, "anthropic", "Secret Anthropic", "sandbox", "other-sbx"},
 	} {
-		if _, err := db.Pool.Exec(ctx, `
-			INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
-			VALUES($1, $2, $3, $4, 'user', NULL, NULL, '\x01'::bytea, '{}'::jsonb, 1)`,
-			c.id, c.uid, c.svc, c.name,
-		); err != nil {
-			t.Fatalf("insert credential %s: %v", c.id, err)
+		if c.scope == "namespace" {
+			if _, err := db.Pool.Exec(ctx, `
+				INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
+				VALUES($1, NULL, $2, $3, 'namespace', 'default', NULL, '\x01'::bytea, '{}'::jsonb, 1)`,
+				c.id, c.svc, c.name,
+			); err != nil {
+				t.Fatalf("insert credential %s: %v", c.id, err)
+			}
+		} else {
+			if _, err := db.Pool.Exec(ctx, `
+				INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
+				VALUES($1, $2, $3, $4, 'sandbox', NULL, $5, '\x01'::bytea, '{}'::jsonb, 1)`,
+				c.id, c.uid, c.svc, c.name, c.sbx,
+			); err != nil {
+				t.Fatalf("insert credential %s: %v", c.id, err)
+			}
 		}
 	}
 

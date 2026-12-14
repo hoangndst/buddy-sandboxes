@@ -59,6 +59,39 @@ func (s *memoryCredentialStore) DeleteAudited(ctx context.Context, userID, servi
 	return s.Delete(ctx, userID, service, scope, sandbox, targetKey...)
 }
 
+func (s *memoryCredentialStore) ListInNamespace(context.Context, string, string) ([]credentials.Metadata, error) {
+	return nil, nil
+}
+
+func (s *memoryCredentialStore) SetNamespaceAudited(_ context.Context, actorUserID, namespace, service, _ string, opts ...credentials.Options) error {
+	var name string
+	if len(opts) > 0 {
+		name = opts[0].Name
+	}
+	s.values[credentialTestKey{userID: namespace, service: service, name: name, scope: credentials.ScopeNamespace}] = true
+	_ = actorUserID
+	return nil
+}
+
+func (s *memoryCredentialStore) DeleteNamespaceAudited(_ context.Context, _ string, namespace, service string, targetKey ...string) error {
+	var name string
+	if len(targetKey) > 0 {
+		name = targetKey[0]
+	}
+	key := credentialTestKey{userID: namespace, service: service, name: name, scope: credentials.ScopeNamespace}
+	s.deleted = append(s.deleted, key)
+	delete(s.values, key)
+	return nil
+}
+
+func (s *memoryCredentialStore) SetSandboxAudited(ctx context.Context, userID, _, service, sandboxName, value string, opts ...credentials.Options) error {
+	return s.Set(ctx, userID, service, credentials.ScopeSandbox, sandboxName, value, opts...)
+}
+
+func (s *memoryCredentialStore) DeleteSandboxAudited(ctx context.Context, userID, _, service, sandboxName string, targetKey ...string) error {
+	return s.Delete(ctx, userID, service, credentials.ScopeSandbox, sandboxName, targetKey...)
+}
+
 type credentialAuditStub struct{}
 
 func (credentialAuditStub) Audit(context.Context, string, string, string, bool) error { return nil }
@@ -164,19 +197,19 @@ func TestNamedProviderCredentialPutAndDelete(t *testing.T) {
 	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}}
 
 	putReq := httptest.NewRequest(http.MethodPut, credentialsPath+"/openai", strings.NewReader(`{"name":"xai","value":"xai-key-1","baseUrl":"https://api.x.ai/v1","defaultModel":"grok-3"}`))
-	putReq = putReq.WithContext(WithPrincipal(putReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	putReq = putReq.WithContext(WithNamespaceRole(WithPrincipal(putReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}), identity.NamespaceRoleOwner))
 	putRes := httptest.NewRecorder()
 	handler.ServeHTTP(putRes, putReq)
 	if putRes.Code != http.StatusNoContent {
 		t.Fatalf("PUT status = %d, want 204", putRes.Code)
 	}
-	namedKey := credentialTestKey{userID: "user-a", service: credentials.ServiceOpenAI, name: "xai", scope: credentials.ScopeUser}
+	namedKey := credentialTestKey{userID: "tenant-a", service: credentials.ServiceOpenAI, name: "xai", scope: credentials.ScopeNamespace}
 	if !store.values[namedKey] {
 		t.Fatalf("named credential not stored: %+v", store.values)
 	}
 
 	delReq := httptest.NewRequest(http.MethodDelete, credentialsPath+"/openai?name=xai", nil)
-	delReq = delReq.WithContext(WithPrincipal(delReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	delReq = delReq.WithContext(WithNamespaceRole(WithPrincipal(delReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}), identity.NamespaceRoleOwner))
 	delRes := httptest.NewRecorder()
 	handler.ServeHTTP(delRes, delReq)
 	if delRes.Code != http.StatusNoContent {
@@ -211,7 +244,8 @@ func TestUpdateCredentialByIDHandler(t *testing.T) {
 			ID:           "cred-123",
 			Service:      credentials.ServiceOpenAI,
 			Name:         "prod",
-			Scope:        credentials.ScopeUser,
+			Scope:        credentials.ScopeNamespace,
+			Namespace:    "tenant-a",
 			DefaultModel: "gpt-5",
 		},
 	}
@@ -245,5 +279,33 @@ func TestUpdateCredentialByIDHandler(t *testing.T) {
 	handler.CredentialRouter().ServeHTTP(conflictRes, conflictReq)
 	if conflictRes.Code != http.StatusConflict {
 		t.Fatalf("conflict status = %d, want 409", conflictRes.Code)
+	}
+}
+
+func TestCredentialScopeUserRejectedAndMemberForbidden(t *testing.T) {
+	store := &memoryCredentialStore{values: make(map[credentialTestKey]bool)}
+	handler := NewCredentialHandlers(store, nil, credentialAuditStub{})
+
+	ownerCtx := WithNamespaceRole(WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser,
+	}), "tenant-a"), identity.NamespaceRoleOwner)
+	memberCtx := WithNamespaceRole(WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "user-b", Namespace: "tenant-a", Role: identity.RoleUser,
+	}), "tenant-a"), identity.NamespaceRoleMember)
+
+	// ?scope=user is rejected with 400
+	userScopeReq := httptest.NewRequest(http.MethodPut, credentialsPath+"/openai?scope=user", strings.NewReader(`{"name":"k1","value":"sk-1"}`)).WithContext(ownerCtx)
+	userScopeRes := httptest.NewRecorder()
+	handler.ServeHTTP(userScopeRes, userScopeReq)
+	if userScopeRes.Code != http.StatusBadRequest {
+		t.Fatalf("?scope=user status = %d, want 400", userScopeRes.Code)
+	}
+
+	// member cannot create namespace credential (403)
+	memberReq := httptest.NewRequest(http.MethodPut, credentialsPath+"/openai", strings.NewReader(`{"name":"k1","value":"sk-1"}`)).WithContext(memberCtx)
+	memberRes := httptest.NewRecorder()
+	handler.ServeHTTP(memberRes, memberReq)
+	if memberRes.Code != http.StatusForbidden {
+		t.Fatalf("member PUT status = %d, want 403", memberRes.Code)
 	}
 }

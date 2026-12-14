@@ -256,7 +256,7 @@ func parseProviderCredentialScope(
 		if err := validateSandboxName(sandboxName); err != nil {
 			return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
 		}
-	} else if scopeParam != "" && scopeParam != credentials.ScopeUser && scopeParam != credentials.ScopeNamespace {
+	} else if scopeParam != "" && scopeParam != credentials.ScopeNamespace {
 		return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
 	}
 	if allowName {
@@ -265,10 +265,9 @@ func parseProviderCredentialScope(
 		}
 	}
 	activeNS = activeNamespaceOrPrincipal(r, principal)
-	scope = credentials.ScopeUser
 	if sandboxName != "" {
 		scope = credentials.ScopeSandbox
-	} else if scopeParam == credentials.ScopeNamespace {
+	} else {
 		if activeNS == "" || !canManageActiveNamespace(r.Context(), principal) {
 			return "", "", "", "", http.StatusForbidden, "Forbidden: namespace admin or owner required"
 		}
@@ -482,14 +481,13 @@ func parseGitCredentialTarget(r *http.Request, principal identity.Principal) (re
 		if err := validateSandboxName(sandboxName); err != nil {
 			return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
 		}
-	} else if scopeParam != "" && scopeParam != credentials.ScopeUser && scopeParam != credentials.ScopeNamespace {
+	} else if scopeParam != "" && scopeParam != credentials.ScopeNamespace {
 		return "", "", "", "", http.StatusBadRequest, errInvalidCredentialScope
 	}
 	activeNS = activeNamespaceOrPrincipal(r, principal)
-	scope = credentials.ScopeUser
 	if sandboxName != "" {
 		scope = credentials.ScopeSandbox
-	} else if scopeParam == credentials.ScopeNamespace {
+	} else {
 		if activeNS == "" || !canManageActiveNamespace(r.Context(), principal) {
 			return "", "", "", "", http.StatusForbidden, "Forbidden: namespace admin or owner required"
 		}
