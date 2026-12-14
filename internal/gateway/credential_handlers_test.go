@@ -7,11 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 type credentialTestKey struct {
@@ -84,14 +81,6 @@ func (s *memoryCredentialStore) DeleteNamespaceAudited(_ context.Context, _ stri
 	return nil
 }
 
-func (s *memoryCredentialStore) SetSandboxAudited(ctx context.Context, userID, _, service, sandboxName, value string, opts ...credentials.Options) error {
-	return s.Set(ctx, userID, service, credentials.ScopeSandbox, sandboxName, value, opts...)
-}
-
-func (s *memoryCredentialStore) DeleteSandboxAudited(ctx context.Context, userID, _, service, sandboxName string, targetKey ...string) error {
-	return s.Delete(ctx, userID, service, credentials.ScopeSandbox, sandboxName, targetKey...)
-}
-
 type credentialAuditStub struct{}
 
 func (credentialAuditStub) Audit(context.Context, string, string, string, bool) error { return nil }
@@ -121,62 +110,64 @@ func (s *memoryGitCredentialStore) Delete(_ context.Context, userID, repository,
 func (s *memoryGitCredentialStore) DeleteAudited(ctx context.Context, userID, repository, scope, sandbox string) error {
 	return s.Delete(ctx, userID, repository, scope, sandbox)
 }
-
-func TestCredentialDeleteRemovesStaleSandboxScopeForOwnerOnly(t *testing.T) {
-	const sandboxName = "removed-sandbox"
-	owner := credentialTestKey{userID: "owner-a", service: credentials.ServiceAnthropic, name: "primary", scope: credentials.ScopeSandbox, sandbox: sandboxName}
-	otherOwner := credentialTestKey{userID: "owner-b", service: credentials.ServiceAnthropic, name: "primary", scope: credentials.ScopeSandbox, sandbox: sandboxName}
-	store := &memoryCredentialStore{values: map[credentialTestKey]bool{owner: true, otherOwner: true}}
-	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}}
-	request := httptest.NewRequest(http.MethodDelete, credentialsPath+"/anthropic?sandbox="+sandboxName+"&name=primary", nil)
-	request = request.WithContext(WithPrincipal(request.Context(), identity.Principal{ID: owner.userID, Namespace: "tenant-a", Role: identity.RoleUser}))
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.Code)
-	}
-	if store.values[owner] {
-		t.Fatal("DELETE did not remove the owner's stale sandbox credential")
-	}
-	if !store.values[otherOwner] {
-		t.Fatal("DELETE removed another owner's credential")
-	}
-	if len(store.deleted) != 1 || store.deleted[0] != owner {
-		t.Fatalf("delete scope = %+v, want owner-scoped key %+v", store.deleted, owner)
-	}
+func (s *memoryGitCredentialStore) ListInNamespace(context.Context, string, string) ([]credentials.GitMetadata, error) {
+	return s.items, nil
+}
+func (s *memoryGitCredentialStore) SetNamespaceAudited(_ context.Context, _ string, namespace, repository, value string) error {
+	s.set = append(s.set, credentialTestKey{userID: namespace, service: repository, scope: credentials.ScopeNamespace})
+	s.value = value
+	return nil
+}
+func (s *memoryGitCredentialStore) DeleteNamespaceAudited(_ context.Context, _ string, namespace, repository string) error {
+	s.deleted = append(s.deleted, credentialTestKey{userID: namespace, service: repository, scope: credentials.ScopeNamespace})
+	return nil
 }
 
-func TestCredentialPutStillRequiresOwnedSandbox(t *testing.T) {
+func TestCredentialSandboxQueryRejected(t *testing.T) {
 	store := &memoryCredentialStore{values: make(map[credentialTestKey]bool)}
-	scheme := runtime.NewScheme()
-	if err := sandboxesv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	handler := &CredentialHandlers{store: store, client: fake.NewClientBuilder().WithScheme(scheme).Build()}
-	request := httptest.NewRequest(http.MethodPut, credentialsPath+"/anthropic?sandbox=missing-sandbox", strings.NewReader(`{"value":"provider-key"}`))
-	request = request.WithContext(WithPrincipal(request.Context(), identity.Principal{ID: "owner-a", Namespace: "tenant-a", Role: identity.RoleUser}))
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", response.Code)
-	}
-	if len(store.values) != 0 {
-		t.Fatalf("credential was stored for a missing Sandbox: %+v", store.values)
+	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}, git: &memoryGitCredentialStore{}}
+	ctx := WithNamespaceRole(WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "owner-a", Namespace: "tenant-a", Role: identity.RoleUser,
+	}), "tenant-a"), identity.NamespaceRoleOwner)
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		target string
+		body   string
+	}{
+		{name: "provider put sandbox", method: http.MethodPut, target: credentialsPath + "/anthropic?sandbox=box-1", body: `{"name":"primary","value":"provider-key"}`},
+		{name: "provider put scope=sandbox", method: http.MethodPut, target: credentialsPath + "/anthropic?scope=sandbox", body: `{"name":"primary","value":"provider-key"}`},
+		{name: "provider delete sandbox", method: http.MethodDelete, target: credentialsPath + "/anthropic?sandbox=box-1&name=primary"},
+		{name: "git put sandbox", method: http.MethodPut, target: "/api/v1/git-credentials?repository=https%3A%2F%2Fgithub.com%2Facme%2Frepo.git&sandbox=work-a", body: `{"value":"github_pat_example123"}`},
+		{name: "git delete scope=sandbox", method: http.MethodDelete, target: "/api/v1/git-credentials?repository=https%3A%2F%2Fgithub.com%2Facme%2Frepo.git&scope=sandbox"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body)).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
 func TestGitCredentialSetUsesBodyAndReturnsNoCredentialValue(t *testing.T) {
 	store := &memoryGitCredentialStore{}
 	handler := &CredentialHandlers{store: &memoryCredentialStore{values: make(map[credentialTestKey]bool)}, users: credentialAuditStub{}, git: store}
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/git-credentials?repository=https%3A%2F%2Fgithub.com%2Facme%2Frepo.git&sandbox=work-a", strings.NewReader(`{"value":"github_pat_example123"}`))
-	request = request.WithContext(WithPrincipal(request.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}))
+	ctx := WithNamespaceRole(WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser,
+	}), "tenant-a"), identity.NamespaceRoleOwner)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/git-credentials?repository=https%3A%2F%2Fgithub.com%2Facme%2Frepo.git", strings.NewReader(`{"value":"github_pat_example123"}`))
+	request = request.WithContext(ctx)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
 		t.Fatalf("unexpected credential response: status=%d body=%q", response.Code, response.Body.String())
 	}
-	if store.value != "github_pat_example123" || len(store.set) != 1 || store.set[0] != (credentialTestKey{userID: "user-a", service: "https://github.com/acme/repo.git", scope: credentials.ScopeSandbox, sandbox: "work-a"}) {
-		t.Fatalf("credential scope was not stored for the active user: values=%+v token=%q", store.set, store.value)
+	if store.value != "github_pat_example123" || len(store.set) != 1 || store.set[0] != (credentialTestKey{userID: "tenant-a", service: "https://github.com/acme/repo.git", scope: credentials.ScopeNamespace}) {
+		t.Fatalf("credential scope was not stored for the active namespace: values=%+v token=%q", store.set, store.value)
 	}
 }
 
@@ -194,7 +185,7 @@ func TestGitCredentialRejectsDuplicateRepositoryQuery(t *testing.T) {
 
 func TestNamedProviderCredentialPutAndDelete(t *testing.T) {
 	store := &memoryCredentialStore{values: make(map[credentialTestKey]bool)}
-	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}}
+	handler := &CredentialHandlers{store: store, users: credentialAuditStub{}, git: &memoryGitCredentialStore{}}
 
 	putReq := httptest.NewRequest(http.MethodPut, credentialsPath+"/openai", strings.NewReader(`{"name":"xai","value":"xai-key-1","baseUrl":"https://api.x.ai/v1","defaultModel":"grok-3"}`))
 	putReq = putReq.WithContext(WithNamespaceRole(WithPrincipal(putReq.Context(), identity.Principal{ID: "user-a", Namespace: "tenant-a", Role: identity.RoleUser}), identity.NamespaceRoleOwner))

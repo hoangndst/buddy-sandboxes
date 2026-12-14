@@ -133,7 +133,7 @@ Supported resource types:
 		},
 	}
 
-	cmd.Flags().StringVarP(&flagSandbox, "sandbox", "s", "", "Target sandbox for child resources (sessions, secrets)")
+	cmd.Flags().StringVarP(&flagSandbox, "sandbox", "s", "", "Target sandbox for child resources (sessions)")
 	cmd.Flags().StringVarP(&flagUser, "user", "u", "", "Target user ID (for token revocation or admin sandbox deletion)")
 	cmd.Flags().StringVar(&flagRepo, "repo", "", "Repository URL for Git credentials")
 	cmd.Flags().StringVar(&flagName, "name", "", "Named credential key (for secrets)")
@@ -275,16 +275,17 @@ func runDeleteSecrets(
 				continue
 			}
 		}
-		if sandbox != "" && !descriptor.SupportsSandboxScope {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error: %s credentials do not support sandbox scope\n", descriptor.DisplayName)
+		if sandbox != "" {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+				"Error: --sandbox is not supported for secrets; credentials are namespace-scoped")
 			hasErrors = true
 			continue
 		}
 
 		if isGitRepository {
-			err = c.DeleteGitCredential(ctx, repo, sandbox)
+			err = c.DeleteGitCredential(ctx, repo, "")
 		} else {
-			err = c.DeleteCredential(ctx, service, sandbox, credName)
+			err = c.DeleteCredential(ctx, service, "", credName)
 		}
 
 		if err != nil {

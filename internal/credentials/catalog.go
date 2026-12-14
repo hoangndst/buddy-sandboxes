@@ -31,7 +31,6 @@ type ServiceDescriptor struct {
 	BrokerRoute            string
 	ClientBaseURL          string
 	RequiresRepository     bool
-	SupportsSandboxScope   bool
 	SupportsCustomEndpoint bool
 	SupportsDefaultModel   bool
 	SupportsAuthType       bool
@@ -56,9 +55,9 @@ var serviceCatalog = map[string]ServiceDescriptor{
 		ID: ServiceOpenAI, DisplayName: "OpenAI", Kind: ServiceKindProvider,
 		ValueEnvironment: "OPENAI_API_KEY", BaseURLEnvironment: "OPENAI_BASE_URL", ModelEnvironment: "OPENAI_MODEL",
 		HostBaseURLEnvironment: "OPENAI_BASE_URL", HostModelEnvironment: "OPENAI_MODEL",
-		BrokerRoute:          "* /api/v1/provider/openai/v1/*",
-		ClientBaseURL:        "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/openai/v1",
-		SupportsSandboxScope: true, SupportsCustomEndpoint: true, SupportsDefaultModel: true, SupportsAuthType: true,
+		BrokerRoute:            "* /api/v1/provider/openai/v1/*",
+		ClientBaseURL:          "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/openai/v1",
+		SupportsCustomEndpoint: true, SupportsDefaultModel: true, SupportsAuthType: true,
 	},
 	ServiceAnthropic: {
 		ID: ServiceAnthropic, DisplayName: "Anthropic", Kind: ServiceKindProvider,
@@ -66,17 +65,17 @@ var serviceCatalog = map[string]ServiceDescriptor{
 		HostModelEnvironment: "ANTHROPIC_MODEL",
 		BrokerRoute:          "POST /api/v1/provider/anthropic/v1/messages",
 		ClientBaseURL:        "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/anthropic",
-		SupportsSandboxScope: true, SupportsDefaultModel: true, SupportsAuthType: true,
+		SupportsDefaultModel: true, SupportsAuthType: true,
 	},
 	ServiceGitHub: {
 		ID: ServiceGitHub, DisplayName: "GitHub", Kind: ServiceKindGitRepository,
-		RequiresRepository: true, SupportsSandboxScope: true,
+		RequiresRepository: true,
 	},
 }
 
 func init() {
 	for id, service := range serviceCatalog {
-		if service.ID != id || service.DisplayName == "" || !service.SupportsSandboxScope {
+		if service.ID != id || service.DisplayName == "" {
 			panic("invalid built-in credential service descriptor: " + id)
 		}
 		if service.Kind == ServiceKindProvider && (service.BrokerRoute == "" || service.ClientBaseURL == "" || service.ValueEnvironment == "") {
