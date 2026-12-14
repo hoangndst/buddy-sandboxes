@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
@@ -672,42 +673,14 @@ func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.taskStore != nil {
-		type overviewCounter interface {
-			CountOverview(context.Context, string) (int, int, int, error)
+		tasksTotal, tasksActive, agentsTotal, err := s.countOverviewTasksAndAgents(r.Context(), ns)
+		if err != nil {
+			http.Error(w, "Unable to load overview counts", http.StatusInternalServerError)
+			return
 		}
-		if counter, ok := s.taskStore.(overviewCounter); ok {
-			tasksTotal, tasksActive, agentsTotal, err := counter.CountOverview(r.Context(), ns)
-			if err != nil {
-				http.Error(w, "Unable to load overview counts", http.StatusInternalServerError)
-				return
-			}
-			resp.TasksTotal = tasksTotal
-			resp.TasksActive = tasksActive
-			resp.AgentsTotal = agentsTotal
-		} else {
-			tasks, err := s.taskStore.ListTasks(r.Context(), store.TaskFilter{Namespace: ns})
-			if err != nil {
-				http.Error(w, "Unable to load overview counts", http.StatusInternalServerError)
-				return
-			}
-			resp.TasksTotal = len(tasks)
-			const statusPending = "pending"
-			for i := range tasks {
-				if tasks[i].Status == statusPending || tasks[i].Status == "running" {
-					resp.TasksActive++
-				}
-			}
-			agents, err := s.taskStore.ListAgents(r.Context())
-			if err != nil {
-				http.Error(w, "Unable to load overview counts", http.StatusInternalServerError)
-				return
-			}
-			for i := range agents {
-				if agents[i].OwnerKind == "platform" || agents[i].OwnerNamespace == ns {
-					resp.AgentsTotal++
-				}
-			}
-		}
+		resp.TasksTotal = tasksTotal
+		resp.TasksActive = tasksActive
+		resp.AgentsTotal = agentsTotal
 	}
 
 	type nsCredLister interface {
@@ -731,6 +704,37 @@ func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) countOverviewTasksAndAgents(ctx context.Context, ns string) (tasksTotal, tasksActive, agentsTotal int, err error) {
+	type overviewCounter interface {
+		CountOverview(context.Context, string) (int, int, int, error)
+	}
+	if counter, ok := s.taskStore.(overviewCounter); ok {
+		return counter.CountOverview(ctx, ns)
+	}
+	tasks, err := s.taskStore.ListTasks(ctx, store.TaskFilter{Namespace: ns})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	tasksTotal = len(tasks)
+	const statusPending = "pending"
+	for i := range tasks {
+		if tasks[i].Status == statusPending || tasks[i].Status == "running" {
+			tasksActive++
+		}
+	}
+	agentList, err := s.taskStore.ListAgents(ctx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	viewer := identity.Principal{ID: "overview", Role: identity.RoleUser}
+	for i := range agentList {
+		if agents.CanViewAgent(viewer, ns, &agentList[i]) {
+			agentsTotal++
+		}
+	}
+	return tasksTotal, tasksActive, agentsTotal, nil
 }
 
 func (s *Server) adminUserSandboxesHandler(w http.ResponseWriter, r *http.Request) {

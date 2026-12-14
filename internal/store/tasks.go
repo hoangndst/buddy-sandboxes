@@ -1138,7 +1138,7 @@ func (p *Postgres) CountOverview(ctx context.Context, namespace string) (tasksTo
 		SELECT
 			(SELECT COUNT(*) FROM tasks WHERE namespace = $1),
 			(SELECT COUNT(*) FROM tasks WHERE namespace = $1 AND status IN ('pending', 'running')),
-			(SELECT COUNT(*) FROM agents WHERE owner_kind = 'platform' OR owner_namespace = $1)
+			(SELECT COUNT(*) FROM agents WHERE (owner_kind = 'platform' AND (COALESCE(owner_namespace, '') = '' OR owner_namespace = $1)) OR (owner_kind IN ('namespace', 'user') AND owner_namespace = $1))
 	`, ns).Scan(&tasksTotal, &tasksActive, &agentsTotal)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("count overview for namespace %s: %w", ns, err)
