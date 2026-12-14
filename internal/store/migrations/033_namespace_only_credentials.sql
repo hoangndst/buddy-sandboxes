@@ -24,7 +24,7 @@ UPDATE service_credentials sc
 SET scope = 'namespace',
     namespace = u.namespace,
     user_id = NULL,
-    target_key = sc.target_key || '-' || substr(sc.id, 1, 12)
+    target_key = left(sc.target_key, 50) || '-' || substr(sc.id, 1, 12)
 FROM users u
 JOIN namespace_registry nr ON nr.name = u.namespace
 WHERE sc.scope = 'user'
@@ -35,7 +35,7 @@ WHERE sc.scope = 'user'
       WHERE existing.scope = 'namespace'
         AND existing.namespace = u.namespace
         AND existing.service = sc.service
-        AND existing.target_key = sc.target_key || '-' || substr(sc.id, 1, 12)
+        AND existing.target_key = left(sc.target_key, 50) || '-' || substr(sc.id, 1, 12)
   );
 
 UPDATE broker_capabilities bc

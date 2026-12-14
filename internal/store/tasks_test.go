@@ -1115,6 +1115,8 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 		INSERT INTO service_credentials(id, user_id, namespace, service, scope, target_key, ciphertext, key_version, updated_at) VALUES
 			('cred_ns_openai', NULL, 'ns-a', 'openai', 'namespace', 'shared', '\x01', 1, now() - interval '2 hours'),
 			('cred_u1_openai', 'u1', NULL, 'openai', 'user', 'shared', '\x02', 1, now() - interval '1 hour'),
+			('cred_ns_long', NULL, 'ns-a', 'anthropic', 'namespace', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '\x05', 1, now() - interval '2 hours'),
+			('cred_u1_long', 'u1', NULL, 'anthropic', 'user', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '\x06', 1, now() - interval '1 hour'),
 			-- Two colliding user github credentials (u2 is newer so u2 wins promotion)
 			('cred_u1_gh', 'u1', NULL, 'github', 'user', 'github.com/org/repo', '\x03', 1, now() - interval '2 hours'),
 			('cred_u2_gh', 'u2', NULL, 'github', 'user', 'github.com/org/repo', '\x04', 1, now() - interval '1 hour');
@@ -1137,6 +1139,11 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 		t.Fatalf("apply 033: %v", err)
 	}
 
+	assertMigratedCredentialState(t, ctx, conn)
+}
+
+func assertMigratedCredentialState(t *testing.T, ctx context.Context, conn *pgxpool.Conn) {
+	t.Helper()
 	var userScopedCount int
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM service_credentials WHERE scope = 'user'`).Scan(&userScopedCount); err != nil {
 		t.Fatalf("count user scope: %v", err)
@@ -1152,6 +1159,14 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 	}
 	if openaiScope != wantNamespaceScope || openaiTarget != "shared-cred_u1_open" {
 		t.Fatalf("unexpected preserved openai cred: scope=%q target_key=%q", openaiScope, openaiTarget)
+	}
+
+	var longScope, longTarget string
+	if err := conn.QueryRow(ctx, `SELECT scope, target_key FROM service_credentials WHERE id = 'cred_u1_long'`).Scan(&longScope, &longTarget); err != nil {
+		t.Fatalf("query preserved long anthropic cred: %v", err)
+	}
+	if longScope != wantNamespaceScope || len(longTarget) > 63 {
+		t.Fatalf("expected preserved long cred in namespace scope with len <= 63, got scope=%q len=%d (%q)", longScope, len(longTarget), longTarget)
 	}
 
 	var capOpenAIKey string
