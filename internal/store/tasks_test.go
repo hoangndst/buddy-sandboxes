@@ -1107,7 +1107,7 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 	}
 
 	if _, err := conn.Exec(ctx, `
-		INSERT INTO namespace_registry(name, display_name) VALUES ('ns-a', 'Namespace A');
+		INSERT INTO namespace_registry(name, display_name) VALUES ('ns-a', 'Namespace A'), ('ns-b', 'Namespace B');
 		INSERT INTO users(id, email, display_name, role, namespace) VALUES
 			('u1', 'u1@example.com', 'User 1', 'user', 'ns-a'),
 			('u2', 'u2@example.com', 'User 2', 'user', 'ns-a');
@@ -1121,9 +1121,11 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 			('cred_u1_gh', 'u1', NULL, 'github', 'user', 'github.com/org/repo', '\x03', 1, now() - interval '2 hours'),
 			('cred_u2_gh', 'u2', NULL, 'github', 'user', 'github.com/org/repo', '\x04', 1, now() - interval '1 hour');
 		INSERT INTO broker_capabilities(token_hash, user_id, namespace, sandbox_name, creation_id, service, credential_id, credential_key, allowed_routes, state, expires_at) VALUES
-			('\xaa'::bytea, 'u1', 'ns-a', 'sbx-1', 'cr-1', 'openai', 'cred_u1_openai', 'shared', ARRAY['/v1/chat/completions']::text[], 'active', now() + interval '1 hour');
+			('\xaa'::bytea, 'u1', 'ns-a', 'sbx-1', 'cr-1', 'openai', 'cred_u1_openai', 'shared', ARRAY['/v1/chat/completions']::text[], 'active', now() + interval '1 hour'),
+			('\xbb'::bytea, 'u1', 'ns-b', 'sbx-cross', 'cr-cross', 'openai', 'cred_u1_openai', 'shared', ARRAY['/v1/chat/completions']::text[], 'active', now() + interval '1 hour');
 		INSERT INTO git_sandbox_bindings(id, user_id, credential_id, namespace, sandbox_name, creation_id, host, repository_path, scope, state, expires_at) VALUES
-			('gsb_u1', 'u1', 'cred_u1_gh', 'ns-a', 'sbx-1', 'cr-1', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour');
+			('gsb_u1', 'u1', 'cred_u1_gh', 'ns-a', 'sbx-1', 'cr-1', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour'),
+			('gsb_u1_cross', 'u1', 'cred_u1_gh', 'ns-b', 'sbx-cross', 'cr-cross', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour');
 		INSERT INTO tasks(id, user_id, namespace, workspace_name, prompt, status, idempotency_key, credential_id) VALUES
 			('task_u1_openai', 'u1', 'ns-a', 'ws-1', 'p1', 'pending', 'idem-1', 'cred_u1_openai'),
 			('task_u1_gh', 'u1', 'ns-a', 'ws-1', 'p2', 'pending', 'idem-2', 'cred_u1_gh');
@@ -1197,5 +1199,32 @@ func assertMigratedCredentialState(t *testing.T, ctx context.Context, conn *pgxp
 	}
 	if taskGHCred != "cred_u2_gh" {
 		t.Fatalf("expected task_u1_gh credential_id migrated to cred_u2_gh, got %q", taskGHCred)
+	}
+
+	var crossCapScope, crossCapNS, crossCapSandbox string
+	if err := conn.QueryRow(ctx, `
+		SELECT sc.scope, sc.namespace, sc.sandbox_name
+		FROM broker_capabilities bc
+		JOIN service_credentials sc ON sc.id = bc.credential_id
+		WHERE bc.token_hash = '\xbb'::bytea
+	`).Scan(&crossCapScope, &crossCapNS, &crossCapSandbox); err != nil {
+		t.Fatalf("query cross-namespace capability: %v", err)
+	}
+	const wantSandboxScope = "sandbox"
+	if crossCapScope != wantSandboxScope || crossCapNS != "ns-b" || crossCapSandbox != "sbx-cross" {
+		t.Fatalf("expected cross-namespace capability preserved as sandbox in ns-b/sbx-cross, got (%q, %q, %q)", crossCapScope, crossCapNS, crossCapSandbox)
+	}
+
+	var crossGSBScope, crossCredScope, crossCredNS string
+	if err := conn.QueryRow(ctx, `
+		SELECT gsb.scope, sc.scope, sc.namespace
+		FROM git_sandbox_bindings gsb
+		JOIN service_credentials sc ON sc.id = gsb.credential_id
+		WHERE gsb.id = 'gsb_u1_cross'
+	`).Scan(&crossGSBScope, &crossCredScope, &crossCredNS); err != nil {
+		t.Fatalf("query cross-namespace git binding: %v", err)
+	}
+	if crossGSBScope != wantSandboxScope || crossCredScope != wantSandboxScope || crossCredNS != "ns-b" {
+		t.Fatalf("expected cross-namespace git binding preserved as sandbox in ns-b, got (%q, %q, %q)", crossGSBScope, crossCredScope, crossCredNS)
 	}
 }

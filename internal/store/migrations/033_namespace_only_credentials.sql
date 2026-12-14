@@ -1,3 +1,94 @@
+INSERT INTO service_credentials (
+    id, user_id, namespace, service, scope, sandbox_name, target_key,
+    ciphertext, key_version, options, expires_at, created_at, updated_at
+)
+SELECT DISTINCT ON (sc.user_id, bc.namespace, sc.service, sc.target_key, bc.sandbox_name)
+    'sbx_' || substr(md5(sc.id || ':' || bc.namespace || ':' || bc.sandbox_name), 1, 24),
+    sc.user_id,
+    bc.namespace,
+    sc.service,
+    'sandbox',
+    bc.sandbox_name,
+    sc.target_key,
+    sc.ciphertext,
+    sc.key_version,
+    sc.options,
+    NULL,
+    sc.created_at,
+    sc.updated_at
+FROM broker_capabilities bc
+JOIN service_credentials sc ON sc.id = bc.credential_id
+LEFT JOIN users u ON u.id = sc.user_id
+WHERE sc.scope = 'user'
+  AND bc.state IN ('pending', 'active')
+  AND bc.namespace <> ''
+  AND bc.namespace <> COALESCE(u.namespace, '')
+ORDER BY sc.user_id, bc.namespace, sc.service, sc.target_key, bc.sandbox_name, bc.created_at DESC
+ON CONFLICT DO NOTHING;
+
+UPDATE broker_capabilities bc
+SET credential_id = sbx.id
+FROM service_credentials sc
+LEFT JOIN users u ON u.id = sc.user_id,
+service_credentials sbx
+WHERE bc.credential_id = sc.id
+  AND sc.scope = 'user'
+  AND bc.state IN ('pending', 'active')
+  AND bc.namespace <> ''
+  AND bc.namespace <> COALESCE(u.namespace, '')
+  AND sbx.scope = 'sandbox'
+  AND sbx.user_id = sc.user_id
+  AND COALESCE(sbx.namespace, '') = bc.namespace
+  AND sbx.service = sc.service
+  AND sbx.target_key = sc.target_key
+  AND sbx.sandbox_name = bc.sandbox_name;
+
+INSERT INTO service_credentials (
+    id, user_id, namespace, service, scope, sandbox_name, target_key,
+    ciphertext, key_version, options, expires_at, created_at, updated_at
+)
+SELECT DISTINCT ON (sc.user_id, gsb.namespace, sc.service, sc.target_key, gsb.sandbox_name)
+    'sbx_' || substr(md5(sc.id || ':' || gsb.namespace || ':' || gsb.sandbox_name), 1, 24),
+    sc.user_id,
+    gsb.namespace,
+    sc.service,
+    'sandbox',
+    gsb.sandbox_name,
+    sc.target_key,
+    sc.ciphertext,
+    sc.key_version,
+    sc.options,
+    gsb.expires_at,
+    sc.created_at,
+    sc.updated_at
+FROM git_sandbox_bindings gsb
+JOIN service_credentials sc ON sc.id = gsb.credential_id
+LEFT JOIN users u ON u.id = sc.user_id
+WHERE sc.scope = 'user'
+  AND gsb.state IN ('pending', 'bound')
+  AND gsb.namespace <> ''
+  AND gsb.namespace <> COALESCE(u.namespace, '')
+ORDER BY sc.user_id, gsb.namespace, sc.service, sc.target_key, gsb.sandbox_name, gsb.created_at DESC
+ON CONFLICT DO NOTHING;
+
+UPDATE git_sandbox_bindings gsb
+SET credential_id = sbx.id,
+    scope = 'sandbox'
+FROM service_credentials sc
+LEFT JOIN users u ON u.id = sc.user_id,
+service_credentials sbx
+WHERE gsb.credential_id = sc.id
+  AND sc.scope = 'user'
+  AND gsb.state IN ('pending', 'bound')
+  AND gsb.namespace <> ''
+  AND gsb.namespace <> COALESCE(u.namespace, '')
+  AND sbx.scope = 'sandbox'
+  AND sbx.user_id = sc.user_id
+  AND COALESCE(sbx.namespace, '') = gsb.namespace
+  AND sbx.service = sc.service
+  AND sbx.target_key = sc.target_key
+  AND sbx.sandbox_name = gsb.sandbox_name;
+
 UPDATE service_credentials sc
 SET scope = 'namespace',
     namespace = chosen.namespace,
