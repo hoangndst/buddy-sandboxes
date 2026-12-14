@@ -73,7 +73,7 @@ buddy-sbx delete <resource> <name...> [flags]
   -h, --help                   help for delete
       --name string            Named credential key (for secrets)
       --repo string            Repository URL for Git credentials
-  -s, --sandbox string         Target sandbox for child resources (sessions, secrets)
+  -s, --sandbox string         Target sandbox for child resources (sessions)
   -u, --user string            Target user ID (for token revocation or admin sandbox deletion)
   -y, --yes                    Confirm destructive account deletion
 ```

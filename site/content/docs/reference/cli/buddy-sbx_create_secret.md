@@ -33,7 +33,6 @@ buddy-sbx create secret <service> [flags]
       --name string          Credential name (required for provider credentials, e.g. primary, xai)
       --repo string          GitHub HTTPS repository URL for GitHub credentials
       --rpm int              Maximum requests per minute for this provider key
-      --sandbox string       Limit the key to one of your sandboxes
       --tpm int              Maximum tokens per session/minute for this provider key
       --url string           Custom provider base URL
 ```
