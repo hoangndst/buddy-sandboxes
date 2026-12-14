@@ -559,25 +559,43 @@ const (
 	exitCodeConfig  = 78
 )
 
-func (d *TaskDispatcher) resolveTaskCredentialProvider(ctx context.Context, task *store.Task, credID string) (string, error) {
+func (d *TaskDispatcher) resolveTaskCredentialMeta(ctx context.Context, task *store.Task, credID string) (credentials.Metadata, error) {
 	if credID == "" {
-		return "", nil
+		return credentials.Metadata{}, nil
 	}
 	if d.providerCredentials == nil {
-		return "", fmt.Errorf("provider credential store is not configured on gateway")
+		return credentials.Metadata{}, fmt.Errorf("provider credential store is not configured on gateway")
 	}
 	type idLookup interface {
 		GetByIDInNamespace(context.Context, string, string, string, string) (credentials.Metadata, error)
 	}
 	lookup, ok := d.providerCredentials.(idLookup)
 	if !ok {
-		return "", fmt.Errorf("provider credential store does not support credentialId lookup")
+		return credentials.Metadata{}, fmt.Errorf("provider credential store does not support credentialId lookup")
 	}
 	meta, err := lookup.GetByIDInNamespace(ctx, credID, task.UserID, task.Namespace, "")
 	if err != nil {
-		return "", fmt.Errorf("referenced provider credential %q was not found or is not accessible: %w", credID, err)
+		return credentials.Metadata{}, fmt.Errorf("referenced provider credential %q was not found or is not accessible: %w", credID, err)
 	}
-	return meta.Service, nil
+	return meta, nil
+}
+
+func resolveTaskModel(task *store.Task, profile *store.Agent, credMeta credentials.Metadata) string {
+	if task != nil && task.ModelName != nil && strings.TrimSpace(*task.ModelName) != "" {
+		return strings.TrimSpace(*task.ModelName)
+	}
+	taskOverrodeCred := task != nil && task.CredentialID != nil && strings.TrimSpace(*task.CredentialID) != "" &&
+		(profile == nil || profile.CredentialID == nil || strings.TrimSpace(*task.CredentialID) != strings.TrimSpace(*profile.CredentialID))
+	if taskOverrodeCred && strings.TrimSpace(credMeta.DefaultModel) != "" {
+		return strings.TrimSpace(credMeta.DefaultModel)
+	}
+	if profile != nil && strings.TrimSpace(profile.ModelName) != "" {
+		return strings.TrimSpace(profile.ModelName)
+	}
+	if strings.TrimSpace(credMeta.DefaultModel) != "" {
+		return strings.TrimSpace(credMeta.DefaultModel)
+	}
+	return ""
 }
 
 func resolveTaskHarnessID(profile *store.Agent, harness *agents.HarnessSpec) string {
@@ -612,7 +630,15 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 		return nil, nil
 	}
 	model := ""
-	if profile != nil {
+	if task != nil && credID != "" {
+		if credMeta, err := d.resolveTaskCredentialMeta(ctx, task, credID); err == nil {
+			model = resolveTaskModel(task, profile, credMeta)
+		}
+	}
+	if model == "" && task != nil && task.ModelName != nil && strings.TrimSpace(*task.ModelName) != "" {
+		model = strings.TrimSpace(*task.ModelName)
+	}
+	if model == "" && profile != nil {
 		model = profile.ModelName
 	}
 	timeoutSec := plan.TimeoutSeconds
@@ -898,7 +924,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	agent := agents.AgentFromStore(profile)
 	credID := resolveTaskCredentialID(task, profile)
-	provider, credErr := d.resolveTaskCredentialProvider(ctx, task, credID)
+	credMeta, credErr := d.resolveTaskCredentialMeta(ctx, task, credID)
 	if credErr != nil {
 		exitCode := 1
 		return store.ExecutionResult{
@@ -907,7 +933,10 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			ErrorMessage: credErr.Error(),
 		}, &NonRetryableExecutionError{Err: credErr}
 	}
-	agent.Provider = provider
+	agent.Provider = credMeta.Service
+	if resolvedModel := resolveTaskModel(task, profile, credMeta); resolvedModel != "" {
+		agent.Model = resolvedModel
+	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {

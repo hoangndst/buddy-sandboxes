@@ -237,7 +237,7 @@ func (m *memTaskStore) CreateAgent(ctx context.Context, agent *store.Agent) erro
 	now := time.Now().UTC()
 	cp := *agent
 	if cp.OwnerKind == "" {
-		cp.OwnerKind = "user"
+		cp.OwnerKind = "namespace"
 	}
 	if cp.MaxSteps <= 0 {
 		cp.MaxSteps = 30
@@ -604,7 +604,7 @@ func TestTaskHandlersLifecycle(t *testing.T) {
 		Name:           "Dev Agent",
 		HarnessID:      &hid,
 		HarnessType:    hid,
-		OwnerKind:      "user",
+		OwnerKind:      "namespace",
 		OwnerNamespace: "tenant-dev",
 		Enabled:        true,
 		ModelName:      "gpt-5",
@@ -614,7 +614,7 @@ func TestTaskHandlersLifecycle(t *testing.T) {
 		Name:           "Disabled Agent",
 		HarnessID:      &hid,
 		HarnessType:    hid,
-		OwnerKind:      "user",
+		OwnerKind:      "namespace",
 		OwnerNamespace: "tenant-dev",
 		Enabled:        false,
 		ModelName:      "gpt-5",
@@ -624,7 +624,7 @@ func TestTaskHandlersLifecycle(t *testing.T) {
 		Name:           "Other NS Agent",
 		HarnessID:      &hid,
 		HarnessType:    hid,
-		OwnerKind:      "user",
+		OwnerKind:      "namespace",
 		OwnerNamespace: "tenant-other",
 		Enabled:        true,
 		ModelName:      "gpt-5",
@@ -1105,7 +1105,7 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 		Name:         "Agent No Store",
 		HarnessID:    "codex",
 		ModelName:    "gpt-5",
-		OwnerKind:    "user",
+		OwnerKind:    "namespace",
 		CredentialID: &credOpenAI,
 	})
 	w := httptest.NewRecorder()
@@ -1121,6 +1121,7 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 		}{
 			"cred-openai-user": {userID: "user-1", meta: credentials.Metadata{ID: "cred-openai-user", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeUser}},
 			"cred-ant-user":    {userID: "user-1", meta: credentials.Metadata{ID: "cred-ant-user", Service: credentials.ServiceAnthropic, Scope: credentials.ScopeUser}},
+			"cred-ant-ns":      {userID: "user-1", meta: credentials.Metadata{ID: "cred-ant-ns", Service: credentials.ServiceAnthropic, Scope: credentials.ScopeNamespace, Namespace: "ns-1"}},
 			"cred-other-user":  {userID: "user-2", meta: credentials.Metadata{ID: "cred-other-user", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeUser}},
 			"cred-git":         {userID: "user-1", meta: credentials.Metadata{ID: "cred-git", Service: credentials.ServiceGitHub, Scope: credentials.ScopeUser}},
 			"cred-sandbox":     {userID: "user-1", meta: credentials.Metadata{ID: "cred-sandbox", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeSandbox, SandboxName: "sbx-1"}},
@@ -1144,7 +1145,7 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 			Name:         bad.name,
 			HarnessID:    bad.harness,
 			ModelName:    "gpt-5",
-			OwnerKind:    "user",
+			OwnerKind:    "namespace",
 			CredentialID: &bad.credID,
 		})
 		rec := httptest.NewRecorder()
@@ -1174,13 +1175,13 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 		t.Fatalf("expected 400 for user-scoped credential on namespace agent, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 4. Flexible harness (opencode) accepts anthropic credential even with gpt-4.1 model.
-	credAnt := "cred-ant-user"
+	// 4. Flexible harness (opencode) accepts anthropic namespace credential even with gpt-4.1 model.
+	credAnt := "cred-ant-ns"
 	flexReq, _ := json.Marshal(apiv1.CreateAgentRequest{
 		Name:         "Flex Agent",
 		HarnessID:    "opencode",
 		ModelName:    "gpt-4.1",
-		OwnerKind:    "user",
+		OwnerKind:    "namespace",
 		CredentialID: &credAnt,
 	})
 	rec = httptest.NewRecorder()
@@ -1224,7 +1225,7 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 		Name:      "Flex No Cred",
 		HarnessID: "opencode",
 		ModelName: "gpt-4.1",
-		OwnerKind: "user",
+		OwnerKind: "namespace",
 	})
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(noCredAgentReq)).WithContext(ctx))
@@ -1243,5 +1244,128 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 	h.ServeHTTP(rec, noCredTaskReq)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for flexible harness task without credentialId, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAgentNamespaceOnlyAndTaskCancelRBAC(t *testing.T) {
+	mem := newMemTaskStore()
+	lookup := &stubCredentialIDLookup{
+		creds: map[string]struct {
+			userID string
+			meta   credentials.Metadata
+		}{
+			"cred-ns-1": {userID: "usr-owner", meta: credentials.Metadata{ID: "cred-ns-1", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeNamespace, Namespace: "ns-team"}},
+		},
+	}
+	h := NewTaskHandlers(nil, mem, nil)
+	h.SetCredentials(lookup)
+
+	ownerCtx := WithNamespaceRole(WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "usr-owner", Namespace: "ns-team", Role: identity.RoleUser,
+	}), "ns-team"), identity.NamespaceRoleOwner)
+	memberCtx := WithNamespaceRole(WithTenantNamespace(WithPrincipal(context.Background(), identity.Principal{
+		ID: "usr-member", Namespace: "ns-team", Role: identity.RoleUser,
+	}), "ns-team"), identity.NamespaceRoleMember)
+
+	// 1. ownerKind="user" is rejected with 400
+	userAgentReq, _ := json.Marshal(apiv1.CreateAgentRequest{
+		Name:      "Legacy User Agent",
+		HarnessID: "codex",
+		OwnerKind: "user",
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(userAgentReq)).WithContext(ownerCtx))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for ownerKind=user, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. member cannot create namespace agent (403)
+	credNS := "cred-ns-1"
+	nsAgentReq, _ := json.Marshal(apiv1.CreateAgentRequest{
+		Name:         "Team Agent",
+		HarnessID:    "codex",
+		CredentialID: &credNS,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(nsAgentReq)).WithContext(memberCtx))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member creating agent, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. owner creates namespace agent without modelName (optional) -> 201
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader(nsAgentReq)).WithContext(ownerCtx))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for owner creating agent without modelName, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var createdAgent apiv1.AgentResponse
+	_ = json.NewDecoder(rec.Body).Decode(&createdAgent)
+	if createdAgent.OwnerKind != "namespace" {
+		t.Fatalf("OwnerKind = %q, want namespace", createdAgent.OwnerKind)
+	}
+
+	// 4. owner and member each create a task with modelName override
+	overrideModel := "gpt-5"
+	ownerTaskBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		AgentID:   createdAgent.ID,
+		ModelName: &overrideModel,
+		Prompt:    "owner task",
+	})
+	ownerTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(ownerTaskBody)).WithContext(ownerCtx)
+	ownerTaskReq.Header.Set("Idempotency-Key", "idem-owner-task")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, ownerTaskReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("owner task create = %d: %s", rec.Code, rec.Body.String())
+	}
+	var ownerTask apiv1.TaskResponse
+	_ = json.NewDecoder(rec.Body).Decode(&ownerTask)
+	if ownerTask.ModelName == nil || *ownerTask.ModelName != "gpt-5" {
+		t.Fatalf("expected persisted task modelName gpt-5, got %v", ownerTask.ModelName)
+	}
+
+	memberTaskBody, _ := json.Marshal(apiv1.CreateTaskRequest{
+		AgentID: createdAgent.ID,
+		Prompt:  "member task",
+	})
+	memberTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewReader(memberTaskBody)).WithContext(memberCtx)
+	memberTaskReq.Header.Set("Idempotency-Key", "idem-member-task")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, memberTaskReq)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("member task create = %d: %s", rec.Code, rec.Body.String())
+	}
+	var memberTask apiv1.TaskResponse
+	_ = json.NewDecoder(rec.Body).Decode(&memberTask)
+
+	// 5. member can view owner's task and executions (200), but cannot cancel it (403)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+ownerTask.ID, nil).WithContext(memberCtx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for member viewing owner's task, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+ownerTask.ID+"/executions", nil).WithContext(memberCtx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for member viewing owner's task executions, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+ownerTask.ID+"/cancel", nil).WithContext(memberCtx))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member cancelling owner's task, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. member can cancel own task (200)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+memberTask.ID+"/cancel", nil).WithContext(memberCtx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for member cancelling own task, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. owner can cancel any task in namespace (200)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+ownerTask.ID+"/cancel", nil).WithContext(ownerCtx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for owner cancelling task, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

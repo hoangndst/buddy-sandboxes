@@ -62,10 +62,11 @@ var serviceCatalog = map[string]ServiceDescriptor{
 	},
 	ServiceAnthropic: {
 		ID: ServiceAnthropic, DisplayName: "Anthropic", Kind: ServiceKindProvider,
-		ValueEnvironment: "ANTHROPIC_API_KEY", BaseURLEnvironment: "ANTHROPIC_BASE_URL",
+		ValueEnvironment: "ANTHROPIC_API_KEY", BaseURLEnvironment: "ANTHROPIC_BASE_URL", ModelEnvironment: "ANTHROPIC_MODEL",
+		HostModelEnvironment: "ANTHROPIC_MODEL",
 		BrokerRoute:          "POST /api/v1/provider/anthropic/v1/messages",
 		ClientBaseURL:        "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/anthropic",
-		SupportsSandboxScope: true, SupportsAuthType: true,
+		SupportsSandboxScope: true, SupportsDefaultModel: true, SupportsAuthType: true,
 	},
 	ServiceGitHub: {
 		ID: ServiceGitHub, DisplayName: "GitHub", Kind: ServiceKindGitRepository,

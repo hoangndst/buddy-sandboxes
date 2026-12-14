@@ -576,6 +576,8 @@ func (h *Handlers) prepareAgentSandboxRequest(
 		return nil, "", status, errMsg
 	}
 
+	credOverridden := req.CredentialID != "" &&
+		(agentRecord.CredentialID == nil || strings.TrimSpace(req.CredentialID) != strings.TrimSpace(*agentRecord.CredentialID))
 	if req.CredentialID == "" && agentRecord.CredentialID != nil && strings.TrimSpace(*agentRecord.CredentialID) != "" {
 		req.CredentialID = strings.TrimSpace(*agentRecord.CredentialID)
 	}
@@ -590,6 +592,9 @@ func (h *Handlers) prepareAgentSandboxRequest(
 				return nil, "", http.StatusConflict, "Referenced provider credential was not found or is not accessible"
 			}
 			agentSpec.Provider = meta.Service
+			if strings.TrimSpace(meta.DefaultModel) != "" && (credOverridden || strings.TrimSpace(agentSpec.Model) == "") {
+				agentSpec.Model = strings.TrimSpace(meta.DefaultModel)
+			}
 		}
 	}
 

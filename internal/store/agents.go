@@ -127,8 +127,8 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 		return fmt.Errorf("%w: agent is required", ErrInvalidInput)
 	}
 	harnessID := canonicalAgentHarnessID(agent.HarnessID, agent.HarnessType)
-	if strings.TrimSpace(agent.ID) == "" || strings.TrimSpace(agent.Name) == "" || harnessID == "" || strings.TrimSpace(agent.ModelName) == "" {
-		return fmt.Errorf("%w: id, name, harnessId, and modelName are required", ErrInvalidInput)
+	if strings.TrimSpace(agent.ID) == "" || strings.TrimSpace(agent.Name) == "" || harnessID == "" {
+		return fmt.Errorf("%w: id, name, and harnessId are required", ErrInvalidInput)
 	}
 	agent.ID = strings.TrimSpace(agent.ID)
 	agent.Name = strings.TrimSpace(agent.Name)
@@ -137,9 +137,16 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 	if agent.HarnessType == "" {
 		agent.HarnessType = harnessID
 	}
+	const (
+		ownerPlatform  = "platform"
+		ownerNamespace = "namespace"
+	)
 	ownerKind := strings.ToLower(strings.TrimSpace(agent.OwnerKind))
 	if ownerKind == "" {
-		ownerKind = "user"
+		ownerKind = ownerNamespace
+	}
+	if ownerKind != ownerPlatform && ownerKind != ownerNamespace {
+		return fmt.Errorf("%w: invalid ownerKind %q", ErrInvalidInput, ownerKind)
 	}
 	agent.OwnerKind = ownerKind
 	agent.OwnerNamespace = strings.TrimSpace(agent.OwnerNamespace)
@@ -285,11 +292,7 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 		}
 	}
 	if patch.ModelName != nil {
-		trimmed := strings.TrimSpace(*patch.ModelName)
-		if trimmed == "" {
-			return agentPatchValues{}, fmt.Errorf("%w: modelName cannot be empty", ErrInvalidInput)
-		}
-		out.modelName = trimmed
+		out.modelName = strings.TrimSpace(*patch.ModelName)
 	}
 	if patch.SystemPrompt != nil {
 		out.systemPrompt = *patch.SystemPrompt

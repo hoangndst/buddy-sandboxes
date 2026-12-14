@@ -21,7 +21,7 @@ func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 		Name:           "Unreferenced Agent",
 		Description:    "Will be hard-deleted",
 		HarnessID:      &harnessID,
-		OwnerKind:      "user",
+		OwnerKind:      "namespace",
 		OwnerNamespace: "team-alpha",
 		Enabled:        true,
 		ModelName:      "gpt-5",

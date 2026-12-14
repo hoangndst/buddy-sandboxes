@@ -43,6 +43,7 @@ type Task struct {
 	CredentialID           *string    `json:"credentialId,omitempty"`
 	CredentialName         *string    `json:"credentialName,omitempty"`
 	CredentialService      *string    `json:"credentialService,omitempty"`
+	ModelName              *string    `json:"modelName,omitempty"`
 	WorkspaceName          string     `json:"workspaceName"`
 	Prompt                 string     `json:"prompt"`
 	TargetBranch           *string    `json:"targetBranch,omitempty"`
@@ -172,7 +173,7 @@ func truncateOutput(s string) string {
 const harnessClaudeCode = "claude-code"
 
 const taskSelectColumns = `
-	t.id, t.user_id, t.namespace, t.agent_id, t.credential_id, t.workspace_name,
+	t.id, t.user_id, t.namespace, t.agent_id, t.credential_id, t.model_name, t.workspace_name,
 	t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 	t.max_total_tokens, t.max_cost_microcents, t.max_turns,
 	t.used_input_tokens, t.used_output_tokens, t.used_cached_tokens, t.used_turns,
@@ -197,7 +198,7 @@ func scanTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
@@ -217,7 +218,7 @@ func scanEnrichedTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
@@ -275,15 +276,15 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	// Insert task with ON CONFLICT to protect against concurrent key insertion race
 	insertTaskQuery := `
 		INSERT INTO tasks (
-			id, user_id, namespace, agent_id, credential_id, workspace_name, prompt,
+			id, user_id, namespace, agent_id, credential_id, model_name, workspace_name, prompt,
 			target_branch, test_oracle, idempotency_key, status, max_attempts,
 			max_total_tokens, max_cost_microcents, max_turns, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW())
 		ON CONFLICT (user_id, idempotency_key) DO NOTHING
 		RETURNING created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, insertTaskQuery,
-		task.ID, task.UserID, task.Namespace, task.AgentID, task.CredentialID, task.WorkspaceName,
+		task.ID, task.UserID, task.Namespace, task.AgentID, task.CredentialID, task.ModelName, task.WorkspaceName,
 		task.Prompt, task.TargetBranch, oracleJSON, task.IdempotencyKey, task.Status, task.MaxAttempts,
 		task.MaxTotalTokens, task.MaxCostMicrocents, task.MaxTurns,
 	).Scan(&task.CreatedAt, &task.UpdatedAt)

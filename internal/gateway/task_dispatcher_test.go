@@ -2586,3 +2586,40 @@ func TestDispatcherPersistsExecutionResponse(t *testing.T) {
 		t.Fatalf("expected persisted execution Response, got %v", gotExec.Response)
 	}
 }
+
+func TestResolveTaskModelPrecedence(t *testing.T) {
+	const (
+		modelOverride = "o3-mini"
+		modelAgent    = "gpt-4o"
+		modelNIM      = "meta/llama-3.3-70b-instruct"
+		modelCred     = "gpt-4.1"
+	)
+	agentCred := "cred-openai"
+	taskCred := "cred-nim"
+	taskModel := modelOverride
+
+	profile := &store.Agent{
+		CredentialID: &agentCred,
+		ModelName:    modelAgent,
+	}
+
+	// 1. Explicit Task.ModelName wins
+	if got := resolveTaskModel(&store.Task{CredentialID: &taskCred, ModelName: &taskModel}, profile, credentials.Metadata{DefaultModel: modelNIM}); got != modelOverride {
+		t.Fatalf("got %q, want %s", got, modelOverride)
+	}
+
+	// 2. Credential override picks up TaskCredential.DefaultModel over Agent.ModelName
+	if got := resolveTaskModel(&store.Task{CredentialID: &taskCred}, profile, credentials.Metadata{DefaultModel: modelNIM}); got != modelNIM {
+		t.Fatalf("got %q, want %s", got, modelNIM)
+	}
+
+	// 3. Same credential keeps Agent.ModelName over Credential.DefaultModel
+	if got := resolveTaskModel(&store.Task{CredentialID: &agentCred}, profile, credentials.Metadata{DefaultModel: modelCred}); got != modelAgent {
+		t.Fatalf("got %q, want %s", got, modelAgent)
+	}
+
+	// 4. Empty Agent.ModelName falls back to Credential.DefaultModel
+	if got := resolveTaskModel(&store.Task{CredentialID: &agentCred}, &store.Agent{CredentialID: &agentCred}, credentials.Metadata{DefaultModel: modelCred}); got != modelCred {
+		t.Fatalf("got %q, want %s", got, modelCred)
+	}
+}
