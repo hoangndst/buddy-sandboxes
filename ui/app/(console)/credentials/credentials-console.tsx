@@ -123,6 +123,16 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
   const [busy, setBusy] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
+  const [editing, setEditing] = useState<Credential | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editValue, setEditValue] = useState("");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editDefaultModel, setEditDefaultModel] = useState("");
+  const [editAuthType, setEditAuthType] = useState("");
+  const [editRpm, setEditRpm] = useState("");
+  const [editTpm, setEditTpm] = useState("");
+  const [editMaxConcurrent, setEditMaxConcurrent] = useState("");
+  const [editErrors, setEditErrors] = useState<CredentialErrors>({});
   const [providerErrors, setProviderErrors] = useState<CredentialErrors>({});
   const [gitErrors, setGitErrors] = useState<CredentialErrors>({});
   const [sandboxes, setSandboxes] = useState<Sandbox[]>([]);
@@ -176,6 +186,89 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       delete next[key];
       return next;
     });
+  }
+
+  function clearEditError(key: keyof CredentialErrors) {
+    setEditErrors((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function openEdit(item: Credential) {
+    setEditing(item);
+    setEditName(item.name ?? "");
+    setEditValue("");
+    setEditBaseUrl(item.baseUrl ?? "");
+    setEditDefaultModel(item.defaultModel ?? "");
+    setEditAuthType(item.authType ?? "");
+    setEditRpm(item.requestsPerMinute ? String(item.requestsPerMinute) : "");
+    setEditTpm(item.tokensPerMinute ? String(item.tokensPerMinute) : "");
+    setEditMaxConcurrent(item.maxConcurrent ? String(item.maxConcurrent) : "");
+    setEditErrors({});
+  }
+
+  async function updateProvider(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editing) return;
+    const trimmedName = editName.trim();
+    const nextErrors: CredentialErrors = {};
+    if (!trimmedName) {
+      nextErrors.name = "Enter a credential name.";
+    } else if (trimmedName.length > 63 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(trimmedName) || trimmedName.includes("..")) {
+      nextErrors.name = "Use up to 63 letters, numbers, ., _, or -. Begin with a letter or number and avoid ..";
+    }
+    if (editValue) {
+      const valueError = validateSecret(editValue);
+      if (valueError) nextErrors.value = valueError;
+    }
+    if (editing.service === "openai") {
+      const baseUrlError = validateBaseUrl(editBaseUrl);
+      if (baseUrlError) nextErrors.baseUrl = baseUrlError;
+      const modelError = validateModel(editDefaultModel);
+      if (modelError) nextErrors.defaultModel = modelError;
+    }
+    const rpmError = validateLimit(editRpm);
+    const tpmError = validateLimit(editTpm);
+    const concurrentError = validateLimit(editMaxConcurrent);
+    if (rpmError) nextErrors.requestsPerMinute = rpmError;
+    if (tpmError) nextErrors.tokensPerMinute = tpmError;
+    if (concurrentError) nextErrors.maxConcurrent = concurrentError;
+    setEditErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+
+    setBusy(true);
+    try {
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        authType: editAuthType.trim(),
+        requestsPerMinute: editRpm ? Number(editRpm) : 0,
+        tokensPerMinute: editTpm ? Number(editTpm) : 0,
+        maxConcurrent: editMaxConcurrent ? Number(editMaxConcurrent) : 0,
+      };
+      if (editValue) payload.value = editValue;
+      if (editing.service === "openai") {
+        payload.baseUrl = editBaseUrl.trim();
+        payload.defaultModel = editDefaultModel.trim();
+      }
+      const response = await gatewayClientFetch(`/api/gateway/credentials?id=${encodeURIComponent(editing.id)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      setEditing(null);
+      setEditValue("");
+      setEditErrors({});
+      await refresh();
+      toast.add({ title: "Provider credential updated", type: "success" });
+    } catch (cause) {
+      toast.add({ title: "Could not update credential", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveProvider(event: React.FormEvent<HTMLFormElement>) {
@@ -275,6 +368,15 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       {gitScope === "user" && <Field data-invalid={Boolean(gitErrors.sandbox)}><FieldLabel htmlFor="git-sandbox">Sandbox scope (optional)</FieldLabel>{sandboxLoading ? <ControlSkeleton label="Loading sandboxes" /> : <><Select value={gitSandbox || ACCOUNT_SCOPE} onValueChange={(next) => { if (next) { setGitSandbox(next === ACCOUNT_SCOPE ? "" : next); clearGitError("sandbox"); } }}><SelectTrigger id="git-sandbox" className="w-full" aria-invalid={Boolean(gitErrors.sandbox)}><SelectValue>{gitSandbox || "Account scope"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value={ACCOUNT_SCOPE}>Account scope</SelectItem>{sandboxes.map((item) => <SelectItem key={item.name} value={item.name}>{item.name}</SelectItem>)}</SelectGroup></SelectContent></Select></>}{sandboxLoadError ? <FieldDescription>Could not load sandboxes. Only account scope is available.</FieldDescription> : <FieldDescription>Limit this credential to one sandbox, or use account scope.</FieldDescription>}{gitErrors.sandbox && <FieldDescription>{gitErrors.sandbox}</FieldDescription>}</Field>}
       <DialogFooter><Button type="button" variant="outline" onClick={() => setGitOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save Git credential"}</Button></DialogFooter>
     </FieldGroup></form></DialogContent></Dialog>
-    <Card><CardHeader className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center"><div><CardTitle>Configured credentials</CardTitle><CardDescription>Credential metadata only. Secret values are not shown.</CardDescription></div><div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}>Add Git credential</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}>Add provider credential</Button></div></CardHeader><CardContent>{items === undefined ? <TableSkeleton label="Loading credentials" /> : items === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading credentials</Button> : items.length ? <div className="overflow-x-auto"><Table className="min-w-[760px]"><TableHeader><TableRow><TableHead>Service</TableHead><TableHead>Name</TableHead><TableHead>Scope</TableHead><TableHead>Repository, model, or endpoint</TableHead><TableHead>Updated</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{items.map((item) => <TableRow key={item.id}><TableCell><span className="inline-flex items-center gap-1.5">{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubMark className="size-4 shrink-0" aria-hidden="true"/> : null}{item.service === "openai" ? "OpenAI" : item.service === "anthropic" ? "Anthropic" : item.service === "github" ? "GitHub" : item.service}</span></TableCell><TableCell>{item.name ?? "-"}</TableCell><TableCell>{item.scope}{item.sandboxName ? ` · ${item.sandboxName}` : ""}</TableCell><TableCell className="max-w-72 text-muted-foreground"><span className="block truncate">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="block truncate text-xs">{item.baseUrl}</span>}</TableCell><TableCell>{new Date(item.updatedAt).toLocaleString()}</TableCell><TableCell className="text-right"><Button size="sm" variant="outline" disabled={busy} onClick={() => void remove(item)}>Remove</Button></TableCell></TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No credentials configured</EmptyTitle><EmptyDescription>Provider keys and repository credentials will appear here as metadata.</EmptyDescription></EmptyHeader></Empty>}</CardContent></Card>
+    <Dialog open={Boolean(editing)} onOpenChange={(open) => { if (!open) { setEditing(null); setEditValue(""); setEditErrors({}); } }}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Edit provider credential</DialogTitle><DialogDescription>Update credential metadata or rotate the secret key while preserving existing bindings.</DialogDescription></DialogHeader>{editing && <form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={updateProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
+      <Field><FieldLabel>Provider service</FieldLabel><div className="flex h-9 items-center gap-2 rounded-md border bg-muted/40 px-3 text-sm">{editing.service === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</>}</div></Field>
+      <Field data-invalid={Boolean(editErrors.name)}><FieldLabel htmlFor="edit-provider-name">Credential name</FieldLabel><Input id="edit-provider-name" value={editName} onChange={(event) => { setEditName(event.target.value); clearEditError("name"); }} maxLength={63} required aria-invalid={Boolean(editErrors.name)}/>{editErrors.name && <FieldDescription className="text-destructive">{editErrors.name}</FieldDescription>}</Field>
+      <Field data-invalid={Boolean(editErrors.value)}><FieldLabel htmlFor="edit-provider-value">Rotate secret key (optional)</FieldLabel><Input id="edit-provider-value" type="password" autoComplete="new-password" value={editValue} onChange={(event) => { setEditValue(event.target.value); clearEditError("value"); }} placeholder="Leave blank to keep the current key" aria-invalid={Boolean(editErrors.value)}/>{editErrors.value && <FieldDescription className="text-destructive">{editErrors.value}</FieldDescription>}</Field>
+      {editing.service === "openai" && <div className="grid gap-4 sm:grid-cols-2"><Field data-invalid={Boolean(editErrors.baseUrl)}><FieldLabel htmlFor="edit-provider-base-url">Base URL (optional)</FieldLabel><Input id="edit-provider-base-url" type="text" inputMode="url" value={editBaseUrl} onChange={(event) => { setEditBaseUrl(event.target.value); clearEditError("baseUrl"); }} placeholder="Leave blank to clear" aria-invalid={Boolean(editErrors.baseUrl)}/>{editErrors.baseUrl && <FieldDescription className="text-destructive">{editErrors.baseUrl}</FieldDescription>}</Field>
+      <Field data-invalid={Boolean(editErrors.defaultModel)}><FieldLabel htmlFor="edit-provider-model">Default model (optional)</FieldLabel><Input id="edit-provider-model" value={editDefaultModel} onChange={(event) => { setEditDefaultModel(event.target.value); clearEditError("defaultModel"); }} placeholder="Leave blank to clear" aria-invalid={Boolean(editErrors.defaultModel)}/>{editErrors.defaultModel && <FieldDescription className="text-destructive">{editErrors.defaultModel}</FieldDescription>}</Field></div>}
+      <Field><FieldLabel htmlFor="edit-provider-auth-type">Authentication type (optional)</FieldLabel><Input id="edit-provider-auth-type" value={editAuthType} onChange={(event) => setEditAuthType(event.target.value)} placeholder="Leave blank to clear"/></Field>
+      <div className="grid gap-4 sm:grid-cols-3">{[["edit-provider-rpm", "Requests / min", editRpm, setEditRpm, "requestsPerMinute"], ["edit-provider-tpm", "Tokens / min", editTpm, setEditTpm, "tokensPerMinute"], ["edit-provider-concurrent", "Concurrent jobs", editMaxConcurrent, setEditMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(editErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearEditError(key); }} placeholder="0" aria-invalid={Boolean(editErrors[key])}/>{editErrors[key] && <FieldDescription className="text-destructive">{editErrors[key]}</FieldDescription>}</Field>; })}</div>
+    </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save changes"}</Button></DialogFooter></form>}</DialogContent></Dialog>
+    <Card><CardHeader className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center"><div><CardTitle>Configured credentials</CardTitle><CardDescription>Credential metadata only. Secret values are not shown.</CardDescription></div><div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}>Add Git credential</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}>Add provider credential</Button></div></CardHeader><CardContent>{items === undefined ? <TableSkeleton label="Loading credentials" /> : items === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading credentials</Button> : items.length ? <div className="overflow-x-auto"><Table className="min-w-[760px]"><TableHeader><TableRow><TableHead>Service</TableHead><TableHead>Name</TableHead><TableHead>Scope</TableHead><TableHead>Repository, model, or endpoint</TableHead><TableHead>Updated</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{items.map((item) => <TableRow key={item.id}><TableCell><span className="inline-flex items-center gap-1.5">{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubMark className="size-4 shrink-0" aria-hidden="true"/> : null}{item.service === "openai" ? "OpenAI" : item.service === "anthropic" ? "Anthropic" : item.service === "github" ? "GitHub" : item.service}</span></TableCell><TableCell>{item.name ?? "-"}</TableCell><TableCell>{item.scope}{item.sandboxName ? ` · ${item.sandboxName}` : ""}</TableCell><TableCell className="max-w-72 text-muted-foreground"><span className="block truncate">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="block truncate text-xs">{item.baseUrl}</span>}</TableCell><TableCell>{new Date(item.updatedAt).toLocaleString()}</TableCell><TableCell className="text-right"><div className="inline-flex items-center justify-end gap-2">{!item.repository && (item.scope !== "namespace" || canManageNamespace) && <Button size="sm" variant="outline" disabled={busy} onClick={() => openEdit(item)}>Edit</Button>}<Button size="sm" variant="outline" disabled={busy} onClick={() => void remove(item)}>Remove</Button></div></TableCell></TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No credentials configured</EmptyTitle><EmptyDescription>Provider keys and repository credentials will appear here as metadata.</EmptyDescription></EmptyHeader></Empty>}</CardContent></Card>
   </div>;
 }
