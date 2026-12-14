@@ -230,7 +230,7 @@ func (h *TaskHandlers) validateTaskCredential(
 		}
 		return nil, 0, ""
 	}
-	if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ns, harnessID, effectiveCredID, false); status != 0 {
+	if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ns, harnessID, effectiveCredID); status != 0 {
 		return nil, status, errMsg
 	}
 	return &effectiveCredID, 0, ""

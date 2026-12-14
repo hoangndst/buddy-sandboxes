@@ -102,7 +102,6 @@ func (h *TaskHandlers) validateCredentialForHarness(
 	lookupNS string,
 	harnessID string,
 	credentialID string,
-	requireNamespaceScope bool,
 ) (int, string) {
 	if h.credentials == nil {
 		return http.StatusServiceUnavailable, "Provider credential store is unavailable"
@@ -115,11 +114,8 @@ func (h *TaskHandlers) validateCredentialForHarness(
 	if !ok || desc.Kind != credentials.ServiceKindProvider {
 		return http.StatusBadRequest, fmt.Sprintf("Credential %q is not a provider credential", credentialID)
 	}
-	if meta.Scope == credentials.ScopeSandbox {
-		return http.StatusBadRequest, "Sandbox-scoped credentials cannot be bound to agents or tasks"
-	}
-	if requireNamespaceScope && meta.Scope != credentials.ScopeNamespace {
-		return http.StatusBadRequest, "Namespace-owned agents require a namespace-scoped credential"
+	if meta.Scope != credentials.ScopeNamespace {
+		return http.StatusBadRequest, "Agents and tasks require a namespace-scoped credential"
 	}
 	spec := h.resolveHarnessSpec(ctx, harnessID)
 	if err := agents.ValidateHarnessProvider(spec, meta.Service); err != nil {
@@ -201,7 +197,7 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		trimmed := strings.TrimSpace(*req.CredentialID)
-		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ownerNamespace, harnessID, trimmed, ownerKind == agents.OwnerKindNamespace); status != 0 {
+		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, ownerNamespace, harnessID, trimmed); status != 0 {
 			http.Error(w, errMsg, status)
 			return
 		}
@@ -358,7 +354,7 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 			http.Error(w, "Platform agents cannot bind a credentialId", http.StatusBadRequest)
 			return
 		}
-		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, existing.OwnerNamespace, effectiveHarnessID, credToValidate, existing.OwnerKind == agents.OwnerKindNamespace); status != 0 {
+		if status, errMsg := h.validateCredentialForHarness(r.Context(), principal, existing.OwnerNamespace, effectiveHarnessID, credToValidate); status != 0 {
 			http.Error(w, errMsg, status)
 			return
 		}

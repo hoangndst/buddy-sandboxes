@@ -16,7 +16,6 @@ import (
 
 type secretSetOptions struct {
 	name          string
-	sandbox       string
 	baseURL       string
 	model         string
 	authType      string
@@ -48,7 +47,7 @@ func runSecretSet(cmd *cobra.Command, requestedService string, options *secretSe
 		return err
 	}
 	if descriptor.Kind == credentials.ServiceKindGitRepository {
-		err = c.SetGitCredential(cmd.Context(), options.repository, options.sandbox, key)
+		err = c.SetGitCredential(cmd.Context(), options.repository, "", key)
 	} else {
 		credentialOptions := client.CredentialOptions{
 			Name:              options.name,
@@ -59,7 +58,7 @@ func runSecretSet(cmd *cobra.Command, requestedService string, options *secretSe
 			MaxConcurrent:     options.maxConcurrent,
 			TokensPerMinute:   options.tpm,
 		}
-		err = c.SetCredential(cmd.Context(), service, options.sandbox, key, credentialOptions)
+		err = c.SetCredential(cmd.Context(), service, "", key, credentialOptions)
 	}
 	if err != nil {
 		return err
@@ -75,9 +74,6 @@ func resolveSecretService(
 		return "", credentials.ServiceDescriptor{}, err
 	}
 	descriptor, _ := credentials.LookupService(service)
-	if options.sandbox != "" && !descriptor.SupportsSandboxScope {
-		return "", descriptor, fmt.Errorf("%s credentials do not support sandbox scope", descriptor.DisplayName)
-	}
 	if descriptor.RequiresRepository && options.repository == "" {
 		return "", descriptor, fmt.Errorf("%s credentials require --repo", descriptor.DisplayName)
 	}
@@ -165,24 +161,15 @@ func writeSecretSetResult(
 	cmd *cobra.Command, service string, descriptor credentials.ServiceDescriptor, options *secretSetOptions,
 ) error {
 	if descriptor.Kind == credentials.ServiceKindGitRepository {
-		if options.sandbox == "" {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s credential for %s at user scope.\n",
-				descriptor.DisplayName, options.repository)
-			return err
-		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s credential for %s at sandbox scope %s.\n",
-			descriptor.DisplayName, options.repository, options.sandbox)
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s credential for %s in namespace.\n",
+			descriptor.DisplayName, options.repository)
 		return err
 	}
 	label := service
 	if options.name != "" {
 		label += " (" + options.name + ")"
 	}
-	if options.sandbox == "" {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key for your account.\n", label)
-		return err
-	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key for sandbox %s.\n", label, options.sandbox)
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Stored %s API key in namespace.\n", label)
 	return err
 }
 

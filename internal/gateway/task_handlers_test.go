@@ -1124,7 +1124,7 @@ func TestAgentAndTaskCredentialAuthorization(t *testing.T) {
 			"cred-ant-ns":      {userID: "user-1", meta: credentials.Metadata{ID: "cred-ant-ns", Service: credentials.ServiceAnthropic, Scope: credentials.ScopeNamespace, Namespace: "ns-1"}},
 			"cred-other-user":  {userID: "user-2", meta: credentials.Metadata{ID: "cred-other-user", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeNamespace, Namespace: "ns-2"}},
 			"cred-git":         {userID: "user-1", meta: credentials.Metadata{ID: "cred-git", Service: credentials.ServiceGitHub, Scope: credentials.ScopeNamespace, Namespace: "ns-1"}},
-			"cred-sandbox":     {userID: "user-1", meta: credentials.Metadata{ID: "cred-sandbox", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeSandbox, SandboxName: "sbx-1"}},
+			"cred-sandbox":     {userID: "user-1", meta: credentials.Metadata{ID: "cred-sandbox", Service: credentials.ServiceOpenAI, Scope: "sandbox", SandboxName: "sbx-1"}},
 			"cred-ns":          {userID: "user-2", meta: credentials.Metadata{ID: "cred-ns", Service: credentials.ServiceOpenAI, Scope: credentials.ScopeNamespace, Namespace: "ns-1"}},
 		},
 	}

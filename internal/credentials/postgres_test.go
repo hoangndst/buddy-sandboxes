@@ -60,10 +60,11 @@ func TestCleanupGitBindingPreservesReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := git.Set(ctx, userID, rawURL, ScopeSandbox, name, "test-token"); err != nil {
+	ns := "ns-" + userID
+	if err := git.SetNamespaceAudited(ctx, userID, ns, rawURL, "test-token"); err != nil {
 		t.Fatal(err)
 	}
-	old, found, err := git.PrepareBinding(ctx, userID, userID, name, "first", repo)
+	old, found, err := git.PrepareBinding(ctx, userID, ns, name, "first", repo)
 	if err != nil || !found {
 		t.Fatalf("prepare original binding: found=%t, err=%v", found, err)
 	}
@@ -71,26 +72,26 @@ func TestCleanupGitBindingPreservesReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	replacement, found, err := git.PrepareBinding(ctx, userID, userID, name, "second", repo)
+	replacement, found, err := git.PrepareBinding(ctx, userID, ns, name, "second", repo)
 	if err != nil || !found || replacement.CredentialID != old.CredentialID {
 		t.Fatalf("prepare replacement binding for the same credential: found=%t, err=%v", found, err)
 	}
-	if err := git.CleanupBinding(ctx, old.ID, userID, name, "old-uid", "first"); err != nil {
+	if err := git.CleanupBinding(ctx, old.ID, ns, name, "old-uid", "first"); err != nil {
 		t.Fatal(err)
 	}
 	if err := git.Bind(ctx, replacement.ID, "new-uid"); err != nil {
 		t.Fatalf("bind replacement after cleanup: %v", err)
 	}
-	remaining, err := git.List(ctx, userID)
+	remaining, err := git.ListInNamespace(ctx, userID, ns)
 	if err != nil || len(remaining) != 1 {
 		t.Fatalf("list credentials after original cleanup: count=%d, err=%v", len(remaining), err)
 	}
-	if err := git.CleanupBinding(ctx, replacement.ID, userID, name, "new-uid", "second"); err != nil {
+	if err := git.CleanupBinding(ctx, replacement.ID, ns, name, "new-uid", "second"); err != nil {
 		t.Fatal(err)
 	}
-	remaining, err = git.List(ctx, userID)
-	if err != nil || len(remaining) != 0 {
-		t.Fatalf("list credentials after final cleanup: count=%d, err=%v", len(remaining), err)
+	remaining, err = git.ListInNamespace(ctx, userID, ns)
+	if err != nil || len(remaining) != 1 {
+		t.Fatalf("list namespace credentials after final binding cleanup: count=%d, err=%v", len(remaining), err)
 	}
 }
 
@@ -102,18 +103,11 @@ func TestStoreProviderCredentialOptionsPostgres(t *testing.T) {
 	_ = testNSFallback
 	for _, tc := range []struct{ scope, sandbox string }{
 		{scope: ScopeNamespace},
-		{scope: ScopeSandbox, sandbox: "workspace"},
 	} {
 		t.Run(tc.scope, func(t *testing.T) {
 			ctx := t.Context()
-			if tc.scope == ScopeNamespace {
-				if err := providers.SetNamespaceAudited(ctx, userID, testNS, ServiceOpenAI, "initial-token", Options{Name: "primary"}); err != nil {
-					t.Fatalf("create credential without options: %v", err)
-				}
-			} else {
-				if err := providers.Set(ctx, userID, ServiceOpenAI, tc.scope, tc.sandbox, "initial-token", Options{Name: "primary"}); err != nil {
-					t.Fatalf("create credential without options: %v", err)
-				}
+			if err := providers.SetNamespaceAudited(ctx, userID, testNS, ServiceOpenAI, "initial-token", Options{Name: "primary"}); err != nil {
+				t.Fatalf("create credential without options: %v", err)
 			}
 			initial, err := providers.GetRecordForSandboxInNamespace(ctx, userID, testNS, ServiceOpenAI, tc.sandbox, "primary")
 			if want := (Record{Key: "initial-token"}); err != nil || initial != want {
@@ -171,9 +165,9 @@ func TestStoreNamedProviderCredentialsPostgres(t *testing.T) {
 	if err := providers.SetNamespaceAudited(ctx, userID, testNS, ServiceOpenAI, "xai-ns-key", xaiOpts); err != nil {
 		t.Fatalf("store named namespace credential: %v", err)
 	}
-	xaiSandboxOpts := Options{Name: "xai", BaseURL: "https://api.x.ai/v1", DefaultModel: "grok-3-mini"}
-	if err := providers.SetSandboxAudited(ctx, userID, testNS, ServiceOpenAI, "box-1", "xai-sandbox-key", xaiSandboxOpts); err != nil {
-		t.Fatalf("store named sandbox credential: %v", err)
+	xaiDevOpts := Options{Name: "xai-dev", BaseURL: "https://api.x.ai/v1", DefaultModel: "grok-3-mini"}
+	if err := providers.SetNamespaceAudited(ctx, userID, testNS, ServiceOpenAI, "xai-dev-key", xaiDevOpts); err != nil {
+		t.Fatalf("store named dev credential: %v", err)
 	}
 
 	// Primary credential remains intact and does not collide with other named credentials.
@@ -182,16 +176,15 @@ func TestStoreNamedProviderCredentialsPostgres(t *testing.T) {
 		t.Fatalf("primary record = %+v, err=%v", defRec, err)
 	}
 
-	// Named sandbox override wins over named namespace credential for box-1.
-	xaiBox1, err := providers.GetRecordForSandboxInNamespace(ctx, userID, testNS, ServiceOpenAI, "box-1", "xai")
-	if err != nil || xaiBox1.Key != "xai-sandbox-key" || xaiBox1.DefaultModel != "grok-3-mini" {
-		t.Fatalf("xai box-1 record = %+v, err=%v", xaiBox1, err)
+	// Named credentials resolve independently by name.
+	xaiBox1, err := providers.GetRecordForSandboxInNamespace(ctx, userID, testNS, ServiceOpenAI, "box-1", "xai-dev")
+	if err != nil || xaiBox1.Key != "xai-dev-key" || xaiBox1.DefaultModel != "grok-3-mini" {
+		t.Fatalf("xai-dev record = %+v, err=%v", xaiBox1, err)
 	}
 
-	// Other sandboxes fall back to named namespace credential.
 	xaiBox2, err := providers.GetRecordForSandboxInNamespace(ctx, userID, testNS, ServiceOpenAI, "box-2", "xai")
 	if err != nil || xaiBox2.Key != "xai-ns-key" || xaiBox2.DefaultModel != "grok-3" {
-		t.Fatalf("xai box-2 record = %+v, err=%v", xaiBox2, err)
+		t.Fatalf("xai record = %+v, err=%v", xaiBox2, err)
 	}
 
 	// Missing named credential returns false / error instead of falling back.
