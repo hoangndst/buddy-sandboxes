@@ -936,6 +936,9 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, otherUserID)
 	})
 
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, ready) VALUES('default', true) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatalf("ensure default namespace: %v", err)
+	}
 	for _, c := range []struct {
 		id, uid, svc, name, scope, sbx string
 	}{
