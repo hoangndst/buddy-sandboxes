@@ -137,8 +137,7 @@ func (s *GitStore) SetNamespaceAudited(ctx context.Context, actorUserID, namespa
 func (s *GitStore) set(ctx context.Context, actorUserID, namespace, repository, scope, sandboxName, token string, audited bool) error {
 	repo, err := ParseGitHubRepository(repository)
 	if err != nil || actorUserID == "" || !validGitToken(token) ||
-		(scope != ScopeUser && scope != ScopeSandbox && scope != ScopeNamespace) ||
-		(scope == ScopeUser && sandboxName != "") ||
+		(scope != ScopeSandbox && scope != ScopeNamespace) ||
 		(scope == ScopeSandbox && sandboxName == "") ||
 		(scope == ScopeNamespace && (strings.TrimSpace(namespace) == "" || sandboxName != "")) {
 		return fmt.Errorf("invalid GitHub credential")
@@ -158,12 +157,6 @@ func (s *GitStore) set(ctx context.Context, actorUserID, namespace, repository, 
 	defer func() { _ = tx.Rollback(ctx) }()
 	targetKey := repo.host + "/" + repo.path
 	switch scope {
-	case ScopeUser:
-		_, err = tx.Exec(ctx, `INSERT INTO service_credentials(id,user_id,service,scope,sandbox_name,target_key,ciphertext,key_version)
-			VALUES($1,$2,'github','user',NULL,$3,$4,$5)
-			ON CONFLICT(user_id,service,target_key) WHERE scope='user'
-			DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,updated_at=now()`,
-			id, actorUserID, targetKey, ciphertext, version)
 	case ScopeSandbox:
 		_, err = tx.Exec(ctx, `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,expires_at)
 			VALUES($1,$2,NULLIF($7,''),'github','sandbox',$3,$4,$5,$6,now()+interval '24 hours')
@@ -197,7 +190,7 @@ func (s *GitStore) List(ctx context.Context, userID string) ([]GitMetadata, erro
 
 func (s *GitStore) ListInNamespace(ctx context.Context, userID, namespace string) ([]GitMetadata, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),target_key,updated_at
-		FROM service_credentials WHERE (user_id=$1 OR ($2 <> '' AND scope='namespace' AND namespace=$2)) AND service='github' ORDER BY target_key,scope,sandbox_name`, userID, strings.TrimSpace(namespace))
+		FROM service_credentials WHERE (($2 <> '' AND scope='namespace' AND namespace=$2) OR (user_id=$1 AND scope='sandbox' AND ($2='' OR namespace=$2 OR namespace IS NULL))) AND service='github' ORDER BY target_key,scope,sandbox_name`, userID, strings.TrimSpace(namespace))
 	if err != nil {
 		return nil, fmt.Errorf("list GitHub credentials")
 	}
@@ -239,8 +232,7 @@ func (s *GitStore) DeleteNamespaceAudited(ctx context.Context, actorUserID, name
 func (s *GitStore) delete(ctx context.Context, actorUserID, namespace, repository, scope, sandboxName string, audited bool) error {
 	repo, err := ParseGitHubRepository(repository)
 	if err != nil || actorUserID == "" ||
-		(scope != ScopeUser && scope != ScopeSandbox && scope != ScopeNamespace) ||
-		(scope == ScopeUser && sandboxName != "") ||
+		(scope != ScopeSandbox && scope != ScopeNamespace) ||
 		(scope == ScopeSandbox && sandboxName == "") ||
 		(scope == ScopeNamespace && (strings.TrimSpace(namespace) == "" || sandboxName != "")) {
 		return fmt.Errorf("invalid GitHub credential scope")
@@ -251,8 +243,6 @@ func (s *GitStore) delete(ctx context.Context, actorUserID, namespace, repositor
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	switch scope {
-	case ScopeUser:
-		_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service='github' AND target_key=$2 AND scope='user'`, actorUserID, repo.host+"/"+repo.path)
 	case ScopeSandbox:
 		if strings.TrimSpace(namespace) != "" {
 			_, err = tx.Exec(ctx, `DELETE FROM service_credentials WHERE user_id=$1 AND service='github' AND target_key=$2 AND scope='sandbox' AND sandbox_name=$3 AND namespace=$4`, actorUserID, repo.host+"/"+repo.path, sandboxName, strings.TrimSpace(namespace))
@@ -297,10 +287,10 @@ func (s *GitStore) PrepareBinding(ctx context.Context, userID, namespace, sandbo
 	// Keep the selected credential alive until its pending binding is committed.
 	var selectedScope string
 	err = tx.QueryRow(ctx, `SELECT id, scope FROM service_credentials WHERE service='github' AND target_key=$2
-		AND (scope IN ('user', 'namespace') OR expires_at>now())
-		AND ((user_id=$1 AND (scope='user' OR (scope='sandbox' AND sandbox_name=$3 AND ($4='' OR namespace=$4 OR namespace IS NULL))))
+		AND (scope='namespace' OR expires_at>now())
+		AND ((user_id=$1 AND scope='sandbox' AND sandbox_name=$3 AND ($4='' OR namespace=$4 OR namespace IS NULL))
 			OR ($4 <> '' AND scope='namespace' AND namespace=$4))
-		ORDER BY CASE WHEN scope='sandbox' THEN 0 WHEN scope='user' THEN 1 ELSE 2 END LIMIT 1 FOR KEY SHARE`,
+		ORDER BY CASE WHEN scope='sandbox' THEN 0 ELSE 1 END LIMIT 1 FOR KEY SHARE`,
 		userID, repo.host+"/"+repo.path, sandboxName, strings.TrimSpace(namespace)).Scan(&binding.CredentialID, &selectedScope)
 	if err != nil {
 		if err == pgx.ErrNoRows {

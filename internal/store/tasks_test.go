@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -936,18 +938,31 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM users WHERE id = $1`, otherUserID)
 	})
 
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, ready) VALUES('default', true) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatalf("ensure default namespace: %v", err)
+	}
 	for _, c := range []struct {
-		id, uid, svc, name string
+		id, uid, svc, name, scope, sbx string
 	}{
-		{credID, userID, wantCredService, wantCredName},
-		{otherCredID, otherUserID, "anthropic", "Secret Anthropic"},
+		{credID, userID, wantCredService, wantCredName, "namespace", ""},
+		{otherCredID, otherUserID, "anthropic", "Secret Anthropic", "sandbox", "other-sbx"},
 	} {
-		if _, err := db.Pool.Exec(ctx, `
-			INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
-			VALUES($1, $2, $3, $4, 'user', NULL, NULL, '\x01'::bytea, '{}'::jsonb, 1)`,
-			c.id, c.uid, c.svc, c.name,
-		); err != nil {
-			t.Fatalf("insert credential %s: %v", c.id, err)
+		if c.scope == "namespace" {
+			if _, err := db.Pool.Exec(ctx, `
+				INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
+				VALUES($1, NULL, $2, $3, 'namespace', 'default', NULL, '\x01'::bytea, '{}'::jsonb, 1)`,
+				c.id, c.svc, c.name,
+			); err != nil {
+				t.Fatalf("insert credential %s: %v", c.id, err)
+			}
+		} else {
+			if _, err := db.Pool.Exec(ctx, `
+				INSERT INTO service_credentials(id, user_id, service, target_key, scope, namespace, sandbox_name, ciphertext, options, key_version)
+				VALUES($1, $2, $3, $4, 'sandbox', NULL, $5, '\x01'::bytea, '{}'::jsonb, 1)`,
+				c.id, c.uid, c.svc, c.name, c.sbx,
+			); err != nil {
+				t.Fatalf("insert credential %s: %v", c.id, err)
+			}
 		}
 	}
 
@@ -1045,5 +1060,188 @@ func TestPostgresEnrichedAgentsTasksExecutions(t *testing.T) {
 	}
 	if gotOtherExec.CredentialName != nil || gotOtherExec.CredentialService != nil {
 		t.Fatalf("expected nil cross-user exec credential metadata, got name=%v svc=%v", gotOtherExec.CredentialName, gotOtherExec.CredentialService)
+	}
+}
+
+func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
+	db, _ := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	schema := fmt.Sprintf("test_mig_033_%d", time.Now().UnixNano())
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire conn: %v", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SET search_path TO public")
+		_, _ = conn.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		conn.Release()
+	}()
+
+	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "SET search_path TO "+schema); err != nil {
+		t.Fatalf("set search_path: %v", err)
+	}
+
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		if entry.Name() >= "033_namespace_only_credentials.sql" {
+			break
+		}
+		sqlBytes, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		if _, err := conn.Exec(ctx, string(sqlBytes)); err != nil {
+			t.Fatalf("apply %s: %v", entry.Name(), err)
+		}
+	}
+
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO namespace_registry(name, display_name) VALUES ('ns-a', 'Namespace A'), ('ns-b', 'Namespace B');
+		INSERT INTO users(id, email, display_name, role, namespace) VALUES
+			('u1', 'u1@example.com', 'User 1', 'user', 'ns-a'),
+			('u2', 'u2@example.com', 'User 2', 'user', 'ns-a');
+		INSERT INTO service_credentials(id, user_id, namespace, service, scope, sandbox_name, target_key, ciphertext, key_version, updated_at) VALUES
+			('cred_sbx_cross_existing', 'u1', 'ns-b', 'openai', 'sandbox', 'sbx-cross', 'shared', '\x09', 1, now() - interval '3 hours');
+		-- Existing namespace openai credential named 'shared' + colliding user credential for u1
+		INSERT INTO service_credentials(id, user_id, namespace, service, scope, target_key, ciphertext, key_version, updated_at) VALUES
+			('cred_ns_openai', NULL, 'ns-a', 'openai', 'namespace', 'shared', '\x01', 1, now() - interval '2 hours'),
+			('cred_u1_openai', 'u1', NULL, 'openai', 'user', 'shared', '\x02', 1, now() - interval '1 hour'),
+			('cred_ns_long', NULL, 'ns-a', 'anthropic', 'namespace', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '\x05', 1, now() - interval '2 hours'),
+			('cred_u1_long', 'u1', NULL, 'anthropic', 'user', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '\x06', 1, now() - interval '1 hour'),
+			-- Two colliding user github credentials (u2 is newer so u2 wins promotion)
+			('cred_u1_gh', 'u1', NULL, 'github', 'user', 'github.com/org/repo', '\x03', 1, now() - interval '2 hours'),
+			('cred_u2_gh', 'u2', NULL, 'github', 'user', 'github.com/org/repo', '\x04', 1, now() - interval '1 hour');
+		INSERT INTO broker_capabilities(token_hash, user_id, namespace, sandbox_name, creation_id, service, credential_id, credential_key, allowed_routes, state, expires_at) VALUES
+			('\xaa'::bytea, 'u1', 'ns-a', 'sbx-1', 'cr-1', 'openai', 'cred_u1_openai', 'shared', ARRAY['/v1/chat/completions']::text[], 'active', now() + interval '1 hour'),
+			('\xbb'::bytea, 'u1', 'ns-b', 'sbx-cross', 'cr-cross', 'openai', 'cred_u1_openai', 'shared', ARRAY['/v1/chat/completions']::text[], 'active', now() + interval '1 hour');
+		INSERT INTO git_sandbox_bindings(id, user_id, credential_id, namespace, sandbox_name, creation_id, host, repository_path, scope, state, expires_at) VALUES
+			('gsb_u1', 'u1', 'cred_u1_gh', 'ns-a', 'sbx-1', 'cr-1', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour'),
+			('gsb_u1_cross', 'u1', 'cred_u1_gh', 'ns-b', 'sbx-cross', 'cr-cross', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour');
+		INSERT INTO tasks(id, user_id, namespace, workspace_name, prompt, status, idempotency_key, credential_id) VALUES
+			('task_u1_openai', 'u1', 'ns-a', 'ws-1', 'p1', 'pending', 'idem-1', 'cred_u1_openai'),
+			('task_u1_gh', 'u1', 'ns-a', 'ws-1', 'p2', 'pending', 'idem-2', 'cred_u1_gh'),
+			('task_u1_cross', 'u1', 'ns-b', 'ws-cross', 'p3', 'pending', 'idem-3', 'cred_u1_openai');
+	`); err != nil {
+		t.Fatalf("seed pre-033 data: %v", err)
+	}
+
+	mig033, err := migrationFiles.ReadFile("migrations/033_namespace_only_credentials.sql")
+	if err != nil {
+		t.Fatalf("read 033: %v", err)
+	}
+	if _, err := conn.Exec(ctx, string(mig033)); err != nil {
+		t.Fatalf("apply 033: %v", err)
+	}
+
+	assertMigratedCredentialState(t, ctx, conn)
+}
+
+func assertMigratedCredentialState(t *testing.T, ctx context.Context, conn *pgxpool.Conn) {
+	t.Helper()
+	var userScopedCount int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM service_credentials WHERE scope = 'user'`).Scan(&userScopedCount); err != nil {
+		t.Fatalf("count user scope: %v", err)
+	}
+	if userScopedCount != 0 {
+		t.Fatalf("expected 0 user-scoped credentials after 033, got %d", userScopedCount)
+	}
+
+	const wantNamespaceScope = "namespace"
+	var openaiScope, openaiTarget string
+	if err := conn.QueryRow(ctx, `SELECT scope, target_key FROM service_credentials WHERE id = 'cred_u1_openai'`).Scan(&openaiScope, &openaiTarget); err != nil {
+		t.Fatalf("query preserved openai cred: %v", err)
+	}
+	if openaiScope != wantNamespaceScope || openaiTarget != "shared-cred_u1_open" {
+		t.Fatalf("unexpected preserved openai cred: scope=%q target_key=%q", openaiScope, openaiTarget)
+	}
+
+	var longScope, longTarget string
+	if err := conn.QueryRow(ctx, `SELECT scope, target_key FROM service_credentials WHERE id = 'cred_u1_long'`).Scan(&longScope, &longTarget); err != nil {
+		t.Fatalf("query preserved long anthropic cred: %v", err)
+	}
+	if longScope != wantNamespaceScope || len(longTarget) > 63 {
+		t.Fatalf("expected preserved long cred in namespace scope with len <= 63, got scope=%q len=%d (%q)", longScope, len(longTarget), longTarget)
+	}
+
+	var capOpenAIKey string
+	if err := conn.QueryRow(ctx, `SELECT credential_key FROM broker_capabilities WHERE token_hash = '\xaa'::bytea`).Scan(&capOpenAIKey); err != nil {
+		t.Fatalf("query openai capability: %v", err)
+	}
+	if capOpenAIKey != openaiTarget {
+		t.Fatalf("expected openai capability key %q, got %q", openaiTarget, capOpenAIKey)
+	}
+
+	var gsbCredID, gsbScope string
+	if err := conn.QueryRow(ctx, `SELECT credential_id, scope FROM git_sandbox_bindings WHERE id = 'gsb_u1'`).Scan(&gsbCredID, &gsbScope); err != nil {
+		t.Fatalf("query git_sandbox_bindings: %v", err)
+	}
+	if gsbCredID != "cred_u2_gh" || gsbScope != wantNamespaceScope {
+		t.Fatalf("expected git_sandbox_bindings migrated to (cred_u2_gh, namespace), got (%q, %q)", gsbCredID, gsbScope)
+	}
+
+	var taskOpenAICred, taskGHCred string
+	if err := conn.QueryRow(ctx, `SELECT credential_id FROM tasks WHERE id = 'task_u1_openai'`).Scan(&taskOpenAICred); err != nil {
+		t.Fatalf("query task_u1_openai: %v", err)
+	}
+	if taskOpenAICred != "cred_u1_openai" {
+		t.Fatalf("expected task_u1_openai credential_id cred_u1_openai, got %q", taskOpenAICred)
+	}
+	if err := conn.QueryRow(ctx, `SELECT credential_id FROM tasks WHERE id = 'task_u1_gh'`).Scan(&taskGHCred); err != nil {
+		t.Fatalf("query task_u1_gh: %v", err)
+	}
+	if taskGHCred != "cred_u2_gh" {
+		t.Fatalf("expected task_u1_gh credential_id migrated to cred_u2_gh, got %q", taskGHCred)
+	}
+
+	var crossCapScope, crossCapNS, crossCapSandbox, crossCapCredID string
+	if err := conn.QueryRow(ctx, `
+		SELECT sc.scope, sc.namespace, sc.sandbox_name, sc.id
+		FROM broker_capabilities bc
+		JOIN service_credentials sc ON sc.id = bc.credential_id
+		WHERE bc.token_hash = '\xbb'::bytea
+	`).Scan(&crossCapScope, &crossCapNS, &crossCapSandbox, &crossCapCredID); err != nil {
+		t.Fatalf("query cross-namespace capability: %v", err)
+	}
+	const wantSandboxScope = "sandbox"
+	const wantCrossNS = "ns-b"
+	if crossCapScope != wantSandboxScope || crossCapNS != wantCrossNS || crossCapSandbox != "sbx-cross" || crossCapCredID == "cred_sbx_cross_existing" {
+		t.Fatalf("expected cross-namespace capability preserved as own sandbox copy in ns-b/sbx-cross, got (%q, %q, %q, %q)", crossCapScope, crossCapNS, crossCapSandbox, crossCapCredID)
+	}
+
+	var crossGSBScope, crossCredScope, crossCredNS string
+	if err := conn.QueryRow(ctx, `
+		SELECT gsb.scope, sc.scope, sc.namespace
+		FROM git_sandbox_bindings gsb
+		JOIN service_credentials sc ON sc.id = gsb.credential_id
+		WHERE gsb.id = 'gsb_u1_cross'
+	`).Scan(&crossGSBScope, &crossCredScope, &crossCredNS); err != nil {
+		t.Fatalf("query cross-namespace git binding: %v", err)
+	}
+	if crossGSBScope != wantSandboxScope || crossCredScope != wantSandboxScope || crossCredNS != wantCrossNS {
+		t.Fatalf("expected cross-namespace git binding preserved as sandbox in ns-b, got (%q, %q, %q)", crossGSBScope, crossCredScope, crossCredNS)
+	}
+
+	var crossTaskCredScope, crossTaskCredNS string
+	if err := conn.QueryRow(ctx, `
+		SELECT sc.scope, sc.namespace
+		FROM tasks t
+		JOIN service_credentials sc ON sc.id = t.credential_id
+		WHERE t.id = 'task_u1_cross'
+	`).Scan(&crossTaskCredScope, &crossTaskCredNS); err != nil {
+		t.Fatalf("query cross-namespace task credential: %v", err)
+	}
+	if crossTaskCredScope != wantNamespaceScope || crossTaskCredNS != wantCrossNS {
+		t.Fatalf("expected cross-namespace task credential preserved as namespace in ns-b, got (%q, %q)", crossTaskCredScope, crossTaskCredNS)
 	}
 }
