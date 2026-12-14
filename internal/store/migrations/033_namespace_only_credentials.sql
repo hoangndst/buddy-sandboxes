@@ -89,6 +89,126 @@ WHERE gsb.credential_id = sc.id
   AND sbx.target_key = sc.target_key
   AND sbx.sandbox_name = gsb.sandbox_name;
 
+INSERT INTO service_credentials (
+    id, user_id, namespace, service, scope, sandbox_name, target_key,
+    ciphertext, key_version, options, expires_at, created_at, updated_at
+)
+SELECT DISTINCT ON (t.namespace, sc.service, sc.target_key)
+    'ns_' || substr(md5(sc.id || ':' || t.namespace), 1, 24),
+    NULL,
+    t.namespace,
+    sc.service,
+    'namespace',
+    NULL,
+    sc.target_key,
+    sc.ciphertext,
+    sc.key_version,
+    sc.options,
+    NULL,
+    sc.created_at,
+    sc.updated_at
+FROM tasks t
+JOIN namespace_registry nr ON nr.name = t.namespace
+JOIN service_credentials sc ON sc.id = t.credential_id
+LEFT JOIN users u ON u.id = sc.user_id
+WHERE sc.scope = 'user'
+  AND t.status IN ('pending', 'running')
+  AND t.namespace <> ''
+  AND t.namespace <> COALESCE(u.namespace, '')
+  AND NOT EXISTS (
+      SELECT 1 FROM service_credentials existing
+      WHERE existing.scope = 'namespace'
+        AND existing.namespace = t.namespace
+        AND existing.service = sc.service
+        AND existing.target_key = sc.target_key
+  )
+ORDER BY t.namespace, sc.service, sc.target_key, sc.updated_at DESC, sc.id ASC
+ON CONFLICT DO NOTHING;
+
+INSERT INTO service_credentials (
+    id, user_id, namespace, service, scope, sandbox_name, target_key,
+    ciphertext, key_version, options, expires_at, created_at, updated_at
+)
+SELECT DISTINCT ON (t.namespace, sc.id)
+    'ns_' || substr(md5(sc.id || ':' || t.namespace), 1, 24),
+    NULL,
+    t.namespace,
+    sc.service,
+    'namespace',
+    NULL,
+    left(sc.target_key, 50) || '-' || substr(md5(sc.id || ':' || t.namespace), 1, 12),
+    sc.ciphertext,
+    sc.key_version,
+    sc.options,
+    NULL,
+    sc.created_at,
+    sc.updated_at
+FROM tasks t
+JOIN namespace_registry nr ON nr.name = t.namespace
+JOIN service_credentials sc ON sc.id = t.credential_id
+LEFT JOIN users u ON u.id = sc.user_id
+WHERE sc.scope = 'user'
+  AND sc.service <> 'github'
+  AND t.status IN ('pending', 'running')
+  AND t.namespace <> ''
+  AND t.namespace <> COALESCE(u.namespace, '')
+  AND NOT EXISTS (
+      SELECT 1 FROM service_credentials existing
+      WHERE existing.id = 'ns_' || substr(md5(sc.id || ':' || t.namespace), 1, 24)
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM service_credentials existing
+      WHERE existing.scope = 'namespace'
+        AND existing.namespace = t.namespace
+        AND existing.service = sc.service
+        AND existing.target_key = left(sc.target_key, 50) || '-' || substr(md5(sc.id || ':' || t.namespace), 1, 12)
+  )
+ORDER BY t.namespace, sc.id
+ON CONFLICT DO NOTHING;
+
+UPDATE tasks t
+SET credential_id = COALESCE(
+    (
+        SELECT copy.id
+        FROM service_credentials copy
+        WHERE copy.id = 'ns_' || substr(md5(sc.id || ':' || t.namespace), 1, 24)
+          AND copy.scope = 'namespace'
+          AND copy.namespace = t.namespace
+        LIMIT 1
+    ),
+    (
+        SELECT existing.id
+        FROM service_credentials existing
+        WHERE existing.scope = 'namespace'
+          AND existing.namespace = t.namespace
+          AND existing.service = sc.service
+          AND existing.target_key = sc.target_key
+        LIMIT 1
+    )
+)
+FROM service_credentials sc
+LEFT JOIN users u ON u.id = sc.user_id
+WHERE t.credential_id = sc.id
+  AND sc.scope = 'user'
+  AND t.status IN ('pending', 'running')
+  AND t.namespace <> ''
+  AND t.namespace <> COALESCE(u.namespace, '')
+  AND (
+      EXISTS (
+          SELECT 1 FROM service_credentials copy
+          WHERE copy.id = 'ns_' || substr(md5(sc.id || ':' || t.namespace), 1, 24)
+            AND copy.scope = 'namespace'
+            AND copy.namespace = t.namespace
+      )
+      OR EXISTS (
+          SELECT 1 FROM service_credentials existing
+          WHERE existing.scope = 'namespace'
+            AND existing.namespace = t.namespace
+            AND existing.service = sc.service
+            AND existing.target_key = sc.target_key
+      )
+  );
+
 UPDATE service_credentials sc
 SET scope = 'namespace',
     namespace = chosen.namespace,

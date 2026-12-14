@@ -1128,7 +1128,8 @@ func TestNamespaceOnlyCredentialsMigrationPreservesDependents(t *testing.T) {
 			('gsb_u1_cross', 'u1', 'cred_u1_gh', 'ns-b', 'sbx-cross', 'cr-cross', 'github.com', 'org/repo', 'user', 'bound', now() + interval '1 hour');
 		INSERT INTO tasks(id, user_id, namespace, workspace_name, prompt, status, idempotency_key, credential_id) VALUES
 			('task_u1_openai', 'u1', 'ns-a', 'ws-1', 'p1', 'pending', 'idem-1', 'cred_u1_openai'),
-			('task_u1_gh', 'u1', 'ns-a', 'ws-1', 'p2', 'pending', 'idem-2', 'cred_u1_gh');
+			('task_u1_gh', 'u1', 'ns-a', 'ws-1', 'p2', 'pending', 'idem-2', 'cred_u1_gh'),
+			('task_u1_cross', 'u1', 'ns-b', 'ws-cross', 'p3', 'pending', 'idem-3', 'cred_u1_openai');
 	`); err != nil {
 		t.Fatalf("seed pre-033 data: %v", err)
 	}
@@ -1211,7 +1212,8 @@ func assertMigratedCredentialState(t *testing.T, ctx context.Context, conn *pgxp
 		t.Fatalf("query cross-namespace capability: %v", err)
 	}
 	const wantSandboxScope = "sandbox"
-	if crossCapScope != wantSandboxScope || crossCapNS != "ns-b" || crossCapSandbox != "sbx-cross" {
+	const wantCrossNS = "ns-b"
+	if crossCapScope != wantSandboxScope || crossCapNS != wantCrossNS || crossCapSandbox != "sbx-cross" {
 		t.Fatalf("expected cross-namespace capability preserved as sandbox in ns-b/sbx-cross, got (%q, %q, %q)", crossCapScope, crossCapNS, crossCapSandbox)
 	}
 
@@ -1224,7 +1226,20 @@ func assertMigratedCredentialState(t *testing.T, ctx context.Context, conn *pgxp
 	`).Scan(&crossGSBScope, &crossCredScope, &crossCredNS); err != nil {
 		t.Fatalf("query cross-namespace git binding: %v", err)
 	}
-	if crossGSBScope != wantSandboxScope || crossCredScope != wantSandboxScope || crossCredNS != "ns-b" {
+	if crossGSBScope != wantSandboxScope || crossCredScope != wantSandboxScope || crossCredNS != wantCrossNS {
 		t.Fatalf("expected cross-namespace git binding preserved as sandbox in ns-b, got (%q, %q, %q)", crossGSBScope, crossCredScope, crossCredNS)
+	}
+
+	var crossTaskCredScope, crossTaskCredNS string
+	if err := conn.QueryRow(ctx, `
+		SELECT sc.scope, sc.namespace
+		FROM tasks t
+		JOIN service_credentials sc ON sc.id = t.credential_id
+		WHERE t.id = 'task_u1_cross'
+	`).Scan(&crossTaskCredScope, &crossTaskCredNS); err != nil {
+		t.Fatalf("query cross-namespace task credential: %v", err)
+	}
+	if crossTaskCredScope != wantNamespaceScope || crossTaskCredNS != wantCrossNS {
+		t.Fatalf("expected cross-namespace task credential preserved as namespace in ns-b, got (%q, %q)", crossTaskCredScope, crossTaskCredNS)
 	}
 }
