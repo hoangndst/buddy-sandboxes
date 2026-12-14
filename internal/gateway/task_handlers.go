@@ -405,10 +405,6 @@ func (h *TaskHandlers) GetTaskHandler(w http.ResponseWriter, r *http.Request, id
 		http.Error(w, "Task not found", http.StatusNotFound)
 		return
 	}
-	if !authorizeTaskCancel(r.Context(), task, principal, ns) {
-		http.Error(w, "Forbidden: you can only cancel your own tasks", http.StatusForbidden)
-		return
-	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(taskToResponse(task))
@@ -520,10 +516,6 @@ func (h *TaskHandlers) ListTaskExecutionsHandler(w http.ResponseWriter, r *http.
 
 	if !authorizeTask(task, principal, ns) {
 		http.Error(w, "Task not found", http.StatusNotFound)
-		return
-	}
-	if !authorizeTaskCancel(r.Context(), task, principal, ns) {
-		http.Error(w, "Forbidden: you can only cancel your own tasks", http.StatusForbidden)
 		return
 	}
 

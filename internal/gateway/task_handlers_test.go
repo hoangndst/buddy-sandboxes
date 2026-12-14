@@ -1338,7 +1338,17 @@ func TestAgentNamespaceOnlyAndTaskCancelRBAC(t *testing.T) {
 	var memberTask apiv1.TaskResponse
 	_ = json.NewDecoder(rec.Body).Decode(&memberTask)
 
-	// 5. member cannot cancel owner's task (403)
+	// 5. member can view owner's task and executions (200), but cannot cancel it (403)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+ownerTask.ID, nil).WithContext(memberCtx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for member viewing owner's task, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+ownerTask.ID+"/executions", nil).WithContext(memberCtx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for member viewing owner's task executions, got %d: %s", rec.Code, rec.Body.String())
+	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+ownerTask.ID+"/cancel", nil).WithContext(memberCtx))
 	if rec.Code != http.StatusForbidden {
