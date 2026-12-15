@@ -300,7 +300,7 @@ function clearPendingCreate(name: string) {
                 <span className="ml-auto font-mono text-xs text-muted-foreground">{ownedCount}/{maxOwned}</span>
               )}
             </DropdownMenuItem>
-            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings/namespace" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/namespace/settings" />}>
               <Gear aria-hidden="true" />
               Namespace settings
             </DropdownMenuItem>

@@ -7,6 +7,7 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 
 const labels: Record<string, string> = {
   admin: "Administration",
+  "audit-log": "Audit log",
   agents: "Agents",
   credentials: "Credentials",
   edit: "Edit",

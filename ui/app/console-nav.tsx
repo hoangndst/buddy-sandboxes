@@ -81,11 +81,11 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/account/settings" />}>
               <UserCircle aria-hidden="true" />
               Account settings
             </DropdownMenuItem>
-            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings/namespace" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/namespace/settings" />}>
               <Gear aria-hidden="true" />
               Namespace settings
             </DropdownMenuItem>

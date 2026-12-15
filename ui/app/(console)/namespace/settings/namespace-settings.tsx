@@ -47,7 +47,6 @@ import {
 } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-import { NamespaceAuditCard } from "@/app/(console)/settings/namespace-audit-card";
 
 type Member = { userId: string; email: string; displayName?: string; role: string; createdAt: string };
 type Invitation = {
@@ -77,14 +76,12 @@ export function NamespaceSettings({
   namespaces,
   savedName,
   role,
-  canViewAudit,
   userId,
 }: {
   namespace: string;
   namespaces: NamespaceSummary[];
   savedName: string;
   role: string;
-  canViewAudit?: boolean;
   userId?: string;
 }) {
   const router = useRouter();
@@ -709,7 +706,6 @@ export function NamespaceSettings({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {(canViewAudit ?? canManage) && <NamespaceAuditCard namespace={namespace} />}
       <AlertDialog
         open={Boolean(transferTarget)}
         onOpenChange={(open) => {

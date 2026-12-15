@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
-import { Cube, Gear, House, Key, ListChecks, Robot, UsersThree } from "@phosphor-icons/react";
+import { Cube, Gear, House, Key, ListChecks, Robot, Scroll } from "@phosphor-icons/react";
 import { ConsoleUserMenu } from "@/app/console-nav";
 import { NamespaceSwitcher } from "@/components/namespace-switcher";
 import { NavMain } from "@/components/nav-main";
@@ -49,11 +49,13 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
     { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
     { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
   ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
+  const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin" || identity?.role === "admin";
   const namespaceItems = [
-    { title: "Settings", url: "/settings/namespace", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/settings/namespace" },
+    ...(canViewAudit ? [{ title: "Audit log", url: "/namespace/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/audit-log" }] : []),
+    { title: "Settings", url: "/namespace/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/settings" },
   ];
   const adminItems = identity?.role === "admin" ? [
-    { title: "Users", url: "/admin/users", icon: <UsersThree weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/users" },
+    { title: "Settings", url: "/admin/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/settings" },
   ] : [];
 
   return (
