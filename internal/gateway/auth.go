@@ -324,16 +324,28 @@ func resolveActiveNamespace(r *http.Request, auth Authenticator, principal ident
 			return membership.Namespace, membership.Role, 0, ""
 		}
 		if !errors.Is(err, identity.ErrMembershipNotFound) {
-			return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+			return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 		}
 	}
 	if lister, ok := auth.(UserNamespaceLister); ok && principal.ID != "" {
 		namespaces, err := lister.ListUserNamespaces(r.Context(), principal.ID)
 		if err != nil {
-			return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+			return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 		}
-		if len(namespaces) > 0 {
-			return namespaces[0].Name, namespaces[0].Role, 0, ""
+		for _, candidate := range namespaces {
+			if candidate.Name == "" || candidate.Name == activeNS {
+				continue
+			}
+			if !hasResolver {
+				return candidate.Name, candidate.Role, 0, ""
+			}
+			membership, err := resolver.ResolveNamespaceMembership(r.Context(), candidate.Name, principal.ID)
+			if err == nil {
+				return membership.Namespace, membership.Role, 0, ""
+			}
+			if !errors.Is(err, identity.ErrMembershipNotFound) {
+				return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
+			}
 		}
 	}
 	return "", "", 0, ""

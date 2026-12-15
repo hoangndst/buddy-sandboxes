@@ -600,6 +600,7 @@ func TestCreateNamespaceAndGetProvisioningStatus(t *testing.T) {
 type fallbackNamespaceAuth struct {
 	principal  identity.Principal
 	namespaces []identity.NamespaceSummary
+	unready    map[string]bool
 }
 
 func (a fallbackNamespaceAuth) Authenticate(*http.Request) (string, error) {
@@ -611,6 +612,9 @@ func (a fallbackNamespaceAuth) AuthenticatePrincipal(*http.Request) (identity.Pr
 }
 
 func (a fallbackNamespaceAuth) ResolveNamespaceMembership(_ context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
+	if a.unready[namespace] {
+		return identity.NamespaceMembership{}, identity.ErrMembershipNotFound
+	}
 	for _, ns := range a.namespaces {
 		if ns.Name == namespace {
 			return identity.NamespaceMembership{Namespace: ns.Name, UserID: userID, Role: ns.Role}, nil
@@ -626,10 +630,12 @@ func (a fallbackNamespaceAuth) ListUserNamespaces(_ context.Context, _ string) (
 func TestResolveActiveNamespaceFallback(t *testing.T) {
 	var gotNS, gotRole string
 	handler := AuthMiddleware(fallbackNamespaceAuth{
-		principal: identity.Principal{ID: "usr_1", Role: "user", Namespace: ""},
+		principal: identity.Principal{ID: "usr_1", Role: "user", Namespace: "buddy-unready"},
 		namespaces: []identity.NamespaceSummary{
+			{Name: "buddy-unready", Role: identity.NamespaceRoleOwner},
 			{Name: "buddy-team-1", Role: identity.NamespaceRoleAdmin},
 		},
+		unready: map[string]bool{"buddy-unready": true},
 	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotNS, _ = TenantNamespaceFromContext(r.Context())
 		gotRole, _ = NamespaceRoleFromContext(r.Context())
@@ -640,6 +646,22 @@ func TestResolveActiveNamespaceFallback(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || gotNS != "buddy-team-1" || gotRole != identity.NamespaceRoleAdmin {
 		t.Fatalf("fallback status=%d ns=%q role=%q", rec.Code, gotNS, gotRole)
+	}
+
+	// Unready-only namespaces do not fall back to an active namespace.
+	var unreadyOnlyNS string
+	unreadyHandler := AuthMiddleware(fallbackNamespaceAuth{
+		principal:  identity.Principal{ID: "usr_3", Role: "user", Namespace: "buddy-unready"},
+		namespaces: []identity.NamespaceSummary{{Name: "buddy-unready", Role: identity.NamespaceRoleOwner}},
+		unready:    map[string]bool{"buddy-unready": true},
+	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		unreadyOnlyNS, _ = TenantNamespaceFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec3 := httptest.NewRecorder()
+	unreadyHandler.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/api/v1/auth/whoami", nil))
+	if rec3.Code != http.StatusOK || unreadyOnlyNS != "" {
+		t.Fatalf("unready-only status=%d ns=%q", rec3.Code, unreadyOnlyNS)
 	}
 
 	// Zero namespaces still authenticates cleanly with empty namespace.
