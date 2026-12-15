@@ -16,7 +16,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -48,6 +48,7 @@ export function SandboxDetail({
   configuration: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -81,7 +82,11 @@ export function SandboxDetail({
         router.refresh();
       }
     } catch (error) {
-      toast.add({ title: `Could not ${kind} sandbox`, description: error instanceof Error ? error.message : undefined, type: "error" });
+      toast.add({
+        title: `Could not ${kind} sandbox`,
+        description: error instanceof Error ? error.message : undefined,
+        type: "error",
+      });
     } finally {
       setBusy(false);
     }
@@ -104,7 +109,6 @@ export function SandboxDetail({
         <Card>
           <CardHeader>
             <CardTitle>Sandbox operations</CardTitle>
-            <CardDescription>Manage its lifecycle or open an interactive terminal.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
             <div className="flex flex-wrap gap-2">
@@ -124,7 +128,7 @@ export function SandboxDetail({
                 <Button
                   variant="outline"
                   disabled={busy || !canSuspend || phase?.toLowerCase() !== "running"}
-                  onClick={() => void action("suspend")}
+                  onClick={() => setSuspendOpen(true)}
                 >
                   Suspend
                 </Button>
@@ -137,6 +141,34 @@ export function SandboxDetail({
                 <TerminalWindow data-icon="inline-start" aria-hidden="true" />
                 Terminal
               </Button>
+              <AlertDialog
+                open={Boolean(suspendOpen)}
+                onOpenChange={(open) => {
+                  if (!open && !busy) setSuspendOpen(false);
+                }}
+              >
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle className="wrap-anywhere">Suspend {name}?</AlertDialogTitle>
+                    <AlertDialogDescription className="wrap-anywhere">
+                      Suspending the sandbox can interrupt running processes.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                      variant="default"
+                      disabled={!!busy}
+                      onClick={() => {
+                        setSuspendOpen(false);
+                        void action("suspend");
+                      }}
+                    >
+                      Suspend sandbox
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
               <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
                 <AlertDialogTrigger render={<Button variant="destructive" disabled={busy} />}>
                   Delete
@@ -151,6 +183,7 @@ export function SandboxDetail({
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
                     <AlertDialogAction
+                      variant="destructive"
                       onClick={() => {
                         setDeleteOpen(false);
                         void action("delete");

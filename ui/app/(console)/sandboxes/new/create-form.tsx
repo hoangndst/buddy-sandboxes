@@ -192,7 +192,6 @@ export function CreateSandboxForm() {
 
           <FieldSet>
             <FieldLegend>Agent image</FieldLegend>
-            <FieldDescription>Choose which command line agent is available in the sandbox.</FieldDescription>
             <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); setCredentialId(""); if (choice === "codex" || choice === "opencode" || choice === "hermes") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); if (choice === "custom") setProvider("none"); }} orientation="horizontal" variant="outline" spacing={2} className="grid w-full max-w-3xl grid-cols-2 gap-2 sm:grid-cols-3">
               <ToggleGroupItem value="codex" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/codex.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Codex</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
               <ToggleGroupItem value="claude" className="h-14 justify-start gap-3 px-3"><Image src="/claude.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Claude Code</span><span className="text-muted-foreground">Anthropic</span></span></ToggleGroupItem>
@@ -200,7 +199,7 @@ export function CreateSandboxForm() {
               <ToggleGroupItem value="hermes" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/hermes.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Hermes</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
               <ToggleGroupItem value="custom" className="h-14 justify-start gap-3 px-3"><Cube data-icon="inline-start" aria-hidden="true"/><span className="flex flex-col items-start"><span>Custom</span><span className="text-muted-foreground">Your image</span></span></ToggleGroupItem>
             </ToggleGroup>
-            <FieldDescription>{imageChoice === "codex" ? "Buddy Codex image · 0.173.0" : imageChoice === "claude" ? "Buddy Claude Code image · 2.1.335" : imageChoice === "opencode" ? "Buddy OpenCode image · 1.19.6" : imageChoice === "hermes" ? "Buddy Hermes image · 0.19.0" : "Provide an image reference from your registry."}</FieldDescription>
+            <FieldDescription>{imageChoice === "codex" ? "Buddy Codex image v0.173.0" : imageChoice === "claude" ? "Buddy Claude Code image v2.1.335" : imageChoice === "opencode" ? "Buddy OpenCode image v1.19.6" : imageChoice === "hermes" ? "Buddy Hermes image v0.19.0" : "Provide an image reference from your registry."}</FieldDescription>
             {imageChoice === "custom" && <Field><FieldLabel htmlFor="image">Container image reference</FieldLabel><Input id="image" autoComplete="off" required value={customImage} onChange={(event) => setCustomImage(event.target.value)} placeholder="registry.example.com/team/image:tag"/></Field>}
             <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialId(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Codex, OpenCode, and Hermes default to OpenAI; Claude Code defaults to Anthropic. Change this for another supported provider. Custom defaults to None.</FieldDescription></Field>
             {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel>{providerCredentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
@@ -211,14 +210,14 @@ export function CreateSandboxForm() {
             credentials={availableCredentials}
             className="w-full sm:max-w-sm"
           />
-        )}<FieldDescription>A provider credential is required. Add one under Credentials if none are available.</FieldDescription></Field>}
+        )}<FieldDescription>If no keys are available, add one under Credentials.</FieldDescription></Field>}
           </FieldSet>
 
           <Separator/>
 
           <FieldSet>
             <FieldLegend>Repository</FieldLegend>
-            <FieldDescription>Optional. Buddy clones this repository into the workspace at startup.</FieldDescription>
+            <FieldDescription>The repository is cloned at startup.</FieldDescription>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field><FieldLabel htmlFor="git">Repository URL</FieldLabel><Input id="git" type="url" autoComplete="url" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/team/project.git"/></Field>
               {gitUrl && <Field><FieldLabel htmlFor="revision">Branch or revision</FieldLabel><Input id="revision" autoComplete="off" value={revision} onChange={(event) => setRevision(event.target.value)} placeholder="main"/></Field>}

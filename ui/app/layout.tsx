@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: { default: "Buddy Sandboxes", template: "%s · Buddy Sandboxes" },
+  title: { default: "Buddy Sandboxes", template: "%s | Buddy Sandboxes" },
   description: "Operate cloud-native development sandboxes.",
   icons: {
     icon: [

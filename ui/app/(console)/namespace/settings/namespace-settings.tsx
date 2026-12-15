@@ -47,7 +47,8 @@ import {
 } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-import { NamespaceAuditCard } from "@/app/(console)/settings/namespace-audit-card";
+
+const memberRoles = { member: "Member", admin: "Admin" };
 
 type Member = { userId: string; email: string; displayName?: string; role: string; createdAt: string };
 type Invitation = {
@@ -59,7 +60,6 @@ type Invitation = {
   revokedAt?: string | null;
   createdAt: string;
 };
-
 
 async function responseError(response: Response) {
   const body = await response.text();
@@ -77,14 +77,12 @@ export function NamespaceSettings({
   namespaces,
   savedName,
   role,
-  canViewAudit,
   userId,
 }: {
   namespace: string;
   namespaces: NamespaceSummary[];
   savedName: string;
   role: string;
-  canViewAudit?: boolean;
   userId?: string;
 }) {
   const router = useRouter();
@@ -100,6 +98,10 @@ export function NamespaceSettings({
   const [attempt, setAttempt] = useState(0);
   const [createdInvite, setCreatedInvite] = useState("");
   const [busy, setBusy] = useState("");
+  const [roleChange, setRoleChange] = useState<{ member: Member; role: keyof typeof memberRoles } | null>(
+    null,
+  );
+  const [inviteToRevoke, setInviteToRevoke] = useState<Invitation | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Member | null>(null);
   const [transferTarget, setTransferTarget] = useState<Member | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -182,7 +184,7 @@ export function NamespaceSettings({
       { displayName: displayName.trim() },
     );
     if (result) {
-      const updated = await result.json() as NamespaceSummary;
+      const updated = (await result.json()) as NamespaceSummary;
       setDisplayName(updated.displayName ?? "");
       router.refresh();
       toast.add({ title: "Namespace name saved", type: "success" });
@@ -319,6 +321,7 @@ export function NamespaceSettings({
       { role: next },
     );
     if (response) {
+      setRoleChange(null);
       setMembers((items) =>
         items.map((item) => (item.userId === member.userId ? { ...item, role: next } : item)),
       );
@@ -333,6 +336,7 @@ export function NamespaceSettings({
       "DELETE",
     );
     if (response) {
+      setInviteToRevoke(null);
       setInvitations((items) => items.filter((item) => item.id !== id));
       toast.add({ title: "Invitation revoked", type: "success" });
     }
@@ -465,17 +469,18 @@ export function NamespaceSettings({
                       <FieldLabel htmlFor="invite-role">Role</FieldLabel>
                       {isOwner ? (
                         <Select
+                          items={memberRoles}
                           value={inviteRole}
                           disabled={!!busy}
                           onValueChange={(value) => value && setInviteRole(value)}
                         >
                           <SelectTrigger id="invite-role" className="w-full">
-                            <SelectValue>{inviteRole === "admin" ? "Admin" : "Member"}</SelectValue>
+                            <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectGroup>
-                              <SelectItem value="member">Member</SelectItem>
-                              <SelectItem value="admin">Admin</SelectItem>
+                              <SelectItem value="member">{memberRoles.member}</SelectItem>
+                              <SelectItem value="admin">{memberRoles.admin}</SelectItem>
                             </SelectGroup>
                           </SelectContent>
                         </Select>
@@ -527,17 +532,22 @@ export function NamespaceSettings({
                       <TableCell className="capitalize">
                         {isOwner && !self && member.role !== "owner" ? (
                           <Select
+                            items={memberRoles}
                             value={member.role}
                             disabled={!!busy}
-                            onValueChange={(value) => void changeRole(member, value)}
+                            onValueChange={(role) => {
+                              if ((role === "admin" || role === "member") && role !== member.role) {
+                                setRoleChange({ member, role });
+                              }
+                            }}
                           >
                             <SelectTrigger size="sm" aria-label={`Role for ${member.email}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
                               <SelectGroup>
-                                <SelectItem value="member">Member</SelectItem>
-                                <SelectItem value="admin">Admin</SelectItem>
+                                <SelectItem value="member">{memberRoles.member}</SelectItem>
+                                <SelectItem value="admin">{memberRoles.admin}</SelectItem>
                               </SelectGroup>
                             </SelectContent>
                           </Select>
@@ -622,7 +632,7 @@ export function NamespaceSettings({
                             size="sm"
                             variant="outline"
                             disabled={!!busy}
-                            onClick={() => void revoke(item.id)}
+                            onClick={() => setInviteToRevoke(item)}
                           >
                             Revoke
                           </Button>
@@ -657,7 +667,7 @@ export function NamespaceSettings({
               <AlertDialogHeader>
                 <AlertDialogTitle>Delete {savedName || namespace}?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  This removes the namespace and its Buddy-managed resources. The operation cannot be undone.
+                  This permanently deletes the namespace and its resources.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -678,6 +688,67 @@ export function NamespaceSettings({
         </>
       )}
 
+      <AlertDialog
+        open={Boolean(roleChange)}
+        onOpenChange={(open) => {
+          if (!open && !busy) setRoleChange(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="wrap-anywhere">Change namespace role?</AlertDialogTitle>
+            <AlertDialogDescription className="wrap-anywhere">
+              {roleChange && (
+                <>
+                  {roleChange.member.email} will change from{" "}
+                  {memberRoles[roleChange.member.role as keyof typeof memberRoles]} to{" "}
+                  {memberRoles[roleChange.role]} in {savedName || namespace}.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="default"
+              disabled={!!busy}
+              onClick={() => {
+                if (roleChange) void changeRole(roleChange.member, roleChange.role);
+              }}
+            >
+              Change role
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={Boolean(inviteToRevoke)}
+        onOpenChange={(open) => {
+          if (!open && !busy) setInviteToRevoke(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="wrap-anywhere">Revoke invitation?</AlertDialogTitle>
+            <AlertDialogDescription className="wrap-anywhere">
+              {inviteToRevoke?.invitedEmail} can no longer use this invitation to join{" "}
+              {savedName || namespace}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={!!busy}
+              onClick={() => {
+                if (inviteToRevoke) void revoke(inviteToRevoke.id);
+              }}
+            >
+              Revoke invitation
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog
         open={!!removeTarget}
         onOpenChange={(open) => {
@@ -709,7 +780,6 @@ export function NamespaceSettings({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {(canViewAudit ?? canManage) && <NamespaceAuditCard namespace={namespace} />}
       <AlertDialog
         open={Boolean(transferTarget)}
         onOpenChange={(open) => {

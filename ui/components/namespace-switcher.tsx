@@ -284,7 +284,7 @@ function clearPendingCreate(name: string) {
                       <span className="wrap-anywhere">{item.displayName?.trim() || item.name}</span>
                       <span className="truncate text-xs capitalize text-muted-foreground">
                         {item.role}
-                        {item.isDefault ? " · default" : ""}
+                        {item.isDefault ? " (default)" : ""}
                       </span>
                     </div>
                     {selected && <Check className="size-4" aria-label="Current namespace" />}
@@ -300,7 +300,7 @@ function clearPendingCreate(name: string) {
                 <span className="ml-auto font-mono text-xs text-muted-foreground">{ownedCount}/{maxOwned}</span>
               )}
             </DropdownMenuItem>
-            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings/namespace" />}>
+            <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/namespace/settings" />}>
               <Gear aria-hidden="true" />
               Namespace settings
             </DropdownMenuItem>

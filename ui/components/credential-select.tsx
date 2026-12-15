@@ -45,7 +45,7 @@ export function CredentialSelect({ id, value, onChange, credentials, defaultLabe
           {defaultLabel && <SelectItem value="">{defaultLabel}</SelectItem>}
           {options.map((item) => (
             <SelectItem key={item.value} value={item.value}>
-              <span className="inline-flex min-w-0 items-center gap-2"><Image src={item.service === "openai" ? "/openai.svg" : item.service === "anthropic" ? "/claude.svg" : "/globe.svg"} alt="" width={16} height={16} unoptimized className={item.service === "openai" ? "dark:invert" : ""}/><span className="truncate">{item.label}</span></span>{item.model && <span className="text-muted-foreground"> · {item.model}</span>}
+              <span className="inline-flex min-w-0 items-center gap-2"><Image src={item.service === "openai" ? "/openai.svg" : item.service === "anthropic" ? "/claude.svg" : "/globe.svg"} alt="" width={16} height={16} unoptimized className={item.service === "openai" ? "dark:invert" : ""}/><span className="truncate">{item.label}</span></span>{item.model && <span className="text-muted-foreground"> ({item.model})</span>}
             </SelectItem>
           ))}
         </SelectGroup>

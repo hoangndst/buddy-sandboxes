@@ -1,0 +1,357 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
+import { TableSkeleton } from "@/components/loading-content";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
+import { toast } from "@/components/ui/toast";
+
+type NamespaceAuditEvent = {
+  eventId: string;
+  occurredAt: string;
+  actorUserId?: string;
+  actorDisplayName?: string;
+  actorEmail?: string;
+  actorType: string;
+  action: string;
+  outcome: "succeeded" | "denied" | "failed" | string;
+  statusCode: number;
+  resourceType: string;
+  resourceId?: string;
+  resourceName?: string;
+};
+
+type AuditPage = {
+  items?: NamespaceAuditEvent[];
+  nextCursor?: string;
+  hasMore?: boolean;
+};
+
+const ALL_VALUE = "__all__";
+
+const resourceLabels: Record<string, string> = {
+  [ALL_VALUE]: "All resources",
+  sandbox: "Sandbox",
+  session: "Session",
+  task: "Task",
+  agent: "Agent",
+  credential: "Credential",
+  git_credential: "Git credential",
+  member: "Member",
+  invitation: "Invitation",
+};
+
+const outcomeLabels: Record<string, string> = {
+  [ALL_VALUE]: "All outcomes",
+  succeeded: "Succeeded",
+  denied: "Denied",
+  failed: "Failed",
+};
+
+const columns: ColumnDef<NamespaceAuditEvent>[] = [
+  {
+    accessorKey: "occurredAt",
+    header: "Time",
+    cell: ({ row }) => new Date(row.original.occurredAt).toLocaleString(),
+  },
+  {
+    id: "actor",
+    header: "Actor",
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-52 wrap-anywhere whitespace-normal">
+        {item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}
+        <span className="block text-muted-foreground">{item.actorType}</span>
+      </div>
+    ),
+  },
+  { accessorKey: "action", header: "Action", cell: ({ row }) => <code>{row.original.action}</code> },
+  {
+    id: "resource",
+    header: "Resource",
+    cell: ({ row: { original: item } }) => (
+      <code className="block max-w-xs wrap-anywhere whitespace-normal">
+        {[item.resourceType, item.resourceId].filter(Boolean).join("/")}
+      </code>
+    ),
+  },
+  {
+    accessorKey: "outcome",
+    header: "Outcome",
+    cell: ({ row }) => (
+      <Badge variant={row.original.outcome === "succeeded" ? "secondary" : "destructive"}>
+        {outcomeLabels[row.original.outcome] ?? row.original.outcome}
+      </Badge>
+    ),
+  },
+];
+
+export function AuditLog({ namespace, namespaces }: {
+  namespace: string;
+  namespaces?: {value: string; label: string}[];
+}) {
+  "use no memo"; // TanStack Table v8 reads mutable table state during render.
+  const router = useRouter();
+  const [page, setPage] = useState<AuditPage | null>();
+  const [cursors, setCursors] = useState([""]);
+  const [pageSize, setPageSize] = useState(25);
+  const [resourceType, setResourceType] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const [retry, setRetry] = useState(0);
+  const pageIndex = cursors.length - 1;
+  const cursor = cursors[pageIndex];
+
+  function navigate(history: string[]) {
+    setPage(undefined);
+    setCursors(history);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams({ limit: String(pageSize) });
+    if (resourceType) query.set("resourceType", resourceType);
+    if (outcome) query.set("outcome", outcome);
+    if (cursor) query.set("cursor", cursor);
+    gatewayClientFetch(`/api/gateway/namespaces/${encodeURIComponent(namespace)}/audit?${query}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readGatewayError(response));
+        return (await response.json()) as AuditPage;
+      })
+      .then((data) => {
+        if (!controller.signal.aborted) setPage(data);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        setPage(null);
+        toast.add({
+          title: "Could not load audit log",
+          description: cause instanceof Error ? cause.message : undefined,
+          type: "error",
+        });
+      });
+    return () => controller.abort();
+  }, [namespace, resourceType, outcome, pageSize, cursor, retry]);
+
+  const items = page?.items;
+  const [search, setSearch] = useState("");
+  const term = search.trim().toLowerCase();
+  const matches =
+    items?.filter((event) =>
+      [
+        event.actorDisplayName,
+        event.actorEmail,
+        event.actorUserId,
+        event.actorType,
+        event.action,
+        event.resourceType,
+        event.resourceName,
+        event.resourceId,
+        event.outcome,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(term),
+    ) ?? [];
+
+  const table = useReactTable({
+    data: matches,
+    columns,
+    getCoreRowModel: getCoreRowModel(),
+    getRowId: (event) => event.eventId,
+    manualPagination: true,
+    state: { pagination: { pageIndex, pageSize } },
+    pageCount: -1,
+  });
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex flex-wrap gap-2">
+        {namespaces && (
+          <Select value={namespace} items={namespaces} onValueChange={value => {
+            if (value && value !== namespace) router.push(`/admin/audit-log?namespace=${encodeURIComponent(value)}`);
+          }}>
+            <SelectTrigger aria-label="Namespace" className="w-full sm:w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {namespaces.map(item => (
+                  <SelectItem key={item.value} value={item.value}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{item.label}</span>
+                      {item.value !== item.label && <span className="text-muted-foreground">{item.value}</span>}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        )}
+        <Input
+          type="search"
+          aria-label="Search audit events on this page"
+          placeholder="Search this page by actor, action, or resource"
+          className="w-full sm:max-w-sm"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <Select
+          items={resourceLabels}
+          value={resourceType || ALL_VALUE}
+          onValueChange={(next) => {
+            navigate([""]);
+            setResourceType(next === ALL_VALUE ? "" : (next ?? ""));
+          }}
+        >
+          <SelectTrigger className="w-36" aria-label="Filter by resource type">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {Object.entries(resourceLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        <Select
+          items={outcomeLabels}
+          value={outcome || ALL_VALUE}
+          onValueChange={(next) => {
+            navigate([""]);
+            setOutcome(next === ALL_VALUE ? "" : (next ?? ""));
+          }}
+        >
+          <SelectTrigger className="w-32" aria-label="Filter by outcome">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {Object.entries(outcomeLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {page === undefined ? (
+        <TableSkeleton label="Loading audit log" />
+      ) : page === null ? (
+        <Button
+          variant="outline"
+          onClick={() => {
+            setPage(undefined);
+            setRetry((n) => n + 1);
+          }}
+        >
+          Retry loading audit log
+        </Button>
+      ) : matches.length === 0 ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>
+              {term || resourceType || outcome ? "No matching events on this page" : "No audit events"}
+            </EmptyTitle>
+            <EmptyDescription>
+              {term || resourceType || outcome
+                ? "Try another search or change the filters."
+                : "New namespace activity will appear here."}
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="min-w-0 border">
+          <Table aria-label="Audit log">
+            <TableHeader>
+              {table.getHeaderGroups().map((group) => (
+                <TableRow key={group.id}>
+                  {group.headers.map((header) => (
+                    <TableHead key={header.id}>
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              ))}
+            </TableHeader>
+            <TableBody>
+              {table.getRowModel().rows.map((row) => (
+                <TableRow key={row.id}>
+                  {row.getVisibleCells().map((cell) => (
+                    <TableCell key={cell.id}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-sm">Rows per page</span>
+          <Select
+            value={String(pageSize)}
+            onValueChange={(value) => {
+              if (value && Number(value) !== pageSize) {
+                setPageSize(Number(value));
+                navigate([""]);
+              }
+            }}
+          >
+            <SelectTrigger aria-label="Rows per page" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {[10, 25, 50, 100].map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {size}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
+            Page {pageIndex + 1}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!table.getCanPreviousPage()}
+            onClick={() => navigate(cursors.slice(0, -1))}
+          >
+            Previous
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!page?.hasMore || !page.nextCursor}
+            onClick={() => page?.nextCursor && navigate([...cursors, page.nextCursor])}
+          >
+            Next
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -72,7 +72,7 @@ function eventTypeBadgeVariant(type: string): "secondary" | "destructive" | "out
 }
 
 function formatTimestamp(value?: string | null): string {
-  if (!value) return "—";
+  if (!value) return "-";
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
 }
@@ -329,7 +329,7 @@ export function SandboxLogs({
                         <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
                           <span className="min-w-0 truncate font-mono">{container.name}</span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">
-                            {container.kind} · {container.state}
+                            {container.kind}, {container.state}
                           </span>
                         </span>
                       </SelectItem>

@@ -14,7 +14,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 
 type TerminalStatus = "connecting" | "connected" | "disconnected" | "exited" | "unavailable";
@@ -217,7 +217,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
   if (!sessionId) return <div className="flex min-h-0 flex-1 items-start justify-center pt-8">
     <Card className="w-full max-w-lg">
       <CardHeader><CardTitle>Start terminal</CardTitle><CardDescription>Choose a shell available in this sandbox image.</CardDescription></CardHeader>
-      <CardContent><Field><FieldLabel htmlFor="terminal-shell">Shell</FieldLabel><Select value={command} onValueChange={(value) => { if (value) setCommand(value); }}><SelectTrigger id="terminal-shell" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectItem value="/bin/sh">sh</SelectItem><SelectItem value="/bin/bash">bash</SelectItem><SelectItem value="/bin/ash">ash</SelectItem><SelectItem value="/bin/zsh">zsh</SelectItem></SelectContent></Select><FieldDescription>The selected shell must be installed in the container image.</FieldDescription></Field></CardContent>
+      <CardContent><Field><FieldLabel htmlFor="terminal-shell">Shell</FieldLabel><Select items={{ "/bin/sh": "sh", "/bin/bash": "bash", "/bin/ash": "ash", "/bin/zsh": "zsh" }} value={command} onValueChange={(value) => { if (value) setCommand(value); }}><SelectTrigger id="terminal-shell" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="/bin/sh">sh</SelectItem><SelectItem value="/bin/bash">bash</SelectItem><SelectItem value="/bin/ash">ash</SelectItem><SelectItem value="/bin/zsh">zsh</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>The selected shell must be installed in the container image.</FieldDescription></Field></CardContent>
       <CardFooter><Button disabled={starting} onClick={() => void startSession()}>{starting ? "Starting…" : "Connect"}</Button></CardFooter>
     </Card>
   </div>;

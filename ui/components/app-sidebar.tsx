@@ -1,10 +1,13 @@
 "use client"
 
+import Link from "next/link";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
-import { Cube, Gear, House, Key, ListChecks, Robot, UsersThree } from "@phosphor-icons/react";
+import { CaretRight, Cube, Gear, House, Key, ListChecks, Robot, Scroll, ShieldCheck } from "@phosphor-icons/react";
 import { ConsoleUserMenu } from "@/app/console-nav";
 import { NamespaceSwitcher } from "@/components/namespace-switcher";
 import { NavMain } from "@/components/nav-main";
@@ -14,7 +17,15 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarHeader,
+  SidebarGroup,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
 
 type SidebarIdentity = {
@@ -42,19 +53,26 @@ function IdentitySkeleton() {
 
 export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity; pending?: boolean }) {
   const pathname = usePathname();
-  const platformItems = [
+  const { state, isMobile, setOpenMobile } = useSidebar();
+  const inAdmin = pathname.startsWith("/admin/");
+  const workspaceItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
     { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
     { title: "Tasks", url: "/tasks", icon: <ListChecks weight="regular" aria-hidden="true"/> },
     { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
     { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
   ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
+  const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin";
   const namespaceItems = [
-    { title: "Settings", url: "/settings/namespace", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/settings/namespace" },
+    { title: "Settings", url: "/namespace/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/settings" },
+    ...(canViewAudit ? [{ title: "Audit log", url: "/namespace/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/audit-log" }] : []),
   ];
-  const adminItems = identity?.role === "admin" ? [
-    { title: "Users", url: "/admin/users", icon: <UsersThree weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/users" },
-  ] : [];
+  const adminItems = [
+    { title: "Platform resources", url: "/admin/resources" },
+    { title: "Runtimes", url: "/admin/runtimes" },
+    { title: "Audit log", url: "/admin/audit-log" },
+    { title: "Settings", url: "/admin/settings" },
+  ];
 
   return (
     <Sidebar variant="inset" collapsible="icon" {...props}>
@@ -66,9 +84,55 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
         ) : <IdentitySkeleton />}
       </SidebarHeader>
       <SidebarContent>
-        <NavMain items={platformItems}/>
+        <NavMain label="Workspace" items={workspaceItems}/>
         <NavSecondary label="Namespace" items={namespaceItems}/>
-        {adminItems.length > 0 && <NavSecondary label="Administration" items={adminItems} className="mt-auto"/>}
+        {identity?.role === "admin" && (
+          <SidebarGroup className="mt-auto">
+            <SidebarMenu>
+              <SidebarMenuItem>
+                {!isMobile && state === "collapsed" ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger render={<SidebarMenuButton aria-label="Administration" isActive={inAdmin} />}>
+                      <ShieldCheck aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="right" align="end">
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel>Administration</DropdownMenuLabel>
+                        {adminItems.map(({ title, url }) => (
+                          <DropdownMenuItem key={url} render={<Link href={url} aria-current={pathname === url ? "page" : undefined} />}>
+                            {title}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <Collapsible key={inAdmin ? "admin" : "workspace"} defaultOpen={inAdmin}>
+                    <CollapsibleTrigger render={<SidebarMenuButton className="group/admin" />}>
+                      <ShieldCheck aria-hidden="true" />
+                      <span>Administration</span>
+                      <CaretRight aria-hidden="true" className="ml-auto group-aria-expanded/admin:rotate-90" />
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                      <SidebarMenuSub>
+                        {adminItems.map(({ title, url }) => (
+                          <SidebarMenuSubItem key={url}>
+                            <SidebarMenuSubButton
+                              isActive={pathname === url}
+                              render={<Link href={url} aria-current={pathname === url ? "page" : undefined} onNavigate={() => setOpenMobile(false)} />}
+                            >
+                              <span>{title}</span>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                        ))}
+                      </SidebarMenuSub>
+                    </CollapsibleContent>
+                  </Collapsible>
+                )}
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroup>
+        )}
       </SidebarContent>
       <SidebarFooter>
         {identity ? <ConsoleUserMenu user={identity.user} namespace={identity.namespaceLabel}/> : <IdentitySkeleton />}
