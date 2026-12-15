@@ -164,3 +164,48 @@ func verifyRoleTransferAndRemoval(t *testing.T, store *Store, nsOwner string, al
 		t.Fatalf("expected ErrMembershipNotFound for expired namespace, got %v", err)
 	}
 }
+
+func TestAuthDecoupledFromDefaultNamespacePostgres(t *testing.T) {
+	store, _ := identityTestStore(t)
+	ctx := t.Context()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	userID := "usr_no_ns_" + suffix
+	email := "no-ns-" + suffix + "@example.com"
+	if _, err := store.pool.Exec(ctx, `INSERT INTO users(id, email, display_name, role, namespace) VALUES($1, $2, 'No NS', 'user', NULL)`, userID, email); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM ws_tickets WHERE user_id = $1`, userID)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM auth_tokens WHERE user_id = $1`, userID)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM users WHERE id = $1`, userID)
+	})
+
+	sess, _, err := store.IssueSession(ctx, userID)
+	if err != nil {
+		t.Fatalf("IssueSession without default namespace: %v", err)
+	}
+	p, err := store.Authenticate(ctx, sess.Value)
+	if err != nil {
+		t.Fatalf("Authenticate without default namespace: %v", err)
+	}
+	if p.Namespace != "" {
+		t.Fatalf("expected empty principal.Namespace, got %q", p.Namespace)
+	}
+	states, err := store.TokenStates(ctx, []string{sess.ID})
+	if err != nil || !states[sess.ID] {
+		t.Fatalf("TokenStates = %+v, err=%v", states, err)
+	}
+	if _, err := store.IssueCLIToken(ctx, userID, "cli", time.Hour); err != nil {
+		t.Fatalf("IssueCLIToken without default namespace: %v", err)
+	}
+	if _, err := store.IssueToken(ctx, userID); err != nil {
+		t.Fatalf("IssueToken without default namespace: %v", err)
+	}
+	ticket, err := store.IssueWSTicketInNamespace(ctx, userID, sess.ID, "", WSPurposePTY, "sbx-1")
+	if err != nil {
+		t.Fatalf("IssueWSTicketInNamespace without default namespace: %v", err)
+	}
+	if _, err := store.RedeemWSTicket(ctx, ticket.Value, WSPurposePTY, "sbx-1"); err != nil {
+		t.Fatalf("RedeemWSTicket without default namespace: %v", err)
+	}
+}

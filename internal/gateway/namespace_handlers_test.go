@@ -596,3 +596,63 @@ func TestCreateNamespaceAndGetProvisioningStatus(t *testing.T) {
 		t.Fatalf("quota exceeded status = %d, want 403", quotaRec.Code)
 	}
 }
+
+type fallbackNamespaceAuth struct {
+	principal  identity.Principal
+	namespaces []identity.NamespaceSummary
+}
+
+func (a fallbackNamespaceAuth) Authenticate(*http.Request) (string, error) {
+	return a.principal.Namespace, nil
+}
+
+func (a fallbackNamespaceAuth) AuthenticatePrincipal(*http.Request) (identity.Principal, error) {
+	return a.principal, nil
+}
+
+func (a fallbackNamespaceAuth) ResolveNamespaceMembership(_ context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
+	for _, ns := range a.namespaces {
+		if ns.Name == namespace {
+			return identity.NamespaceMembership{Namespace: ns.Name, UserID: userID, Role: ns.Role}, nil
+		}
+	}
+	return identity.NamespaceMembership{}, identity.ErrMembershipNotFound
+}
+
+func (a fallbackNamespaceAuth) ListUserNamespaces(_ context.Context, _ string) ([]identity.NamespaceSummary, error) {
+	return a.namespaces, nil
+}
+
+func TestResolveActiveNamespaceFallback(t *testing.T) {
+	var gotNS, gotRole string
+	handler := AuthMiddleware(fallbackNamespaceAuth{
+		principal: identity.Principal{ID: "usr_1", Role: "user", Namespace: ""},
+		namespaces: []identity.NamespaceSummary{
+			{Name: "buddy-team-1", Role: identity.NamespaceRoleAdmin},
+		},
+	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotNS, _ = TenantNamespaceFromContext(r.Context())
+		gotRole, _ = NamespaceRoleFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/whoami", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotNS != "buddy-team-1" || gotRole != identity.NamespaceRoleAdmin {
+		t.Fatalf("fallback status=%d ns=%q role=%q", rec.Code, gotNS, gotRole)
+	}
+
+	// Zero namespaces still authenticates cleanly with empty namespace.
+	var emptyNS string
+	zeroHandler := AuthMiddleware(fallbackNamespaceAuth{
+		principal: identity.Principal{ID: "usr_2", Role: "user", Namespace: ""},
+	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		emptyNS, _ = TenantNamespaceFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec2 := httptest.NewRecorder()
+	zeroHandler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/auth/whoami", nil))
+	if rec2.Code != http.StatusOK || emptyNS != "" {
+		t.Fatalf("zero-ns status=%d ns=%q", rec2.Code, emptyNS)
+	}
+}

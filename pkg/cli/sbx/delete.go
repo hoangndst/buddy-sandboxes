@@ -31,10 +31,12 @@ Supported resource types:
   - sessions  (aliases: session, sess)
   - secrets   (aliases: secret)
   - tokens    (aliases: token)
-  - tasks      (aliases: task)
-  - agents     (aliases: agent)
-  - namespaces (aliases: namespace, ns)
-  - account    (aliases: me)`,
+  - tasks       (aliases: task)
+  - agents      (aliases: agent)
+  - namespaces  (aliases: namespace, ns)
+  - members     (aliases: member)
+  - invitations (aliases: invitation, invite)
+  - account     (aliases: me)`,
 		Example: `  # Delete a single sandbox
   buddy-sbx delete sandbox my-box
 
@@ -116,6 +118,30 @@ Supported resource types:
 			case "namespaces", "namespace", "ns":
 				return runDeleteNamespaces(cmd, c, names)
 
+			case "members", "member":
+				if strings.TrimSpace(c.Namespace()) == "" {
+					return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
+				}
+				for _, userID := range names {
+					if err := c.RemoveNamespaceMember(cmd.Context(), c.Namespace(), userID); err != nil {
+						return err
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "member %q removed from %s\n", userID, c.Namespace())
+				}
+				return nil
+
+			case "invitations", "invitation", "invite":
+				if strings.TrimSpace(c.Namespace()) == "" {
+					return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
+				}
+				for _, invID := range names {
+					if err := c.RevokeNamespaceInvitation(cmd.Context(), c.Namespace(), invID); err != nil {
+						return err
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "invitation %q revoked from %s\n", invID, c.Namespace())
+				}
+				return nil
+
 			case "account", "me":
 				if !flagYes {
 					return fmt.Errorf("deleting your account requires --yes")
@@ -127,8 +153,8 @@ Supported resource types:
 				return nil
 
 			default:
-				return fmt.Errorf("unknown resource type %q; "+
-					"choose from: sandboxes (sbx), sessions (sess), secrets, tokens, tasks, agents, namespaces (ns), account", args[0])
+				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
+					"secrets, tokens, tasks, agents, namespaces (ns), members, invitations, account", args[0])
 			}
 		},
 	}

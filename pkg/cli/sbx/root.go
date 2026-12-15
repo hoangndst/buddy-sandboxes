@@ -36,6 +36,7 @@ func NewRootOptions() *RootOptions {
 func (o *RootOptions) GetClient() (*client.Client, error) {
 	endpoint := o.Endpoint
 	token := o.Token
+	namespace := o.Namespace
 
 	if o.Config != nil {
 		if active := o.Config.ActiveContext(); active != nil {
@@ -44,6 +45,9 @@ func (o *RootOptions) GetClient() (*client.Client, error) {
 			}
 			if token == "" {
 				token = active.Token
+			}
+			if namespace == "" {
+				namespace = active.Namespace
 			}
 		}
 	}
@@ -54,7 +58,7 @@ func (o *RootOptions) GetClient() (*client.Client, error) {
 	c, err := client.NewClient(client.Config{
 		Endpoint:  endpoint,
 		Token:     token,
-		Namespace: o.Namespace,
+		Namespace: namespace,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize client: %w", err)
@@ -134,7 +138,6 @@ and managing containerized agent environments in Kubernetes.`,
 	cmd.AddCommand(newResumeCmd(opts))
 	cmd.AddCommand(newConfigCmd(opts))
 	cmd.AddCommand(newLoginCmd(opts))
-	cmd.AddCommand(newNamespaceCmd(opts))
 
 	return cmd
 }

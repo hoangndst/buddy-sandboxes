@@ -19,8 +19,11 @@ func newSetCmd(opts ...*RootOptions) *cobra.Command {
 		Long: `Set modifies properties of platform resources.
 
 Supported subcommands:
-  - role  (update a user's platform role)
-  - user  (enable or disable a user account)`,
+  - role        (update a user's platform role)
+  - user        (enable or disable a user account)
+  - secret      (update a stored credential's metadata or API key)
+  - namespace   (update a namespace display name)
+  - member-role (update a namespace member role or transfer ownership)`,
 		Example: `  # Update a user's role to admin
   buddy-sbx set role usr_alice admin
 
@@ -37,6 +40,8 @@ Supported subcommands:
 	cmd.AddCommand(newSetRoleCmd(opt))
 	cmd.AddCommand(newSetUserCmd(opt))
 	cmd.AddCommand(newSetSecretCmd(opt))
+	cmd.AddCommand(newSetNamespaceCmd(opt))
+	cmd.AddCommand(newSetMemberRoleCmd(opt))
 
 	return cmd
 }
@@ -215,4 +220,60 @@ func newSetSecretCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().Int64Var(&tpm, "tpm", 0, "Updated tokens per minute limit (0 to clear)")
 	cmd.Flags().BoolVar(&rotateKey, "rotate-key", false, "Prompt or read stdin to rotate the API key")
 	return cmd
+}
+
+func newSetNamespaceCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	var displayName string
+	cmd := &cobra.Command{
+		Use:   "namespace [namespace]",
+		Short: "Update a namespace display name",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			ns := strings.TrimSpace(c.Namespace())
+			if len(args) > 0 {
+				ns = strings.TrimSpace(args[0])
+			}
+			if ns == "" {
+				return fmt.Errorf("namespace is required (pass --namespace, set context namespace, or specify <namespace>)")
+			}
+			updated, err := c.UpdateNamespaceDisplayName(cmd.Context(), ns, displayName)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Namespace %s display name set to %q\n", updated.Name, updated.DisplayName)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&displayName, "display-name", "", "New display name for the namespace (required)")
+	_ = cmd.MarkFlagRequired("display-name")
+	return cmd
+}
+
+func newSetMemberRoleCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	return &cobra.Command{
+		Use:   "member-role <user-id> <member|admin|owner>",
+		Short: "Update a namespace member role or transfer ownership",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(c.Namespace()) == "" {
+				return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
+			}
+			member, err := c.UpdateNamespaceMemberRole(cmd.Context(), c.Namespace(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Updated %s role in %s to %s\n", member.UserID, c.Namespace(), member.Role)
+			return err
+		},
+	}
 }

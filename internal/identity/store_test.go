@@ -258,7 +258,7 @@ func TestTokenActiveTracksRevocationExpiryAndDisabledUsersPostgres(t *testing.T)
 	}
 }
 
-func TestUnreadyNamespaceBlocksAuthenticationAndCredentialIssuancePostgres(t *testing.T) {
+func TestUnreadyNamespaceAllowsAuthWhileBlockingMembershipPostgres(t *testing.T) {
 	s, _ := identityTestStore(t)
 	namespace := fmt.Sprintf("unready-test-%d", time.Now().UnixNano())
 	if err := s.EnableNamespace(t.Context(), namespace); err != nil {
@@ -279,18 +279,21 @@ func TestUnreadyNamespaceBlocksAuthenticationAndCredentialIssuancePostgres(t *te
 	if _, err := s.pool.Exec(t.Context(), `UPDATE namespace_registry SET ready=false WHERE name=$1`, namespace); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Authenticate(t.Context(), issued.Value); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("unready namespace credential error=%v, want unauthorized", err)
+	if _, err := s.Authenticate(t.Context(), issued.Value); err != nil {
+		t.Fatalf("expected auth to succeed with unready default namespace: %v", err)
 	}
 	states, err := s.TokenStates(t.Context(), []string{issued.ID})
-	if err != nil || states[issued.ID] {
+	if err != nil || !states[issued.ID] {
 		t.Fatalf("unready namespace token states=%v err=%v", states, err)
 	}
-	if _, _, err := s.IssueSession(t.Context(), user.ID); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("session issuance for unready namespace error=%v, want unauthorized", err)
+	if _, _, err := s.IssueSession(t.Context(), user.ID); err != nil {
+		t.Fatalf("expected session issuance to succeed: %v", err)
 	}
-	if _, err := s.IssueCLIToken(t.Context(), user.ID, "test-client", CLITokenLifetime); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("CLI issuance for unready namespace error=%v, want unauthorized", err)
+	if _, err := s.IssueCLIToken(t.Context(), user.ID, "test-client", CLITokenLifetime); err != nil {
+		t.Fatalf("expected CLI issuance to succeed: %v", err)
+	}
+	if _, err := s.ResolveActiveNamespaceMembership(t.Context(), namespace, user.ID); !errors.Is(err, ErrMembershipNotFound) {
+		t.Fatalf("expected ErrMembershipNotFound for unready namespace, got %v", err)
 	}
 }
 

@@ -48,17 +48,18 @@ func newGetContextsCmd(opts ...*RootOptions) *cobra.Command {
 			}
 
 			w := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "CURRENT\tNAME\tENDPOINT")
+			_, _ = fmt.Fprintln(w, "CURRENT\tNAME\tENDPOINT\tNAMESPACE")
 
 			for _, ctx := range cfg.Contexts {
 				currentMarker := " "
 				if ctx.Name == cfg.CurrentContext {
 					currentMarker = "*"
 				}
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
 					currentMarker,
 					ctx.Name,
 					ctx.Endpoint,
+					ctx.Namespace,
 				)
 			}
 
@@ -115,21 +116,38 @@ func newUseContextCmd(opts ...*RootOptions) *cobra.Command {
 func newSetContextCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
-		flagCtxEndpoint string
-		flagCtxToken    string
+		flagCtxEndpoint  string
+		flagCtxToken     string
+		flagCtxNamespace string
+		flagCtxCurrent   bool
 	)
 
 	cmd := &cobra.Command{
-		Use:   "set-context <context-name>",
+		Use:   "set-context [context-name]",
 		Short: "Add or update a context",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg := opt.Config
 			if cfg == nil {
 				return fmt.Errorf("configuration not loaded")
 			}
 
-			name := args[0]
+			var name string
+			if flagCtxCurrent {
+				if len(args) > 0 {
+					return fmt.Errorf("cannot specify a context name when --current is set")
+				}
+				name = cfg.CurrentContext
+				if name == "" {
+					return fmt.Errorf("no current context is set")
+				}
+			} else {
+				if len(args) != 1 {
+					return fmt.Errorf("accepts 1 arg(s), received %d", len(args))
+				}
+				name = args[0]
+			}
+
 			existing := cfg.GetContext(name)
 			if existing != nil {
 				if flagCtxEndpoint != "" {
@@ -138,14 +156,18 @@ func newSetContextCmd(opts ...*RootOptions) *cobra.Command {
 				if flagCtxToken != "" {
 					existing.Token = flagCtxToken
 				}
+				if cmd.Flags().Changed("namespace") {
+					existing.Namespace = flagCtxNamespace
+				}
 			} else {
 				if flagCtxEndpoint == "" {
 					flagCtxEndpoint = defaultEndpoint
 				}
 				cfg.Contexts = append(cfg.Contexts, ContextConfig{
-					Name:     name,
-					Endpoint: flagCtxEndpoint,
-					Token:    flagCtxToken,
+					Name:      name,
+					Endpoint:  flagCtxEndpoint,
+					Token:     flagCtxToken,
+					Namespace: flagCtxNamespace,
 				})
 			}
 
@@ -164,6 +186,8 @@ func newSetContextCmd(opts ...*RootOptions) *cobra.Command {
 
 	cmd.Flags().StringVar(&flagCtxEndpoint, "endpoint", "", "Gateway endpoint URL")
 	cmd.Flags().StringVar(&flagCtxToken, "token", "", "Authentication token")
+	cmd.Flags().StringVar(&flagCtxNamespace, "namespace", "", "Default namespace for this context")
+	cmd.Flags().BoolVar(&flagCtxCurrent, "current", false, "Modify the current context")
 
 	return cmd
 }

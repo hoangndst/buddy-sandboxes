@@ -24,6 +24,7 @@ Supported resource types:
   - executions (aliases: execution, execs)
   - agents     (aliases: agent)
   - namespaces (aliases: namespace, ns)
+  - members    (aliases: member)
   - provisioning (administrator user operation)
 
 ```

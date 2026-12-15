@@ -23,6 +23,8 @@ var (
 	ErrUnauthorized = errors.New("unauthorized: missing or invalid authentication token")
 )
 
+const errVerifyNamespaceMembership = "Unable to verify namespace membership"
+
 // Authenticator validates request credentials and returns the assigned tenant namespace.
 type Authenticator interface {
 	Authenticate(r *http.Request) (string, error)
@@ -36,6 +38,10 @@ type NamespaceMembershipResolver interface {
 	ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error)
 }
 
+type UserNamespaceLister interface {
+	ListUserNamespaces(ctx context.Context, userID string) ([]identity.NamespaceSummary, error)
+}
+
 type DatabaseTokenAuthenticator struct {
 	store *identity.Store
 }
@@ -46,6 +52,10 @@ func NewDatabaseTokenAuthenticator(store *identity.Store) *DatabaseTokenAuthenti
 
 func (a *DatabaseTokenAuthenticator) ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
 	return a.store.ResolveActiveNamespaceMembership(ctx, namespace, userID)
+}
+
+func (a *DatabaseTokenAuthenticator) ListUserNamespaces(ctx context.Context, userID string) ([]identity.NamespaceSummary, error) {
+	return a.store.ListUserNamespaces(ctx, userID)
 }
 
 func (a *DatabaseTokenAuthenticator) Authenticate(r *http.Request) (string, error) {
@@ -292,7 +302,7 @@ func resolveActiveNamespace(r *http.Request, auth Authenticator, principal ident
 				if errors.Is(err, identity.ErrMembershipNotFound) {
 					return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
 				}
-				return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+				return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 			}
 			return membership.Namespace, membership.Role, 0, ""
 		}
@@ -305,18 +315,26 @@ func resolveActiveNamespace(r *http.Request, auth Authenticator, principal ident
 		return requested, "", 0, ""
 	}
 	activeNS := strings.TrimSpace(principal.Namespace)
-	if activeNS == "" {
-		return "", "", 0, ""
-	}
-	if hasResolver {
+	if activeNS != "" {
+		if !hasResolver {
+			return activeNS, identity.NamespaceRoleOwner, 0, ""
+		}
 		membership, err := resolver.ResolveNamespaceMembership(r.Context(), activeNS, principal.ID)
 		if err == nil {
 			return membership.Namespace, membership.Role, 0, ""
 		}
-		if errors.Is(err, identity.ErrMembershipNotFound) {
-			return "", "", 0, ""
+		if !errors.Is(err, identity.ErrMembershipNotFound) {
+			return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
 		}
-		return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
 	}
-	return activeNS, identity.NamespaceRoleOwner, 0, ""
+	if lister, ok := auth.(UserNamespaceLister); ok && principal.ID != "" {
+		namespaces, err := lister.ListUserNamespaces(r.Context(), principal.ID)
+		if err != nil {
+			return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+		}
+		if len(namespaces) > 0 {
+			return namespaces[0].Name, namespaces[0].Role, 0, ""
+		}
+	}
+	return "", "", 0, ""
 }

@@ -36,6 +36,11 @@ type Client struct {
 	wsDialer     *websocket.Dialer
 }
 
+// Namespace returns the active namespace configured on the client, if any.
+func (c *Client) Namespace() string {
+	return c.namespace
+}
+
 // NewClient creates a new Client instance.
 func NewClient(cfg Config) (*Client, error) {
 	if cfg.Endpoint == "" {

@@ -40,6 +40,7 @@ Supported resource types:
   - executions (aliases: execution, execs)
   - agents     (aliases: agent)
   - namespaces (aliases: namespace, ns)
+  - members    (aliases: member)
   - provisioning (administrator user operation)`,
 		Example: `  # List all sandboxes
   buddy-sbx get sandboxes
@@ -144,9 +145,11 @@ Supported resource types:
 				return runGetAgents(cmd, c, resourceName, flagOutput)
 			case "namespaces", "namespace", "ns":
 				return runGetNamespaces(cmd, c, resourceName, flagOutput)
+			case "members", "member":
+				return runGetMembers(cmd, c, resourceName, flagOutput)
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
-					"secrets, users, tasks, executions, agents, namespaces (ns), provisioning", args[0])
+					"secrets, users, tasks, executions, agents, namespaces (ns), members, provisioning", args[0])
 			}
 		},
 	}
@@ -816,6 +819,38 @@ render:
 		for _, item := range items {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", item.Name, item.DisplayName, item.Role)
 		}
+	}
+	return w.Flush()
+}
+
+func runGetMembers(cmd *cobra.Command, c *client.Client, namespace, output string) error {
+	ns := strings.TrimSpace(namespace)
+	if ns == "" {
+		ns = strings.TrimSpace(c.Namespace())
+	}
+	if ns == "" {
+		return fmt.Errorf("namespace is required (pass --namespace, set context namespace, or specify <namespace>)")
+	}
+	items, err := c.ListNamespaceMembers(cmd.Context(), ns)
+	if err != nil {
+		return err
+	}
+	if output == outputJSON {
+		data, err := json.MarshalIndent(items, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+		return err
+	}
+	if len(items) == 0 {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No members found.")
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "USER ID\tEMAIL\tDISPLAY NAME\tROLE")
+	for _, m := range items {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.UserID, m.Email, m.DisplayName, m.Role)
 	}
 	return w.Flush()
 }
