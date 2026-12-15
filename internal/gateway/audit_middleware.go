@@ -54,7 +54,7 @@ var namespaceAuditRoutes = map[string]auditRouteSpec{
 	http.MethodDelete + " /api/v1/sandboxes/{name}":                                  {action: "sandbox.delete", resourceType: "sandbox", idParam: "name"},
 	http.MethodPost + " /api/v1/sandboxes/{name}/suspend":                            {action: "sandbox.suspend", resourceType: "sandbox", idParam: "name"},
 	http.MethodPost + " /api/v1/sandboxes/{name}/resume":                             {action: "sandbox.resume", resourceType: "sandbox", idParam: "name"},
-	http.MethodPost + " /api/v1/sandboxes/{name}/sessions":                           {action: "session.create", resourceType: "session", idParam: "name"},
+	http.MethodPost + " /api/v1/sandboxes/{name}/sessions":                           {action: "session.create", resourceType: "session"},
 	http.MethodDelete + " /api/v1/sandboxes/{name}/sessions/{sessionID}":             {action: "session.delete", resourceType: "session", idParam: "sessionID"},
 	http.MethodPost + " /api/v1/agents":                                              {action: "agent.create", resourceType: "agent"},
 	http.MethodPatch + " /api/v1/agents/{id}":                                        {action: "agent.update", resourceType: "agent", idParam: "id"},

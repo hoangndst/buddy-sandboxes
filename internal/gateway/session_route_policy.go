@@ -154,10 +154,10 @@ func sessionNamespaceRouteAllowed(method, path string) bool {
 	if len(parts) == 4 && parts[3] != "" {
 		return method == http.MethodPatch || method == http.MethodDelete
 	}
-	// /api/v1/namespaces/{namespace}/members or /invitations
+	// /api/v1/namespaces/{namespace}/members, /invitations, or /audit
 	if len(parts) == 5 && parts[3] != "" {
 		switch parts[4] {
-		case "members":
+		case "members", "audit":
 			return method == http.MethodGet
 		case "invitations":
 			return method == http.MethodGet || method == http.MethodPost

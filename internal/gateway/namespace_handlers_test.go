@@ -769,4 +769,12 @@ func TestNamespaceAuditMiddlewareAndRBAC(t *testing.T) {
 	if err := json.NewDecoder(ownerRec.Body).Decode(&out); err != nil || len(out.Items) != 1 {
 		t.Fatalf("decode audit response: items=%d err=%v", len(out.Items), err)
 	}
+
+	// Browser session tokens are allowed to GET /api/v1/namespaces/{namespace}/audit.
+	if !sessionNamespaceRouteAllowed(http.MethodGet, "/api/v1/namespaces/buddy-ns/audit") {
+		t.Fatal("expected session route policy to allow GET /api/v1/namespaces/{namespace}/audit")
+	}
+	if sessionNamespaceRouteAllowed(http.MethodPost, "/api/v1/namespaces/buddy-ns/audit") {
+		t.Fatal("expected session route policy to reject POST /api/v1/namespaces/{namespace}/audit")
+	}
 }

@@ -235,6 +235,7 @@ func (h *SessionHandlers) CreateSession(w http.ResponseWriter, r *http.Request, 
 		}
 	}()
 
+	SetAuditResource(r.Context(), sessionID, sandboxName)
 	h.memMu.RLock()
 	resp := toSessionResponse(sess)
 	h.memMu.RUnlock()
