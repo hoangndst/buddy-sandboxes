@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,8 +42,10 @@ export function NamespaceAuditCard({ namespace }: { namespace: string }) {
   const [resourceType, setResourceType] = useState("");
   const [outcome, setOutcome] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
+  const filterGenRef = useRef(0);
 
   const loadPage = useCallback(async (cursor: string, append: boolean) => {
+    const gen = filterGenRef.current;
     const query = new URLSearchParams({ limit: "25" });
     if (resourceType) query.set("resourceType", resourceType);
     if (outcome) query.set("outcome", outcome);
@@ -54,12 +56,14 @@ export function NamespaceAuditCard({ namespace }: { namespace: string }) {
     );
     if (!response.ok) throw new Error(await readGatewayError(response));
     const page = (await response.json()) as AuditPage;
+    if (gen !== filterGenRef.current) return;
     setItems((current) => (append && current ? [...current, ...(page.items ?? [])] : (page.items ?? [])));
     setNextCursor(page.nextCursor ?? "");
     setHasMore(Boolean(page.hasMore));
   }, [namespace, outcome, resourceType]);
 
   useEffect(() => {
+    const gen = ++filterGenRef.current;
     let active = true;
     const query = new URLSearchParams({ limit: "25" });
     if (resourceType) query.set("resourceType", resourceType);
@@ -73,13 +77,13 @@ export function NamespaceAuditCard({ namespace }: { namespace: string }) {
         return (await response.json()) as AuditPage;
       })
       .then((page) => {
-        if (!active) return;
+        if (!active || gen !== filterGenRef.current) return;
         setItems(page.items ?? []);
         setNextCursor(page.nextCursor ?? "");
         setHasMore(Boolean(page.hasMore));
       })
       .catch((cause: unknown) => {
-        if (!active) return;
+        if (!active || gen !== filterGenRef.current) return;
         setItems(null);
         toast.add({
           title: "Could not load audit log",
@@ -118,7 +122,12 @@ export function NamespaceAuditCard({ namespace }: { namespace: string }) {
         <div className="flex flex-wrap gap-2">
           <Select
             value={resourceType || ALL_VALUE}
-            onValueChange={(next) => setResourceType(next === ALL_VALUE ? "" : (next ?? ""))}
+            onValueChange={(next) => {
+              setItems(undefined);
+              setNextCursor("");
+              setHasMore(false);
+              setResourceType(next === ALL_VALUE ? "" : (next ?? ""));
+            }}
           >
             <SelectTrigger className="w-36" aria-label="Filter by resource type">
               <SelectValue>{resourceType || "All resources"}</SelectValue>
@@ -139,7 +148,12 @@ export function NamespaceAuditCard({ namespace }: { namespace: string }) {
           </Select>
           <Select
             value={outcome || ALL_VALUE}
-            onValueChange={(next) => setOutcome(next === ALL_VALUE ? "" : (next ?? ""))}
+            onValueChange={(next) => {
+              setItems(undefined);
+              setNextCursor("");
+              setHasMore(false);
+              setOutcome(next === ALL_VALUE ? "" : (next ?? ""));
+            }}
           >
             <SelectTrigger className="w-32" aria-label="Filter by outcome">
               <SelectValue>{outcome || "All outcomes"}</SelectValue>

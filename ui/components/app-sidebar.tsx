@@ -24,7 +24,7 @@ type SidebarIdentity = {
   namespaceRole?: string;
   namespaceLabel: string;
   namespaces: NamespaceSummary[];
-  ownedNamespaceCount?: number;
+  ownedNamespaces?: number;
   effectiveMaxOwnedNamespaces?: number;
 };
 
@@ -62,7 +62,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
         {identity ? (
           <NamespaceSwitcher key={identity.namespace} pending={pending} activeNamespace={identity.namespace} label={identity.namespaceLabel}
             activeRole={identity.namespaceRole} items={identity.namespaces}
-            ownedCount={identity.ownedNamespaceCount} maxOwned={identity.effectiveMaxOwnedNamespaces} />
+            ownedCount={identity.ownedNamespaces} maxOwned={identity.effectiveMaxOwnedNamespaces} />
         ) : <IdentitySkeleton />}
       </SidebarHeader>
       <SidebarContent>

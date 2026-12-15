@@ -106,6 +106,9 @@ export function NamespaceSwitcher({
     }
   }
 
+const POLL_INTERVAL_MS = 1500;
+const MAX_POLL_ATTEMPTS = 40;
+
   const current = items.find((item) => item.name === activeNamespace);
   const role = current?.role || activeRole;
   const atQuota = typeof ownedCount === "number" && typeof maxOwned === "number" && maxOwned > 0 && ownedCount >= maxOwned;
@@ -122,13 +125,13 @@ export function NamespaceSwitcher({
         body: JSON.stringify({ displayName: trimmed }),
       });
       if (!response.ok) throw new Error(await readGatewayError(response));
-      let op = await response.json() as { id: string; namespace: string; status: string; failureCode?: string };
-      for (let i = 0; i < 40 && op.status !== "ready"; i++) {
+      let op = await response.json() as { operationId: string; namespace: string; status: string; failureCode?: string };
+      for (let i = 0; i < MAX_POLL_ATTEMPTS && op.status !== "ready"; i++) {
         if (op.status === "conflict" || op.status === "repair_required" || op.status === "cancelled") {
           throw new Error(op.failureCode || `Namespace provisioning ${op.status}`);
         }
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        const pollRes = await gatewayClientFetch(`/api/gateway/namespaces/provisioning/${encodeURIComponent(op.id)}`, { cache: "no-store" });
+        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+        const pollRes = await gatewayClientFetch(`/api/gateway/namespaces/provisioning/${encodeURIComponent(op.operationId)}`, { cache: "no-store" });
         if (!pollRes.ok) throw new Error(await readGatewayError(pollRes));
         op = await pollRes.json() as typeof op;
       }
