@@ -1,4 +1,6 @@
 "use client";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+
 
 import { type ColumnDef, flexRender, getCoreRowModel, getPaginationRowModel, useReactTable } from "@tanstack/react-table";
 import { inWorkspace } from "../agents/agent-types";
@@ -87,6 +89,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [maxCostCents, setMaxCostCents] = useState("");
   const [maxTurns, setMaxTurns] = useState("");
   const [testOracle, setTestOracle] = useState("");
+  const [target, setTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
@@ -239,7 +242,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     {
       id: "action",
       header: "Action",
-      cell: ({ row: { original: task } }) => <div className="text-right">{activeStatuses.has(task.status.toLowerCase()) && canCancelTask(task) && <Button variant="outline" size="sm" disabled={busy || paging} onClick={() => void cancel(task.id, "DELETE")}>Cancel</Button>}</div>,
+      cell: ({ row: { original: task } }) => <div className="text-right">{activeStatuses.has(task.status.toLowerCase()) && canCancelTask(task) && <Button variant="outline" size="sm" disabled={busy || paging} onClick={() => setTarget(task.id)}>Cancel</Button>}</div>,
     },
     ],
     getRowId: task => task.id,
@@ -322,6 +325,20 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   }
 
   return <div className="grid min-w-0 gap-6">
+    <AlertDialog open={Boolean(target)} onOpenChange={(open) => { if (!open && !busy) setTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="wrap-anywhere">Cancel task {target}?</AlertDialogTitle>
+            <AlertDialogDescription className="wrap-anywhere">This stops the run. You can’t resume it.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!busy}>Keep running</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={!!busy} onClick={() => { if (target) void cancel(target, "DELETE"); setTarget(null); }}>
+              Cancel task
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     {!platform && <>
     <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <div><h1 className="text-3xl font-medium tracking-tight">Tasks</h1></div>
@@ -340,7 +357,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
             defaultLabel={agentCredentialLabel}
             defaultBinding={selectedAgent?.credentialId ? selectedAgent : undefined}
           />
-        )}<FieldDescription>{needsCredential ? taskCredentials.length ? "Select a credential to run this task." : "Add a compatible provider credential under Credentials." : "Choose a different credential for this task, or keep the agent setting."}</FieldDescription></Field>}
+        )}<FieldDescription>{needsCredential ? taskCredentials.length ? "Select a credential to run this task." : "Add a compatible provider credential under Credentials." : "Defaults to the agent’s credential."}</FieldDescription></Field>}
       <Field><FieldLabel htmlFor="task-model">Model override (optional)</FieldLabel><Input id="task-model" value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="Use agent or credential default"/></Field>
       <Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet className="min-w-0"><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>

@@ -28,6 +28,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
   const [args, setArgs] = useState("");
   const [workingDir, setWorkingDir] = useState(defaultWorkingDir);
   const [busy, setBusy] = useState(false);
+  const [stopId, setStopId] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const router = useRouter();
 
@@ -94,7 +95,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
           <TableCell><span className="block max-w-96 truncate font-mono text-xs">{session.command.join(" ")}</span><span className="text-xs text-muted-foreground">{session.workingDir} ({session.id})</span></TableCell>
           <TableCell><div className="flex items-center gap-2"><StatusBadge status={session.state}/>{session.exitCode !== undefined && <span className="text-xs text-muted-foreground">Exit {session.exitCode}</span>}</div></TableCell>
           <TableCell className="text-muted-foreground">{new Date(session.createdAt).toLocaleString()}</TableCell>
-          <TableCell><div className="flex justify-end gap-2"><Button nativeButton={false} size="sm" variant="outline" render={<Link href={`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`}/>}>Open stream</Button>{["running", "pending"].includes(session.state) && <AlertDialog><AlertDialogTrigger render={<Button size="sm" variant="outline" disabled={busy}/>}>Stop</AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Stop this process?</AlertDialogTitle><AlertDialogDescription>The process will be terminated inside the sandbox.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void stop(session.id)}>Stop process</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div></TableCell>
+          <TableCell><div className="flex justify-end gap-2"><Button nativeButton={false} size="sm" variant="outline" render={<Link href={`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`}/>}>Open stream</Button>{["running", "pending"].includes(session.state) && <AlertDialog open={stopId === session.id} onOpenChange={(open) => setStopId(open ? session.id : "")}><AlertDialogTrigger render={<Button size="sm" variant="outline" disabled={busy}/>}>Stop</AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Stop this process?</AlertDialogTitle><AlertDialogDescription>This ends session {session.id} in {name}.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={busy} onClick={() => { setStopId(""); void stop(session.id); }}>Stop process</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div></TableCell>
         </TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No process sessions</EmptyTitle><EmptyDescription>Start a supervised command to see it here.</EmptyDescription></EmptyHeader></Empty>}
       </CardContent>
     </Card>

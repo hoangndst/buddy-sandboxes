@@ -1,4 +1,6 @@
 "use client";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+
 
 import { TableSkeleton } from "@/components/loading-content";
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +27,7 @@ const githubErrors: Record<string, string> = {
 
 export function TokensConsole({ externalIdentities, githubLinked, githubError }: { externalIdentities: ExternalIdentity[] | null; githubLinked?: string; githubError?: string }) {
   const [tokens, setTokens] = useState<Token[] | null>();
+  const [target, setTarget] = useState<Token | null>(null);
   const [busy, setBusy] = useState("");
   const [linking, setLinking] = useState(false);
   const router = useRouter();
@@ -83,6 +86,20 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
   const hasGitHubIdentity = externalIdentities?.some((identity) => identity.provider.toLowerCase() === "github");
 
   return <div className="grid gap-8">
+    <AlertDialog open={Boolean(target)} onOpenChange={(open) => { if (!open && !busy) setTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="wrap-anywhere">{target?.current ? "Sign out of this session?" : "Revoke token?"}</AlertDialogTitle>
+            <AlertDialogDescription className="wrap-anywhere">{target?.current ? "You’ll need to sign in again." : <>Clients using {target?.id} will lose access.</>}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={!!busy} onClick={() => { if (target) void revoke(target); setTarget(null); }}>
+              {target?.current ? "Sign out" : "Revoke token"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     <section className="grid gap-4" aria-labelledby="connected-accounts-title">
       <header className="grid gap-1">
         <h2 id="connected-accounts-title" className="text-lg font-medium tracking-tight">Connected accounts</h2>
@@ -131,7 +148,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
       </header>
       <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tokens</Button> : tokens.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{tokens.map((token) => {
       const canRevoke = token.kind === "session" || token.kind === "cli";
-      return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void revoke(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
+      return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setTarget(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
     })}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No active tokens or sessions</EmptyTitle></EmptyHeader></Empty>}</CardContent></Card>
     </section>
   </div>;

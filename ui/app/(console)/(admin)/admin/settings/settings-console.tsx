@@ -8,7 +8,18 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { DotsThree } from "@phosphor-icons/react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { DotsThree, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -25,7 +36,14 @@ import { gatewayClientFetch } from "@/lib/gateway-client";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -48,6 +66,8 @@ const actions = {
   sandboxes: "Sandboxes",
   tokens: "API tokens",
 } as const;
+
+const actionIcons = { account: ShieldCheck, quota: Gauge, sandboxes: Cube, tokens: Key };
 
 type User = {
   id: string;
@@ -105,7 +125,12 @@ export function AdminSettingsConsole() {
   const [search, setSearch] = useState("");
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const { pageIndex, pageSize } = pagination;
-  const [confirmDelete, setConfirmDelete] = useState("");
+  const [confirmation, setConfirmation] = useState<"access" | "issue" | "revoke" | null>(null);
+  const [role, setRole] = useState("");
+  const [enabled, setEnabled] = useState(false);
+  const [disableProvisioning, setDisableProvisioning] = useState(false);
+  const roleChanged = selected && role !== selected.role;
+  const statusChanged = selected && enabled === !!selected.disabled;
   const [quotaValue, setQuotaValue] = useState("");
 
   const refresh = useCallback(async () => {
@@ -155,7 +180,7 @@ export function AdminSettingsConsole() {
     };
   }, []);
 
-  async function mutate(path: string, method: string, body?: unknown) {
+  async function mutate(path: string, method: string, body?: unknown, success = "User updated") {
     setBusy(path);
     try {
       const response = await gatewayClientFetch(`/api/gateway/${path}`, {
@@ -168,10 +193,10 @@ export function AdminSettingsConsole() {
       const data = response.status === 204 ? null : await response.json().catch(() => null);
       if (data?.token) {
         setIssued({ id: data.id, token: data.token });
-        setRevokeTokenID(data.id);
+        setRevokeTokenID("");
       }
       await refresh();
-      toast.add({ title: data?.token ? "API token issued" : "User updated", type: "success" });
+      toast.add({ title: data?.token ? "API token issued" : success, type: "success" });
       return true;
     } catch (cause) {
       toast.add({
@@ -188,11 +213,16 @@ export function AdminSettingsConsole() {
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (
-      await mutate("admin/users", "POST", {
-        email: email.trim(),
-        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
-        namespace,
-      })
+      await mutate(
+        "admin/users",
+        "POST",
+        {
+          email: email.trim(),
+          ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+          namespace,
+        },
+        "User created",
+      )
     ) {
       setEmail("");
       setDisplayName("");
@@ -224,8 +254,35 @@ export function AdminSettingsConsole() {
     }
   }
 
-  async function saveSettings(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function revokeToken() {
+    const id = revokeTokenID.trim();
+    if (await mutate(userPath + "/tokens/" + encodeURIComponent(id), "DELETE", undefined, "Token revoked")) {
+      if (issued?.id === id) setIssued(null);
+      setRevokeTokenID("");
+    }
+  }
+
+  async function saveAccess() {
+    if (!selected) return;
+    // Disable before granting privileges, and change privileges before enabling.
+    const updateStatus = () =>
+      mutate(userPath, "PATCH", { disabled: !enabled }, enabled ? "Account enabled" : "Account disabled");
+    try {
+      if (statusChanged && !enabled && !(await updateStatus())) return;
+      if (
+        roleChanged &&
+        !(await mutate(userPath + "/role", "PATCH", { role }, "Role changed to " + accountRoles[role]))
+      )
+        return;
+      if (statusChanged && enabled && !(await updateStatus())) return;
+      setSelectedId("");
+    } finally {
+      setConfirmation(null);
+    }
+  }
+
+  async function saveSettings() {
+    setDisableProvisioning(false);
     setBusy("admin/settings");
     try {
       const response = await gatewayClientFetch("/api/gateway/admin/settings", {
@@ -262,7 +319,9 @@ export function AdminSettingsConsole() {
     setSandboxUser("");
     setSandboxes([]);
     if (next === "sandboxes") void showSandboxes(user);
-    setConfirmDelete("");
+    setConfirmation(null);
+    setRole(user.role);
+    setEnabled(!user.disabled);
     setIssued(null);
     setRevokeTokenID("");
   }
@@ -309,7 +368,11 @@ export function AdminSettingsConsole() {
         />
       ),
     },
-    { accessorKey: "role", header: "Role", cell: ({ row }) => accountRoles[row.original.role] ?? row.original.role },
+    {
+      accessorKey: "role",
+      header: "Role",
+      cell: ({ row }) => accountRoles[row.original.role] ?? row.original.role,
+    },
     {
       accessorKey: "created",
       header: "Created",
@@ -334,11 +397,15 @@ export function AdminSettingsConsole() {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuGroup>
-              {(Object.keys(actions) as (keyof typeof actions)[]).map((key) => (
-                <DropdownMenuItem key={key} onClick={() => manage(row.original, key)}>
-                  {actions[key]}
-                </DropdownMenuItem>
-              ))}
+              {(Object.keys(actions) as (keyof typeof actions)[]).map((key) => {
+                const Icon = actionIcons[key];
+                return (
+                  <DropdownMenuItem key={key} onClick={() => manage(row.original, key)}>
+                    <Icon aria-hidden="true" />
+                    {actions[key]}
+                  </DropdownMenuItem>
+                );
+              })}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -378,7 +445,14 @@ export function AdminSettingsConsole() {
               <CardTitle>Platform settings</CardTitle>
             </CardHeader>
             <CardContent>
-              <form onSubmit={saveSettings} className="grid gap-4">
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (settings.provisioningEnabled && !provEnabled) setDisableProvisioning(true);
+                  else void saveSettings();
+                }}
+                className="grid gap-4"
+              >
                 <div className="grid gap-4 sm:grid-cols-4">
                   <Field>
                     <FieldLabel htmlFor="sys-default-quota">Default namespace quota</FieldLabel>
@@ -421,6 +495,34 @@ export function AdminSettingsConsole() {
                   </Button>
                 </div>
               </form>
+              <AlertDialog
+                open={Boolean(disableProvisioning)}
+                onOpenChange={(open) => {
+                  if (!open && !busy) setDisableProvisioning(false);
+                }}
+              >
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle className="wrap-anywhere">Disable provisioning?</AlertDialogTitle>
+                    <AlertDialogDescription className="wrap-anywhere">
+                      This blocks new provisioning requests across all namespaces. Other settings in this form
+                      will also be saved.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                      variant="destructive"
+                      disabled={!!busy}
+                      onClick={() => {
+                        void saveSettings();
+                      }}
+                    >
+                      Disable and save
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             </CardContent>
           </Card>
         )}
@@ -438,7 +540,10 @@ export function AdminSettingsConsole() {
               table.setPageIndex(0);
             }}
           />
-          <Button onClick={() => setCreateOpen(true)}>Create user</Button>
+          <Button onClick={() => setCreateOpen(true)}>
+            <UserPlus data-icon="inline-start" aria-hidden="true" />
+            Create user
+          </Button>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
           <DialogContent>
@@ -588,7 +693,9 @@ export function AdminSettingsConsole() {
             <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
               <DialogHeader>
                 <DialogTitle>{actions[action]}</DialogTitle>
-                <DialogDescription className="wrap-anywhere">{selected.email}</DialogDescription>
+                <DialogDescription className="wrap-anywhere">
+                  {selected.displayName || selected.email}
+                </DialogDescription>
               </DialogHeader>
               {action === "account" && (
                 <FieldGroup>
@@ -596,10 +703,10 @@ export function AdminSettingsConsole() {
                     <FieldLabel htmlFor="user-role">Role</FieldLabel>
                     <Select
                       items={accountRoles}
-                      value={selected.role}
+                      value={role}
                       disabled={!!busy}
                       onValueChange={(role) => {
-                        if (role) void mutate(userPath + "/role", "PATCH", { role });
+                        if (role) setRole(role);
                       }}
                     >
                       <SelectTrigger id="user-role" className="w-32">
@@ -618,10 +725,58 @@ export function AdminSettingsConsole() {
                     <Switch
                       id="user-enabled"
                       disabled={!!busy}
-                      checked={!selected.disabled}
-                      onCheckedChange={(enabled) => void mutate(userPath, "PATCH", { disabled: !enabled })}
+                      checked={enabled}
+                      onCheckedChange={setEnabled}
                     />
                   </Field>
+                  <DialogFooter>
+                    <Button variant="outline" disabled={!!busy} onClick={() => setSelectedId("")}>
+                      Cancel
+                    </Button>
+                    <Button
+                      disabled={!!busy || (!roleChanged && !statusChanged)}
+                      onClick={() => setConfirmation("access")}
+                    >
+                      Save changes
+                    </Button>
+                  </DialogFooter>
+                  <AlertDialog
+                    open={confirmation === "access"}
+                    onOpenChange={(open) => {
+                      if (!open && !busy) setConfirmation(null);
+                    }}
+                  >
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle className="wrap-anywhere">Update account access?</AlertDialogTitle>
+                        <AlertDialogDescription className="wrap-anywhere">
+                          {selected.email}
+                          {roleChanged && (
+                            <span className="block">
+                              {role === "admin"
+                                ? "Grant platform admin access."
+                                : "Remove platform admin access."}
+                            </span>
+                          )}
+                          {statusChanged && (
+                            <span className="block">{enabled ? "Allow sign-in." : "Block sign-in."}</span>
+                          )}
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel disabled={!!busy}>Back</AlertDialogCancel>
+                        <AlertDialogAction
+                          variant={statusChanged && !enabled ? "destructive" : "default"}
+                          disabled={!!busy}
+                          onClick={() => {
+                            void saveAccess();
+                          }}
+                        >
+                          {busy ? "Saving…" : "Confirm changes"}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
                 </FieldGroup>
               )}
               {action === "quota" && (
@@ -669,40 +824,44 @@ export function AdminSettingsConsole() {
                         <span className="wrap-anywhere">
                           {item.name} <StatusBadge status={item.phase} />
                         </span>
-                        {confirmDelete === item.name ? (
-                          <div className="flex gap-2">
-                            <Button variant="outline" size="sm" onClick={() => setConfirmDelete("")}>
-                              Cancel
-                            </Button>
-                            <Button
-                              variant="destructive"
-                              disabled={!!busy}
-                              size="sm"
-                              onClick={async () => {
-                                if (
-                                  await mutate(
-                                    userPath + "/sandboxes/" + encodeURIComponent(item.name),
-                                    "DELETE",
-                                  )
-                                ) {
-                                  setConfirmDelete("");
-                                  setSandboxes((current) => current.filter((s) => s.name !== item.name));
-                                }
-                              }}
-                            >
-                              Delete sandbox
-                            </Button>
-                          </div>
-                        ) : (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={!!busy}
-                            onClick={() => setConfirmDelete(item.name)}
+                        <AlertDialog>
+                          <AlertDialogTrigger
+                            render={<Button variant="outline" size="sm" disabled={!!busy} />}
                           >
                             Delete
-                          </Button>
-                        )}
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle className="wrap-anywhere">
+                                Delete {item.name}?
+                              </AlertDialogTitle>
+                              <AlertDialogDescription>
+                                This permanently deletes the sandbox and its workspace.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+                              <AlertDialogAction
+                                variant="destructive"
+                                disabled={!!busy}
+                                onClick={async () => {
+                                  if (
+                                    await mutate(
+                                      userPath + "/sandboxes/" + encodeURIComponent(item.name),
+                                      "DELETE",
+                                      undefined,
+                                      "Sandbox deleted",
+                                    )
+                                  ) {
+                                    setSandboxes((current) => current.filter((s) => s.name !== item.name));
+                                  }
+                                }}
+                              >
+                                Delete sandbox
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
                       </div>
                     ))
                   ) : (
@@ -728,7 +887,7 @@ export function AdminSettingsConsole() {
                       <FieldDescription>Copy this token now. It appears only once.</FieldDescription>
                     </Field>
                   ) : (
-                    <Button disabled={!!busy} onClick={() => void mutate(userPath + "/tokens", "POST")}>
+                    <Button disabled={!!busy} onClick={() => setConfirmation("issue")}>
                       Issue token
                     </Button>
                   )}
@@ -742,17 +901,69 @@ export function AdminSettingsConsole() {
                     <Button
                       variant="destructive"
                       disabled={!!busy || !revokeTokenID.trim()}
-                      onClick={async () => {
-                        const id = revokeTokenID.trim();
-                        if (await mutate(userPath + "/tokens/" + encodeURIComponent(id), "DELETE")) {
-                          if (issued?.id === id) setIssued(null);
-                          setRevokeTokenID("");
-                        }
-                      }}
+                      onClick={() => setConfirmation("revoke")}
                     >
                       Revoke token
                     </Button>
                   </Field>
+                  <AlertDialog
+                    open={confirmation === "issue"}
+                    onOpenChange={(open) => {
+                      if (!open && !busy) setConfirmation(null);
+                    }}
+                  >
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle className="wrap-anywhere">Issue API token?</AlertDialogTitle>
+                        <AlertDialogDescription className="wrap-anywhere">
+                          Anyone with this token can make requests as {selected.email}.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+                        <AlertDialogAction
+                          variant="default"
+                          disabled={!!busy}
+                          onClick={() => {
+                            setConfirmation(null);
+                            void mutate(userPath + "/tokens", "POST");
+                          }}
+                        >
+                          Issue token
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                  <AlertDialog
+                    open={confirmation === "revoke"}
+                    onOpenChange={(open) => {
+                      if (!open && !busy) setConfirmation(null);
+                    }}
+                  >
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle className="wrap-anywhere">
+                          Revoke token {revokeTokenID.trim()}?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription className="wrap-anywhere">
+                          Clients using this token for {selected.email} will lose access.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel disabled={!!busy}>Cancel</AlertDialogCancel>
+                        <AlertDialogAction
+                          variant="destructive"
+                          disabled={!!busy}
+                          onClick={() => {
+                            setConfirmation(null);
+                            void revokeToken();
+                          }}
+                        >
+                          Revoke token
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
                 </FieldGroup>
               )}
             </DialogContent>
