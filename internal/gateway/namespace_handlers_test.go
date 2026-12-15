@@ -677,4 +677,11 @@ func TestResolveActiveNamespaceFallback(t *testing.T) {
 	if rec2.Code != http.StatusOK || emptyNS != "" {
 		t.Fatalf("zero-ns status=%d ns=%q", rec2.Code, emptyNS)
 	}
+
+	// Ticket-authenticated request must not fall back to another namespace if its bound namespace is inactive.
+	rec4 := httptest.NewRecorder()
+	handler.ServeHTTP(rec4, httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/sbx-1/exec?ticket=wst_abc", nil))
+	if rec4.Code != http.StatusForbidden {
+		t.Fatalf("ticket with inactive bound namespace status=%d, want 403", rec4.Code)
+	}
 }

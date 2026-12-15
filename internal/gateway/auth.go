@@ -23,7 +23,10 @@ var (
 	ErrUnauthorized = errors.New("unauthorized: missing or invalid authentication token")
 )
 
-const errVerifyNamespaceMembership = "Unable to verify namespace membership"
+const (
+	errVerifyNamespaceMembership = "Unable to verify namespace membership"
+	errForbiddenNamespaceMember  = "Forbidden: not a member of requested namespace"
+)
 
 // Authenticator validates request credentials and returns the assigned tenant namespace.
 type Authenticator interface {
@@ -300,20 +303,21 @@ func resolveActiveNamespace(r *http.Request, auth Authenticator, principal ident
 			membership, err := resolver.ResolveNamespaceMembership(r.Context(), requested, principal.ID)
 			if err != nil {
 				if errors.Is(err, identity.ErrMembershipNotFound) {
-					return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
+					return "", "", http.StatusForbidden, errForbiddenNamespaceMember
 				}
 				return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 			}
 			return membership.Namespace, membership.Role, 0, ""
 		}
 		if principal.Namespace != requested && principal.Role != roleAdmin {
-			return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
+			return "", "", http.StatusForbidden, errForbiddenNamespaceMember
 		}
 		if principal.Namespace == requested {
 			return requested, identity.NamespaceRoleOwner, 0, ""
 		}
 		return requested, "", 0, ""
 	}
+	isTicketAuth := bearerToken(r) == "" && r.URL.Query().Get("ticket") != ""
 	activeNS := strings.TrimSpace(principal.Namespace)
 	if activeNS != "" {
 		if !hasResolver {
@@ -326,6 +330,12 @@ func resolveActiveNamespace(r *http.Request, auth Authenticator, principal ident
 		if !errors.Is(err, identity.ErrMembershipNotFound) {
 			return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 		}
+		if isTicketAuth {
+			return "", "", http.StatusForbidden, errForbiddenNamespaceMember
+		}
+	}
+	if isTicketAuth {
+		return "", "", 0, ""
 	}
 	if lister, ok := auth.(UserNamespaceLister); ok && principal.ID != "" {
 		namespaces, err := lister.ListUserNamespaces(r.Context(), principal.ID)
