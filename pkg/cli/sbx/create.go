@@ -29,10 +29,12 @@ func newCreateCmd(opts ...*RootOptions) *cobra.Command {
 Supported resource types:
   - agent     (register an autonomous agent configuration)
   - task      (create and dispatch an autonomous agent task)
-  - secret    (store a provider credential or Git token)
-  - namespace (provision a new namespace owned by your account)
-  - user      (create a platform user with a dedicated namespace)
-  - token     (issue a login token for a user)`,
+  - secret     (store a provider credential or Git token)
+  - namespace  (provision a new namespace owned by your account)
+  - invitation (invite a user by email to a namespace)
+  - membership (accept a namespace invitation token)
+  - user       (create a platform user with a dedicated namespace)
+  - token      (issue a login token for a user)`,
 		Example: `  # Create an agent configuration
   buddy-sbx create agent "Go Reviewer" --harness codex --model gpt-5
 
@@ -59,6 +61,8 @@ Supported resource types:
 	cmd.AddCommand(newCreateTaskCmd(opt))
 	cmd.AddCommand(newCreateSecretCmd(opt))
 	cmd.AddCommand(newCreateNamespaceCmd(opt))
+	cmd.AddCommand(newCreateInvitationCmd(opt))
+	cmd.AddCommand(newCreateMembershipCmd(opt))
 	cmd.AddCommand(newCreateUserCmd(opt))
 	cmd.AddCommand(newCreateTokenCmd(opt))
 
@@ -468,6 +472,59 @@ func newCreateTokenCmd(opts ...*RootOptions) *cobra.Command {
 				"Issued token for user %s.\nSave the token now; it is shown only once:\n\n%s\n\nToken ID: %s\nExpires:  %s\n",
 				args[0], token.Token, token.ID, token.ExpiresAt.Local().Format("2006-01-02 15:04:05 MST"))
 			return nil
+		},
+	}
+}
+
+func newCreateInvitationCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	var email string
+	var role string
+	cmd := &cobra.Command{
+		Use:     "invitation",
+		Aliases: []string{"invite"},
+		Short:   "Invite a user by email to join the active namespace",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(c.Namespace()) == "" {
+				return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
+			}
+			resp, err := c.CreateNamespaceInvitation(cmd.Context(), c.Namespace(), email, role)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Invitation %s created for %s (%s)\nToken: %s\n",
+				resp.Invitation.ID, resp.Invitation.InvitedEmail, resp.Invitation.Role, resp.Token)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&email, "email", "", "Email address to invite (required)")
+	cmd.Flags().StringVar(&role, "role", "member", "Namespace role for the invited user (member or admin)")
+	_ = cmd.MarkFlagRequired("email")
+	return cmd
+}
+
+func newCreateMembershipCmd(opts ...*RootOptions) *cobra.Command {
+	opt := resolveOptions(opts)
+	return &cobra.Command{
+		Use:   "membership <invitation-token>",
+		Short: "Accept a namespace invitation token",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := opt.GetClient()
+			if err != nil {
+				return err
+			}
+			membership, err := c.AcceptNamespaceInvitation(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Joined namespace %s as %s\n", membership.Namespace, membership.Role)
+			return err
 		},
 	}
 }

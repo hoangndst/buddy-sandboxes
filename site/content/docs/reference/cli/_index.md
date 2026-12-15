@@ -37,7 +37,6 @@ The following flags are available across all commands:
 | [`buddy-sbx get`](./buddy-sbx_get/) | Display one or many resources |
 | [`buddy-sbx login`](./buddy-sbx_login/) | Authenticate with a Buddy Sandboxes gateway and configure local context |
 | [`buddy-sbx logs`](./buddy-sbx_logs/) | Fetch or stream logs of a sandbox or supervisor session |
-| [`buddy-sbx namespace`](./buddy-sbx_namespace/) | Manage namespaces, memberships, and invitations |
 | [`buddy-sbx port-forward`](./buddy-sbx_port-forward/) | Forward a local workstation port to a sandbox port |
 | [`buddy-sbx resume`](./buddy-sbx_resume/) | resume a PVC-backed sandbox |
 | [`buddy-sbx run`](./buddy-sbx_run/) | Run an AI agent or container in an isolated sandbox |

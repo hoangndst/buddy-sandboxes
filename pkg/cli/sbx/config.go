@@ -21,9 +21,10 @@ type CLIConfig struct {
 
 // ContextConfig defines a connection context.
 type ContextConfig struct {
-	Name     string `yaml:"name"`
-	Endpoint string `yaml:"endpoint"`
-	Token    string `yaml:"token"`
+	Name      string `yaml:"name"`
+	Endpoint  string `yaml:"endpoint"`
+	Token     string `yaml:"token"`
+	Namespace string `yaml:"namespace,omitempty"`
 }
 
 func getDefaultConfigPath() string {

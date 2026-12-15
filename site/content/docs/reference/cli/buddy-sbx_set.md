@@ -16,8 +16,11 @@ Configure specific features on resources
 Set modifies properties of platform resources.
 
 Supported subcommands:
-  - role  (update a user's platform role)
-  - user  (enable or disable a user account)
+  - role        (update a user's platform role)
+  - user        (enable or disable a user account)
+  - secret      (update a stored credential's metadata or API key)
+  - namespace   (update a namespace display name)
+  - member-role (update a namespace member role or transfer ownership)
 
 ### Examples
 
@@ -53,6 +56,8 @@ Supported subcommands:
 ### SEE ALSO
 
 * [buddy-sbx](../)	 - buddy-sbx is a developer CLI for managing isolated AI coding-agent sandboxes
+* [buddy-sbx set member-role](../buddy-sbx_set_member-role/)	 - Update a namespace member role or transfer ownership
+* [buddy-sbx set namespace](../buddy-sbx_set_namespace/)	 - Update a namespace display name
 * [buddy-sbx set role](../buddy-sbx_set_role/)	 - Update a user's role
 * [buddy-sbx set secret](../buddy-sbx_set_secret/)	 - Update or rotate a provider credential by ID
 * [buddy-sbx set user](../buddy-sbx_set_user/)	 - Enable or disable a user account

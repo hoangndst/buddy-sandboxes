@@ -23,6 +23,11 @@ var (
 	ErrUnauthorized = errors.New("unauthorized: missing or invalid authentication token")
 )
 
+const (
+	errVerifyNamespaceMembership = "Unable to verify namespace membership"
+	errForbiddenNamespaceMember  = "Forbidden: not a member of requested namespace"
+)
+
 // Authenticator validates request credentials and returns the assigned tenant namespace.
 type Authenticator interface {
 	Authenticate(r *http.Request) (string, error)
@@ -36,6 +41,10 @@ type NamespaceMembershipResolver interface {
 	ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error)
 }
 
+type UserNamespaceLister interface {
+	ListUserNamespaces(ctx context.Context, userID string) ([]identity.NamespaceSummary, error)
+}
+
 type DatabaseTokenAuthenticator struct {
 	store *identity.Store
 }
@@ -46,6 +55,10 @@ func NewDatabaseTokenAuthenticator(store *identity.Store) *DatabaseTokenAuthenti
 
 func (a *DatabaseTokenAuthenticator) ResolveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
 	return a.store.ResolveActiveNamespaceMembership(ctx, namespace, userID)
+}
+
+func (a *DatabaseTokenAuthenticator) ListUserNamespaces(ctx context.Context, userID string) ([]identity.NamespaceSummary, error) {
+	return a.store.ListUserNamespaces(ctx, userID)
 }
 
 func (a *DatabaseTokenAuthenticator) Authenticate(r *http.Request) (string, error) {
@@ -290,33 +303,60 @@ func resolveActiveNamespace(r *http.Request, auth Authenticator, principal ident
 			membership, err := resolver.ResolveNamespaceMembership(r.Context(), requested, principal.ID)
 			if err != nil {
 				if errors.Is(err, identity.ErrMembershipNotFound) {
-					return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
+					return "", "", http.StatusForbidden, errForbiddenNamespaceMember
 				}
-				return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+				return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 			}
 			return membership.Namespace, membership.Role, 0, ""
 		}
 		if principal.Namespace != requested && principal.Role != roleAdmin {
-			return "", "", http.StatusForbidden, "Forbidden: not a member of requested namespace"
+			return "", "", http.StatusForbidden, errForbiddenNamespaceMember
 		}
 		if principal.Namespace == requested {
 			return requested, identity.NamespaceRoleOwner, 0, ""
 		}
 		return requested, "", 0, ""
 	}
+	isTicketAuth := bearerToken(r) == "" && r.URL.Query().Get("ticket") != ""
 	activeNS := strings.TrimSpace(principal.Namespace)
-	if activeNS == "" {
-		return "", "", 0, ""
-	}
-	if hasResolver {
+	if activeNS != "" {
+		if !hasResolver {
+			return activeNS, identity.NamespaceRoleOwner, 0, ""
+		}
 		membership, err := resolver.ResolveNamespaceMembership(r.Context(), activeNS, principal.ID)
 		if err == nil {
 			return membership.Namespace, membership.Role, 0, ""
 		}
-		if errors.Is(err, identity.ErrMembershipNotFound) {
-			return "", "", 0, ""
+		if !errors.Is(err, identity.ErrMembershipNotFound) {
+			return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
 		}
-		return "", "", http.StatusServiceUnavailable, "Unable to verify namespace membership"
+		if isTicketAuth {
+			return "", "", http.StatusForbidden, errForbiddenNamespaceMember
+		}
 	}
-	return activeNS, identity.NamespaceRoleOwner, 0, ""
+	if isTicketAuth {
+		return "", "", 0, ""
+	}
+	if lister, ok := auth.(UserNamespaceLister); ok && principal.ID != "" {
+		namespaces, err := lister.ListUserNamespaces(r.Context(), principal.ID)
+		if err != nil {
+			return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
+		}
+		for _, candidate := range namespaces {
+			if candidate.Name == "" || candidate.Name == activeNS {
+				continue
+			}
+			if !hasResolver {
+				return candidate.Name, candidate.Role, 0, ""
+			}
+			membership, err := resolver.ResolveNamespaceMembership(r.Context(), candidate.Name, principal.ID)
+			if err == nil {
+				return membership.Namespace, membership.Role, 0, ""
+			}
+			if !errors.Is(err, identity.ErrMembershipNotFound) {
+				return "", "", http.StatusServiceUnavailable, errVerifyNamespaceMembership
+			}
+		}
+	}
+	return "", "", 0, ""
 }

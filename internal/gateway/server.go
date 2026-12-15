@@ -31,9 +31,11 @@ import (
 )
 
 type activeSession struct {
-	conn    *websocket.Conn
-	cancel  context.CancelFunc
-	tokenID string
+	conn      *websocket.Conn
+	cancel    context.CancelFunc
+	tokenID   string
+	userID    string
+	namespace string
 }
 
 // IdentityUserGetter retrieves user identity records by ID.
@@ -43,6 +45,10 @@ type IdentityUserGetter interface {
 
 type streamTokenChecker interface {
 	TokenStates(ctx context.Context, tokenIDs []string) (map[string]bool, error)
+}
+
+type streamNamespaceChecker interface {
+	ResolveActiveNamespaceMembership(ctx context.Context, namespace, userID string) (identity.NamespaceMembership, error)
 }
 
 // IdentityDataStore provides storage operations for identity and user administration.
@@ -933,8 +939,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func (s *Server) registerSession(id, tokenID string, conn *websocket.Conn, cancel context.CancelFunc) {
+	s.registerScopedSession(id, tokenID, "", "", conn, cancel)
+}
+
+func (s *Server) registerScopedSession(id, tokenID, userID, namespace string, conn *websocket.Conn, cancel context.CancelFunc) {
 	s.sessionsMu.Lock()
-	s.sessions[id] = &activeSession{conn: conn, cancel: cancel, tokenID: tokenID}
+	s.sessions[id] = &activeSession{
+		conn:      conn,
+		cancel:    cancel,
+		tokenID:   tokenID,
+		userID:    userID,
+		namespace: namespace,
+	}
 	s.sessionWg.Add(1)
 	s.sessionsMu.Unlock()
 }
@@ -978,18 +994,22 @@ func (s *Server) monitorSessionTokens(ctx context.Context, checker streamTokenCh
 }
 
 func (s *Server) checkSessionTokens(parent context.Context, checker streamTokenChecker) {
+	type nsKey struct{ userID, namespace string }
 	s.sessionsMu.Lock()
 	tokenIDs := make([]string, 0, len(s.sessions))
 	seen := make(map[string]struct{}, len(s.sessions))
+	nsPairs := make(map[nsKey]bool)
 	for _, session := range s.sessions {
 		if session.tokenID == "" {
 			continue
 		}
-		if _, ok := seen[session.tokenID]; ok {
-			continue
+		if _, ok := seen[session.tokenID]; !ok {
+			seen[session.tokenID] = struct{}{}
+			tokenIDs = append(tokenIDs, session.tokenID)
 		}
-		seen[session.tokenID] = struct{}{}
-		tokenIDs = append(tokenIDs, session.tokenID)
+		if session.userID != "" && session.namespace != "" {
+			nsPairs[nsKey{userID: session.userID, namespace: session.namespace}] = false
+		}
 	}
 	s.sessionsMu.Unlock()
 	if len(tokenIDs) == 0 {
@@ -997,7 +1017,15 @@ func (s *Server) checkSessionTokens(parent context.Context, checker streamTokenC
 	}
 	ctx, stop := context.WithTimeout(parent, 3*time.Second)
 	states, err := checker.TokenStates(ctx, tokenIDs)
+	if nsChecker, ok := checker.(streamNamespaceChecker); ok && err == nil {
+		for pair := range nsPairs {
+			if _, memErr := nsChecker.ResolveActiveNamespaceMembership(ctx, pair.namespace, pair.userID); memErr == nil {
+				nsPairs[pair] = true
+			}
+		}
+	}
 	stop()
+	_, hasNSChecker := checker.(streamNamespaceChecker)
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 	for _, session := range s.sessions {
@@ -1009,7 +1037,12 @@ func (s *Server) checkSessionTokens(parent context.Context, checker streamTokenC
 		}
 		active, found := states[session.tokenID]
 		if err == nil && found && active {
-			continue
+			if !hasNSChecker || session.userID == "" || session.namespace == "" {
+				continue
+			}
+			if nsActive, checked := nsPairs[nsKey{userID: session.userID, namespace: session.namespace}]; !checked || nsActive {
+				continue
+			}
 		}
 		_ = session.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "credential no longer valid"), time.Now().Add(time.Second))
 		session.cancel()

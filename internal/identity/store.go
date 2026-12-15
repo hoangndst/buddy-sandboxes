@@ -125,8 +125,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Principal, erro
 	err := s.pool.QueryRow(ctx, `SELECT u.id, u.email, u.display_name, COALESCE(u.namespace, ''), u.role, t.id, t.kind
 		FROM auth_tokens t JOIN users u ON u.id=t.user_id
 		WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at > $2
-		AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at > $2) AND u.disabled=false
-		AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))`, hash, now).
+		AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at > $2) AND u.disabled=false`, hash, now).
 		Scan(&principal.ID, &principal.Email, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
@@ -168,8 +167,7 @@ func (s *Store) TokenStates(ctx context.Context, tokenIDs []string) (map[string]
 	rows, err := s.pool.Query(ctx, `SELECT t.id,
 		(t.revoked_at IS NULL AND t.expires_at>$2
 		 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$2)
-		 AND u.disabled=false
-		 AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now()))))
+		 AND u.disabled=false)
 		FROM auth_tokens t JOIN users u ON u.id=t.user_id
 		WHERE t.id=ANY($1::text[])`, tokenIDs, s.now())
 	if err != nil {
@@ -230,9 +228,7 @@ func (s *Store) IssueSession(ctx context.Context, userID string) (IssuedToken, t
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
-		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>$2)))
-		FROM users WHERE id=$1 FOR UPDATE`, userID, now).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IssuedToken{}, time.Time{}, ErrUnauthorized
 		}
@@ -277,9 +273,7 @@ func (s *Store) IssueCLIToken(ctx context.Context, userID, clientLabel string, l
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
-		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
-		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IssuedToken{}, ErrUnauthorized
 		}
@@ -443,9 +437,7 @@ func (s *Store) PollDeviceAuthorization(ctx context.Context, deviceCode string) 
 		return DevicePollResult{}, ErrUnauthorized
 	}
 	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
-		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
-		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
 		return DevicePollResult{}, fmt.Errorf("check user for CLI credential issuance: %w", err)
 	}
 	if blocked {
@@ -569,7 +561,7 @@ func (s *Store) IssueWSTicketInNamespace(ctx context.Context, userID, tokenID, n
 		return WSTicket{}, err
 	}
 	tag, err := s.pool.Exec(ctx, `INSERT INTO ws_tickets(id,ticket_hash,user_id,token_id,namespace,purpose,target_id,expires_at,created_at)
-		SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind IN ('session','cli') AND t.revoked_at IS NULL AND t.expires_at>$8 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$8) AND u.disabled=false AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now()))))`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now, strings.TrimSpace(namespace))
+		SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$8 WHERE EXISTS(SELECT 1 FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$4 AND t.user_id=$3 AND t.kind IN ('session','cli') AND t.revoked_at IS NULL AND t.expires_at>$8 AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$8) AND u.disabled=false)`, id, hash, userID, tokenID, purpose, target, issued.ExpiresAt, now, strings.TrimSpace(namespace))
 	if err != nil {
 		return WSTicket{}, fmt.Errorf("persist websocket ticket: %w", err)
 	}
@@ -588,8 +580,7 @@ func (s *Store) RedeemWSTicket(ctx context.Context, value, purpose, target strin
 	) SELECT u.id,u.display_name,COALESCE(NULLIF(x.namespace,''),u.namespace,''),u.role,t.id,t.kind
 	FROM redeemed x JOIN users u ON u.id=x.user_id JOIN auth_tokens t ON t.id=x.token_id
 	WHERE t.user_id=x.user_id AND t.revoked_at IS NULL AND t.expires_at>$4
-	AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$4) AND u.disabled=false
-	AND (u.role='admin' OR EXISTS (SELECT 1 FROM namespace_registry n WHERE n.name=u.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))`, hash, purpose, target, now).
+	AND (t.absolute_expires_at IS NULL OR t.absolute_expires_at>$4) AND u.disabled=false`, hash, purpose, target, now).
 		Scan(&principal.ID, &principal.DisplayName, &principal.Namespace, &principal.Role, &principal.TokenID, &principal.TokenKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
@@ -778,13 +769,11 @@ func (s *Store) IssueToken(ctx context.Context, userID string) (IssuedToken, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT disabled OR (role='user' AND NOT EXISTS (
-		SELECT 1 FROM namespace_registry n WHERE n.name=users.namespace AND n.ready=true AND (n.verified_until IS NULL OR n.verified_until>now())))
-		FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&blocked); err != nil {
 		return IssuedToken{}, fmt.Errorf("find user for token issuance: %w", err)
 	}
 	if blocked {
-		return IssuedToken{}, fmt.Errorf("cannot issue a token for a disabled or unready user")
+		return IssuedToken{}, fmt.Errorf("cannot issue a token for a disabled user")
 	}
 	issued, hash, err := newToken(s.now(), s.tokenLifetime)
 	if err != nil {

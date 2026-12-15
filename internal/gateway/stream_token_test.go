@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 )
 
 type tokenStatesFunc func(context.Context, []string) (map[string]bool, error)
@@ -157,5 +158,75 @@ func TestCheckSessionTokensIgnoresSessionsRegisteredAfterSnapshot(t *testing.T) 
 	_ = clientAfter.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, msg, err := clientAfter.ReadMessage(); err != nil || string(msg) != "alive" {
 		t.Fatalf("new session did not receive the message: %q, %v", msg, err)
+	}
+}
+
+type tokenAndNamespaceChecker struct {
+	tokens  map[string]bool
+	validNS map[string]bool
+}
+
+func (c *tokenAndNamespaceChecker) TokenStates(_ context.Context, tokenIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(tokenIDs))
+	for _, id := range tokenIDs {
+		out[id] = c.tokens[id]
+	}
+	return out, nil
+}
+
+func (c *tokenAndNamespaceChecker) ResolveActiveNamespaceMembership(_ context.Context, namespace, userID string) (identity.NamespaceMembership, error) {
+	if c.validNS[userID+":"+namespace] {
+		return identity.NamespaceMembership{Namespace: namespace, UserID: userID, Role: identity.NamespaceRoleOwner}, nil
+	}
+	return identity.NamespaceMembership{}, identity.ErrMembershipNotFound
+}
+
+func TestCheckSessionTokensClosesWhenNamespaceBecomesUnready(t *testing.T) {
+	serverConnections := make(chan *websocket.Conn, 1)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConnections <- conn
+	}))
+	defer httpServer.Close()
+
+	clientConn, resp, err := websocket.DefaultDialer.Dial("ws"+httpServer.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	defer func() { _ = clientConn.Close() }()
+	serverConn := <-serverConnections
+	defer func() { _ = serverConn.Close() }()
+
+	canceled := make(chan struct{})
+	server := &Server{sessions: map[string]*activeSession{}}
+	server.registerScopedSession("stream", "tok-1", "usr-1", "buddy-ns-1", serverConn, func() { close(canceled) })
+
+	checker := &tokenAndNamespaceChecker{
+		tokens:  map[string]bool{"tok-1": true},
+		validNS: map[string]bool{"usr-1:buddy-ns-1": true},
+	}
+	server.checkSessionTokens(context.Background(), checker)
+	select {
+	case <-canceled:
+		t.Fatal("expected session to remain open while namespace membership is active")
+	default:
+	}
+
+	checker.validNS["usr-1:buddy-ns-1"] = false
+	server.checkSessionTokens(context.Background(), checker)
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected session to close when namespace becomes unready")
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := clientConn.ReadMessage(); err == nil {
+		t.Fatal("expected websocket close after namespace invalidation")
 	}
 }

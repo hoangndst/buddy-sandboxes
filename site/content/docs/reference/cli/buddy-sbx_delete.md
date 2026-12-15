@@ -20,10 +20,12 @@ Supported resource types:
   - sessions  (aliases: session, sess)
   - secrets   (aliases: secret)
   - tokens    (aliases: token)
-  - tasks      (aliases: task)
-  - agents     (aliases: agent)
-  - namespaces (aliases: namespace, ns)
-  - account    (aliases: me)
+  - tasks       (aliases: task)
+  - agents      (aliases: agent)
+  - namespaces  (aliases: namespace, ns)
+  - members     (aliases: member)
+  - invitations (aliases: invitation, invite)
+  - account     (aliases: me)
 
 ```
 buddy-sbx delete <resource> <name...> [flags]
