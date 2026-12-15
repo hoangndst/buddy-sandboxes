@@ -534,10 +534,19 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 			  )
 			  AND (
 				  e.thread_id IS NULL
-				  OR NOT EXISTS (
-					  SELECT 1 FROM executions active_thread
-					  WHERE active_thread.thread_id = e.thread_id
-					    AND active_thread.status IN ('running', 'verifying')
+				  OR (
+					  NOT EXISTS (
+						  SELECT 1 FROM executions active_thread
+						  WHERE active_thread.thread_id = e.thread_id
+						    AND active_thread.status IN ('running', 'verifying')
+					  )
+					  AND NOT EXISTS (
+						  SELECT 1 FROM tasks earlier
+						  JOIN tasks cur ON cur.id = e.task_id
+						  WHERE earlier.thread_id = e.thread_id
+						    AND earlier.status IN ('pending', 'running')
+						    AND (earlier.created_at, earlier.id) < (cur.created_at, cur.id)
+					  )
 				  )
 			  )
 			ORDER BY e.created_at ASC

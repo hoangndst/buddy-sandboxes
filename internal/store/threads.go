@@ -247,19 +247,23 @@ func (p *Postgres) ListThreadTurns(ctx context.Context, threadID string, limit i
 		limit = 50
 	}
 	rows, err := p.Pool.Query(ctx, `
-		SELECT t.id, COALESCE(le.id, ''), t.prompt, COALESCE(le.response, ''),
-		       t.status, t.created_at, t.completed_at
-		FROM tasks t
-		LEFT JOIN LATERAL (
-			SELECT e.id, e.response
-			FROM executions e
-			WHERE e.task_id = t.id
-			ORDER BY e.attempt_number DESC
-			LIMIT 1
-		) le ON true
-		WHERE t.thread_id = $1
-		ORDER BY t.created_at ASC, t.id ASC
-		LIMIT $2
+		SELECT task_id, execution_id, prompt, response, status, created_at, completed_at
+		FROM (
+			SELECT t.id AS task_id, COALESCE(le.id, '') AS execution_id, t.prompt,
+			       COALESCE(le.response, '') AS response, t.status, t.created_at, t.completed_at
+			FROM tasks t
+			LEFT JOIN LATERAL (
+				SELECT e.id, e.response
+				FROM executions e
+				WHERE e.task_id = t.id
+				ORDER BY e.attempt_number DESC
+				LIMIT 1
+			) le ON true
+			WHERE t.thread_id = $1
+			ORDER BY t.created_at DESC, t.id DESC
+			LIMIT $2
+		) recent
+		ORDER BY created_at ASC, task_id ASC
 	`, threadID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list thread turns: %w", err)

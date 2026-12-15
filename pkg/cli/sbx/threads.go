@@ -59,7 +59,7 @@ func runGetThreads(cmd *cobra.Command, c *client.Client, id, workspace, output s
 		if err != nil {
 			return err
 		}
-		if output == "json" {
+		if output == outputJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(res)
 		}
 		return printThreadTable(cmd, []apiv1.ThreadResponse{res.Thread})
@@ -68,7 +68,7 @@ func runGetThreads(cmd *cobra.Command, c *client.Client, id, workspace, output s
 	if err != nil {
 		return err
 	}
-	if output == "json" {
+	if output == outputJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(res)
 	}
 	return printThreadTable(cmd, res.Threads)
@@ -91,7 +91,7 @@ func runDescribeThread(cmd *cobra.Command, c *client.Client, id, output string) 
 	if err != nil {
 		return err
 	}
-	if output == "json" {
+	if output == outputJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(res)
 	}
 	th := res.Thread
@@ -170,7 +170,7 @@ func runGetAgentMemories(cmd *cobra.Command, c *client.Client, agentID, workspac
 	if err != nil {
 		return err
 	}
-	if output == "json" {
+	if output == outputJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(res)
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)

@@ -519,7 +519,7 @@ func (h *TaskHandlers) resolveTaskThread(
 		}
 		return nil, http.StatusInternalServerError, msgInternalServerError
 	}
-	if th.Namespace != ns && principal.Role != roleAdmin {
+	if th.Namespace != ns {
 		return nil, http.StatusNotFound, "Thread not found"
 	}
 	if !canAccessThread(principal, canManageActiveNamespace(r.Context(), principal), th) {

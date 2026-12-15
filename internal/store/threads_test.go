@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const testHarnessCodex = "codex"
+
 func TestThreadsLifecycleAndSerializationPostgres(t *testing.T) {
 	db, userID := newTasksTestDatabase(t)
 	ctx := t.Context()
@@ -21,7 +23,7 @@ func TestThreadsLifecycleAndSerializationPostgres(t *testing.T) {
 	})
 
 	agentID := fmt.Sprintf("agent-thr-%d", time.Now().UnixNano())
-	harnessCodex := "codex"
+	harnessCodex := testHarnessCodex
 	if err := db.CreateAgent(ctx, &Agent{
 		ID:             agentID,
 		Name:           "Thread Agent",
@@ -103,6 +105,94 @@ func TestThreadsLifecycleAndSerializationPostgres(t *testing.T) {
 	}
 }
 
+func TestThreadRetryPrecedesLaterQueuedTurnAndListThreadTurnsLimitPostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-thread-retry-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agent-thr-retry-%d", time.Now().UnixNano())
+	harnessCodex := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Retry Thread Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:        fmt.Sprintf("thr-retry-%d", time.Now().UnixNano()),
+		Namespace: ns,
+		UserID:    &userID,
+		AgentID:   &agentID,
+		Title:     "Retry ordering",
+		Status:    ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+
+	// Turn 1 starts running; Turn 2 is queued BEFORE Turn 1 fails attempt 1 and schedules its retry.
+	task1 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 1", 2)
+	claim1 := mustClaimExecution(t, db, "worker-1")
+	if claim1.TaskID != task1.ID {
+		t.Fatalf("expected claim1 for task1, got %+v", claim1)
+	}
+	task2 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 2", 1)
+
+	retryExecID := fmt.Sprintf("exec1-retry-%d", time.Now().UnixNano())
+	retried, err := db.CompleteExecution(ctx, claim1.ID, ExecutionResult{Status: "failed", ErrorMessage: "transient"}, retryExecID)
+	if err != nil || !retried {
+		t.Fatalf("complete attempt 1: retried=%v err=%v", retried, err)
+	}
+
+	// Even though Turn 2's execution was created before Turn 1's retry execution,
+	// ClaimNextExecution must claim Turn 1's retry before Turn 2.
+	claimRetry := mustClaimExecution(t, db, "worker-1")
+	if claimRetry.ID != retryExecID || claimRetry.TaskID != task1.ID {
+		t.Fatalf("expected Turn 1 retry (%s / %s) before Turn 2 (%s), got %+v", retryExecID, task1.ID, task2.ID, claimRetry)
+	}
+	if _, err := db.CompleteExecution(ctx, claimRetry.ID, ExecutionResult{Status: "succeeded", Response: "Turn 1 ok"}, ""); err != nil {
+		t.Fatalf("complete retry: %v", err)
+	}
+
+	claim2 := mustClaimExecution(t, db, "worker-2")
+	if claim2.TaskID != task2.ID {
+		t.Fatalf("expected Turn 2 (%s) after Turn 1 completed, got %+v", task2.ID, claim2)
+	}
+	if _, err := db.CompleteExecution(ctx, claim2.ID, ExecutionResult{Status: "succeeded", Response: "Turn 2 ok"}, ""); err != nil {
+		t.Fatalf("complete task2: %v", err)
+	}
+
+	task3 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 3", 1)
+	claim3 := mustClaimExecution(t, db, "worker-1")
+	if _, err := db.CompleteExecution(ctx, claim3.ID, ExecutionResult{Status: "succeeded", Response: "Turn 3 ok"}, ""); err != nil {
+		t.Fatalf("complete task3: %v", err)
+	}
+
+	// ListThreadTurns with limit=2 on 3 turns must return the latest 2 turns in chronological order.
+	turns, err := db.ListThreadTurns(ctx, th.ID, 2)
+	if err != nil {
+		t.Fatalf("list thread turns: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("expected 2 turns, got %d (%+v)", len(turns), turns)
+	}
+	if turns[0].TaskID != task2.ID || turns[1].TaskID != task3.ID {
+		t.Fatalf("expected latest 2 turns [%s, %s] in chronological order, got [%s, %s]", task2.ID, task3.ID, turns[0].TaskID, turns[1].TaskID)
+	}
+}
+
 func mustCreateThreadTask(t *testing.T, db *Postgres, userID, ns, threadID, agentID, prompt string, maxAttempts int) *Task {
 	t.Helper()
 	task, isNew, err := db.CreateTask(t.Context(), &Task{
@@ -143,7 +233,7 @@ func TestAgentMemoriesAPIPutListDeletePostgres(t *testing.T) {
 	})
 
 	agentID := fmt.Sprintf("agent-mem-%d", time.Now().UnixNano())
-	harnessCodex := "codex"
+	harnessCodex := testHarnessCodex
 	if err := db.CreateAgent(ctx, &Agent{
 		ID:             agentID,
 		Name:           "Memory Agent",

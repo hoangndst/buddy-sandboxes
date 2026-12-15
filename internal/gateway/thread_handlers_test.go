@@ -15,6 +15,8 @@ import (
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
+const testHarnessCodex = "codex"
+
 type memThreadTaskStore struct {
 	*memTaskStore
 	tmu     sync.RWMutex
@@ -102,7 +104,7 @@ func (m *memThreadTaskStore) DeleteThread(_ context.Context, id string) error {
 	m.memTaskStore.mu.RLock()
 	defer m.memTaskStore.mu.RUnlock()
 	for _, t := range m.memTaskStore.tasks {
-		if t.ThreadID != nil && *t.ThreadID == id && (t.Status == "pending" || t.Status == "running") {
+		if t.ThreadID != nil && *t.ThreadID == id && (t.Status == testStatusPending || t.Status == testStatusRunning) {
 			return store.ErrConflict
 		}
 	}
@@ -182,7 +184,7 @@ func withGatewayAuth(req *http.Request, p identity.Principal, ns, role string) *
 func TestThreadHandlersLifecycleAndInheritance(t *testing.T) {
 	st := newMemThreadTaskStore()
 	ns := "team-a"
-	harnessCodex := "codex"
+	harnessCodex := testHarnessCodex
 	st.agents["agent-1"] = &store.Agent{
 		ID:             "agent-1",
 		Name:           "Codex",
@@ -274,6 +276,53 @@ func TestThreadHandlersLifecycleAndInheritance(t *testing.T) {
 	h.ServeHTTP(recMemOwner, putOwner)
 	if recMemOwner.Code != http.StatusOK {
 		t.Fatalf("expected 200 for ns owner memory PUT on platform agent, got %d (%s)", recMemOwner.Code, recMemOwner.Body.String())
+	}
+}
+
+func TestResolveTaskThreadPlatformAdminCrossNamespace(t *testing.T) {
+	st := newMemThreadTaskStore()
+	harnessCodex := testHarnessCodex
+	st.agents["agent-b"] = &store.Agent{
+		ID:             "agent-b",
+		Name:           "Codex B",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: "team-b",
+		Enabled:        true,
+	}
+
+	h := NewTaskHandlers(nil, st, nil)
+	admin := identity.Principal{ID: "admin-1", Role: roleAdmin}
+	userB := "user-b"
+	thB, err := st.CreateThread(context.Background(), &store.Thread{
+		ID:        "thr-team-b",
+		Namespace: "team-b",
+		UserID:    &userB,
+		AgentID:   &st.agents["agent-b"].ID,
+		Status:    store.ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+
+	// Admin operating in team-a referencing a thread in team-b without namespace override gets 404.
+	req404 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"threadId":"`+thB.ID+`","prompt":"Inspect"}`))
+	req404.Header.Set("Idempotency-Key", "idem-admin-cross-1")
+	req404 = withGatewayAuth(req404, admin, "team-a", "owner")
+	rec404 := httptest.NewRecorder()
+	h.ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for platform admin in team-a referencing team-b thread, got %d (%s)", rec404.Code, rec404.Body.String())
+	}
+
+	// Admin specifying namespace: "team-b" succeeds (201).
+	req201 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"threadId":"`+thB.ID+`","namespace":"team-b","prompt":"Inspect"}`))
+	req201.Header.Set("Idempotency-Key", "idem-admin-cross-2")
+	req201 = withGatewayAuth(req201, admin, "team-a", "owner")
+	rec201 := httptest.NewRecorder()
+	h.ServeHTTP(rec201, req201)
+	if rec201.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for platform admin specifying namespace team-b, got %d (%s)", rec201.Code, rec201.Body.String())
 	}
 }
 

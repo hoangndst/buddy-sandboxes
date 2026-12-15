@@ -14,7 +14,7 @@ func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 
 	unreferencedID := fmt.Sprintf("agent_unref_%d", time.Now().UnixNano())
 	referencedID := fmt.Sprintf("agent_ref_%d", time.Now().UnixNano())
-	harnessID := "codex"
+	harnessID := testHarnessCodex
 
 	if err := db.CreateAgent(ctx, &Agent{
 		ID:             unreferencedID,

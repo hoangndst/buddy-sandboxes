@@ -769,9 +769,12 @@ func (s *Server) countOverviewTasksAndAgents(ctx context.Context, ns string) (ta
 		return 0, 0, 0, err
 	}
 	tasksTotal = len(tasks)
-	const statusPending = "pending"
+	const (
+		statusPending = "pending"
+		statusRunning = "running"
+	)
 	for i := range tasks {
-		if tasks[i].Status == statusPending || tasks[i].Status == "running" {
+		if tasks[i].Status == statusPending || tasks[i].Status == statusRunning {
 			tasksActive++
 		}
 	}

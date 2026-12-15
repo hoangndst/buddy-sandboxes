@@ -127,7 +127,7 @@ Supported resource types:
 				if err != nil {
 					return err
 				}
-				if flagOutput == "json" {
+				if flagOutput == outputJSON {
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(operation)
 				}
 				_, err = fmt.Fprintf(cmd.OutOrStdout(),
