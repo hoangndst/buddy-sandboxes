@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS namespace_audit_events (
     occurred_at        timestamptz NOT NULL DEFAULT now(),
     created_at         timestamptz NOT NULL DEFAULT now(),
 
-    actor_user_id      text REFERENCES users(id) ON DELETE SET NULL,
+    actor_user_id      text NOT NULL DEFAULT '',
     actor_display_name text NOT NULL DEFAULT '',
     actor_email        text NOT NULL DEFAULT '',
     actor_type         text NOT NULL CHECK (actor_type IN ('user', 'cli', 'session', 'api_token', 'system')),
@@ -39,7 +39,7 @@ CREATE INDEX IF NOT EXISTS namespace_audit_events_ns_resource_idx
     ON namespace_audit_events(namespace, resource_type, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS namespace_audit_events_ns_actor_idx
     ON namespace_audit_events(namespace, actor_user_id, created_at DESC, id DESC)
-    WHERE actor_user_id IS NOT NULL;
+    WHERE actor_user_id <> '';
 CREATE INDEX IF NOT EXISTS namespace_audit_events_created_at_idx
     ON namespace_audit_events(created_at);
 

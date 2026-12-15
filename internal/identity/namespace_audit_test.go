@@ -104,4 +104,9 @@ func TestNamespaceAuditRecordListAndPrunePostgres(t *testing.T) {
 	if err != nil || pruned < 1 {
 		t.Fatalf("PruneExpiredNamespaceAuditEvents = %d, err=%v", pruned, err)
 	}
+
+	// Verify DeleteUserAccount succeeds when the user has immutable namespace audit events.
+	if err := store.DeleteUserAccount(ctx, user.ID, nil); err != nil {
+		t.Fatalf("DeleteUserAccount with namespace audit events: %v", err)
+	}
 }

@@ -132,10 +132,7 @@ func (s *Store) RecordNamespaceAudit(ctx context.Context, rec NamespaceAuditReco
 			metaBytes = encoded
 		}
 	}
-	var actorID *string
-	if id := strings.TrimSpace(rec.ActorUserID); id != "" {
-		actorID = &id
-	}
+	actorID := strings.TrimSpace(rec.ActorUserID)
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO namespace_audit_events (
 			event_id, namespace, occurred_at, created_at,
