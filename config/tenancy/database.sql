@@ -133,6 +133,7 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON public.users, public.auth_tokens,
 GRANT SELECT,INSERT,UPDATE ON public.system_settings TO buddy_runtime;
 GRANT SELECT,UPDATE ON public.personal_tenant_capacity TO buddy_runtime;
 GRANT SELECT,INSERT ON public.audit_events TO buddy_runtime;
+GRANT SELECT,INSERT,DELETE ON public.namespace_audit_events TO buddy_runtime;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO buddy_runtime;
 REVOKE INSERT,UPDATE,DELETE ON public.schema_migrations,public.personal_tenant_slots,
     public.personal_tenant_operations,public.provisioning_idempotency FROM buddy_runtime;

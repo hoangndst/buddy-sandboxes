@@ -41,6 +41,7 @@ Supported resource types:
   - agents     (aliases: agent)
   - namespaces (aliases: namespace, ns)
   - members    (aliases: member)
+  - audit      (namespace audit events)
   - provisioning (administrator user operation)`,
 		Example: `  # List all sandboxes
   buddy-sbx get sandboxes
@@ -147,9 +148,11 @@ Supported resource types:
 				return runGetNamespaces(cmd, c, resourceName, flagOutput)
 			case "members", "member":
 				return runGetMembers(cmd, c, resourceName, flagOutput)
+			case "audit":
+				return runGetAudit(cmd, c, resourceName, flagOutput)
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
-					"secrets, users, tasks, executions, agents, namespaces (ns), members, provisioning", args[0])
+					"secrets, users, tasks, executions, agents, namespaces (ns), members, audit, provisioning", args[0])
 			}
 		},
 	}
@@ -851,6 +854,63 @@ func runGetMembers(cmd *cobra.Command, c *client.Client, namespace, output strin
 	_, _ = fmt.Fprintln(w, "USER ID\tEMAIL\tDISPLAY NAME\tROLE")
 	for _, m := range items {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.UserID, m.Email, m.DisplayName, m.Role)
+	}
+	return w.Flush()
+}
+
+func runGetAudit(cmd *cobra.Command, c *client.Client, namespace, output string) error {
+	ns := strings.TrimSpace(namespace)
+	if ns == "" {
+		ns = strings.TrimSpace(c.Namespace())
+	}
+	if ns == "" {
+		return fmt.Errorf("namespace is required (pass --namespace, set context namespace, or specify <namespace>)")
+	}
+	resp, err := c.ListNamespaceAudit(cmd.Context(), ns, client.NamespaceAuditListOptions{})
+	if err != nil {
+		return err
+	}
+	if output == outputJSON {
+		data, err := json.MarshalIndent(resp, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+		return err
+	}
+	if len(resp.Items) == 0 {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No audit events found.")
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+	if output == outputWide {
+		_, _ = fmt.Fprintln(w, "EVENT ID\tTIME\tACTOR\tACTION\tOUTCOME\tRESOURCE\tSTATUS")
+		for _, item := range resp.Items {
+			actor := item.ActorDisplayName
+			if actor == "" {
+				actor = item.ActorUserID
+			}
+			res := item.ResourceType
+			if item.ResourceID != "" {
+				res += "/" + item.ResourceID
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n",
+				item.EventID, item.OccurredAt.Local().Format(time.RFC3339), actor, item.Action, item.Outcome, res, item.StatusCode)
+		}
+	} else {
+		_, _ = fmt.Fprintln(w, "TIME\tACTOR\tACTION\tOUTCOME\tRESOURCE")
+		for _, item := range resp.Items {
+			actor := item.ActorDisplayName
+			if actor == "" {
+				actor = item.ActorUserID
+			}
+			res := item.ResourceType
+			if item.ResourceID != "" {
+				res += "/" + item.ResourceID
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+				item.OccurredAt.Local().Format(time.RFC3339), actor, item.Action, item.Outcome, res)
+		}
 	}
 	return w.Flush()
 }

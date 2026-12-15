@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,10 @@ type NamespaceMembershipStore interface {
 	VerifyNamespaceInvitation(ctx context.Context, rawToken string) (identity.NamespaceInvitationPreview, error)
 	AcceptNamespaceInvitation(ctx context.Context, rawToken string, principal identity.Principal) (identity.NamespaceMembership, error)
 	DeleteNamespace(ctx context.Context, namespace, actorID string, preDBCleanup func(context.Context) error) error
+}
+
+type namespaceAuditLister interface {
+	ListNamespaceAuditEvents(ctx context.Context, filter identity.NamespaceAuditFilter) (identity.NamespaceAuditPage, error)
 }
 
 type NamespaceHandlers struct {
@@ -388,6 +393,107 @@ func (h *NamespaceHandlers) RevokeInvitation(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *NamespaceHandlers) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
+	if !h.requireStore(w) {
+		return
+	}
+	lister, ok := h.store.(namespaceAuditLister)
+	if !ok {
+		http.Error(w, "Namespace audit log is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	namespace := strings.TrimSpace(chi.URLParam(r, "namespace"))
+	if principal.Role != roleAdmin {
+		membership, err := h.store.GetNamespaceMembership(r.Context(), namespace, principal.ID)
+		if err != nil {
+			writeNamespaceStoreError(w, err)
+			return
+		}
+		if membership.Role != identity.NamespaceRoleOwner && membership.Role != identity.NamespaceRoleAdmin {
+			http.Error(w, "Forbidden: only namespace owners or admins can view audit logs", http.StatusForbidden)
+			return
+		}
+	}
+
+	q := r.URL.Query()
+	filter := identity.NamespaceAuditFilter{
+		Namespace:    namespace,
+		Action:       q.Get("action"),
+		ResourceType: q.Get("resourceType"),
+		ActorUserID:  q.Get("actorUserId"),
+		Outcome:      q.Get("outcome"),
+		Cursor:       q.Get("cursor"),
+	}
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		limit, err := strconv.Atoi(rawLimit)
+		if err != nil || limit < 1 || limit > 100 {
+			http.Error(w, "limit must be between 1 and 100", http.StatusBadRequest)
+			return
+		}
+		filter.Limit = limit
+	}
+	if rawFrom := strings.TrimSpace(q.Get("from")); rawFrom != "" {
+		parsed, err := time.Parse(time.RFC3339, rawFrom)
+		if err != nil {
+			http.Error(w, "from must be an RFC3339 timestamp", http.StatusBadRequest)
+			return
+		}
+		filter.From = &parsed
+	}
+	if rawTo := strings.TrimSpace(q.Get("to")); rawTo != "" {
+		parsed, err := time.Parse(time.RFC3339, rawTo)
+		if err != nil {
+			http.Error(w, "to must be an RFC3339 timestamp", http.StatusBadRequest)
+			return
+		}
+		filter.To = &parsed
+	}
+
+	page, err := lister.ListNamespaceAuditEvents(r.Context(), filter)
+	if err != nil {
+		if errors.Is(err, identity.ErrInvalidAuditCursor) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "Unable to list namespace audit events", http.StatusInternalServerError)
+		return
+	}
+	items := make([]apiv1.NamespaceAuditEvent, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, apiv1.NamespaceAuditEvent{
+			EventID:          item.EventID,
+			Namespace:        item.Namespace,
+			OccurredAt:       item.OccurredAt,
+			ActorUserID:      item.ActorUserID,
+			ActorDisplayName: item.ActorDisplayName,
+			ActorEmail:       item.ActorEmail,
+			ActorType:        item.ActorType,
+			RequestID:        item.RequestID,
+			SourceIP:         item.SourceIP,
+			UserAgent:        item.UserAgent,
+			Action:           item.Action,
+			Outcome:          item.Outcome,
+			StatusCode:       item.StatusCode,
+			Reason:           item.Reason,
+			ResourceType:     item.ResourceType,
+			ResourceID:       item.ResourceID,
+			ResourceName:     item.ResourceName,
+			ChangedFields:    item.ChangedFields,
+			Metadata:         item.Metadata,
+		})
+	}
+	writeJSON(w, http.StatusOK, apiv1.ListNamespaceAuditResponse{
+		Items:      items,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	})
+}
+
 func (h *NamespaceHandlers) VerifyInvitation(w http.ResponseWriter, r *http.Request) {
 	if !h.requireStore(w) {
 		return
@@ -428,6 +534,11 @@ func (h *NamespaceHandlers) AcceptInvitation(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		writeNamespaceStoreError(w, err)
 		return
+	}
+	if scope, ok := r.Context().Value(auditScopeContextKey{}).(*AuditScope); ok && scope != nil {
+		scope.Namespace = membership.Namespace
+		scope.ResourceID = membership.UserID
+		scope.ResourceName = membership.Namespace
 	}
 	writeJSON(w, http.StatusOK, apiv1.NamespaceMembershipResponse{
 		Namespace: membership.Namespace,

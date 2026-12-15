@@ -220,6 +220,8 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		MaxSteps:                   maxSteps,
 		TimeoutSeconds:             timeout,
 		VerificationTimeoutSeconds: verifyTimeout,
+		CreatedBy:                  principal.ID,
+		UpdatedBy:                  principal.ID,
 	}
 
 	if err := h.store.CreateAgent(r.Context(), agent); err != nil {
@@ -234,6 +236,7 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	SetAuditResource(r.Context(), agent.ID, agent.Name)
 	writeJSON(w, http.StatusCreated, agentToResponse(agent))
 }
 
@@ -366,6 +369,9 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	if principal.ID != "" {
+		patch.UpdatedBy = &principal.ID
+	}
 	updated, err := h.store.UpdateAgent(r.Context(), id, patch)
 	if err != nil {
 		switch {
@@ -379,6 +385,7 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	SetAuditResource(r.Context(), updated.ID, updated.Name)
 	writeJSON(w, http.StatusOK, agentToResponse(updated))
 }
 
@@ -447,6 +454,12 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		VerificationTimeoutSeconds: a.VerificationTimeoutSeconds,
 		CreatedAt:                  a.CreatedAt,
 		UpdatedAt:                  a.UpdatedAt,
+		Attribution: apiv1.Attribution{
+			CreatedBy:            a.CreatedBy,
+			CreatedByDisplayName: a.CreatedByDisplayName,
+			UpdatedBy:            a.UpdatedBy,
+			UpdatedByDisplayName: a.UpdatedByDisplayName,
+		},
 	}
 }
 

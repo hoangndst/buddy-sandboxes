@@ -1790,6 +1790,31 @@ func RegisterOpenAPIOperations(api huma.API) {
 			Body apiv1.NamespaceMembershipResponse
 		}{}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listNamespaceAuditEvents",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/{namespace}/audit",
+		Summary:     "List namespace audit events",
+		Description: "Returns cursor-paginated namespace audit events for namespace owners and admins.",
+		Tags:        []string{"Namespaces"},
+	}, func(ctx context.Context, input *struct {
+		Namespace    string `path:"namespace"`
+		Action       string `query:"action"`
+		ResourceType string `query:"resourceType"`
+		ActorUserID  string `query:"actorUserId"`
+		Outcome      string `query:"outcome"`
+		From         string `query:"from"`
+		To           string `query:"to"`
+		Cursor       string `query:"cursor"`
+		Limit        int    `query:"limit"`
+	}) (*struct {
+		Body apiv1.ListNamespaceAuditResponse
+	}, error) {
+		return &struct {
+			Body apiv1.ListNamespaceAuditResponse
+		}{}, nil
+	})
 }
 
 // GenerateOpenAPISpec exports the complete OpenAPI 3.1 specification as formatted JSON.

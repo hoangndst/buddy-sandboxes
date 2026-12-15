@@ -66,6 +66,10 @@ type Task struct {
 	CreatedAt              time.Time  `json:"createdAt"`
 	UpdatedAt              time.Time  `json:"updatedAt"`
 	CompletedAt            *time.Time `json:"completedAt,omitempty"`
+	CreatedBy              string     `json:"createdBy,omitempty"`
+	CreatedByDisplayName   string     `json:"createdByDisplayName,omitempty"`
+	UpdatedBy              string     `json:"updatedBy,omitempty"`
+	UpdatedByDisplayName   string     `json:"updatedByDisplayName,omitempty"`
 }
 
 type TaskFilter struct {
@@ -183,7 +187,8 @@ const taskSelectColumns = `
 `
 
 const taskEnrichedSelectColumns = taskSelectColumns + `,
-	a.name, NULLIF(sc.target_key, ''), NULLIF(sc.service, '')
+	a.name, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''),
+	COALESCE(cu.display_name, ''), COALESCE(t.updated_by, ''), COALESCE(uu.display_name, '')
 `
 
 const taskEnrichedJoins = `
@@ -191,6 +196,8 @@ const taskEnrichedJoins = `
 	LEFT JOIN service_credentials sc ON sc.id = t.credential_id
 		AND sc.service <> 'github'
 		AND (sc.user_id = t.user_id OR (sc.scope = 'namespace' AND sc.namespace = t.namespace))
+	LEFT JOIN users cu ON cu.id = t.user_id
+	LEFT JOIN users uu ON uu.id = t.updated_by
 `
 
 func scanTask(row pgx.Row) (Task, error) {
@@ -225,10 +232,12 @@ func scanEnrichedTask(row pgx.Row) (Task, error) {
 		&t.UsedCostMicrocents, &t.ReservedTokens, &t.ReservedTurns, &t.ReservedCostMicrocents,
 		&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &activeExecID,
 		&t.AgentName, &t.CredentialName, &t.CredentialService,
+		&t.CreatedByDisplayName, &t.UpdatedBy, &t.UpdatedByDisplayName,
 	)
 	if err != nil {
 		return Task{}, err
 	}
+	t.CreatedBy = t.UserID
 	t.TestOracle = decodeTestOracleJSON(oracleJSON)
 	t.ActiveExecutionID = activeExecID
 	return t, nil

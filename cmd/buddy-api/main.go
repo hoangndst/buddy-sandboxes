@@ -409,6 +409,7 @@ func main() {
 	go publisher.Run(stopCtx, true)
 	go sandboxState.Run(stopCtx)
 	go controller.RunGitBindingSweeper(stopCtx, gitCredentials, k8sClient)
+	go identity.RunNamespaceAuditReaper(stopCtx, identityStore, identity.DefaultNamespaceAuditRetentionDays)
 
 	go func() {
 		log.Info("starting buddy-api gateway daemon", "listenAddr", listenAddr)
