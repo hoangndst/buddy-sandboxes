@@ -1,5 +1,13 @@
 "use client";
 
+import {
+  flexRender,
+  getCoreRowModel,
+  getPaginationRowModel,
+  useReactTable,
+  type ColumnDef,
+} from "@tanstack/react-table";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -9,10 +17,17 @@ import { gatewayClientFetch } from "@/lib/gateway-client";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
@@ -38,6 +53,7 @@ type SystemSettings = {
 type UserSandbox = { name: string; phase?: string };
 
 export function AdminSettingsConsole() {
+  "use no memo"; // TanStack Table v8 reads mutable table state during render.
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const tab = searchParams.get("tab") === "users" ? "users" : "platform";
@@ -55,7 +71,7 @@ export function AdminSettingsConsole() {
   const [email, setEmail] = useState("");
   const [namespace, setNamespace] = useState("default");
   const [busy, setBusy] = useState("");
-  const [issued, setIssued] = useState<{ id: string; token: string; userID: string } | null>(null);
+  const [issued, setIssued] = useState<{ id: string; token: string } | null>(null);
   const [sandboxUser, setSandboxUser] = useState("");
   const [sandboxes, setSandboxes] = useState<UserSandbox[]>([]);
   const [revokeTokenID, setRevokeTokenID] = useState("");
@@ -65,64 +81,129 @@ export function AdminSettingsConsole() {
   const [provEnabled, setProvEnabled] = useState(true);
   const [provTenantLimit, setProvTenantLimit] = useState("0");
   const [provConcurrentLimit, setProvConcurrentLimit] = useState("0");
-  const [quotaUser, setQuotaUser] = useState<User | null>(null);
+  const [selectedId, setSelectedId] = useState("");
+  const selected = users?.find((user) => user.id === selectedId);
+  const userPath = `admin/users/${encodeURIComponent(selectedId)}`;
+  const [search, setSearch] = useState("");
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
+  const { pageIndex, pageSize } = pagination;
+  const [confirmDelete, setConfirmDelete] = useState("");
   const [quotaValue, setQuotaValue] = useState("");
 
   const refresh = useCallback(async () => {
     const response = await gatewayClientFetch("/api/gateway/admin/users", { cache: "no-store" });
     if (!response.ok) throw new Error(`Could not load users (${response.status})`);
-    const data = await response.json() as { items?: User[] };
+    const data = (await response.json()) as { items?: User[] };
     setUsers(data.items ?? []);
   }, []);
   useEffect(() => {
     let current = true;
-    gatewayClientFetch("/api/gateway/admin/users", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error(`Could not load users (${response.status})`);
-      return response.json() as Promise<{ items?: User[] }>;
-    }).then((data) => { if (current) setUsers(data.items ?? []); }).catch((cause: unknown) => { if (!current) return; setUsers(null); toast.add({ title: "Could not load users", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
-    gatewayClientFetch("/api/gateway/admin/settings", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) return null;
-      return response.json() as Promise<SystemSettings>;
-    }).then((data) => {
-      if (!current) return;
-      if (!data) return setSettings(null);
-      setSettings(data);
-      setDefaultQuota(String(data.defaultMaxOwnedNamespaces));
-      setProvEnabled(data.provisioningEnabled);
-      setProvTenantLimit(String(data.provisioningTenantLimit));
-      setProvConcurrentLimit(String(data.provisioningConcurrentLimit));
-    }).catch(() => { if (current) setSettings(null); });
-    return () => { current = false; };
+    gatewayClientFetch("/api/gateway/admin/users", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Could not load users (${response.status})`);
+        return response.json() as Promise<{ items?: User[] }>;
+      })
+      .then((data) => {
+        if (current) setUsers(data.items ?? []);
+      })
+      .catch((cause: unknown) => {
+        if (!current) return;
+        setUsers(null);
+        toast.add({
+          title: "Could not load users",
+          description: cause instanceof Error ? cause.message : undefined,
+          type: "error",
+        });
+      });
+    gatewayClientFetch("/api/gateway/admin/settings", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return response.json() as Promise<SystemSettings>;
+      })
+      .then((data) => {
+        if (!current) return;
+        if (!data) return setSettings(null);
+        setSettings(data);
+        setDefaultQuota(String(data.defaultMaxOwnedNamespaces));
+        setProvEnabled(data.provisioningEnabled);
+        setProvTenantLimit(String(data.provisioningTenantLimit));
+        setProvConcurrentLimit(String(data.provisioningConcurrentLimit));
+      })
+      .catch(() => {
+        if (current) setSettings(null);
+      });
+    return () => {
+      current = false;
+    };
   }, []);
 
   async function mutate(path: string, method: string, body?: unknown) {
     setBusy(path);
     try {
-      const response = await gatewayClientFetch(`/api/gateway/${path}`, { method, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+      const response = await gatewayClientFetch(`/api/gateway/${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      });
       if (!response.ok) throw new Error((await response.text()) || `Request failed (${response.status})`);
       const data = response.status === 204 ? null : await response.json().catch(() => null);
-      if (data?.token) { setIssued({ id: data.id, token: data.token, userID: path.split("/")[2] }); setRevokeTokenID(data.id); }
+      if (data?.token) {
+        setIssued({ id: data.id, token: data.token });
+        setRevokeTokenID(data.id);
+      }
       await refresh();
       toast.add({ title: data?.token ? "API token issued" : "User updated", type: "success" });
       return true;
-    } catch (cause) { toast.add({ title: "Request failed", description: cause instanceof Error ? cause.message : undefined, type: "error" }); return false; }
-    finally { setBusy(""); }
+    } catch (cause) {
+      toast.add({
+        title: "Request failed",
+        description: cause instanceof Error ? cause.message : undefined,
+        type: "error",
+      });
+      return false;
+    } finally {
+      setBusy("");
+    }
   }
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (await mutate("admin/users", "POST", { email: email.trim(), ...(displayName.trim() ? { displayName: displayName.trim() } : {}), namespace })) { setEmail(""); setDisplayName(""); setCreateOpen(false); }
+    if (
+      await mutate("admin/users", "POST", {
+        email: email.trim(),
+        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+        namespace,
+      })
+    ) {
+      setEmail("");
+      setDisplayName("");
+      setCreateOpen(false);
+    }
   }
 
   async function showSandboxes(user: User) {
-    setBusy(user.id); setSandboxUser(user.id);
+    setBusy(user.id);
+    setSandboxUser(user.id);
     try {
-      const response = await gatewayClientFetch(`/api/gateway/admin/users/${encodeURIComponent(user.id)}/sandboxes`, { cache: "no-store" });
-      if (!response.ok) throw new Error((await response.text()) || `Could not list sandboxes (${response.status})`);
-      const data = await response.json() as { items?: UserSandbox[]; sandboxes?: UserSandbox[] };
+      const response = await gatewayClientFetch(
+        `/api/gateway/admin/users/${encodeURIComponent(user.id)}/sandboxes`,
+        { cache: "no-store" },
+      );
+      if (!response.ok)
+        throw new Error((await response.text()) || `Could not list sandboxes (${response.status})`);
+      const data = (await response.json()) as { items?: UserSandbox[]; sandboxes?: UserSandbox[] };
       setSandboxes(data.items ?? data.sandboxes ?? []);
-    } catch (cause) { setSandboxUser(""); toast.add({ title: "Could not load user sandboxes", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
-    finally { setBusy(""); }
+    } catch (cause) {
+      setSandboxUser("");
+      toast.add({
+        title: "Could not load user sandboxes",
+        description: cause instanceof Error ? cause.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setBusy("");
+    }
   }
 
   async function saveSettings(event: React.FormEvent<HTMLFormElement>) {
@@ -139,100 +220,522 @@ export function AdminSettingsConsole() {
           provisioningConcurrentLimit: Number(provConcurrentLimit),
         }),
       });
-      if (!response.ok) throw new Error((await response.text()) || `Could not save settings (${response.status})`);
+      if (!response.ok)
+        throw new Error((await response.text()) || `Could not save settings (${response.status})`);
       const updated = (await response.json()) as SystemSettings;
       setSettings(updated);
       await refresh();
       toast.add({ title: "Platform settings updated", type: "success" });
     } catch (cause) {
-      toast.add({ title: "Could not update settings", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+      toast.add({
+        title: "Could not update settings",
+        description: cause instanceof Error ? cause.message : undefined,
+        type: "error",
+      });
     } finally {
       setBusy("");
     }
   }
 
-  async function saveQuota(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!quotaUser) return;
-    const trimmed = quotaValue.trim();
-    const maxOwnedNamespaces = trimmed === "" ? null : Number(trimmed);
-    if (await mutate(`admin/users/${encodeURIComponent(quotaUser.id)}/quota`, "PATCH", { maxOwnedNamespaces })) {
-      setQuotaUser(null);
-      setQuotaValue("");
-    }
+  function manage(user: User) {
+    setSelectedId(user.id);
+    setQuotaValue(user.maxOwnedNamespaces?.toString() ?? "");
+    setSandboxUser("");
+    setSandboxes([]);
+    setConfirmDelete("");
+    setIssued(null);
+    setRevokeTokenID("");
   }
 
-  return <Tabs value={tab} onValueChange={changeTab} className="min-w-0 gap-6">
-    <TabsList variant="line" aria-label="Administration settings">
-      <TabsTrigger value="platform">Platform settings</TabsTrigger>
-      <TabsTrigger value="users">Users</TabsTrigger>
-    </TabsList>
-    <TabsContent value="platform">
-    {settings === undefined ? (
-      <Skeleton className="h-48 w-full" aria-label="Loading platform settings" />
-    ) : settings === null ? (
-      <Button variant="outline" onClick={() => window.location.reload()}>Retry loading platform settings</Button>
-    ) : (
-      <Card>
-        <CardHeader>
-          <CardTitle>Platform settings</CardTitle>
-          <CardDescription>Runtime namespace quotas and provisioning admission limits.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={saveSettings} className="grid gap-4">
-            <div className="grid gap-4 sm:grid-cols-4">
-              <Field>
-                <FieldLabel htmlFor="sys-default-quota">Default namespace quota</FieldLabel>
-                <Input id="sys-default-quota" type="number" min="0" value={defaultQuota} onChange={(event) => setDefaultQuota(event.target.value)} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="sys-tenant-limit">Provisioning tenant limit</FieldLabel>
-                <Input id="sys-tenant-limit" type="number" min="0" value={provTenantLimit} onChange={(event) => setProvTenantLimit(event.target.value)} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="sys-concurrent-limit">Concurrent provisioning</FieldLabel>
-                <Input id="sys-concurrent-limit" type="number" min="0" value={provConcurrentLimit} onChange={(event) => setProvConcurrentLimit(event.target.value)} />
-              </Field>
-              <Field orientation="horizontal" className="items-center justify-between self-end pb-2">
-                <FieldLabel htmlFor="sys-prov-enabled">Provisioning enabled</FieldLabel>
-                <Switch id="sys-prov-enabled" checked={provEnabled} onCheckedChange={setProvEnabled} />
-              </Field>
+  const columns: ColumnDef<User>[] = [
+    {
+      accessorKey: "email",
+      header: "User",
+      cell: ({ row: { original: user } }) => (
+        <div className="max-w-64 wrap-anywhere whitespace-normal">
+          {user.displayName || user.email}
+          <span className="block text-muted-foreground">{user.displayName ? user.email : user.id}</span>
+        </div>
+      ),
+    },
+    {
+      accessorKey: "namespace",
+      header: "Namespace",
+      cell: ({ row }) => (
+        <code className="block max-w-56 wrap-anywhere whitespace-normal">
+          {row.original.namespace || "-"}
+        </code>
+      ),
+    },
+    {
+      id: "quota",
+      header: "Quota",
+      cell: ({ row: { original: user } }) =>
+        `${user.ownedNamespaces ?? 0}/${user.effectiveMaxOwnedNamespaces ?? "-"}`,
+    },
+    {
+      accessorKey: "disabled",
+      header: "Status",
+      cell: ({ row: { original: user } }) => (
+        <StatusBadge
+          status={user.disabled ? "disabled" : "enabled"}
+          label={user.disabled ? "Disabled" : "Enabled"}
+        />
+      ),
+    },
+    { accessorKey: "role", header: "Role" },
+    {
+      accessorKey: "created",
+      header: "Created",
+      cell: ({ row }) => new Date(row.original.created).toLocaleDateString(),
+    },
+    {
+      id: "actions",
+      header: "Actions",
+      cell: ({ row }) => (
+        <Button
+          size="sm"
+          variant="outline"
+          aria-label={`Manage ${row.original.email}`}
+          onClick={() => manage(row.original)}
+        >
+          Manage
+        </Button>
+      ),
+    },
+  ];
+  const term = search.trim().toLowerCase();
+  const table = useReactTable({
+    data:
+      users?.filter((user) =>
+        [user.displayName, user.email, user.id, user.namespace].join(" ").toLowerCase().includes(term),
+      ) ?? [],
+    columns,
+    getCoreRowModel: getCoreRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+    getRowId: (user) => user.id,
+    state: { pagination },
+    onPaginationChange: setPagination,
+    autoResetPageIndex: false,
+  });
+  return (
+    <Tabs value={tab} onValueChange={changeTab} className="min-w-0 gap-6">
+      <TabsList variant="line" aria-label="Administration settings">
+        <TabsTrigger value="platform">Platform settings</TabsTrigger>
+        <TabsTrigger value="users">Users</TabsTrigger>
+      </TabsList>
+      <TabsContent value="platform">
+        {settings === undefined ? (
+          <Skeleton className="h-48 w-full" aria-label="Loading platform settings" />
+        ) : settings === null ? (
+          <Button variant="outline" onClick={() => window.location.reload()}>
+            Retry loading platform settings
+          </Button>
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle>Platform settings</CardTitle>
+              <CardDescription>Runtime namespace quotas and provisioning admission limits.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={saveSettings} className="grid gap-4">
+                <div className="grid gap-4 sm:grid-cols-4">
+                  <Field>
+                    <FieldLabel htmlFor="sys-default-quota">Default namespace quota</FieldLabel>
+                    <Input
+                      id="sys-default-quota"
+                      type="number"
+                      min="0"
+                      value={defaultQuota}
+                      onChange={(event) => setDefaultQuota(event.target.value)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="sys-tenant-limit">Provisioning tenant limit</FieldLabel>
+                    <Input
+                      id="sys-tenant-limit"
+                      type="number"
+                      min="0"
+                      value={provTenantLimit}
+                      onChange={(event) => setProvTenantLimit(event.target.value)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="sys-concurrent-limit">Concurrent provisioning</FieldLabel>
+                    <Input
+                      id="sys-concurrent-limit"
+                      type="number"
+                      min="0"
+                      value={provConcurrentLimit}
+                      onChange={(event) => setProvConcurrentLimit(event.target.value)}
+                    />
+                  </Field>
+                  <Field orientation="horizontal" className="items-center justify-between self-end pb-2">
+                    <FieldLabel htmlFor="sys-prov-enabled">Provisioning enabled</FieldLabel>
+                    <Switch id="sys-prov-enabled" checked={provEnabled} onCheckedChange={setProvEnabled} />
+                  </Field>
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={busy !== ""}>
+                    {busy === "admin/settings" ? "Saving…" : "Save settings"}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        )}
+      </TabsContent>
+      <TabsContent value="users" className="grid min-w-0 gap-6">
+        <div className="flex flex-wrap justify-between gap-2">
+          <Input
+            type="search"
+            className="sm:max-w-sm"
+            value={search}
+            aria-label="Search users"
+            placeholder="Search by name, email, ID, or namespace"
+            onChange={(e) => {
+              setSearch(e.target.value);
+              table.setPageIndex(0);
+            }}
+          />
+          <Button onClick={() => setCreateOpen(true)}>Create user</Button>
+        </div>
+        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Create user</DialogTitle>
+              <DialogDescription>The namespace must already be enabled for this tenant.</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={create}>
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="user-email">Email</FieldLabel>
+                  <Input
+                    id="user-email"
+                    type="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    required
+                  />
+                </Field>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="user-display-name">Display name (optional)</FieldLabel>
+                    <Input
+                      id="user-display-name"
+                      value={displayName}
+                      onChange={(event) => setDisplayName(event.target.value)}
+                      maxLength={80}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="user-namespace">Namespace</FieldLabel>
+                    <Input
+                      id="user-namespace"
+                      value={namespace}
+                      onChange={(event) => setNamespace(event.target.value)}
+                      required
+                    />
+                  </Field>
+                </div>
+                <Button type="submit" disabled={busy !== "" || !email.trim()}>
+                  {busy ? "Working…" : "Create user"}
+                </Button>
+              </FieldGroup>
+            </form>
+          </DialogContent>
+        </Dialog>
+
+        {users === undefined ? (
+          <TableSkeleton label="Loading users" />
+        ) : users === null ? (
+          <Button variant="outline" onClick={() => window.location.reload()}>
+            Retry loading users
+          </Button>
+        ) : !table.getRowModel().rows.length ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{term ? "No matching users" : "No users"}</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <>
+            <div className="min-w-0 border">
+              <Table aria-label="Tenant users">
+                <TableHeader>
+                  {table.getHeaderGroups().map((group) => (
+                    <TableRow key={group.id}>
+                      {group.headers.map((header) => (
+                        <TableHead key={header.id}>
+                          {flexRender(header.column.columnDef.header, header.getContext())}
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  ))}
+                </TableHeader>
+                <TableBody>
+                  {table.getRowModel().rows.map((row) => (
+                    <TableRow key={row.id}>
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell key={cell.id}>
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             </div>
-            <div className="flex justify-end">
-              <Button type="submit" disabled={busy !== ""}>{busy === "admin/settings" ? "Saving…" : "Save settings"}</Button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-sm">Rows per page</span>
+                <Select
+                  value={String(pageSize)}
+                  onValueChange={(value) => {
+                    if (value) setPagination({ pageSize: Number(value), pageIndex: 0 });
+                  }}
+                >
+                  <SelectTrigger aria-label="Rows per page" size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {[10, 25, 50, 100].map((size) => (
+                        <SelectItem key={size} value={String(size)}>
+                          {size}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-2">
+                <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
+                  Page {pageIndex + 1} of {table.getPageCount()}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!table.getCanPreviousPage()}
+                  onClick={() => table.previousPage()}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!table.getCanNextPage()}
+                  onClick={() => table.nextPage()}
+                >
+                  Next
+                </Button>
+              </div>
             </div>
-          </form>
-        </CardContent>
-      </Card>
-    )}
-    </TabsContent>
-    <TabsContent value="users" className="grid min-w-0 gap-6">
-    <div className="flex justify-end"><Button onClick={() => setCreateOpen(true)}>Create user</Button></div>
-    <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent><DialogHeader><DialogTitle>Create user</DialogTitle><DialogDescription>The namespace must already be enabled for this tenant.</DialogDescription></DialogHeader><form onSubmit={create}><FieldGroup><Field><FieldLabel htmlFor="user-email">Email</FieldLabel><Input id="user-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required/></Field><div className="grid gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="user-display-name">Display name (optional)</FieldLabel><Input id="user-display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={80}/></Field><Field><FieldLabel htmlFor="user-namespace">Namespace</FieldLabel><Input id="user-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} required/></Field></div><Button type="submit" disabled={busy !== "" || !email.trim()}>{busy ? "Working…" : "Create user"}</Button></FieldGroup></form></DialogContent></Dialog>
-    <Dialog open={Boolean(quotaUser)} onOpenChange={(open) => { if (!open) setQuotaUser(null); }}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Namespace quota</DialogTitle>
-          <DialogDescription>Set a custom owned-namespace limit for {quotaUser?.displayName || quotaUser?.email}, or leave blank to use the platform default.</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={saveQuota}>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="user-quota-input">Max owned namespaces</FieldLabel>
-              <Input id="user-quota-input" type="number" min="0" value={quotaValue} onChange={(event) => setQuotaValue(event.target.value)} placeholder="Use platform default" />
-              <FieldDescription>Currently owns {quotaUser?.ownedNamespaces ?? 0} namespace(s).</FieldDescription>
-            </Field>
-          </FieldGroup>
-          <DialogFooter className="mt-6">
-            <Button type="button" variant="outline" onClick={() => setQuotaUser(null)}>Cancel</Button>
-            <Button type="submit" disabled={busy !== ""}>{busy ? "Saving…" : "Save quota"}</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-    <Card><CardHeader><CardTitle>Tenant users</CardTitle><CardDescription>Manage roles, quotas, account status, sandbox ownership, and API tokens.</CardDescription></CardHeader><CardContent>{users === undefined ? <TableSkeleton label="Loading users" /> : users === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading users</Button> : <div className="overflow-x-auto"><Table className="min-w-[960px]"><TableHeader><TableRow><TableHead>User</TableHead><TableHead>Email</TableHead><TableHead>Namespace</TableHead><TableHead>Quota</TableHead><TableHead>Status</TableHead><TableHead>Role</TableHead><TableHead>Created</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader><TableBody>{users.map((user) => <TableRow key={user.id}><TableCell><span className="font-medium">{user.displayName || user.email}</span><span className="block font-mono text-xs text-muted-foreground">{user.id}</span></TableCell><TableCell>{user.email}</TableCell><TableCell>{user.namespace || "-"}</TableCell><TableCell className="font-mono text-xs">{user.ownedNamespaces ?? 0}/{user.effectiveMaxOwnedNamespaces ?? "-"}</TableCell><TableCell><StatusBadge status={user.disabled ? "disabled" : "enabled"} label={user.disabled ? "Disabled" : "Enabled"}/></TableCell><TableCell><Select value={user.role} onValueChange={(role) => { if (role) void mutate(`admin/users/${encodeURIComponent(user.id)}/role`, "PATCH", { role }); }}><SelectTrigger className="w-32" aria-label={`Role for ${user.displayName || user.email}`}><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="user">User</SelectItem><SelectItem value="admin">Admin</SelectItem></SelectGroup></SelectContent></Select></TableCell><TableCell>{new Date(user.created).toLocaleDateString()}</TableCell><TableCell><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => { setQuotaUser(user); setQuotaValue(user.maxOwnedNamespaces != null ? String(user.maxOwnedNamespaces) : ""); }}>Quota</Button><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => void mutate(`admin/users/${encodeURIComponent(user.id)}`, "PATCH", { disabled: !user.disabled })}>{user.disabled ? "Enable" : "Disable"}</Button><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => void showSandboxes(user)}>Sandboxes</Button><Button variant="outline" size="sm" disabled={busy !== ""} onClick={() => void mutate(`admin/users/${encodeURIComponent(user.id)}/tokens`, "POST")}>Issue token</Button></div></TableCell></TableRow>)}</TableBody></Table></div>}</CardContent></Card>
-    {sandboxUser && <Card><CardHeader><CardTitle>User sandboxes</CardTitle><CardDescription>{sandboxUser}</CardDescription></CardHeader><CardContent>{busy === sandboxUser ? <TableSkeleton label="Loading user sandboxes" /> : sandboxes.length ? <div className="grid gap-2">{sandboxes.map((item) => <div className="flex items-center justify-between gap-4 border-b py-2" key={item.name}><span>{item.name} <StatusBadge status={item.phase}/></span><Button variant="destructive" size="sm" disabled={busy !== ""} onClick={() => void mutate(`admin/users/${encodeURIComponent(sandboxUser)}/sandboxes/${encodeURIComponent(item.name)}`, "DELETE")}>Delete sandbox</Button></div>)}</div> : <p className="text-sm text-muted-foreground">No sandboxes for this user.</p>}</CardContent></Card>}
-    {issued && <Card><CardHeader><CardTitle>New API token</CardTitle><CardDescription>This token is shown once. Copy it now and store it securely.</CardDescription></CardHeader><CardContent><p className="break-all font-mono text-sm">{issued.token}</p><p className="mt-2 text-xs text-muted-foreground">Token ID: {issued.id}</p><Field className="mt-4"><FieldLabel htmlFor="revoke-token-id">Token ID to revoke</FieldLabel><Input id="revoke-token-id" value={revokeTokenID} onChange={(event) => setRevokeTokenID(event.target.value)} placeholder={issued.id}/><Button variant="outline" disabled={busy !== "" || !revokeTokenID.trim()} onClick={() => { void mutate(`admin/users/${encodeURIComponent(issued.userID)}/tokens/${encodeURIComponent(revokeTokenID.trim())}`, "DELETE"); setIssued(null); setRevokeTokenID(""); }}>Revoke token</Button></Field></CardContent></Card>}
-    </TabsContent>
-  </Tabs>;
+          </>
+        )}
+        <Dialog
+          open={Boolean(selected)}
+          onOpenChange={(open) => {
+            if (!open && !busy) {
+              setSelectedId("");
+              setIssued(null);
+              setRevokeTokenID("");
+            }
+          }}
+        >
+          {selected && (
+            <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+              <DialogHeader>
+                <DialogTitle>Manage user</DialogTitle>
+                <DialogDescription className="wrap-anywhere">
+                  {selected.email} · {selected.id}
+                </DialogDescription>
+              </DialogHeader>
+              <Tabs
+                defaultValue="account"
+                className="min-w-0 gap-5"
+                onValueChange={(value) => {
+                  if (value === "sandboxes" && !sandboxUser && !busy) void showSandboxes(selected);
+                }}
+              >
+                <TabsList variant="line" aria-label="User settings">
+                  <TabsTrigger value="account">Account</TabsTrigger>
+                  <TabsTrigger value="sandboxes">
+                    Sandboxes
+                  </TabsTrigger>
+                  <TabsTrigger value="tokens">API tokens</TabsTrigger>
+                </TabsList>
+                <TabsContent value="account">
+                  <FieldGroup>
+                    <Field orientation="horizontal">
+                      <FieldLabel htmlFor="user-role">Role</FieldLabel>
+                      <Select
+                        value={selected.role}
+                        disabled={!!busy}
+                        onValueChange={(role) => {
+                          if (role) void mutate(userPath + "/role", "PATCH", { role });
+                        }}
+                      >
+                        <SelectTrigger id="user-role" className="w-32">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem value="user">User</SelectItem>
+                            <SelectItem value="admin">Admin</SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field orientation="horizontal">
+                      <FieldLabel htmlFor="user-enabled">Account enabled</FieldLabel>
+                      <Switch
+                        id="user-enabled"
+                        disabled={!!busy}
+                        checked={!selected.disabled}
+                        onCheckedChange={(enabled) => void mutate(userPath, "PATCH", { disabled: !enabled })}
+                      />
+                    </Field>
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void mutate(userPath + "/quota", "PATCH", {
+                          maxOwnedNamespaces: quotaValue.trim() === "" ? null : Number(quotaValue),
+                        });
+                      }}
+                    >
+                      <Field>
+                        <FieldLabel htmlFor="user-quota">Max owned namespaces</FieldLabel>
+                        <div className="flex gap-2">
+                          <Input
+                            id="user-quota"
+                            type="number"
+                            min="0"
+                            value={quotaValue}
+                            onChange={(event) => setQuotaValue(event.target.value)}
+                            placeholder="Platform default"
+                          />
+                          <Button
+                            type="submit"
+                            disabled={
+                              !!busy || quotaValue === (selected.maxOwnedNamespaces?.toString() ?? "")
+                            }
+                          >
+                            Save quota
+                          </Button>
+                        </div>
+                        <FieldDescription>
+                          This user owns {selected.ownedNamespaces ?? 0} namespaces. Leave blank to use the platform
+                          default.
+                        </FieldDescription>
+                      </Field>
+                    </form>
+                  </FieldGroup>
+                </TabsContent>
+                <TabsContent value="sandboxes" className="grid gap-3">
+                  {busy === selected.id ? (
+                    <TableSkeleton label="Loading sandboxes" />
+                  ) : !sandboxUser ? (
+                    <Button variant="outline" disabled={!!busy} onClick={() => void showSandboxes(selected)}>
+                      Retry loading sandboxes
+                    </Button>
+                  ) : sandboxes.length ? (
+                    sandboxes.map((item) => (
+                      <div key={item.name} className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="wrap-anywhere">
+                          {item.name} <StatusBadge status={item.phase} />
+                        </span>
+                        {confirmDelete === item.name ? (
+                          <div className="flex gap-2">
+                            <Button variant="outline" size="sm" onClick={() => setConfirmDelete("")}>
+                              Cancel
+                            </Button>
+                            <Button
+                              variant="destructive"
+                              disabled={!!busy}
+                              size="sm"
+                              onClick={async () => {
+                                if (
+                                  await mutate(
+                                    userPath + "/sandboxes/" + encodeURIComponent(item.name),
+                                    "DELETE",
+                                  )
+                                ) {
+                                  setConfirmDelete("");
+                                  setSandboxes((current) => current.filter((s) => s.name !== item.name));
+                                }
+                              }}
+                            >
+                              Confirm deletion
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!!busy}
+                            onClick={() => setConfirmDelete(item.name)}
+                          >
+                            Delete
+                          </Button>
+                        )}
+                      </div>
+                    ))
+                  ) : (
+                    <Empty>
+                      <EmptyHeader>
+                        <EmptyTitle>No sandboxes</EmptyTitle>
+                      </EmptyHeader>
+                    </Empty>
+                  )}
+                </TabsContent>
+                <TabsContent value="tokens" className="grid min-w-0 gap-5">
+                  {issued ? (
+                    <Field>
+                      <FieldLabel htmlFor="issued-token">New API token</FieldLabel>
+                      <Input
+                        id="issued-token"
+                        readOnly
+                        value={issued.token}
+                        onFocus={(e) => e.target.select()}
+                      />
+                      <FieldDescription>
+                        Copy this token before closing the dialog. You won’t see it again.
+                      </FieldDescription>
+                    </Field>
+                  ) : (
+                    <Button disabled={!!busy} onClick={() => void mutate(userPath + "/tokens", "POST")}>
+                      Issue token
+                    </Button>
+                  )}
+                  <Field>
+                    <FieldLabel htmlFor="revoke-token-id">Token ID</FieldLabel>
+                    <Input
+                      id="revoke-token-id"
+                      value={revokeTokenID}
+                      onChange={(e) => setRevokeTokenID(e.target.value)}
+                    />
+                    <Button
+                      variant="destructive"
+                      disabled={!!busy || !revokeTokenID.trim()}
+                      onClick={async () => {
+                        const id = revokeTokenID.trim();
+                        if (await mutate(userPath + "/tokens/" + encodeURIComponent(id), "DELETE")) {
+                          if (issued?.id === id) setIssued(null);
+                          setRevokeTokenID("");
+                        }
+                      }}
+                    >
+                      Revoke token
+                    </Button>
+                  </Field>
+                </TabsContent>
+              </Tabs>
+            </DialogContent>
+          )}
+        </Dialog>
+      </TabsContent>
+    </Tabs>
+  );
 }

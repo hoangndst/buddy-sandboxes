@@ -1,16 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
   Select,
   SelectContent,
@@ -19,14 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { toast } from "@/components/ui/toast";
@@ -54,88 +43,89 @@ type AuditPage = {
 
 const ALL_VALUE = "__all__";
 
+const columns: ColumnDef<NamespaceAuditEvent>[] = [
+  {
+    accessorKey: "occurredAt",
+    header: "Time",
+    cell: ({ row }) => new Date(row.original.occurredAt).toLocaleString(),
+  },
+  {
+    id: "actor",
+    header: "Actor",
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-52 wrap-anywhere whitespace-normal">
+        {item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}
+        <span className="block text-muted-foreground">{item.actorType}</span>
+      </div>
+    ),
+  },
+  { accessorKey: "action", header: "Action", cell: ({ row }) => <code>{row.original.action}</code> },
+  {
+    id: "resource",
+    header: "Resource",
+    cell: ({ row: { original: item } }) => (
+      <code className="block max-w-xs wrap-anywhere whitespace-normal">
+        {[item.resourceType, item.resourceId].filter(Boolean).join("/")}
+      </code>
+    ),
+  },
+  {
+    accessorKey: "outcome",
+    header: "Outcome",
+    cell: ({ row }) => (
+      <Badge variant={row.original.outcome === "succeeded" ? "secondary" : "destructive"}>
+        {row.original.outcome}
+      </Badge>
+    ),
+  },
+];
+
 export function AuditLog({ namespace }: { namespace: string }) {
-  const [items, setItems] = useState<NamespaceAuditEvent[] | null>();
-  const [nextCursor, setNextCursor] = useState("");
-  const [hasMore, setHasMore] = useState(false);
+  "use no memo"; // TanStack Table v8 reads mutable table state during render.
+  const [page, setPage] = useState<AuditPage | null>();
+  const [cursors, setCursors] = useState([""]);
+  const [pageSize, setPageSize] = useState(25);
   const [resourceType, setResourceType] = useState("");
   const [outcome, setOutcome] = useState("");
-  const [loadingMore, setLoadingMore] = useState(false);
-  const filterGenRef = useRef(0);
+  const [retry, setRetry] = useState(0);
+  const pageIndex = cursors.length - 1;
+  const cursor = cursors[pageIndex];
 
-  const loadPage = useCallback(
-    async (cursor: string) => {
-      const gen = filterGenRef.current;
-      const query = new URLSearchParams({ limit: "25" });
-      if (resourceType) query.set("resourceType", resourceType);
-      if (outcome) query.set("outcome", outcome);
-      if (cursor) query.set("cursor", cursor);
-      const response = await gatewayClientFetch(
-        `/api/gateway/namespaces/${encodeURIComponent(namespace)}/audit?${query}`,
-        { cache: "no-store" },
-      );
-      if (!response.ok) throw new Error(await readGatewayError(response));
-      const page = (await response.json()) as AuditPage;
-      if (gen !== filterGenRef.current) return;
-      setItems((current) =>
-        current ? [...current, ...(page.items ?? [])] : (page.items ?? []),
-      );
-      setNextCursor(page.nextCursor ?? "");
-      setHasMore(Boolean(page.hasMore));
-    },
-    [namespace, outcome, resourceType],
-  );
+  function navigate(history: string[]) {
+    setPage(undefined);
+    setCursors(history);
+  }
 
   useEffect(() => {
-    const gen = ++filterGenRef.current;
-    let active = true;
-    const query = new URLSearchParams({ limit: "25" });
+    const controller = new AbortController();
+    const query = new URLSearchParams({ limit: String(pageSize) });
     if (resourceType) query.set("resourceType", resourceType);
     if (outcome) query.set("outcome", outcome);
-    gatewayClientFetch(
-      `/api/gateway/namespaces/${encodeURIComponent(namespace)}/audit?${query}`,
-      { cache: "no-store" },
-    )
+    if (cursor) query.set("cursor", cursor);
+    gatewayClientFetch(`/api/gateway/namespaces/${encodeURIComponent(namespace)}/audit?${query}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then(async (response) => {
         if (!response.ok) throw new Error(await readGatewayError(response));
         return (await response.json()) as AuditPage;
       })
-      .then((page) => {
-        if (!active || gen !== filterGenRef.current) return;
-        setItems(page.items ?? []);
-        setNextCursor(page.nextCursor ?? "");
-        setHasMore(Boolean(page.hasMore));
+      .then((data) => {
+        if (!controller.signal.aborted) setPage(data);
       })
       .catch((cause: unknown) => {
-        if (!active || gen !== filterGenRef.current) return;
-        setItems(null);
+        if (controller.signal.aborted) return;
+        setPage(null);
         toast.add({
           title: "Could not load audit log",
           description: cause instanceof Error ? cause.message : undefined,
           type: "error",
         });
       });
-    return () => {
-      active = false;
-    };
-  }, [namespace, outcome, resourceType]);
+    return () => controller.abort();
+  }, [namespace, resourceType, outcome, pageSize, cursor, retry]);
 
-  async function handleLoadMore() {
-    if (!nextCursor) return;
-    setLoadingMore(true);
-    try {
-      await loadPage(nextCursor);
-    } catch (cause) {
-      toast.add({
-        title: "Could not load more audit events",
-        description: cause instanceof Error ? cause.message : undefined,
-        type: "error",
-      });
-    } finally {
-      setLoadingMore(false);
-    }
-  }
-
+  const items = page?.items;
   const [search, setSearch] = useState("");
   const term = search.trim().toLowerCase();
   const matches =
@@ -156,13 +146,22 @@ export function AuditLog({ namespace }: { namespace: string }) {
         .includes(term),
     ) ?? [];
 
+  const table = useReactTable({
+    data: matches,
+    columns,
+    getCoreRowModel: getCoreRowModel(),
+    getRowId: (event) => event.eventId,
+    manualPagination: true,
+    state: { pagination: { pageIndex, pageSize } },
+    pageCount: -1,
+  });
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap gap-2">
         <Input
           type="search"
-          aria-label="Search loaded audit events"
-          placeholder="Search loaded events by actor, action, or resource"
+          aria-label="Search audit events on this page"
+          placeholder="Search this page by actor, action, or resource"
           className="w-full sm:max-w-sm"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -170,9 +169,7 @@ export function AuditLog({ namespace }: { namespace: string }) {
         <Select
           value={resourceType || ALL_VALUE}
           onValueChange={(next) => {
-            setItems(undefined);
-            setNextCursor("");
-            setHasMore(false);
+            navigate([""]);
             setResourceType(next === ALL_VALUE ? "" : (next ?? ""));
           }}
         >
@@ -196,9 +193,7 @@ export function AuditLog({ namespace }: { namespace: string }) {
         <Select
           value={outcome || ALL_VALUE}
           onValueChange={(next) => {
-            setItems(undefined);
-            setNextCursor("");
-            setHasMore(false);
+            navigate([""]);
             setOutcome(next === ALL_VALUE ? "" : (next ?? ""));
           }}
         >
@@ -216,19 +211,23 @@ export function AuditLog({ namespace }: { namespace: string }) {
         </Select>
       </div>
 
-      {items === undefined ? (
+      {page === undefined ? (
         <TableSkeleton label="Loading audit log" />
-      ) : items === null ? (
-        <Button variant="outline" onClick={() => window.location.reload()}>
+      ) : page === null ? (
+        <Button
+          variant="outline"
+          onClick={() => {
+            setPage(undefined);
+            setRetry((n) => n + 1);
+          }}
+        >
           Retry loading audit log
         </Button>
       ) : matches.length === 0 ? (
         <Empty>
           <EmptyHeader>
             <EmptyTitle>
-              {term || resourceType || outcome
-                ? "No matching events"
-                : "No audit events"}
+              {term || resourceType || outcome ? "No matching events on this page" : "No audit events"}
             </EmptyTitle>
             <EmptyDescription>
               {term || resourceType || outcome
@@ -239,69 +238,80 @@ export function AuditLog({ namespace }: { namespace: string }) {
         </Empty>
       ) : (
         <div className="min-w-0 border">
-          <Table className="min-w-[680px]">
+          <Table aria-label="Audit log">
             <TableHeader>
-              <TableRow>
-                <TableHead>Time</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Resource</TableHead>
-                <TableHead>Outcome</TableHead>
-              </TableRow>
+              {table.getHeaderGroups().map((group) => (
+                <TableRow key={group.id}>
+                  {group.headers.map((header) => (
+                    <TableHead key={header.id}>
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              ))}
             </TableHeader>
             <TableBody>
-              {matches.map((item) => (
-                <TableRow key={item.eventId}>
-                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                    {new Date(item.occurredAt).toLocaleString()}
-                  </TableCell>
-                  <TableCell>
-                    <span className="text-sm">
-                      {item.actorDisplayName ||
-                        item.actorEmail ||
-                        item.actorUserId ||
-                        "System"}
-                    </span>
-                    <span className="block font-mono text-xs text-muted-foreground">
-                      {item.actorType}
-                    </span>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {item.action}
-                  </TableCell>
-                  <TableCell className="max-w-xs font-mono text-xs wrap-anywhere whitespace-normal text-muted-foreground">
-                    {item.resourceType}
-                    {item.resourceId ? `/${item.resourceId}` : ""}
-                  </TableCell>
-                  <TableCell>
-                    <Badge
-                      variant={
-                        item.outcome === "succeeded"
-                          ? "secondary"
-                          : "destructive"
-                      }
-                    >
-                      {item.outcome}
-                    </Badge>
-                  </TableCell>
+              {table.getRowModel().rows.map((row) => (
+                <TableRow key={row.id}>
+                  {row.getVisibleCells().map((cell) => (
+                    <TableCell key={cell.id}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </TableCell>
+                  ))}
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
       )}
-      {hasMore && (
-        <div className="flex justify-center">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-sm">Rows per page</span>
+          <Select
+            value={String(pageSize)}
+            onValueChange={(value) => {
+              if (value && Number(value) !== pageSize) {
+                setPageSize(Number(value));
+                navigate([""]);
+              }
+            }}
+          >
+            <SelectTrigger aria-label="Rows per page" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {[10, 25, 50, 100].map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {size}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
+            Page {pageIndex + 1}
+          </span>
           <Button
             variant="outline"
             size="sm"
-            disabled={loadingMore}
-            onClick={() => void handleLoadMore()}
+            disabled={!table.getCanPreviousPage()}
+            onClick={() => navigate(cursors.slice(0, -1))}
           >
-            {loadingMore ? "Loading…" : "Load more"}
+            Previous
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!page?.hasMore || !page.nextCursor}
+            onClick={() => page?.nextCursor && navigate([...cursors, page.nextCursor])}
+          >
+            Next
           </Button>
         </div>
-      )}
+      </div>
     </div>
   );
 }
