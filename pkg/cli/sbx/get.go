@@ -127,7 +127,7 @@ Supported resource types:
 				if err != nil {
 					return err
 				}
-				if flagOutput == "json" {
+				if flagOutput == outputJSON {
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(operation)
 				}
 				_, err = fmt.Fprintf(cmd.OutOrStdout(),
@@ -144,6 +144,10 @@ Supported resource types:
 				return runGetExecutions(cmd, c, flagTask, resourceName, flagOutput)
 			case resourceAgents, resourceAgent:
 				return runGetAgents(cmd, c, resourceName, flagOutput)
+			case resourceThreads, resourceThread:
+				return runGetThreads(cmd, c, resourceName, flagWorkspace, flagOutput)
+			case "agent-memories", "agent-memory":
+				return runGetAgentMemories(cmd, c, resourceName, flagWorkspace, flagOutput)
 			case "namespaces", "namespace", "ns":
 				return runGetNamespaces(cmd, c, resourceName, flagOutput)
 			case "members", "member":

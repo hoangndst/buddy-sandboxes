@@ -399,8 +399,9 @@ const (
 // CreateTaskRequest defines the payload to submit an autonomous task.
 type CreateTaskRequest struct {
 	Namespace      string   `json:"namespace,omitempty"`
+	ThreadID       string   `json:"threadId,omitempty"`
 	WorkspaceName  string   `json:"workspaceName,omitempty"`
-	AgentID        string   `json:"agentId"`
+	AgentID        string   `json:"agentId,omitempty"`
 	CredentialID   *string  `json:"credentialId,omitempty"`
 	ModelName      *string  `json:"modelName,omitempty"`
 	Prompt         string   `json:"prompt"`
@@ -417,6 +418,7 @@ type TaskResponse struct {
 	ID                string     `json:"id"`
 	UserID            string     `json:"userId"`
 	Namespace         string     `json:"namespace"`
+	ThreadID          *string    `json:"threadId,omitempty"`
 	AgentID           *string    `json:"agentId,omitempty"`
 	AgentName         *string    `json:"agentName,omitempty"`
 	CredentialID      *string    `json:"credentialId,omitempty"`
@@ -450,11 +452,92 @@ type ListTasksResponse struct {
 	Tasks []TaskResponse `json:"tasks"`
 }
 
+// CreateThreadRequest represents a request to create a persistent agent thread.
+type CreateThreadRequest struct {
+	Namespace     string `json:"namespace,omitempty"`
+	AgentID       string `json:"agentId"`
+	WorkspaceName string `json:"workspaceName,omitempty"`
+	Title         string `json:"title,omitempty"`
+}
+
+// UpdateThreadRequest represents mutable fields on a thread.
+type UpdateThreadRequest struct {
+	Title  *string `json:"title,omitempty"`
+	Status *string `json:"status,omitempty"`
+}
+
+// ThreadResponse represents a persistent agent thread.
+type ThreadResponse struct {
+	ID            string     `json:"id"`
+	Namespace     string     `json:"namespace"`
+	UserID        *string    `json:"userId,omitempty"`
+	AgentID       *string    `json:"agentId,omitempty"`
+	AgentName     *string    `json:"agentName,omitempty"`
+	WorkspaceName string     `json:"workspaceName"`
+	Title         string     `json:"title"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+	LastTaskAt    *time.Time `json:"lastTaskAt,omitempty"`
+}
+
+// ThreadTurnResponse summarizes one task turn inside a thread.
+type ThreadTurnResponse struct {
+	TaskID      string     `json:"taskId"`
+	ExecutionID string     `json:"executionId,omitempty"`
+	Prompt      string     `json:"prompt"`
+	Response    string     `json:"response,omitempty"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
+}
+
+// GetThreadResponse returns a thread and its ordered conversation turns.
+type GetThreadResponse struct {
+	Thread ThreadResponse       `json:"thread"`
+	Turns  []ThreadTurnResponse `json:"turns"`
+}
+
+// ListThreadsResponse represents a paginated list of threads.
+type ListThreadsResponse struct {
+	Threads []ThreadResponse `json:"threads"`
+	Total   int              `json:"total"`
+	Limit   int              `json:"limit"`
+	Offset  int              `json:"offset"`
+}
+
+// AgentMemoryResponse represents a persistent memory entry (Agent Home) for an agent.
+type AgentMemoryResponse struct {
+	ID                string    `json:"id"`
+	AgentID           string    `json:"agentId"`
+	Namespace         string    `json:"namespace"`
+	WorkspaceName     string    `json:"workspaceName,omitempty"`
+	Key               string    `json:"key"`
+	Content           string    `json:"content"`
+	SourceTaskID      string    `json:"sourceTaskId,omitempty"`
+	SourceExecutionID string    `json:"sourceExecutionId,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+}
+
+// ListAgentMemoriesResponse represents persistent memories for an agent.
+type ListAgentMemoriesResponse struct {
+	Memories []AgentMemoryResponse `json:"memories"`
+}
+
+// PutAgentMemoryRequest upserts a single memory entry for an agent.
+type PutAgentMemoryRequest struct {
+	WorkspaceName string `json:"workspaceName,omitempty"`
+	Key           string `json:"key"`
+	Content       string `json:"content"`
+}
+
 // ExecutionResponse represents the API response for an execution attempt.
 type ExecutionResponse struct {
 	ID                   string         `json:"id"`
 	TaskID               string         `json:"taskId"`
 	Namespace            string         `json:"namespace"`
+	ThreadID             *string        `json:"threadId,omitempty"`
 	WorkspaceName        string         `json:"workspaceName"`
 	AttemptNumber        int            `json:"attemptNumber"`
 	WorkerID             *string        `json:"workerId,omitempty"`

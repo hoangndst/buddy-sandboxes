@@ -58,6 +58,7 @@ Supported resource types:
 	}
 
 	cmd.AddCommand(newCreateAgentCmd(opt))
+	cmd.AddCommand(newCreateThreadCmd(opt))
 	cmd.AddCommand(newCreateTaskCmd(opt))
 	cmd.AddCommand(newCreateSecretCmd(opt))
 	cmd.AddCommand(newCreateNamespaceCmd(opt))
@@ -73,6 +74,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
 		flagWorkspace    string
+		flagThread       string
 		flagPrompt       string
 		flagAgent        string
 		flagBranch       string
@@ -96,8 +98,8 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
     --max-attempts 2 --max-tokens 100000 --max-cost 500 --max-turns 20`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(flagAgent) == "" {
-				return fmt.Errorf("--agent is required")
+			if strings.TrimSpace(flagAgent) == "" && strings.TrimSpace(flagThread) == "" {
+				return fmt.Errorf("--agent is required (unless --thread is specified)")
 			}
 			if strings.TrimSpace(flagPrompt) == "" {
 				return fmt.Errorf("--prompt is required")
@@ -117,6 +119,7 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			}
 			idempKey := uuid.New().String()
 			req := &apiv1.CreateTaskRequest{
+				ThreadID:      strings.TrimSpace(flagThread),
 				WorkspaceName: strings.TrimSpace(flagWorkspace),
 				AgentID:       flagAgent,
 				Prompt:        flagPrompt,
@@ -160,7 +163,8 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 
 	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "",
 		"Target workspace name (optional; uses ephemeral scratch workspace if omitted)")
-	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required)")
+	cmd.Flags().StringVar(&flagThread, "thread", "", "Thread ID to continue a multi-turn conversation")
+	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required unless --thread is set)")
 	cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Task instructions for the agent (required)")
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target git branch")
 	cmd.Flags().IntVar(&flagMaxAttempts, "max-attempts", 1, "Maximum execution attempts")

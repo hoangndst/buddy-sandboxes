@@ -136,9 +136,11 @@ func (h *TaskHandlers) initRouter() chi.Router {
 	r.Mount("/api/v1/tasks", h.TaskRouter())
 	r.Mount("/api/v1/executions", h.ExecutionRouter())
 	r.Mount("/api/v1/agents", h.AgentRouter())
+	r.Mount("/api/v1/threads", h.ThreadRouter())
 	r.Mount("/tasks", h.TaskRouter())
 	r.Mount("/executions", h.ExecutionRouter())
 	r.Mount("/agents", h.AgentRouter())
+	r.Mount("/threads", h.ThreadRouter())
 	return r
 }
 
@@ -275,6 +277,11 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		}
 		ns = req.Namespace
 	}
+	threadID, errStatus, errMsg := h.resolveTaskThread(r, principal, ns, &req)
+	if errStatus != 0 {
+		http.Error(w, errMsg, errStatus)
+		return
+	}
 
 	trimmedAgentID, status, errMsg := h.validateTaskAgent(r, principal, ns, req.AgentID)
 	if status != 0 {
@@ -337,6 +344,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		ID:                taskID,
 		UserID:            principal.ID,
 		Namespace:         ns,
+		ThreadID:          threadID,
 		AgentID:           &trimmedAgentID,
 		CredentialID:      credID,
 		ModelName:         modelName,
@@ -430,6 +438,7 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 
 	filter := store.TaskFilter{
 		Namespace:     requestedNS,
+		ThreadID:      strings.TrimSpace(q.Get("threadId")),
 		WorkspaceName: q.Get("workspace"),
 		Status:        q.Get("status"),
 		Limit:         limit,
@@ -608,6 +617,7 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		ID:                t.ID,
 		UserID:            t.UserID,
 		Namespace:         t.Namespace,
+		ThreadID:          t.ThreadID,
 		AgentID:           t.AgentID,
 		AgentName:         t.AgentName,
 		CredentialID:      t.CredentialID,
@@ -647,6 +657,7 @@ func executionToResponse(e *store.Execution) apiv1.ExecutionResponse {
 		ID:                   e.ID,
 		TaskID:               e.TaskID,
 		Namespace:            e.Namespace,
+		ThreadID:             e.ThreadID,
 		WorkspaceName:        e.WorkspaceName,
 		AttemptNumber:        e.AttemptNumber,
 		WorkerID:             e.WorkerID,

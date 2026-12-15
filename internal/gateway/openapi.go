@@ -269,8 +269,9 @@ type CreateTaskOutput struct {
 }
 
 type ListTasksInput struct {
-	Status string `query:"status" doc:"Filter tasks by lifecycle status (pending, running, succeeded, failed, cancelled)"`
-	Limit  int    `query:"limit" doc:"Maximum number of tasks to return"`
+	ThreadID string `query:"threadId" doc:"Filter tasks by thread identifier"`
+	Status   string `query:"status" doc:"Filter tasks by lifecycle status (pending, running, succeeded, failed, cancelled)"`
+	Limit    int    `query:"limit" doc:"Maximum number of tasks to return"`
 }
 
 type ListTasksOutput struct {
@@ -357,6 +358,76 @@ type DeleteAgentInput struct {
 }
 
 type DeleteAgentOutput struct{}
+
+type ListAgentMemoriesInput struct {
+	ID        string `path:"id" doc:"Unique agent identifier" minLength:"1"`
+	Workspace string `query:"workspace" doc:"Optional workspace name filter"`
+	Global    string `query:"global" doc:"Set to true to return only namespace-global memories"`
+}
+
+type ListAgentMemoriesOutput struct {
+	Body apiv1.ListAgentMemoriesResponse
+}
+
+type PutAgentMemoryInput struct {
+	ID   string `path:"id" doc:"Unique agent identifier" minLength:"1"`
+	Body apiv1.PutAgentMemoryRequest
+}
+
+type PutAgentMemoryOutput struct {
+	Body apiv1.AgentMemoryResponse
+}
+
+type DeleteAgentMemoryInput struct {
+	ID        string `path:"id" doc:"Unique agent identifier" minLength:"1"`
+	Key       string `path:"key" doc:"Memory key" minLength:"1"`
+	Workspace string `query:"workspace" doc:"Optional workspace name"`
+}
+
+type DeleteAgentMemoryOutput struct{}
+
+type CreateThreadInput struct {
+	Body apiv1.CreateThreadRequest
+}
+
+type CreateThreadOutput struct {
+	Body apiv1.ThreadResponse
+}
+
+type ListThreadsInput struct {
+	AgentID   string `query:"agentId" doc:"Filter by agent identifier"`
+	Workspace string `query:"workspace" doc:"Filter by workspace name"`
+	Status    string `query:"status" doc:"Filter by status (active, archived)"`
+	Limit     int    `query:"limit" doc:"Maximum number of threads to return"`
+	Offset    int    `query:"offset" doc:"Pagination offset"`
+}
+
+type ListThreadsOutput struct {
+	Body apiv1.ListThreadsResponse
+}
+
+type GetThreadInput struct {
+	ID string `path:"id" doc:"Unique thread identifier" minLength:"1"`
+}
+
+type GetThreadOutput struct {
+	Body apiv1.GetThreadResponse
+}
+
+type UpdateThreadInput struct {
+	ID   string `path:"id" doc:"Unique thread identifier" minLength:"1"`
+	Body apiv1.UpdateThreadRequest
+}
+
+type UpdateThreadOutput struct {
+	Body apiv1.ThreadResponse
+}
+
+type DeleteThreadInput struct {
+	ID string `path:"id" doc:"Unique thread identifier" minLength:"1"`
+}
+
+type DeleteThreadOutput struct{}
 
 // Identity and Credential Inputs and Outputs
 
@@ -1194,6 +1265,103 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:          []string{"Agents"},
 	}, func(ctx context.Context, input *DeleteAgentInput) (*DeleteAgentOutput, error) {
 		return &DeleteAgentOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listAgentMemories",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/agents/{id}/memories",
+		Summary:       "List agent memories",
+		Description:   "Lists persistent Agent Home memories for an agent in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *ListAgentMemoriesInput) (*ListAgentMemoriesOutput, error) {
+		return &ListAgentMemoriesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "putAgentMemory",
+		Method:        http.MethodPut,
+		Path:          "/api/v1/agents/{id}/memories",
+		Summary:       "Upsert agent memory",
+		Description:   "Upserts a persistent Agent Home memory key for an agent in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *PutAgentMemoryInput) (*PutAgentMemoryOutput, error) {
+		return &PutAgentMemoryOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteAgentMemory",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/agents/{id}/memories/{key}",
+		Summary:       "Delete agent memory",
+		Description:   "Deletes a persistent Agent Home memory key for an agent in the active namespace.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Agents"},
+	}, func(ctx context.Context, input *DeleteAgentMemoryInput) (*DeleteAgentMemoryOutput, error) {
+		return &DeleteAgentMemoryOutput{}, nil
+	})
+
+	// --- Threads ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "createThread",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/threads",
+		Summary:       "Create thread",
+		Description:   "Creates a persistent multi-turn conversation thread for an agent.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Threads"},
+	}, func(ctx context.Context, input *CreateThreadInput) (*CreateThreadOutput, error) {
+		return &CreateThreadOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listThreads",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/threads",
+		Summary:       "List threads",
+		Description:   "Lists persistent agent threads in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Threads"},
+	}, func(ctx context.Context, input *ListThreadsInput) (*ListThreadsOutput, error) {
+		return &ListThreadsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getThread",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/threads/{id}",
+		Summary:       "Get thread",
+		Description:   "Retrieves a thread and its chronological conversation turns.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Threads"},
+	}, func(ctx context.Context, input *GetThreadInput) (*GetThreadOutput, error) {
+		return &GetThreadOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateThread",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/threads/{id}",
+		Summary:       "Update thread",
+		Description:   "Updates thread title or status (active or archived).",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Threads"},
+	}, func(ctx context.Context, input *UpdateThreadInput) (*UpdateThreadOutput, error) {
+		return &UpdateThreadOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteThread",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/threads/{id}",
+		Summary:       "Delete thread",
+		Description:   "Deletes a thread when no active tasks are running on it.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Threads"},
+	}, func(ctx context.Context, input *DeleteThreadInput) (*DeleteThreadOutput, error) {
+		return &DeleteThreadOutput{}, nil
 	})
 
 	// --- Identity & Credentials ---

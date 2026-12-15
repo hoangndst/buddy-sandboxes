@@ -74,6 +74,7 @@ Supported resource types:
 * [buddy-sbx create namespace](../buddy-sbx_create_namespace/)	 - Provision a new namespace owned by your account
 * [buddy-sbx create secret](../buddy-sbx_create_secret/)	 - Store a credential for a supported service
 * [buddy-sbx create task](../buddy-sbx_create_task/)	 - Create and dispatch an autonomous agent task
+* [buddy-sbx create thread](../buddy-sbx_create_thread/)	 - Create a persistent multi-turn agent thread
 * [buddy-sbx create token](../buddy-sbx_create_token/)	 - Issue a new login token for a user
 * [buddy-sbx create user](../buddy-sbx_create_user/)	 - Create a user with a generated personal namespace
 

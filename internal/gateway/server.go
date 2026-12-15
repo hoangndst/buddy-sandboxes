@@ -640,11 +640,12 @@ func NewServer(cfg Config) *Server {
 			}
 		}
 
-		// 4. Tasks, Executions, Agent Profiles
+		// 4. Tasks, Executions, Agent Profiles, Threads
 		if s.taskHandlers != nil {
 			sub.Mount("/tasks", s.taskHandlers.TaskRouter())
 			sub.Mount("/executions", s.taskHandlers.ExecutionRouter())
 			sub.Mount("/agents", s.taskHandlers.AgentRouter())
+			sub.Mount("/threads", s.taskHandlers.ThreadRouter())
 		}
 
 		// 5. Sandboxes & Overview
@@ -768,9 +769,12 @@ func (s *Server) countOverviewTasksAndAgents(ctx context.Context, ns string) (ta
 		return 0, 0, 0, err
 	}
 	tasksTotal = len(tasks)
-	const statusPending = "pending"
+	const (
+		statusPending = "pending"
+		statusRunning = "running"
+	)
 	for i := range tasks {
-		if tasks[i].Status == statusPending || tasks[i].Status == "running" {
+		if tasks[i].Status == statusPending || tasks[i].Status == statusRunning {
 			tasksActive++
 		}
 	}

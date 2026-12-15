@@ -1686,7 +1686,7 @@ func TestCreateSandboxWithAgent(t *testing.T) {
 	harnessStore := newMemHarnessStore()
 
 	shellHarness := "shell"
-	codexHarness := "codex"
+	codexHarness := testHarnessCodex
 	customHarnessID := "custom-cli"
 
 	_ = agentStore.CreateAgent(context.Background(), &store.Agent{

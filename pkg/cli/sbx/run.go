@@ -368,6 +368,7 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
 		flagWorkspace   string
+		flagThread      string
 		flagPrompt      string
 		flagAgent       string
 		flagBranch      string
@@ -386,11 +387,11 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
   # Submit a task with a specific agent and branch
   buddy-sbx run task --workspace repo-auth --agent agent-golang --prompt "Add unit tests" --branch fix/auth-tests`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(flagWorkspace) == "" {
-				return fmt.Errorf("--workspace is required")
+			if strings.TrimSpace(flagWorkspace) == "" && strings.TrimSpace(flagThread) == "" {
+				return fmt.Errorf("--workspace is required (unless --thread is specified)")
 			}
-			if strings.TrimSpace(flagAgent) == "" {
-				return fmt.Errorf("--agent is required")
+			if strings.TrimSpace(flagAgent) == "" && strings.TrimSpace(flagThread) == "" {
+				return fmt.Errorf("--agent is required (unless --thread is specified)")
 			}
 			if strings.TrimSpace(flagPrompt) == "" {
 				return fmt.Errorf("--prompt is required")
@@ -416,6 +417,7 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 			}
 
 			req := &apiv1.CreateTaskRequest{
+				ThreadID:      strings.TrimSpace(flagThread),
 				WorkspaceName: flagWorkspace,
 				AgentID:       flagAgent,
 				Prompt:        flagPrompt,
@@ -439,8 +441,9 @@ func newRunTaskCmd(opts ...*RootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace name (required)")
-	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required)")
+	cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace name (required unless --thread is set)")
+	cmd.Flags().StringVar(&flagThread, "thread", "", "Thread ID to continue a multi-turn conversation")
+	cmd.Flags().StringVarP(&flagAgent, "agent", "a", "", "Agent ID (required unless --thread is set)")
 	cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Autonomous task prompt/instructions (required)")
 	cmd.Flags().StringVarP(&flagBranch, "branch", "b", "", "Target Git branch")
 	cmd.Flags().IntVar(&flagMaxAttempts, "max-attempts", 1, "Maximum retry attempts")

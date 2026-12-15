@@ -120,7 +120,7 @@ func (m *memTaskStore) CreateTask(ctx context.Context, task *store.Task, initial
 	now := time.Now().UTC()
 	task.CreatedAt = now
 	task.UpdatedAt = now
-	task.Status = "pending"
+	task.Status = testStatusPending
 	task.ActiveExecutionID = &initialExecutionID
 	m.tasks[task.ID] = task
 
