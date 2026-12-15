@@ -14,6 +14,7 @@ export default async function NamespaceSettingsPage() {
   const namespace = identity?.activeNamespace || session.activeNamespace || identity?.namespace;
   if (!namespace) redirect("/");
   const role = identity?.activeNamespaceRole ?? "member";
+  const canViewAudit = role === "owner" || role === "admin" || identity?.role === "admin";
   return (
     <ConsoleLayout>
       <div className="mx-auto w-full max-w-3xl">
@@ -24,6 +25,7 @@ export default async function NamespaceSettingsPage() {
           key={namespace + role}
           namespace={namespace}
           role={role}
+          canViewAudit={canViewAudit}
           userId={identity?.id}
           namespaces={identity?.namespaces ?? []}
           savedName={namespaceDisplayName(identity, namespace)}
