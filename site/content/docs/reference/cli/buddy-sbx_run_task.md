@@ -32,13 +32,14 @@ buddy-sbx run task [flags]
 ### Options
 
 ```
-  -a, --agent string             Agent ID (required)
+  -a, --agent string             Agent ID (required unless --thread is set)
   -b, --branch string            Target Git branch
   -h, --help                     help for task
       --idempotency-key string   Client idempotency key (defaults to generated timestamp)
       --max-attempts int         Maximum retry attempts (default 1)
   -p, --prompt string            Autonomous task prompt/instructions (required)
-  -w, --workspace string         Workspace name (required)
+      --thread string            Thread ID to continue a multi-turn conversation
+  -w, --workspace string         Workspace name (required unless --thread is set)
 ```
 
 ### Options inherited from parent commands

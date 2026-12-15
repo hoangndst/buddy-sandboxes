@@ -133,6 +133,11 @@ type AgentMemoryStore interface {
 	UpsertAgentMemories(ctx context.Context, agentID, namespace, workspaceName, taskID, execID string, memories []store.AgentMemoryInput) error
 }
 
+// ThreadHistoryStore loads recent completed turns for multi-turn thread continuity.
+type ThreadHistoryStore interface {
+	ListRecentCompletedThreadTurns(ctx context.Context, threadID, excludeTaskID string, limit int) ([]store.ThreadTurn, error)
+}
+
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
 // and orphan sweeping.
 type TaskDispatcher struct {
@@ -938,6 +943,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		agent.Model = resolvedModel
 	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
+	d.loadThreadHistoryForPlan(ctx, agent, task)
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -1214,6 +1220,28 @@ func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *ag
 		agent.Memories = append(agent.Memories, agents.ProposedMemory{
 			Key:     m.Key,
 			Content: m.Content,
+		})
+	}
+}
+
+func (d *TaskDispatcher) loadThreadHistoryForPlan(ctx context.Context, agent *agents.Agent, task *store.Task) {
+	if agent == nil || task == nil || task.ThreadID == nil || strings.TrimSpace(*task.ThreadID) == "" {
+		return
+	}
+	historyStore, ok := d.store.(ThreadHistoryStore)
+	if !ok {
+		return
+	}
+	turns, err := historyStore.ListRecentCompletedThreadTurns(ctx, *task.ThreadID, task.ID, 10)
+	if err != nil || len(turns) == 0 {
+		return
+	}
+	agent.ThreadTurns = make([]agents.ThreadTurn, 0, len(turns))
+	for _, turn := range turns {
+		agent.ThreadTurns = append(agent.ThreadTurns, agents.ThreadTurn{
+			Prompt:   turn.Prompt,
+			Response: turn.Response,
+			Status:   turn.Status,
 		})
 	}
 }

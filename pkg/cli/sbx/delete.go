@@ -115,6 +115,12 @@ Supported resource types:
 			case resourceAgents, resourceAgent:
 				return runDeleteAgents(cmd, c, names)
 
+			case resourceThreads, resourceThread:
+				return runDeleteThreads(cmd, c, names)
+
+			case "agent-memories", "agent-memory":
+				return runDeleteAgentMemories(cmd, c, names, "")
+
 			case "namespaces", "namespace", "ns":
 				return runDeleteNamespaces(cmd, c, names)
 

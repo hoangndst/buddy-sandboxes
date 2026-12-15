@@ -254,7 +254,7 @@ func sessionRouteIsClassified(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case routeInGroup(route, "/api/v1/overview"):
 		return method == http.MethodGet
-	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"):
+	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"), routeInGroup(route, "/api/v1/threads"):
 		return true
 	case routeInGroup(route, "/api/v1/namespaces"), routeInGroup(route, "/api/v1/invitations"):
 		return true
@@ -287,12 +287,35 @@ func sessionTaskRouteAllowed(method, path string) bool {
 	case "executions":
 		return len(parts) == 4 && method == http.MethodGet || len(parts) == 5 && parts[4] == "logs" && method == http.MethodGet
 	case "agents":
-		switch {
-		case len(parts) == 3:
-			return method == http.MethodGet || method == http.MethodPost
-		case len(parts) == 4:
-			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
-		}
+		return sessionAgentRouteAllowed(method, parts)
+	case "threads":
+		return sessionThreadRouteAllowed(method, parts)
 	}
 	return false
+}
+
+func sessionAgentRouteAllowed(method string, parts []string) bool {
+	switch {
+	case len(parts) == 3:
+		return method == http.MethodGet || method == http.MethodPost
+	case len(parts) == 4:
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+	case len(parts) == 5 && parts[4] == "memories":
+		return method == http.MethodGet || method == http.MethodPut
+	case len(parts) == 6 && parts[4] == "memories" && parts[5] != "":
+		return method == http.MethodDelete
+	default:
+		return false
+	}
+}
+
+func sessionThreadRouteAllowed(method string, parts []string) bool {
+	switch len(parts) {
+	case 3:
+		return method == http.MethodGet || method == http.MethodPost
+	case 4:
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+	default:
+		return false
+	}
 }

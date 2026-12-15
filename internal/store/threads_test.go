@@ -1,0 +1,189 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestThreadsLifecycleAndSerializationPostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-thread-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agent-thr-%d", time.Now().UnixNano())
+	harnessCodex := "codex"
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Thread Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:        fmt.Sprintf("thr-%d", time.Now().UnixNano()),
+		Namespace: ns,
+		UserID:    &userID,
+		AgentID:   &agentID,
+		Title:     "Debug session",
+		Status:    ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	if th.AgentName == nil || *th.AgentName != "Thread Agent" {
+		t.Fatalf("expected agentName 'Thread Agent', got %v", th.AgentName)
+	}
+
+	task1 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 1 prompt", 2)
+	claim1 := mustClaimExecution(t, db, "worker-1")
+	if claim1.TaskID != task1.ID || claim1.ThreadID == nil || *claim1.ThreadID != th.ID {
+		t.Fatalf("expected claim1 for task1 on thread %s, got %+v", th.ID, claim1)
+	}
+	if err := db.DeleteThread(ctx, th.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict deleting active thread, got %v", err)
+	}
+
+	retryExecID := fmt.Sprintf("exec1-r2-%d", time.Now().UnixNano())
+	retried, err := db.CompleteExecution(ctx, claim1.ID, ExecutionResult{Status: "failed", ErrorMessage: "transient"}, retryExecID)
+	if err != nil || !retried {
+		t.Fatalf("complete attempt 1: retried=%v err=%v", retried, err)
+	}
+	retryExec, err := db.GetExecution(ctx, retryExecID)
+	if err != nil || retryExec.ThreadID == nil || *retryExec.ThreadID != th.ID {
+		t.Fatalf("expected retry execution to preserve thread_id %s, got %+v err=%v", th.ID, retryExec, err)
+	}
+
+	claimRetry := mustClaimExecution(t, db, "worker-1")
+	if claimRetry.ID != retryExecID {
+		t.Fatalf("expected claim retry %s, got %s", retryExecID, claimRetry.ID)
+	}
+
+	task2 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 2 prompt", 1)
+	if claimBlocked, err := db.ClaimNextExecution(ctx, "worker-2"); err != nil {
+		t.Fatalf("claimBlocked: %v", err)
+	} else if claimBlocked != nil && claimBlocked.TaskID == task2.ID {
+		t.Fatalf("expected task2 to be serialized behind active task1 on thread %s", th.ID)
+	}
+
+	if _, err := db.CompleteExecution(ctx, claimRetry.ID, ExecutionResult{Status: "succeeded", Response: "Turn 1 answer"}, ""); err != nil {
+		t.Fatalf("complete retry: %v", err)
+	}
+
+	claim2 := mustClaimExecution(t, db, "worker-2")
+	if claim2.TaskID != task2.ID {
+		t.Fatalf("expected task2 to be claimed after task1 finished, got %+v", claim2)
+	}
+	recent, err := db.ListRecentCompletedThreadTurns(ctx, th.ID, task2.ID, 10)
+	if err != nil || len(recent) != 1 || recent[0].TaskID != task1.ID || recent[0].Response != "Turn 1 answer" {
+		t.Fatalf("unexpected recent turns: %+v err=%v", recent, err)
+	}
+
+	if _, err := db.CompleteExecution(ctx, claim2.ID, ExecutionResult{Status: "succeeded", Response: "Turn 2 answer"}, ""); err != nil {
+		t.Fatalf("complete task2: %v", err)
+	}
+	if err := db.DeleteThread(ctx, th.ID); err != nil {
+		t.Fatalf("delete completed thread: %v", err)
+	}
+	if gotTask1, err := db.GetTask(ctx, task1.ID); err != nil || gotTask1.ThreadID != nil {
+		t.Fatalf("expected task1.thread_id NULL after thread delete, got %+v err=%v", gotTask1, err)
+	}
+}
+
+func mustCreateThreadTask(t *testing.T, db *Postgres, userID, ns, threadID, agentID, prompt string, maxAttempts int) *Task {
+	t.Helper()
+	task, isNew, err := db.CreateTask(t.Context(), &Task{
+		ID:             fmt.Sprintf("task-%d", time.Now().UnixNano()),
+		UserID:         userID,
+		Namespace:      ns,
+		ThreadID:       &threadID,
+		AgentID:        &agentID,
+		Prompt:         prompt,
+		IdempotencyKey: fmt.Sprintf("idem-%d", time.Now().UnixNano()),
+		MaxAttempts:    maxAttempts,
+	}, fmt.Sprintf("exec-%d", time.Now().UnixNano()))
+	if err != nil || !isNew {
+		t.Fatalf("create task %q: isNew=%v err=%v", prompt, isNew, err)
+	}
+	return task
+}
+
+func mustClaimExecution(t *testing.T, db *Postgres, workerID string) *Execution {
+	t.Helper()
+	claim, err := db.ClaimNextExecution(t.Context(), workerID)
+	if err != nil || claim == nil {
+		t.Fatalf("claim execution (%s): claim=%+v err=%v", workerID, claim, err)
+	}
+	return claim
+}
+
+func TestAgentMemoriesAPIPutListDeletePostgres(t *testing.T) {
+	db, _ := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-mem-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agent-mem-%d", time.Now().UnixNano())
+	harnessCodex := "codex"
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Memory Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	if _, err := db.PutAgentMemory(ctx, agentID, ns, "", "bad/key", "val"); err == nil {
+		t.Fatalf("expected invalid key with '/' to be rejected")
+	}
+
+	m1, err := db.PutAgentMemory(ctx, agentID, ns, "", "style", "Use table-driven tests")
+	if err != nil {
+		t.Fatalf("put global memory: %v", err)
+	}
+	if m1.Key != "style" || m1.WorkspaceName != "" {
+		t.Fatalf("unexpected global memory: %+v", m1)
+	}
+
+	if _, err := db.PutAgentMemory(ctx, agentID, ns, "ws-a", "repo-note", "Run go test ./..."); err != nil {
+		t.Fatalf("put workspace memory: %v", err)
+	}
+
+	all, err := db.ListAgentMemoriesForAPI(ctx, agentID, ns, "", false, 200)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 memories, got %d err=%v", len(all), err)
+	}
+	globalOnly, err := db.ListAgentMemoriesForAPI(ctx, agentID, ns, "", true, 200)
+	if err != nil || len(globalOnly) != 1 || globalOnly[0].Key != "style" {
+		t.Fatalf("expected 1 global memory, got %+v err=%v", globalOnly, err)
+	}
+
+	if err := db.DeleteAgentMemory(ctx, agentID, ns, "", "style"); err != nil {
+		t.Fatalf("delete memory: %v", err)
+	}
+	if err := db.DeleteAgentMemory(ctx, agentID, ns, "", "style"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
+	}
+}

@@ -34,6 +34,15 @@ func (h *TaskHandlers) AgentRouter() chi.Router {
 		agent.Delete("/", func(w http.ResponseWriter, r *http.Request) {
 			h.DeleteAgentHandler(w, r, chi.URLParam(r, "id"))
 		})
+		agent.Get("/memories", func(w http.ResponseWriter, r *http.Request) {
+			h.ListAgentMemoriesHandler(w, r, chi.URLParam(r, "id"))
+		})
+		agent.Put("/memories", func(w http.ResponseWriter, r *http.Request) {
+			h.PutAgentMemoryHandler(w, r, chi.URLParam(r, "id"))
+		})
+		agent.Delete("/memories/{key}", func(w http.ResponseWriter, r *http.Request) {
+			h.DeleteAgentMemoryHandler(w, r, chi.URLParam(r, "id"), chi.URLParam(r, "key"))
+		})
 	})
 	return r
 }

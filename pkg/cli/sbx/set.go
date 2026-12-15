@@ -42,6 +42,8 @@ Supported subcommands:
 	cmd.AddCommand(newSetSecretCmd(opt))
 	cmd.AddCommand(newSetNamespaceCmd(opt))
 	cmd.AddCommand(newSetMemberRoleCmd(opt))
+	cmd.AddCommand(newSetThreadCmd(opt))
+	cmd.AddCommand(newSetAgentMemoryCmd(opt))
 
 	return cmd
 }

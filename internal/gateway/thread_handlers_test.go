@@ -1,0 +1,301 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+)
+
+type memThreadTaskStore struct {
+	*memTaskStore
+	tmu     sync.RWMutex
+	threads map[string]*store.Thread
+}
+
+func newMemThreadTaskStore() *memThreadTaskStore {
+	return &memThreadTaskStore{
+		memTaskStore: newMemTaskStore(),
+		threads:      make(map[string]*store.Thread),
+	}
+}
+
+func (m *memThreadTaskStore) CreateThread(_ context.Context, th *store.Thread) (*store.Thread, error) {
+	m.tmu.Lock()
+	defer m.tmu.Unlock()
+	now := time.Now().UTC()
+	cp := *th
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	m.threads[cp.ID] = &cp
+	return &cp, nil
+}
+
+func (m *memThreadTaskStore) GetThread(_ context.Context, id string) (*store.Thread, error) {
+	m.tmu.RLock()
+	defer m.tmu.RUnlock()
+	th, ok := m.threads[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := *th
+	return &cp, nil
+}
+
+func (m *memThreadTaskStore) ListThreads(_ context.Context, filter store.ThreadFilter) ([]store.Thread, int, error) {
+	m.tmu.RLock()
+	defer m.tmu.RUnlock()
+	out := make([]store.Thread, 0, len(m.threads))
+	for _, th := range m.threads {
+		if filter.Namespace != "" && th.Namespace != filter.Namespace {
+			continue
+		}
+		if filter.UserID != "" && (th.UserID == nil || *th.UserID != filter.UserID) {
+			continue
+		}
+		if filter.AgentID != "" && (th.AgentID == nil || *th.AgentID != filter.AgentID) {
+			continue
+		}
+		if filter.WorkspaceName != "" && th.WorkspaceName != filter.WorkspaceName {
+			continue
+		}
+		if filter.Status != "" && th.Status != filter.Status {
+			continue
+		}
+		out = append(out, *th)
+	}
+	return out, len(out), nil
+}
+
+func (m *memThreadTaskStore) UpdateThread(_ context.Context, id string, title, status *string) (*store.Thread, error) {
+	m.tmu.Lock()
+	defer m.tmu.Unlock()
+	th, ok := m.threads[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	if title != nil {
+		th.Title = *title
+	}
+	if status != nil {
+		th.Status = *status
+	}
+	th.UpdatedAt = time.Now().UTC()
+	cp := *th
+	return &cp, nil
+}
+
+func (m *memThreadTaskStore) DeleteThread(_ context.Context, id string) error {
+	m.tmu.Lock()
+	defer m.tmu.Unlock()
+	if _, ok := m.threads[id]; !ok {
+		return store.ErrNotFound
+	}
+	m.memTaskStore.mu.RLock()
+	defer m.memTaskStore.mu.RUnlock()
+	for _, t := range m.memTaskStore.tasks {
+		if t.ThreadID != nil && *t.ThreadID == id && (t.Status == "pending" || t.Status == "running") {
+			return store.ErrConflict
+		}
+	}
+	delete(m.threads, id)
+	return nil
+}
+
+func (m *memThreadTaskStore) ListThreadTurns(_ context.Context, threadID string, _ int) ([]store.ThreadTurn, error) {
+	m.memTaskStore.mu.RLock()
+	defer m.memTaskStore.mu.RUnlock()
+	var turns []store.ThreadTurn
+	for _, t := range m.memTaskStore.tasks {
+		if t.ThreadID != nil && *t.ThreadID == threadID {
+			turns = append(turns, store.ThreadTurn{
+				TaskID:    t.ID,
+				Prompt:    t.Prompt,
+				Status:    t.Status,
+				CreatedAt: t.CreatedAt,
+			})
+		}
+	}
+	return turns, nil
+}
+
+func (m *memThreadTaskStore) ListAgentMemoriesForAPI(_ context.Context, agentID, namespace, workspaceName string, globalOnly bool, _ int) ([]store.AgentMemory, error) {
+	m.memTaskStore.mu.RLock()
+	defer m.memTaskStore.mu.RUnlock()
+	out := make([]store.AgentMemory, 0, len(m.memTaskStore.memories))
+	for _, mem := range m.memTaskStore.memories {
+		if mem.AgentID != agentID || mem.Namespace != namespace {
+			continue
+		}
+		if workspaceName != "" && mem.WorkspaceName != workspaceName {
+			continue
+		}
+		if globalOnly && mem.WorkspaceName != "" {
+			continue
+		}
+		out = append(out, mem)
+	}
+	return out, nil
+}
+
+func (m *memThreadTaskStore) PutAgentMemory(_ context.Context, agentID, namespace, workspaceName, key, content string) (*store.AgentMemory, error) {
+	if err := m.memTaskStore.UpsertAgentMemories(context.Background(), agentID, namespace, workspaceName, "", "", []store.AgentMemoryInput{{Key: key, Content: content}}); err != nil {
+		return nil, err
+	}
+	return &store.AgentMemory{
+		ID:            "mem-1",
+		AgentID:       agentID,
+		Namespace:     namespace,
+		WorkspaceName: workspaceName,
+		Key:           key,
+		Content:       content,
+	}, nil
+}
+
+func (m *memThreadTaskStore) DeleteAgentMemory(_ context.Context, agentID, namespace, workspaceName, key string) error {
+	m.memTaskStore.mu.Lock()
+	defer m.memTaskStore.mu.Unlock()
+	for i, mem := range m.memTaskStore.memories {
+		if mem.AgentID == agentID && mem.Namespace == namespace && mem.WorkspaceName == workspaceName && mem.Key == key {
+			m.memTaskStore.memories = append(m.memTaskStore.memories[:i], m.memTaskStore.memories[i+1:]...)
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+func withGatewayAuth(req *http.Request, p identity.Principal, ns, role string) *http.Request {
+	ctx := WithPrincipal(req.Context(), p)
+	ctx = WithTenantNamespace(ctx, ns)
+	ctx = WithNamespaceRole(ctx, role)
+	return req.WithContext(ctx)
+}
+
+func TestThreadHandlersLifecycleAndInheritance(t *testing.T) {
+	st := newMemThreadTaskStore()
+	ns := "team-a"
+	harnessCodex := "codex"
+	st.agents["agent-1"] = &store.Agent{
+		ID:             "agent-1",
+		Name:           "Codex",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}
+	st.agents["platform-agent"] = &store.Agent{
+		ID:        "platform-agent",
+		Name:      "Platform Codex",
+		HarnessID: &harnessCodex,
+		OwnerKind: "platform",
+		Enabled:   true,
+	}
+
+	h := NewTaskHandlers(nil, st, nil)
+	member := identity.Principal{ID: "user-1", Role: "user"}
+	otherMember := identity.Principal{ID: "user-2", Role: "user"}
+	nsOwner := identity.Principal{ID: "owner-1", Role: "user"}
+
+	// 1. Create thread as member.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/threads", bytes.NewBufferString(`{"agentId":"agent-1","workspaceName":"repo-a","title":"Fix auth"}`))
+	req = withGatewayAuth(req, member, ns, "member")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create thread status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var th apiv1.ThreadResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &th); err != nil {
+		t.Fatalf("decode thread: %v", err)
+	}
+
+	// 2. Other member cannot access thread (403); nsOwner can (200); cross-namespace gets 404.
+	getOther := httptest.NewRequest(http.MethodGet, "/api/v1/threads/"+th.ID, nil)
+	getOther = withGatewayAuth(getOther, otherMember, ns, "member")
+	recOther := httptest.NewRecorder()
+	h.ServeHTTP(recOther, getOther)
+	if recOther.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for other member, got %d", recOther.Code)
+	}
+
+	getCrossNS := httptest.NewRequest(http.MethodGet, "/api/v1/threads/"+th.ID, nil)
+	getCrossNS = withGatewayAuth(getCrossNS, nsOwner, "team-b", "owner")
+	recCross := httptest.NewRecorder()
+	h.ServeHTTP(recCross, getCrossNS)
+	if recCross.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-namespace, got %d", recCross.Code)
+	}
+
+	// 3. Create task omitting agentId & workspaceName -> inherits from thread.
+	taskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"threadId":"`+th.ID+`","prompt":"Inspect auth.go"}`))
+	taskReq.Header.Set("Idempotency-Key", "idem-thr-1")
+	taskReq = withGatewayAuth(taskReq, member, ns, "member")
+	recTask := httptest.NewRecorder()
+	h.ServeHTTP(recTask, taskReq)
+	if recTask.Code != http.StatusCreated {
+		t.Fatalf("create task with thread inheritance = %d, body = %s", recTask.Code, recTask.Body.String())
+	}
+	var taskResp apiv1.TaskResponse
+	_ = json.Unmarshal(recTask.Body.Bytes(), &taskResp)
+	if taskResp.AgentID == nil || *taskResp.AgentID != "agent-1" || taskResp.WorkspaceName != "repo-a" {
+		t.Fatalf("expected inherited agent-1/repo-a, got %+v", taskResp)
+	}
+
+	// 4. Mismatched workspaceName returns 409 Conflict.
+	mismatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", bytes.NewBufferString(`{"threadId":"`+th.ID+`","workspaceName":"other-repo","prompt":"hi"}`))
+	mismatchReq.Header.Set("Idempotency-Key", "idem-thr-2")
+	mismatchReq = withGatewayAuth(mismatchReq, member, ns, "member")
+	recMismatch := httptest.NewRecorder()
+	h.ServeHTTP(recMismatch, mismatchReq)
+	if recMismatch.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on mismatched workspace, got %d", recMismatch.Code)
+	}
+
+	// 5. Agent memories RBAC: member cannot PUT (403), nsOwner can PUT even on platform-owned agent (200).
+	putMember := httptest.NewRequest(http.MethodPut, "/api/v1/agents/platform-agent/memories", bytes.NewBufferString(`{"key":"style","content":"concise"}`))
+	putMember = withGatewayAuth(putMember, member, ns, "member")
+	recMemMember := httptest.NewRecorder()
+	h.ServeHTTP(recMemMember, putMember)
+	if recMemMember.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member memory PUT, got %d", recMemMember.Code)
+	}
+
+	putOwner := httptest.NewRequest(http.MethodPut, "/api/v1/agents/platform-agent/memories", bytes.NewBufferString(`{"key":"style","content":"concise"}`))
+	putOwner = withGatewayAuth(putOwner, nsOwner, ns, "owner")
+	recMemOwner := httptest.NewRecorder()
+	h.ServeHTTP(recMemOwner, putOwner)
+	if recMemOwner.Code != http.StatusOK {
+		t.Fatalf("expected 200 for ns owner memory PUT on platform agent, got %d (%s)", recMemOwner.Code, recMemOwner.Body.String())
+	}
+}
+
+func TestSessionRoutePolicyThreadsAndMemories(t *testing.T) {
+	cases := []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodGet, "/api/v1/threads", true},
+		{http.MethodPost, "/api/v1/threads", true},
+		{http.MethodGet, "/api/v1/threads/thr_123", true},
+		{http.MethodPatch, "/api/v1/threads/thr_123", true},
+		{http.MethodDelete, "/api/v1/threads/thr_123", true},
+		{http.MethodGet, "/api/v1/agents/agent_1/memories", true},
+		{http.MethodPut, "/api/v1/agents/agent_1/memories", true},
+		{http.MethodDelete, "/api/v1/agents/agent_1/memories/style", true},
+		{http.MethodPost, "/api/v1/agents/agent_1/memories", false},
+	}
+	for _, tc := range cases {
+		if got := sessionRouteAllowed(tc.method, tc.path); got != tc.want {
+			t.Errorf("sessionRouteAllowed(%s, %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}

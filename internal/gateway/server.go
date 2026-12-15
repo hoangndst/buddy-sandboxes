@@ -640,11 +640,12 @@ func NewServer(cfg Config) *Server {
 			}
 		}
 
-		// 4. Tasks, Executions, Agent Profiles
+		// 4. Tasks, Executions, Agent Profiles, Threads
 		if s.taskHandlers != nil {
 			sub.Mount("/tasks", s.taskHandlers.TaskRouter())
 			sub.Mount("/executions", s.taskHandlers.ExecutionRouter())
 			sub.Mount("/agents", s.taskHandlers.AgentRouter())
+			sub.Mount("/threads", s.taskHandlers.ThreadRouter())
 		}
 
 		// 5. Sandboxes & Overview

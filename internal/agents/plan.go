@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -31,6 +32,7 @@ type TaskSpec struct {
 	SpecVersion      string            `json:"spec_version"`
 	TaskID           string            `json:"task_id"`
 	ExecutionID      string            `json:"execution_id,omitempty"`
+	ThreadID         string            `json:"thread_id,omitempty"`
 	Attempt          int               `json:"attempt,omitempty"`
 	TargetBranch     string            `json:"target_branch,omitempty"`
 	Prompt           string            `json:"prompt"`
@@ -77,6 +79,13 @@ type VerificationData struct {
 	Output   string `json:"output,omitempty"`
 }
 
+// ThreadTurn holds a prior completed turn for multi-turn conversation continuity.
+type ThreadTurn struct {
+	Prompt   string `json:"prompt"`
+	Response string `json:"response,omitempty"`
+	Status   string `json:"status,omitempty"`
+}
+
 // Agent represents the agent execution profile.
 type Agent struct {
 	ID                         string            `json:"id"`
@@ -92,6 +101,7 @@ type Agent struct {
 	TimeoutSeconds             int               `json:"timeoutSeconds,omitempty"`
 	Env                        map[string]string `json:"env,omitempty"`
 	Memories                   []ProposedMemory  `json:"memories,omitempty"`
+	ThreadTurns                []ThreadTurn      `json:"threadTurns,omitempty"`
 }
 
 // AgentFromStore converts a store.Agent into an Agent model.
@@ -455,6 +465,9 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		Context:     contextMap,
 	}
 
+	if task.ThreadID != nil {
+		taskSpec.ThreadID = *task.ThreadID
+	}
 	if task.TargetBranch != nil {
 		taskSpec.TargetBranch = *task.TargetBranch
 	}
@@ -465,23 +478,18 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		taskSpec.ExecutionID = exec.ID
 		taskSpec.Attempt = exec.AttemptNumber
 	}
-	memoryBytes := formatAgentMemoriesMarkdown(agent.Memories)
 	effectiveSystemPrompt := agent.SystemPrompt
+	if threadHistory := formatThreadHistoryMarkdown(agent.ThreadTurns); threadHistory != "" {
+		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, threadHistory)
+	}
+	memoryBytes := formatAgentMemoriesMarkdown(agent.Memories)
 	if len(memoryBytes) > 0 {
 		taskSpec.MemoryFile = DefaultMemoryFile
-		if strings.TrimSpace(effectiveSystemPrompt) != "" {
-			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + string(memoryBytes)
-		} else {
-			effectiveSystemPrompt = string(memoryBytes)
-		}
+		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, string(memoryBytes))
 	}
 	taskSpec.ResponseFile = DefaultResponseFile
 	if instruction := strings.TrimSpace(responseFileInstructionRaw); instruction != "" {
-		if strings.TrimSpace(effectiveSystemPrompt) != "" {
-			effectiveSystemPrompt = strings.TrimRight(effectiveSystemPrompt, "\n") + "\n\n" + instruction
-		} else {
-			effectiveSystemPrompt = instruction
-		}
+		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, instruction)
 	}
 	if strings.TrimSpace(effectiveSystemPrompt) != "" {
 		taskSpec.SystemPrompt = effectiveSystemPrompt
@@ -567,6 +575,13 @@ func sanitizeAgentEnv(env map[string]string) map[string]string {
 	return out
 }
 
+func appendPromptSection(base, section string) string {
+	if strings.TrimSpace(base) == "" {
+		return section
+	}
+	return strings.TrimRight(base, "\n") + "\n\n" + section
+}
+
 func formatAgentMemoriesMarkdown(memories []ProposedMemory) []byte {
 	var b strings.Builder
 	for _, m := range memories {
@@ -584,4 +599,61 @@ func formatAgentMemoriesMarkdown(memories []ProposedMemory) []byte {
 		return nil
 	}
 	return []byte(b.String())
+}
+
+const maxThreadHistoryBytes = 32 * 1024
+
+func formatThreadHistoryMarkdown(turns []ThreadTurn) string {
+	if len(turns) == 0 {
+		return ""
+	}
+	const header = "# Prior Thread Conversation\n\n"
+	entries := make([]string, 0, len(turns))
+	for i, turn := range turns {
+		prompt := strings.TrimSpace(turn.Prompt)
+		response := strings.TrimSpace(turn.Response)
+		if prompt == "" && response == "" {
+			continue
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "## Turn %d", i+1)
+		if turn.Status != "" {
+			fmt.Fprintf(&b, " (%s)", turn.Status)
+		}
+		b.WriteString("\n")
+		if prompt != "" {
+			fmt.Fprintf(&b, "**User:** %s\n", prompt)
+		}
+		if response != "" {
+			fmt.Fprintf(&b, "**Assistant:** %s\n", response)
+		}
+		b.WriteString("\n")
+		entries = append(entries, b.String())
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	start := 0
+	total := len(header)
+	for _, entry := range entries {
+		total += len(entry)
+	}
+	for start < len(entries)-1 && total > maxThreadHistoryBytes {
+		total -= len(entries[start])
+		start++
+	}
+	var out strings.Builder
+	out.WriteString(header)
+	for _, entry := range entries[start:] {
+		out.WriteString(entry)
+	}
+	result := out.String()
+	if len(result) > maxThreadHistoryBytes {
+		cut := maxThreadHistoryBytes
+		for cut > 0 && !utf8.RuneStart(result[cut]) {
+			cut--
+		}
+		result = strings.TrimRight(result[:cut], "\n") + "\n\n[truncated]"
+	}
+	return result
 }

@@ -33,7 +33,7 @@ buddy-sbx create task [flags]
 ### Options
 
 ```
-  -a, --agent string              Agent ID (required)
+  -a, --agent string              Agent ID (required unless --thread is set)
   -b, --branch string             Target git branch
       --credential-id string      Provider credential ID override
   -h, --help                      help for task
@@ -43,6 +43,7 @@ buddy-sbx create task [flags]
       --max-turns int             Maximum agent turns budget
   -p, --prompt string             Task instructions for the agent (required)
       --test-oracle stringArray   Protected test paths or globs (repeatable)
+      --thread string             Thread ID to continue a multi-turn conversation
   -w, --workspace string          Target workspace name (optional; uses ephemeral scratch workspace if omitted)
 ```
 

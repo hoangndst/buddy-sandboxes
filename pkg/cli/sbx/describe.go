@@ -102,6 +102,12 @@ Supported resource types:
 				}
 				return runDescribeUser(cmd, c, args[1], flagOutput)
 
+			case resourceThreads, resourceThread:
+				if len(args) != 2 {
+					return fmt.Errorf("expected exactly one thread ID")
+				}
+				return runDescribeThread(cmd, c, args[1], flagOutput)
+
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), tasks, users", args[0])
 			}

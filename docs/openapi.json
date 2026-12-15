@@ -97,6 +97,53 @@
         ],
         "type": "object"
       },
+      "AgentMemoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "sourceExecutionId": {
+            "type": "string"
+          },
+          "sourceTaskId": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agentId",
+          "namespace",
+          "key",
+          "content",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "AgentResponse": {
         "additionalProperties": false,
         "properties": {
@@ -574,13 +621,36 @@
               "null"
             ]
           },
+          "threadId": {
+            "type": "string"
+          },
           "workspaceName": {
             "type": "string"
           }
         },
         "required": [
-          "agentId",
           "prompt"
+        ],
+        "type": "object"
+      },
+      "CreateThreadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId"
         ],
         "type": "object"
       },
@@ -837,6 +907,9 @@
           "taskId": {
             "type": "string"
           },
+          "threadId": {
+            "type": "string"
+          },
           "usedCachedTokens": {
             "format": "int64",
             "type": "integer"
@@ -935,6 +1008,28 @@
           "size",
           "mode",
           "modTime"
+        ],
+        "type": "object"
+      },
+      "GetThreadResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "thread": {
+            "$ref": "#/components/schemas/ThreadResponse"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadTurnResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "thread",
+          "turns"
         ],
         "type": "object"
       },
@@ -1090,6 +1185,24 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "ListAgentMemoriesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/AgentMemoryResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "memories"
         ],
         "type": "object"
       },
@@ -1308,6 +1421,39 @@
         },
         "required": [
           "tasks"
+        ],
+        "type": "object"
+      },
+      "ListThreadsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "threads",
+          "total",
+          "limit",
+          "offset"
         ],
         "type": "object"
       },
@@ -1884,6 +2030,25 @@
         ],
         "type": "object"
       },
+      "PutAgentMemoryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "content"
+        ],
+        "type": "object"
+      },
       "ReadFileResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2449,6 +2614,9 @@
               "null"
             ]
           },
+          "threadId": {
+            "type": "string"
+          },
           "updatedAt": {
             "format": "date-time",
             "type": "string"
@@ -2502,6 +2670,92 @@
           "usedCostCents",
           "createdAt",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ThreadResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "agentName": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastTaskAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "workspaceName",
+          "title",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ThreadTurnResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "completedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "executionId": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "response": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "prompt",
+          "status",
+          "createdAt"
         ],
         "type": "object"
       },
@@ -2710,6 +2964,18 @@
           "provisioningTenantLimit": {
             "format": "int64",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateThreadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -3949,6 +4215,186 @@
           }
         },
         "summary": "Update agent",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{id}/memories": {
+      "get": {
+        "description": "Lists persistent Agent Home memories for an agent in the active namespace.",
+        "operationId": "listAgentMemories",
+        "parameters": [
+          {
+            "description": "Unique agent identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Unique agent identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional workspace name filter",
+            "explode": false,
+            "in": "query",
+            "name": "workspace",
+            "schema": {
+              "description": "Optional workspace name filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to true to return only namespace-global memories",
+            "explode": false,
+            "in": "query",
+            "name": "global",
+            "schema": {
+              "description": "Set to true to return only namespace-global memories",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAgentMemoriesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List agent memories",
+        "tags": [
+          "Agents"
+        ]
+      },
+      "put": {
+        "description": "Upserts a persistent Agent Home memory key for an agent in the active namespace.",
+        "operationId": "putAgentMemory",
+        "parameters": [
+          {
+            "description": "Unique agent identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Unique agent identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAgentMemoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentMemoryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Upsert agent memory",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{id}/memories/{key}": {
+      "delete": {
+        "description": "Deletes a persistent Agent Home memory key for an agent in the active namespace.",
+        "operationId": "deleteAgentMemory",
+        "parameters": [
+          {
+            "description": "Unique agent identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Unique agent identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Memory key",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "description": "Memory key",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional workspace name",
+            "explode": false,
+            "in": "query",
+            "name": "workspace",
+            "schema": {
+              "description": "Optional workspace name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete agent memory",
         "tags": [
           "Agents"
         ]
@@ -7020,6 +7466,16 @@
         "operationId": "listTasks",
         "parameters": [
           {
+            "description": "Filter tasks by thread identifier",
+            "explode": false,
+            "in": "query",
+            "name": "threadId",
+            "schema": {
+              "description": "Filter tasks by thread identifier",
+              "type": "string"
+            }
+          },
+          {
             "description": "Filter tasks by lifecycle status (pending, running, succeeded, failed, cancelled)",
             "explode": false,
             "in": "query",
@@ -7309,6 +7765,271 @@
         "summary": "List execution attempts for task",
         "tags": [
           "Tasks"
+        ]
+      }
+    },
+    "/api/v1/threads": {
+      "get": {
+        "description": "Lists persistent agent threads in the active namespace.",
+        "operationId": "listThreads",
+        "parameters": [
+          {
+            "description": "Filter by agent identifier",
+            "explode": false,
+            "in": "query",
+            "name": "agentId",
+            "schema": {
+              "description": "Filter by agent identifier",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by workspace name",
+            "explode": false,
+            "in": "query",
+            "name": "workspace",
+            "schema": {
+              "description": "Filter by workspace name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by status (active, archived)",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter by status (active, archived)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of threads to return",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum number of threads to return",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Pagination offset",
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "description": "Pagination offset",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListThreadsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List threads",
+        "tags": [
+          "Threads"
+        ]
+      },
+      "post": {
+        "description": "Creates a persistent multi-turn conversation thread for an agent.",
+        "operationId": "createThread",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateThreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create thread",
+        "tags": [
+          "Threads"
+        ]
+      }
+    },
+    "/api/v1/threads/{id}": {
+      "delete": {
+        "description": "Deletes a thread when no active tasks are running on it.",
+        "operationId": "deleteThread",
+        "parameters": [
+          {
+            "description": "Unique thread identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Unique thread identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete thread",
+        "tags": [
+          "Threads"
+        ]
+      },
+      "get": {
+        "description": "Retrieves a thread and its chronological conversation turns.",
+        "operationId": "getThread",
+        "parameters": [
+          {
+            "description": "Unique thread identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Unique thread identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetThreadResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get thread",
+        "tags": [
+          "Threads"
+        ]
+      },
+      "patch": {
+        "description": "Updates thread title or status (active or archived).",
+        "operationId": "updateThread",
+        "parameters": [
+          {
+            "description": "Unique thread identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Unique thread identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateThreadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update thread",
+        "tags": [
+          "Threads"
         ]
       }
     },

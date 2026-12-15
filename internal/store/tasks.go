@@ -38,6 +38,7 @@ type Task struct {
 	ID                     string     `json:"id"`
 	UserID                 string     `json:"userId"`
 	Namespace              string     `json:"namespace"`
+	ThreadID               *string    `json:"threadId,omitempty"`
 	AgentID                *string    `json:"agentId,omitempty"`
 	AgentName              *string    `json:"agentName,omitempty"`
 	CredentialID           *string    `json:"credentialId,omitempty"`
@@ -75,6 +76,7 @@ type Task struct {
 type TaskFilter struct {
 	UserID        string
 	Namespace     string
+	ThreadID      string
 	WorkspaceName string
 	Status        string
 	Limit         int
@@ -85,6 +87,7 @@ type Execution struct {
 	ID                    string     `json:"id"`
 	TaskID                string     `json:"taskId"`
 	Namespace             string     `json:"namespace"`
+	ThreadID              *string    `json:"threadId,omitempty"`
 	WorkspaceName         string     `json:"workspaceName"`
 	AttemptNumber         int        `json:"attemptNumber"`
 	WorkerID              *string    `json:"workerId,omitempty"`
@@ -177,7 +180,7 @@ func truncateOutput(s string) string {
 const harnessClaudeCode = "claude-code"
 
 const taskSelectColumns = `
-	t.id, t.user_id, t.namespace, t.agent_id, t.credential_id, t.model_name, t.workspace_name,
+	t.id, t.user_id, t.namespace, t.thread_id, t.agent_id, t.credential_id, t.model_name, t.workspace_name,
 	t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 	t.max_total_tokens, t.max_cost_microcents, t.max_turns,
 	t.used_input_tokens, t.used_output_tokens, t.used_cached_tokens, t.used_turns,
@@ -205,7 +208,7 @@ func scanTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.ThreadID, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
@@ -225,7 +228,7 @@ func scanEnrichedTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.ThreadID, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
@@ -285,15 +288,15 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	// Insert task with ON CONFLICT to protect against concurrent key insertion race
 	insertTaskQuery := `
 		INSERT INTO tasks (
-			id, user_id, namespace, agent_id, credential_id, model_name, workspace_name, prompt,
+			id, user_id, namespace, thread_id, agent_id, credential_id, model_name, workspace_name, prompt,
 			target_branch, test_oracle, idempotency_key, status, max_attempts,
 			max_total_tokens, max_cost_microcents, max_turns, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW(), NOW())
 		ON CONFLICT (user_id, idempotency_key) DO NOTHING
 		RETURNING created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, insertTaskQuery,
-		task.ID, task.UserID, task.Namespace, task.AgentID, task.CredentialID, task.ModelName, task.WorkspaceName,
+		task.ID, task.UserID, task.Namespace, task.ThreadID, task.AgentID, task.CredentialID, task.ModelName, task.WorkspaceName,
 		task.Prompt, task.TargetBranch, oracleJSON, task.IdempotencyKey, task.Status, task.MaxAttempts,
 		task.MaxTotalTokens, task.MaxCostMicrocents, task.MaxTurns,
 	).Scan(&task.CreatedAt, &task.UpdatedAt)
@@ -321,12 +324,17 @@ func (p *Postgres) CreateTask(ctx context.Context, task *Task, initialExecutionI
 	}
 	insertExecQuery := `
 		INSERT INTO executions (
-			id, task_id, namespace, workspace_name, attempt_number, status, created_at
-		) VALUES ($1, $2, $3, $4, 1, 'scheduled', NOW())
+			id, task_id, namespace, thread_id, workspace_name, attempt_number, status, created_at
+		) VALUES ($1, $2, $3, $4, $5, 1, 'scheduled', NOW())
 	`
-	_, err = tx.Exec(ctx, insertExecQuery, initialExecutionID, task.ID, task.Namespace, task.WorkspaceName)
+	_, err = tx.Exec(ctx, insertExecQuery, initialExecutionID, task.ID, task.Namespace, task.ThreadID, task.WorkspaceName)
 	if err != nil {
 		return nil, false, fmt.Errorf("insert initial execution: %w", err)
+	}
+	if task.ThreadID != nil && *task.ThreadID != "" {
+		if _, err := tx.Exec(ctx, `UPDATE threads SET last_task_at = NOW(), updated_at = NOW() WHERE id = $1`, *task.ThreadID); err != nil {
+			return nil, false, fmt.Errorf("update thread last_task_at: %w", err)
+		}
 	}
 
 	enriched, err := scanEnrichedTask(tx.QueryRow(ctx, `
@@ -373,14 +381,15 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 		  AND ($2 = '' OR t.namespace = $2)
 		  AND ($3 = '' OR t.workspace_name = $3)
 		  AND ($4 = '' OR t.status = $4)
+		  AND ($5 = '' OR t.thread_id = $5)
 		ORDER BY t.created_at DESC
-		LIMIT $5 OFFSET $6
+		LIMIT $6 OFFSET $7
 	`
 	limit := filter.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := p.Pool.Query(ctx, query, filter.UserID, filter.Namespace, filter.WorkspaceName, filter.Status, limit, filter.Offset)
+	rows, err := p.Pool.Query(ctx, query, filter.UserID, filter.Namespace, filter.WorkspaceName, filter.Status, filter.ThreadID, limit, filter.Offset)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
@@ -439,7 +448,7 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 }
 
 const executionEnrichedSelect = `
-	SELECT e.id, e.task_id, e.namespace, e.workspace_name, e.attempt_number, e.worker_id,
+	SELECT e.id, e.task_id, e.namespace, e.thread_id, e.workspace_name, e.attempt_number, e.worker_id,
 	       e.lease_name, e.sandbox_name, e.resolved_agent_id, e.resolved_harness_id,
 	       e.resolved_harness_image, e.resolved_image, e.resolved_model,
 	       e.resolved_credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''),
@@ -458,7 +467,7 @@ const executionEnrichedSelect = `
 func scanExecution(row pgx.Row) (Execution, error) {
 	var e Execution
 	err := row.Scan(
-		&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
+		&e.ID, &e.TaskID, &e.Namespace, &e.ThreadID, &e.WorkspaceName, &e.AttemptNumber, &e.WorkerID,
 		&e.LeaseName, &e.SandboxName, &e.ResolvedAgentID, &e.ResolvedHarnessID,
 		&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
 		&e.ResolvedCredentialID, &e.CredentialName, &e.CredentialService,
@@ -523,6 +532,14 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 					    AND active.status IN ('running', 'verifying')
 				  )
 			  )
+			  AND (
+				  e.thread_id IS NULL
+				  OR NOT EXISTS (
+					  SELECT 1 FROM executions active_thread
+					  WHERE active_thread.thread_id = e.thread_id
+					    AND active_thread.status IN ('running', 'verifying')
+				  )
+			  )
 			ORDER BY e.created_at ASC
 			FOR UPDATE OF e SKIP LOCKED
 			LIMIT 1
@@ -534,7 +551,7 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 		    last_heartbeat_at = NOW()
 		FROM eligible_execution
 		WHERE executions.id = eligible_execution.id
-		RETURNING executions.id, executions.task_id, executions.namespace, executions.workspace_name,
+		RETURNING executions.id, executions.task_id, executions.namespace, executions.thread_id, executions.workspace_name,
 		          executions.attempt_number, executions.worker_id, executions.status,
 		          executions.used_input_tokens, executions.used_output_tokens, executions.used_cached_tokens,
 		          executions.used_turns, executions.used_cost_microcents,
@@ -542,7 +559,7 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 	`
 	var e Execution
 	err = tx.QueryRow(ctx, query, workerID).Scan(
-		&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName,
+		&e.ID, &e.TaskID, &e.Namespace, &e.ThreadID, &e.WorkspaceName,
 		&e.AttemptNumber, &e.WorkerID, &e.Status,
 		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens,
 		&e.UsedTurns, &e.UsedCostMicrocents,
@@ -712,10 +729,11 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 
 	// Fetch execution and task details
 	var taskID, namespace, workspaceName, execStatus string
+	var threadID *string
 	var attemptNumber, maxAttempts int
 	var taskStatus string
 	query := `
-		SELECT e.task_id, e.namespace, e.workspace_name, e.attempt_number, e.status,
+		SELECT e.task_id, e.namespace, e.thread_id, e.workspace_name, e.attempt_number, e.status,
 		       t.max_attempts, t.status
 		FROM executions e
 		JOIN tasks t ON t.id = e.task_id
@@ -723,7 +741,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		FOR UPDATE OF e, t
 	`
 	err = tx.QueryRow(ctx, query, executionID).Scan(
-		&taskID, &namespace, &workspaceName, &attemptNumber, &execStatus,
+		&taskID, &namespace, &threadID, &workspaceName, &attemptNumber, &execStatus,
 		&maxAttempts, &taskStatus,
 	)
 	if err != nil {
@@ -775,7 +793,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	}
 
 	retried, err := applyExecutionOutcome(
-		ctx, tx, taskID, namespace, workspaceName, taskStatus,
+		ctx, tx, taskID, namespace, threadID, workspaceName, taskStatus,
 		attemptNumber, maxAttempts, res.Status, nextExecutionID,
 	)
 	if err != nil {
@@ -827,7 +845,9 @@ func isTerminalExecutionStatus(status string) bool {
 func applyExecutionOutcome(
 	ctx context.Context,
 	tx pgx.Tx,
-	taskID, namespace, workspaceName, taskStatus string,
+	taskID, namespace string,
+	threadID *string,
+	workspaceName, taskStatus string,
 	attemptNumber, maxAttempts int,
 	resStatus, nextExecutionID string,
 ) (bool, error) {
@@ -850,10 +870,10 @@ func applyExecutionOutcome(
 	if resStatus == statusFailed && attemptNumber < maxAttempts && nextExecutionID != "" {
 		insertRetry := `
 			INSERT INTO executions (
-				id, task_id, namespace, workspace_name, attempt_number, status, created_at
-			) VALUES ($1, $2, $3, $4, $5, 'scheduled', NOW())
+				id, task_id, namespace, thread_id, workspace_name, attempt_number, status, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 'scheduled', NOW())
 		`
-		if _, err := tx.Exec(ctx, insertRetry, nextExecutionID, taskID, namespace, workspaceName, attemptNumber+1); err != nil {
+		if _, err := tx.Exec(ctx, insertRetry, nextExecutionID, taskID, namespace, threadID, workspaceName, attemptNumber+1); err != nil {
 			return false, fmt.Errorf("insert retry execution: %w", err)
 		}
 		return true, nil
@@ -883,7 +903,7 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	query := `
-		SELECT id, task_id, namespace, workspace_name, attempt_number, lease_name, sandbox_name
+		SELECT id, task_id, namespace, thread_id, workspace_name, attempt_number, lease_name, sandbox_name
 		FROM executions
 		WHERE status IN ('running', 'verifying')
 		  AND last_heartbeat_at < NOW() - $1::interval
@@ -900,7 +920,7 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 	for rows.Next() {
 		var e Execution
 		if err := rows.Scan(
-			&e.ID, &e.TaskID, &e.Namespace, &e.WorkspaceName, &e.AttemptNumber,
+			&e.ID, &e.TaskID, &e.Namespace, &e.ThreadID, &e.WorkspaceName, &e.AttemptNumber,
 			&e.LeaseName, &e.SandboxName,
 		); err != nil {
 			return nil, fmt.Errorf("scan orphan: %w", err)
@@ -933,9 +953,9 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 		if orphan.AttemptNumber < maxAttempts && taskStatus != statusCancelled && taskStatus != statusBudgetExceeded {
 			_, _ = tx.Exec(ctx, `
 				INSERT INTO executions (
-					id, task_id, namespace, workspace_name, attempt_number, status, created_at
-				) VALUES ($1, $2, $3, $4, $5, 'scheduled', NOW())
-			`, nextExecID, orphan.TaskID, orphan.Namespace, orphan.WorkspaceName, orphan.AttemptNumber+1)
+					id, task_id, namespace, thread_id, workspace_name, attempt_number, status, created_at
+				) VALUES ($1, $2, $3, $4, $5, $6, 'scheduled', NOW())
+			`, nextExecID, orphan.TaskID, orphan.Namespace, orphan.ThreadID, orphan.WorkspaceName, orphan.AttemptNumber+1)
 		} else if taskStatus != statusCancelled && taskStatus != statusBudgetExceeded {
 			_, _ = tx.Exec(ctx, `
 				UPDATE tasks
