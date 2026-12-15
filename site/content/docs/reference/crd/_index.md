@@ -444,6 +444,7 @@ _Appears in:_
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources describes compute resource requirements for the sandbox container. |  |  |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env is the list of environment variables to set in the sandbox container. |  |  |
 | `networkProfileRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core)_ | NetworkProfileRef references an independent NetworkProfile custom resource. |  |  |
+| `allowAPIBroker` _boolean_ | AllowAPIBroker permits standby runners in this pool to reach the buddy-api credential broker. |  |  |
 
 
 ### SuspensionPhase
