@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,10 +36,18 @@ type NamespaceHandlers struct {
 	store           NamespaceMembershipStore
 	kubeClient      client.Client
 	systemNamespace string
+	provisioner     provisioning.UserProvisioner
+	admission       provisioning.AdmissionConfig
 }
 
 func NewNamespaceHandlers(store NamespaceMembershipStore) *NamespaceHandlers {
 	return &NamespaceHandlers{store: store}
+}
+
+// SetProvisioner configures asynchronous namespace provisioning for self-service creation.
+func (h *NamespaceHandlers) SetProvisioner(p provisioning.UserProvisioner, admission provisioning.AdmissionConfig) {
+	h.provisioner = p
+	h.admission = admission
 }
 
 // SetKubernetesClient configures the Kubernetes client and system namespace used to delete Tenant CRs.
@@ -74,6 +83,112 @@ func (h *NamespaceHandlers) ListNamespaces(w http.ResponseWriter, r *http.Reques
 		resp = append(resp, namespaceSummaryToAPI(item))
 	}
 	writeJSON(w, http.StatusOK, apiv1.ListNamespacesResponse{Items: resp})
+}
+
+func (h *NamespaceHandlers) CreateNamespace(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.provisioner == nil {
+		http.Error(w, "Namespace provisioning is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req apiv1.CreateNamespaceRequest
+	if !decodeIdentityRequest(w, r, &req) {
+		return
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" || len(displayName) > 80 {
+		http.Error(w, "A valid displayName (1-80 characters) is required", http.StatusBadRequest)
+		return
+	}
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	if idemKey == "" {
+		http.Error(w, "Idempotency-Key header or idempotencyKey is required", http.StatusBadRequest)
+		return
+	}
+	op, existing, err := h.provisioner.Reserve(r.Context(), provisioning.ReservationRequest{
+		ActorUserID:    principal.ID,
+		Source:         provisioning.ReservationSourceUser,
+		Action:         provisioning.ReservationActionCreateNS,
+		DisplayName:    displayName,
+		IdempotencyKey: idemKey,
+	}, h.admission)
+	if err != nil {
+		switch {
+		case errors.Is(err, provisioning.ErrDisabled):
+			http.Error(w, "Namespace provisioning is disabled", http.StatusServiceUnavailable)
+		case errors.Is(err, provisioning.ErrNamespaceQuotaExceeded):
+			http.Error(w, "Owned namespace quota exceeded", http.StatusForbidden)
+		case errors.Is(err, provisioning.ErrCapacity):
+			http.Error(w, "Namespace provisioning capacity is exhausted", http.StatusTooManyRequests)
+		case errors.Is(err, provisioning.ErrIdempotency):
+			http.Error(w, err.Error(), http.StatusConflict)
+		default:
+			http.Error(w, "Unable to reserve namespace", http.StatusInternalServerError)
+		}
+		return
+	}
+	status := http.StatusAccepted
+	if existing {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, operationToProvisioningResponse(op))
+}
+
+func (h *NamespaceHandlers) GetProvisioningStatus(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if h.provisioner == nil {
+		http.Error(w, "Namespace provisioning is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	opID := strings.TrimSpace(chi.URLParam(r, "operationID"))
+	if !operationIDPattern.MatchString(opID) {
+		http.NotFound(w, r)
+		return
+	}
+	type userOperationGetter interface {
+		GetUserOperation(context.Context, string, string) (provisioning.Operation, error)
+	}
+	var op provisioning.Operation
+	var err error
+	if uog, ok := h.provisioner.(userOperationGetter); ok {
+		op, err = uog.GetUserOperation(r.Context(), principal.ID, opID)
+	} else {
+		op, err = h.provisioner.GetOperation(r.Context(), opID)
+	}
+	if err != nil {
+		if errors.Is(err, provisioning.ErrOperation) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "Unable to load provisioning status", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, operationToProvisioningResponse(op))
+}
+
+func operationToProvisioningResponse(op provisioning.Operation) apiv1.NamespaceProvisioningResponse {
+	return apiv1.NamespaceProvisioningResponse{
+		OperationID: op.ID,
+		Namespace:   op.Namespace,
+		DisplayName: op.DisplayName,
+		Status:      op.Status,
+		Stage:       op.Stage,
+		FailureCode: op.FailureCode,
+		RetryAt:     op.RetryAt,
+		CreatedAt:   op.CreatedAt,
+		UpdatedAt:   op.UpdatedAt,
+	}
 }
 
 func namespaceSummaryToAPI(item identity.NamespaceSummary) apiv1.NamespaceSummary {
@@ -356,6 +471,22 @@ func (h *NamespaceHandlers) DeleteNamespace(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func deletePendingTenantResource(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {
+	if kubeClient == nil || strings.TrimSpace(systemNamespace) == "" || strings.TrimSpace(namespace) == "" {
+		return nil
+	}
+	tenant := &sandboxesv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      namespace,
+			Namespace: systemNamespace,
+		},
+	}
+	if err := kubeClient.Delete(ctx, tenant); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func deleteNamespaceKubernetesResources(ctx context.Context, kubeClient client.Client, systemNamespace, namespace string) error {

@@ -47,6 +47,7 @@ func provisioningTestStore(t *testing.T) (*Store, string) {
 	_, _ = db.Pool.Exec(t.Context(), `DELETE FROM namespace_registry WHERE name IN (SELECT namespace FROM personal_tenant_operations WHERE actor_user_id LIKE 'usr_provisioning_%')`)
 	_, _ = db.Pool.Exec(t.Context(), `DELETE FROM audit_events WHERE target IN (SELECT id FROM personal_tenant_operations WHERE actor_user_id LIKE 'usr_provisioning_%')`)
 	_, _ = db.Pool.Exec(t.Context(), `DELETE FROM personal_tenant_operations WHERE actor_user_id LIKE 'usr_provisioning_%'`)
+	_, _ = db.Pool.Exec(t.Context(), `UPDATE system_settings SET updated_by=NULL WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
 	_, _ = db.Pool.Exec(t.Context(), `UPDATE personal_tenant_capacity SET enabled=false,tenant_limit=0,concurrent_limit=0 WHERE id=true`)
 	userID := fmt.Sprintf("usr_provisioning_%d", time.Now().UnixNano())
 	if _, err := db.Pool.Exec(t.Context(), `INSERT INTO users(id,email,display_name,role) VALUES($1,$2,'Provisioning Test','admin')`, userID, userID+"@example.com"); err != nil {
@@ -62,6 +63,7 @@ func provisioningTestStore(t *testing.T) (*Store, string) {
 		_, _ = db.Pool.Exec(cleanupCtx, `DELETE FROM users WHERE id IN (SELECT user_id FROM personal_tenant_operations WHERE actor_user_id=$1)`, userID)
 		_, _ = db.Pool.Exec(cleanupCtx, `DELETE FROM namespace_registry WHERE name IN (SELECT namespace FROM personal_tenant_operations WHERE actor_user_id=$1)`, userID)
 		_, _ = db.Pool.Exec(cleanupCtx, `DELETE FROM personal_tenant_operations WHERE actor_user_id=$1`, userID)
+		_, _ = db.Pool.Exec(cleanupCtx, `UPDATE system_settings SET updated_by=NULL WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
 		_, _ = db.Pool.Exec(cleanupCtx, `UPDATE personal_tenant_capacity SET enabled=false,tenant_limit=0,concurrent_limit=0 WHERE id=true`)
 		_, _ = db.Pool.Exec(cleanupCtx, `DELETE FROM users WHERE id=$1`, userID)
 	})
@@ -240,5 +242,134 @@ func TestFailReleasesSlotAndPendingIdentityPostgres(t *testing.T) {
 	}, config)
 	if err != nil || replayed || next.ID == reserved.ID {
 		t.Fatalf("replacement reservation=%+v replayed=%v err=%v", next, replayed, err)
+	}
+}
+
+func TestSelfServiceNamespaceProvisioningQuotaAndComplete(t *testing.T) {
+	s, actorID := provisioningTestStore(t)
+	config := AdmissionConfig{Enabled: true, TenantLimit: 10, ConcurrentLimit: 5, PolicyVersion: "v1", Policy: testTenantPolicy()}
+	ctx := t.Context()
+
+	userNS := "ns-self-" + actorID
+	if _, err := s.pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name, ready) VALUES($1, 'Home', true)`, userNS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET namespace=$2, max_owned_namespaces=2 WHERE id=$1`,
+		actorID, userNS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner')`, userNS, actorID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM personal_tenant_slots WHERE user_id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM provisioning_idempotency WHERE actor_user_id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM personal_tenant_operations WHERE user_id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, actorID)
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name=$1`, userNS)
+	})
+
+	op, replayed, err := s.Reserve(ctx, ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         ReservationSourceUser,
+		Action:         ReservationActionCreateNS,
+		DisplayName:    "Project Two",
+		IdempotencyKey: actorID + "-ns-2",
+	}, config)
+	if err != nil || replayed {
+		t.Fatalf("Reserve create_namespace: op=%+v replayed=%v err=%v", op, replayed, err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name=$1`, op.Namespace)
+	})
+
+	// Second in-flight reservation exceeds quota (1 owned + 1 in-flight == 2)
+	if _, _, err := s.Reserve(ctx, ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         ReservationSourceUser,
+		Action:         ReservationActionCreateNS,
+		DisplayName:    "Project Three",
+		IdempotencyKey: actorID + "-ns-3",
+	}, config); !errors.Is(err, ErrNamespaceQuotaExceeded) {
+		t.Fatalf("expected ErrNamespaceQuotaExceeded, got %v", err)
+	}
+
+	if _, err := s.GetUserOperation(ctx, "usr_other", op.ID); !errors.Is(err, ErrOperation) {
+		t.Fatalf("expected ErrOperation for other user, got %v", err)
+	}
+	got, err := s.GetUserOperation(ctx, actorID, op.ID)
+	if err != nil || got.ID != op.ID {
+		t.Fatalf("GetUserOperation: got=%+v err=%v", got, err)
+	}
+
+	claim, err := s.Claim(ctx, "worker-ns")
+	if err != nil || claim == nil {
+		t.Fatalf("Claim: claim=%+v err=%v", claim, err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE personal_tenant_operations SET tenant_uid=$1 WHERE id=$2`, "tenant-uid-ns", claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	verifiedUntil := s.now().Add(30 * time.Second)
+	claim.TenantUID = "tenant-uid-ns"
+	claim.NamespaceUID = "ns-uid-ns"
+	claim.VerifiedUntil = &verifiedUntil
+	readyOp, err := s.Complete(ctx, *claim)
+	const wantReadyStatus = "ready"
+	if err != nil || readyOp.Status != wantReadyStatus {
+		t.Fatalf("Complete: op=%+v err=%v", readyOp, err)
+	}
+
+	var role string
+	if err := s.pool.QueryRow(ctx, `SELECT role FROM tenant_memberships WHERE namespace=$1 AND user_id=$2`, op.Namespace, actorID).Scan(&role); err != nil || role != "owner" {
+		t.Fatalf("expected owner membership for %s, got role=%q err=%v", op.Namespace, role, err)
+	}
+}
+
+func TestSyncStartupConfigRestoresAndRespectsOverride(t *testing.T) {
+	s, adminID := provisioningTestStore(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE system_settings SET value = 'true'::jsonb, updated_by = NULL WHERE key = 'provisioning.enabled'`)
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE system_settings SET value = '10'::jsonb, updated_by = NULL WHERE key = 'provisioning.tenantLimit'`)
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE system_settings SET value = '2'::jsonb, updated_by = NULL WHERE key = 'provisioning.concurrentLimit'`)
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE personal_tenant_capacity SET enabled = true WHERE id = true`)
+	})
+
+	cfgDisabled := AdmissionConfig{Enabled: false, TenantLimit: 25, ConcurrentLimit: 4, PolicyVersion: "v1"}
+	if err := s.SyncStartupConfig(ctx, cfgDisabled); err != nil {
+		t.Fatalf("SyncStartupConfig(false): %v", err)
+	}
+	var enabled bool
+	var tenantLimit, concurrentLimit int
+	if err := s.pool.QueryRow(ctx, `SELECT enabled, tenant_limit, concurrent_limit FROM personal_tenant_capacity WHERE id=true`).Scan(&enabled, &tenantLimit, &concurrentLimit); err != nil {
+		t.Fatal(err)
+	}
+	if enabled || tenantLimit != 25 || concurrentLimit != 4 {
+		t.Fatalf("unexpected capacity after SyncStartupConfig(false): enabled=%v tenantLimit=%d concurrentLimit=%d", enabled, tenantLimit, concurrentLimit)
+	}
+
+	cfgEnabled := AdmissionConfig{Enabled: true, TenantLimit: 40, ConcurrentLimit: 6, PolicyVersion: "v1"}
+	if err := s.SyncStartupConfig(ctx, cfgEnabled); err != nil {
+		t.Fatalf("SyncStartupConfig(true): %v", err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT enabled, tenant_limit, concurrent_limit FROM personal_tenant_capacity WHERE id=true`).Scan(&enabled, &tenantLimit, &concurrentLimit); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled || tenantLimit != 40 || concurrentLimit != 6 {
+		t.Fatalf("unexpected capacity after SyncStartupConfig(true): enabled=%v tenantLimit=%d concurrentLimit=%d", enabled, tenantLimit, concurrentLimit)
+	}
+
+	// Admin runtime override (updated_by IS NOT NULL) takes precedence over startup flag.
+	if _, err := s.pool.Exec(ctx, `UPDATE system_settings SET value = 'false'::jsonb, updated_by = $1 WHERE key = 'provisioning.enabled'`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncStartupConfig(ctx, cfgEnabled); err != nil {
+		t.Fatalf("SyncStartupConfig(true) with override: %v", err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT enabled FROM personal_tenant_capacity WHERE id=true`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if enabled {
+		t.Fatal("expected admin override enabled=false to be preserved")
 	}
 }

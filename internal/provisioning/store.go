@@ -17,17 +17,23 @@ import (
 )
 
 var (
-	ErrDisabled      = errors.New("personal namespace provisioning is disabled")
-	ErrCapacity      = errors.New("personal namespace capacity is exhausted")
-	ErrIdempotency   = errors.New("idempotency key conflicts with another request")
-	ErrEmailConflict = errors.New("an account with this email already exists")
-	ErrOperation     = errors.New("provisioning operation not found")
-	ErrClaimLost     = errors.New("provisioning lease is no longer current")
+	ErrDisabled               = errors.New("personal namespace provisioning is disabled")
+	ErrCapacity               = errors.New("personal namespace capacity is exhausted")
+	ErrNamespaceQuotaExceeded = errors.New("owned namespace quota exceeded")
+	ErrIdempotency            = errors.New("idempotency key conflicts with another request")
+	ErrEmailConflict          = errors.New("an account with this email already exists")
+	ErrOperation              = errors.New("provisioning operation not found")
+	ErrClaimLost              = errors.New("provisioning lease is no longer current")
 )
 
 const (
-	ReservationSourceAdmin  = "admin"
-	ReservationSourceGitHub = "github"
+	ReservationSourceAdmin         = "admin"
+	ReservationSourceGitHub        = "github"
+	ReservationSourceUser          = "user"
+	ReservationActionCreateNS      = "create_namespace"
+	ReservationActionCreateUser    = "create_user"
+	ReservationActionGitHubLogin   = "github_login"
+	defaultMaxOwnedNamespacesLimit = 3
 )
 
 const leaseDuration = 30 * time.Second
@@ -95,27 +101,95 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, now: time.N
 
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
-//nolint:gocyclo // Keep admission and all reservation side effects in one transaction.
-func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config AdmissionConfig) (Operation, bool, error) {
-	if !config.Enabled || config.TenantLimit < 1 || config.ConcurrentLimit < 1 || strings.TrimSpace(config.PolicyVersion) == "" {
-		return Operation{}, false, ErrDisabled
+// SyncStartupConfig persists environment admission defaults for non-overridden system_settings
+// and synchronizes personal_tenant_capacity with the effective configuration.
+func (s *Store) SyncStartupConfig(ctx context.Context, config AdmissionConfig) error {
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin startup provisioning sync: %w", err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	enabledJSON, _ := json.Marshal(config.Enabled)
+	tenantLimitJSON, _ := json.Marshal(config.TenantLimit)
+	concurrentLimitJSON, _ := json.Marshal(config.ConcurrentLimit)
+	for _, item := range []struct {
+		key string
+		val []byte
+	}{
+		{"provisioning.enabled", enabledJSON},
+		{"provisioning.tenantLimit", tenantLimitJSON},
+		{"provisioning.concurrentLimit", concurrentLimitJSON},
+	} {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO system_settings(key, value, updated_at) VALUES($1, $2::jsonb, $3)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+			WHERE system_settings.updated_by IS NULL`,
+			item.key, string(item.val), now); err != nil {
+			return fmt.Errorf("sync startup setting %s: %w", item.key, err)
+		}
+	}
+
+	effective := config
+	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
+	if err != nil {
+		return fmt.Errorf("read provisioning settings: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var adminSet bool
+		if scanErr := rows.Scan(&key, &raw, &adminSet); scanErr != nil {
+			return fmt.Errorf("scan provisioning setting: %w", scanErr)
+		}
+		if !adminSet {
+			continue
+		}
+		switch key {
+		case "provisioning.enabled":
+			var v bool
+			if json.Unmarshal(raw, &v) == nil {
+				effective.Enabled = v
+			}
+		case "provisioning.tenantLimit":
+			var v int
+			if json.Unmarshal(raw, &v) == nil && v >= 0 {
+				effective.TenantLimit = v
+			}
+		case "provisioning.concurrentLimit":
+			var v int
+			if json.Unmarshal(raw, &v) == nil && v >= 0 {
+				effective.ConcurrentLimit = v
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate provisioning settings: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled = $1, tenant_limit = $2, concurrent_limit = $3, policy_version = $4, updated_at = $5 WHERE id = true`,
+		effective.Enabled, effective.TenantLimit, effective.ConcurrentLimit, effective.PolicyVersion, now); err != nil {
+		return fmt.Errorf("sync startup provisioning capacity: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config AdmissionConfig) (Operation, bool, error) {
 	if err := config.Policy.Validate(); err != nil {
 		return Operation{}, false, fmt.Errorf("invalid personal tenant policy: %w", err)
 	}
-	normalizedEmail, err := identity.NormalizeAndValidateEmail(req.Email)
-	if err != nil {
+	displayName := strings.TrimSpace(req.DisplayName)
+	if err := validateReservationRequest(req, displayName); err != nil {
 		return Operation{}, false, err
 	}
-	displayName := strings.TrimSpace(req.DisplayName)
-	if (req.Source != ReservationSourceAdmin && req.Source != ReservationSourceGitHub) || strings.TrimSpace(req.IdempotencyKey) == "" || len(req.IdempotencyKey) > 200 || len(displayName) > 80 {
-		return Operation{}, false, fmt.Errorf("invalid personal namespace reservation")
-	}
-	if (req.Source == ReservationSourceAdmin && (req.Action != "create_user" || req.ActorUserID == "")) || (req.Source == ReservationSourceGitHub && req.Action != "github_login") {
-		return Operation{}, false, fmt.Errorf("invalid personal namespace action")
-	}
-	if req.Source == ReservationSourceGitHub && (req.Issuer == "" || req.Subject == "") {
-		return Operation{}, false, fmt.Errorf("GitHub reservation requires a provider subject")
+	normalizedEmail := strings.TrimSpace(strings.ToLower(req.Email))
+	if req.Action != ReservationActionCreateNS {
+		var err error
+		normalizedEmail, err = identity.NormalizeAndValidateEmail(req.Email)
+		if err != nil {
+			return Operation{}, false, err
+		}
 	}
 	keyHash := sha256.Sum256([]byte(req.IdempotencyKey))
 	payloadHash := sha256.Sum256([]byte(strings.Join([]string{req.Source, req.Action, normalizedEmail, displayName, req.Issuer, req.Subject, req.ProviderLogin}, "\x00")))
@@ -128,97 +202,36 @@ func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config Admi
 		return Operation{}, false, fmt.Errorf("begin personal namespace reservation: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var capacityRow bool
-	if err := tx.QueryRow(ctx, `SELECT id FROM personal_tenant_capacity WHERE id=true FOR UPDATE`).Scan(&capacityRow); err != nil {
-		return Operation{}, false, fmt.Errorf("read personal tenant capacity: %w", err)
+	effective, err := resolveEffectiveAdmissionTx(ctx, tx, config, s.now())
+	if err != nil {
+		return Operation{}, false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled=true,tenant_limit=$1,concurrent_limit=$2,policy_version=$3,updated_at=$4 WHERE id=true`, config.TenantLimit, config.ConcurrentLimit, config.PolicyVersion, s.now()); err != nil {
-		return Operation{}, false, fmt.Errorf("update personal tenant limits: %w", err)
+	if !effective.Enabled || effective.TenantLimit < 1 || effective.ConcurrentLimit < 1 || strings.TrimSpace(effective.PolicyVersion) == "" {
+		return Operation{}, false, ErrDisabled
 	}
-	var priorActor, priorSource, priorAction string
-	var priorPayload []byte
-	var priorOperationID string
-	err = tx.QueryRow(ctx, `SELECT COALESCE(actor_user_id,''),source,action,payload_hash,operation_id
-		FROM provisioning_idempotency WHERE idempotency_key_hash=$1`, keyHash[:]).Scan(&priorActor, &priorSource, &priorAction, &priorPayload, &priorOperationID)
-	if err == nil {
-		if priorActor != req.ActorUserID || priorSource != req.Source || priorAction != req.Action || !equalBytes(priorPayload, payloadHash[:]) {
-			return Operation{}, false, ErrIdempotency
+	if op, found, err := lookupIdempotentReservationTx(ctx, tx, keyHash[:], req, payloadHash[:]); err != nil || found {
+		if found && err == nil {
+			if err := tx.Commit(ctx); err != nil {
+				return Operation{}, false, fmt.Errorf("commit idempotent reservation lookup: %w", err)
+			}
 		}
-		operation, err := scanOperation(tx.QueryRow(ctx, operationSelect+` WHERE id=$1`, priorOperationID))
-		if err != nil {
-			return Operation{}, false, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return Operation{}, false, fmt.Errorf("commit idempotent reservation lookup: %w", err)
-		}
-		return operation, true, nil
+		return op, found, err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return Operation{}, false, fmt.Errorf("read provisioning idempotency record: %w", err)
+	userID, emailForOp, err := prepareReservationUserTx(ctx, tx, req, normalizedEmail)
+	if err != nil {
+		return Operation{}, false, err
 	}
-	var emailTaken bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE lower(email)=$1)
-		OR EXISTS(SELECT 1 FROM personal_tenant_operations WHERE lower(email)=$1 AND status IN ('pending','retry_backoff','ready','repair_required'))`, normalizedEmail).Scan(&emailTaken); err != nil {
-		return Operation{}, false, fmt.Errorf("check user email uniqueness: %w", err)
-	}
-	if emailTaken {
-		return Operation{}, false, ErrEmailConflict
-	}
-	var identityExists bool
-	if req.Source == ReservationSourceGitHub {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)`, req.Issuer, req.Subject).Scan(&identityExists); err != nil {
-			return Operation{}, false, fmt.Errorf("check external identity: %w", err)
-		}
-		if identityExists {
-			return Operation{}, false, ErrIdempotency
-		}
-	}
-	var tenantCount int
+	var tenantCount, inFlight int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM personal_tenant_slots`).Scan(&tenantCount); err != nil {
 		return Operation{}, false, fmt.Errorf("count personal tenant reservations: %w", err)
 	}
-	var inFlight int
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM personal_tenant_operations WHERE status IN ('pending','retry_backoff')").Scan(&inFlight); err != nil {
 		return Operation{}, false, err
 	}
-	if tenantCount >= config.TenantLimit || inFlight >= config.ConcurrentLimit {
+	if tenantCount >= effective.TenantLimit || inFlight >= effective.ConcurrentLimit {
 		return Operation{}, false, ErrCapacity
 	}
-	opID, err := randomIdentifier("op_")
-	if err != nil {
-		return Operation{}, false, err
-	}
-	userID, err := randomIdentifier("usr_")
-	if err != nil {
-		return Operation{}, false, err
-	}
-	namespace, err := randomNamespace()
-	if err != nil {
-		return Operation{}, false, err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO personal_tenant_operations(id,user_id,email,namespace,display_name,source,actor_user_id,issuer,subject,action,idempotency_key_hash,payload_hash,policy_version,policy_template,status)
-		VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,'pending')`,
-		opID, userID, normalizedEmail, namespace, displayName, req.Source, req.ActorUserID, req.Issuer, req.Subject, req.Action, keyHash[:], payloadHash[:], config.PolicyVersion, policyTemplate); err != nil {
-		return Operation{}, false, fmt.Errorf("create personal namespace operation: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO personal_tenant_slots(user_id,operation_id) VALUES($1,$2)`, userID, opID); err != nil {
-		return Operation{}, false, fmt.Errorf("reserve personal tenant slot: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO provisioning_idempotency(idempotency_key_hash,actor_user_id,source,action,payload_hash,operation_id)
-		VALUES($1,NULLIF($2,''),$3,$4,$5,$6)`, keyHash[:], req.ActorUserID, req.Source, req.Action, payloadHash[:], opID); err != nil {
-		return Operation{}, false, fmt.Errorf("persist provisioning idempotency: %w", err)
-	}
-	if req.Source == ReservationSourceGitHub {
-		if _, err := tx.Exec(ctx, `INSERT INTO external_identities(issuer,subject,user_id,operation_id,provider_login,email,email_verified,status)
-			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$7,'pending')`, req.Issuer, req.Subject, userID, opID, req.ProviderLogin, normalizedEmail, req.EmailVerified); err != nil {
-			return Operation{}, false, fmt.Errorf("reserve external identity: %w", err)
-		}
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id,action,target,succeeded)
-		VALUES(NULLIF($1,''),$2,$3,true)`, req.ActorUserID, "user.provisioning.requested", opID); err != nil {
-		return Operation{}, false, fmt.Errorf("audit provisioning reservation: %w", err)
-	}
-	operation, err := scanOperation(tx.QueryRow(ctx, operationSelect+` WHERE id=$1`, opID))
+	operation, err := insertReservationTx(ctx, tx, req, userID, emailForOp, displayName, keyHash[:], payloadHash[:], effective.PolicyVersion, policyTemplate)
 	if err != nil {
 		return Operation{}, false, err
 	}
@@ -226,6 +239,207 @@ func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config Admi
 		return Operation{}, false, fmt.Errorf("commit personal namespace reservation: %w", err)
 	}
 	return operation, false, nil
+}
+
+func insertReservationTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	req ReservationRequest,
+	userID, emailForOp, displayName string,
+	keyHash, payloadHash []byte,
+	policyVersion string,
+	policyTemplate []byte,
+) (Operation, error) {
+	opID, err := randomIdentifier("op_")
+	if err != nil {
+		return Operation{}, err
+	}
+	namespace, err := randomNamespace()
+	if err != nil {
+		return Operation{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO personal_tenant_operations(id,user_id,email,namespace,display_name,source,actor_user_id,issuer,subject,action,idempotency_key_hash,payload_hash,policy_version,policy_template,status)
+		VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,'pending')`,
+		opID, userID, emailForOp, namespace, displayName, req.Source, req.ActorUserID, req.Issuer, req.Subject, req.Action, keyHash, payloadHash, policyVersion, policyTemplate); err != nil {
+		return Operation{}, fmt.Errorf("create personal namespace operation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO personal_tenant_slots(namespace,user_id,operation_id) VALUES($1,$2,$3)`, namespace, userID, opID); err != nil {
+		return Operation{}, fmt.Errorf("reserve personal tenant slot: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO provisioning_idempotency(idempotency_key_hash,actor_user_id,source,action,payload_hash,operation_id)
+		VALUES($1,NULLIF($2,''),$3,$4,$5,$6)`, keyHash, req.ActorUserID, req.Source, req.Action, payloadHash, opID); err != nil {
+		return Operation{}, fmt.Errorf("persist provisioning idempotency: %w", err)
+	}
+	if req.Source == ReservationSourceGitHub {
+		if _, err := tx.Exec(ctx, `INSERT INTO external_identities(issuer,subject,user_id,operation_id,provider_login,email,email_verified,status)
+			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$7,'pending')`, req.Issuer, req.Subject, userID, opID, req.ProviderLogin, emailForOp, req.EmailVerified); err != nil {
+			return Operation{}, fmt.Errorf("reserve external identity: %w", err)
+		}
+	}
+	auditAction := "user.provisioning.requested"
+	if req.Action == ReservationActionCreateNS {
+		auditAction = "namespace.provisioning.requested"
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id,action,target,succeeded)
+		VALUES(NULLIF($1,''),$2,$3,true)`, req.ActorUserID, auditAction, opID); err != nil {
+		return Operation{}, fmt.Errorf("audit provisioning reservation: %w", err)
+	}
+	return scanOperation(tx.QueryRow(ctx, operationSelect+` WHERE id=$1`, opID))
+}
+
+func validateReservationRequest(req ReservationRequest, displayName string) error {
+	if strings.TrimSpace(req.IdempotencyKey) == "" || len(req.IdempotencyKey) > 200 || len(displayName) > 80 {
+		return fmt.Errorf("invalid personal namespace reservation")
+	}
+	switch req.Source {
+	case ReservationSourceAdmin:
+		if req.Action != ReservationActionCreateUser || req.ActorUserID == "" {
+			return fmt.Errorf("invalid personal namespace action")
+		}
+	case ReservationSourceGitHub:
+		if req.Action != ReservationActionGitHubLogin {
+			return fmt.Errorf("invalid personal namespace action")
+		}
+		if req.Issuer == "" || req.Subject == "" {
+			return fmt.Errorf("GitHub reservation requires a provider subject")
+		}
+	case ReservationSourceUser:
+		if req.Action != ReservationActionCreateNS || req.ActorUserID == "" {
+			return fmt.Errorf("invalid personal namespace action")
+		}
+	default:
+		return fmt.Errorf("invalid personal namespace reservation")
+	}
+	return nil
+}
+
+func resolveEffectiveAdmissionTx(ctx context.Context, tx pgx.Tx, config AdmissionConfig, now time.Time) (AdmissionConfig, error) {
+	var capacityRow bool
+	if err := tx.QueryRow(ctx, `SELECT id FROM personal_tenant_capacity WHERE id=true FOR UPDATE`).Scan(&capacityRow); err != nil {
+		return AdmissionConfig{}, fmt.Errorf("read personal tenant capacity: %w", err)
+	}
+	effective := config
+	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			var raw []byte
+			var adminSet bool
+			if scanErr := rows.Scan(&key, &raw, &adminSet); scanErr != nil {
+				return AdmissionConfig{}, fmt.Errorf("scan provisioning setting: %w", scanErr)
+			}
+			switch key {
+			case "provisioning.enabled":
+				var v bool
+				if json.Unmarshal(raw, &v) == nil && adminSet {
+					effective.Enabled = v
+				}
+			case "provisioning.tenantLimit":
+				var v int
+				if json.Unmarshal(raw, &v) == nil && adminSet && v >= 0 {
+					effective.TenantLimit = v
+				}
+			case "provisioning.concurrentLimit":
+				var v int
+				if json.Unmarshal(raw, &v) == nil && adminSet && v >= 0 {
+					effective.ConcurrentLimit = v
+				}
+			}
+		}
+		if rows.Err() != nil {
+			return AdmissionConfig{}, fmt.Errorf("iterate provisioning settings: %w", rows.Err())
+		}
+	}
+	if effective.Enabled {
+		if _, err := tx.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled=true,tenant_limit=$1,concurrent_limit=$2,policy_version=$3,updated_at=$4 WHERE id=true`,
+			effective.TenantLimit, effective.ConcurrentLimit, effective.PolicyVersion, now); err != nil {
+			return AdmissionConfig{}, fmt.Errorf("update personal tenant limits: %w", err)
+		}
+	}
+	return effective, nil
+}
+
+func lookupIdempotentReservationTx(ctx context.Context, tx pgx.Tx, keyHash []byte, req ReservationRequest, payloadHash []byte) (Operation, bool, error) {
+	var priorActor, priorSource, priorAction string
+	var priorPayload []byte
+	var priorOperationID string
+	err := tx.QueryRow(ctx, `SELECT COALESCE(actor_user_id,''),source,action,payload_hash,operation_id
+		FROM provisioning_idempotency WHERE idempotency_key_hash=$1`, keyHash).Scan(&priorActor, &priorSource, &priorAction, &priorPayload, &priorOperationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Operation{}, false, nil
+	}
+	if err != nil {
+		return Operation{}, false, fmt.Errorf("read provisioning idempotency record: %w", err)
+	}
+	if priorActor != req.ActorUserID || priorSource != req.Source || priorAction != req.Action || !equalBytes(priorPayload, payloadHash) {
+		return Operation{}, false, ErrIdempotency
+	}
+	operation, err := scanOperation(tx.QueryRow(ctx, operationSelect+` WHERE id=$1`, priorOperationID))
+	if err != nil {
+		return Operation{}, false, err
+	}
+	return operation, true, nil
+}
+
+func prepareReservationUserTx(ctx context.Context, tx pgx.Tx, req ReservationRequest, normalizedEmail string) (userID, emailForOp string, err error) {
+	if req.Action == ReservationActionCreateNS {
+		var userEmail string
+		var override *int
+		err := tx.QueryRow(ctx, `SELECT email, max_owned_namespaces FROM users WHERE id=$1 AND disabled=false AND deleting_at IS NULL FOR UPDATE`, req.ActorUserID).
+			Scan(&userEmail, &override)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", fmt.Errorf("user not found")
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("lock user for namespace quota: %w", err)
+		}
+		maxOwned := defaultMaxOwnedNamespacesLimit
+		var rawDefault []byte
+		if qErr := tx.QueryRow(ctx, `SELECT value FROM system_settings WHERE key='defaultMaxOwnedNamespaces'`).Scan(&rawDefault); qErr == nil {
+			var parsed int
+			if json.Unmarshal(rawDefault, &parsed) == nil && parsed >= 0 {
+				maxOwned = parsed
+			}
+		}
+		if override != nil {
+			maxOwned = *override
+		}
+		var ownedCount, inFlightCount int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM tenant_memberships WHERE user_id=$1 AND role='owner'`, req.ActorUserID).Scan(&ownedCount); err != nil {
+			return "", "", fmt.Errorf("count owned namespaces: %w", err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM personal_tenant_operations WHERE user_id=$1 AND action=$2 AND status IN ('pending','retry_backoff')`, req.ActorUserID, ReservationActionCreateNS).Scan(&inFlightCount); err != nil {
+			return "", "", fmt.Errorf("count in-flight namespace reservations: %w", err)
+		}
+		if ownedCount+inFlightCount >= maxOwned {
+			return "", "", ErrNamespaceQuotaExceeded
+		}
+		return req.ActorUserID, userEmail, nil
+	}
+
+	var emailTaken bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE lower(email)=$1)
+		OR EXISTS(SELECT 1 FROM personal_tenant_operations WHERE lower(email)=$1 AND status IN ('pending','retry_backoff','ready','repair_required'))`, normalizedEmail).Scan(&emailTaken); err != nil {
+		return "", "", fmt.Errorf("check user email uniqueness: %w", err)
+	}
+	if emailTaken {
+		return "", "", ErrEmailConflict
+	}
+	if req.Source == ReservationSourceGitHub {
+		var identityExists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)`, req.Issuer, req.Subject).Scan(&identityExists); err != nil {
+			return "", "", fmt.Errorf("check external identity: %w", err)
+		}
+		if identityExists {
+			return "", "", ErrIdempotency
+		}
+	}
+	userID, err = randomIdentifier("usr_")
+	if err != nil {
+		return "", "", err
+	}
+	return userID, normalizedEmail, nil
 }
 
 const operationSelect = `SELECT id,user_id,COALESCE(email,''),namespace,display_name,source,status,stage,COALESCE(failure_code,''),retry_at,created_at,updated_at FROM personal_tenant_operations`
@@ -242,6 +456,14 @@ func scanOperation(row rowScanner) (Operation, error) {
 
 func (s *Store) GetOperation(ctx context.Context, operationID string) (Operation, error) {
 	op, err := scanOperation(s.pool.QueryRow(ctx, operationSelect+` WHERE id=$1`, operationID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Operation{}, ErrOperation
+	}
+	return op, err
+}
+
+func (s *Store) GetUserOperation(ctx context.Context, userID, operationID string) (Operation, error) {
+	op, err := scanOperation(s.pool.QueryRow(ctx, operationSelect+` WHERE id=$1 AND (user_id=$2 OR actor_user_id=$2)`, operationID, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Operation{}, ErrOperation
 	}
@@ -351,24 +573,30 @@ func (s *Store) Complete(ctx context.Context, claim Claim) (Operation, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	now := s.now()
-	var userID, email, namespace, displayName, source, issuer, subject string
-	err = tx.QueryRow(ctx, `SELECT user_id,COALESCE(email,''),namespace,display_name,source,COALESCE(issuer,''),COALESCE(subject,'')
+	var userID, email, namespace, displayName, source, action, issuer, subject string
+	err = tx.QueryRow(ctx, `SELECT user_id,COALESCE(email,''),namespace,display_name,source,action,COALESCE(issuer,''),COALESCE(subject,'')
 		FROM personal_tenant_operations
 		WHERE id=$1 AND lease_owner=$2 AND lease_id=$3 AND lease_generation=$4
 		AND status='pending' AND lease_expires_at>$5 AND tenant_uid=$6 FOR UPDATE`,
 		claim.ID, claim.LeaseOwner, claim.LeaseID, claim.LeaseGeneration, now, claim.TenantUID).
-		Scan(&userID, &email, &namespace, &displayName, &source, &issuer, &subject)
+		Scan(&userID, &email, &namespace, &displayName, &source, &action, &issuer, &subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Operation{}, ErrClaimLost
 	}
 	if err != nil {
 		return Operation{}, fmt.Errorf("read provisioning activation reservation: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO namespace_registry(name,ready,verified_until) VALUES($1,true,$2)`, namespace, claim.VerifiedUntil); err != nil {
+	nsDisplayName := displayName
+	if action != ReservationActionCreateNS {
+		nsDisplayName = ""
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO namespace_registry(name,display_name,ready,verified_until) VALUES($1,$2,true,$3)`, namespace, nsDisplayName, claim.VerifiedUntil); err != nil {
 		return Operation{}, fmt.Errorf("activate namespace registry entry: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO users(id,email,display_name,role,namespace) VALUES($1,$2,$3,'user',$4)`, userID, email, displayName, namespace); err != nil {
-		return Operation{}, fmt.Errorf("activate provisioned user: %w", err)
+	if action != ReservationActionCreateNS {
+		if _, err := tx.Exec(ctx, `INSERT INTO users(id,email,display_name,role,namespace) VALUES($1,$2,$3,'user',$4)`, userID, email, displayName, namespace); err != nil {
+			return Operation{}, fmt.Errorf("activate provisioned user: %w", err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO tenant_memberships(namespace,user_id,role) VALUES($1,$2,'owner') ON CONFLICT(namespace,user_id) DO NOTHING`, namespace, userID); err != nil {
 		return Operation{}, fmt.Errorf("activate owner membership: %w", err)

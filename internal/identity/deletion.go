@@ -57,8 +57,8 @@ func (s *Store) DeleteNamespace(ctx context.Context, namespace, actorID string, 
 }
 
 // DeleteUserAccount verifies the caller can self-delete, cleans up solely-owned Kubernetes namespaces
-// via preDBCleanup, and removes the user, tokens, identities, provisioning slots, and owned namespaces.
-func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error {
+// and pending provisioning reservations via preDBCleanup, and removes the user, tokens, identities, provisioning slots, and owned namespaces.
+func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string, []string) error) error {
 	var userRole Role
 	if err := s.pool.QueryRow(ctx, `SELECT role FROM users WHERE id = $1`, userID).Scan(&userRole); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -90,8 +90,22 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID string, preDBClean
 		return err
 	}
 
+	pendingNamespaces, activeLease, err := s.fencePendingProvisioningNamespaces(ctx, userID)
+	if err != nil {
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
+		return err
+	}
+	if activeLease {
+		if len(ownedNamespaces) > 0 {
+			_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
+		}
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE users SET deleting_at = NULL WHERE id = $1`, userID)
+		return fmt.Errorf("%w: namespace provisioning is currently in progress; please retry shortly", ErrNamespaceConflict)
+	}
+	pendingNamespaces = excludeStrings(pendingNamespaces, ownedNamespaces)
+
 	if preDBCleanup != nil {
-		if err := preDBCleanup(ctx, ownedNamespaces); err != nil {
+		if err := preDBCleanup(ctx, ownedNamespaces, pendingNamespaces); err != nil {
 			if len(ownedNamespaces) > 0 {
 				_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE namespace_registry SET deleting_at = NULL WHERE name = ANY($1)`, ownedNamespaces)
 			}
@@ -405,4 +419,71 @@ func deleteNamespaceResourcesTx(ctx context.Context, tx pgx.Tx, ns string) error
 		}
 	}
 	return nil
+}
+
+func (s *Store) fencePendingProvisioningNamespaces(ctx context.Context, userID string) ([]string, bool, error) {
+	rows, err := s.pool.Query(ctx, `WITH target AS (
+			SELECT p.id, p.lease_expires_at
+			FROM personal_tenant_operations p
+			WHERE p.user_id = $1
+			AND (p.status IN ('pending', 'retry_backoff', 'repair_required') OR (p.status = 'cancelled' AND p.failure_code = 'account_deleted'))
+			AND NOT EXISTS (
+				SELECT 1 FROM tenant_memberships tm
+				WHERE tm.namespace = p.namespace AND tm.role = 'owner' AND tm.user_id <> $1
+			)
+			FOR UPDATE
+		)
+		UPDATE personal_tenant_operations p
+		SET status = 'cancelled',
+			stage = 'cancelled',
+			failure_code = 'account_deleted',
+			updated_at = now()
+		FROM target
+		WHERE p.id = target.id
+		RETURNING p.namespace, COALESCE(target.lease_expires_at > now(), false)`, userID)
+	if err != nil {
+		return nil, false, fmt.Errorf("fence pending provisioning namespaces: %w", err)
+	}
+	defer rows.Close()
+	var namespaces []string
+	activeLease := false
+	for rows.Next() {
+		var ns string
+		var leased bool
+		if err := rows.Scan(&ns, &leased); err != nil {
+			return nil, false, fmt.Errorf("scan fenced provisioning namespace: %w", err)
+		}
+		if leased {
+			activeLease = true
+		}
+		if ns != "" {
+			namespaces = append(namespaces, ns)
+		}
+	}
+	return namespaces, activeLease, rows.Err()
+}
+
+func excludeStrings(items, exclude []string) []string {
+	excluded := make(map[string]struct{}, len(exclude))
+	for _, s := range exclude {
+		if s != "" {
+			excluded[s] = struct{}{}
+		}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if s == "" {
+			continue
+		}
+		if _, skip := excluded[s]; skip {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }

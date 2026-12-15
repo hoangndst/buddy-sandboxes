@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -141,5 +142,33 @@ func TestTenantControllerRBACAllowsFinalizerUpdates(t *testing.T) {
 	}
 	if !hasTenantUpdate || !hasFinalizerUpdate {
 		t.Fatalf("missing tenant update permissions: tenants=%v tenants/finalizers=%v", hasTenantUpdate, hasFinalizerUpdate)
+	}
+}
+
+func TestTenantObjectsLabelSafeUserID(t *testing.T) {
+	rawUserID := "-abc_123_def_456_"
+	claim := Claim{
+		Operation: Operation{
+			ID:        "op-label-test",
+			UserID:    rawUserID,
+			Namespace: "buddy-label-test",
+		},
+		PolicyVersion: "v1",
+		Policy:        testTenantPolicy(),
+	}
+	objs, err := tenantObjects(claim, "uid-1", "buddy-sandboxes-system")
+	if err != nil {
+		t.Fatalf("tenantObjects: %v", err)
+	}
+	ns := objs[0].(*corev1.Namespace)
+	lbl := ns.Labels["buddy.io/user-id"]
+	if errs := validation.IsValidLabelValue(lbl); len(errs) > 0 {
+		t.Fatalf("expected valid k8s label value, got %q: %v", lbl, errs)
+	}
+	if ns.Annotations[UserAnnotation] != rawUserID {
+		t.Fatalf("expected raw user ID %q in annotation, got %q", rawUserID, ns.Annotations[UserAnnotation])
+	}
+	if !resourceOwnedBy(ns, claim) {
+		t.Fatal("expected resourceOwnedBy to match rawUserID in annotation")
 	}
 }

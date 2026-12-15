@@ -68,7 +68,7 @@ func TestDeleteNamespaceAndUserAccountPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cleaned []string
-	if err := store.DeleteUserAccount(ctx, alice.ID, func(_ context.Context, owned []string) error {
+	if err := store.DeleteUserAccount(ctx, alice.ID, func(_ context.Context, owned, _ []string) error {
 		cleaned = append(cleaned, owned...)
 		return nil
 	}); err != nil {
@@ -143,8 +143,8 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace IN ($1,$2))", nsBob, nsDave)
-		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE namespace IN ($1,$2)", nsBob, nsDave)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_slots WHERE operation_id IN (SELECT id FROM personal_tenant_operations WHERE namespace IN ($1,$2) OR id LIKE 'op_pend_test_%')", nsBob, nsDave)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE namespace IN ($1,$2) OR id LIKE 'op_pend_test_%'", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace IN ($1,$2)", nsBob, nsDave)
 		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name IN ($1,$2)", nsBob, nsDave)
 	})
@@ -164,7 +164,7 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 		opID, dave.ID, dave.Email, nsDave); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.pool.Exec(ctx, `INSERT INTO personal_tenant_slots(user_id, operation_id) VALUES($1, $2)`, dave.ID, opID); err != nil {
+	if _, err := store.pool.Exec(ctx, `INSERT INTO personal_tenant_slots(namespace, user_id, operation_id) VALUES($1, $2, $3)`, nsDave, dave.ID, opID); err != nil {
 		t.Fatal(err)
 	}
 	_, rawInvBob, err := store.CreateNamespaceInvitation(ctx, nsDave, bob.Email, NamespaceRoleAdmin, dave.ID, time.Hour)
@@ -191,7 +191,128 @@ func TestDeleteAccountPreservesTransferredProvisioningPostgres(t *testing.T) {
 	if err := store.pool.QueryRow(ctx, `SELECT user_id FROM personal_tenant_slots WHERE operation_id = $1`, opID).Scan(&slotOwner); err != nil {
 		t.Fatalf("expected capacity slot to be preserved after ownership transfer: %v", err)
 	}
-	if slotOwner != "ns:"+nsDave {
-		t.Fatalf("slotOwner = %q, want %q", slotOwner, "ns:"+nsDave)
+	if slotOwner != bob.ID {
+		t.Fatalf("slotOwner = %q, want %q", slotOwner, bob.ID)
+	}
+
+	// Deleting a user with a pending self-service namespace passes that pending namespace to preDBCleanup.
+	pendingNS := "buddy-pend-" + suffix
+	pendingOpID := "op_pend_test_" + suffix
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status)
+		VALUES($1, $2, $3, $4, 'Pending NS', 'user', 'create_namespace', decode('0506','hex'), decode('0708','hex'), 'v1', 'pending')`,
+		pendingOpID, bob.ID, bob.Email, pendingNS); err != nil {
+		t.Fatal(err)
+	}
+	var cleanedOwned, cleanedPending []string
+	if err := store.DeleteUserAccount(ctx, bob.ID, func(_ context.Context, owned, pending []string) error {
+		cleanedOwned = append(cleanedOwned, owned...)
+		cleanedPending = append(cleanedPending, pending...)
+		return nil
+	}); err != nil {
+		t.Fatalf("DeleteUserAccount with pending op: %v", err)
+	}
+	foundPending := false
+	for _, ns := range cleanedPending {
+		if ns == pendingNS {
+			foundPending = true
+		}
+	}
+	if !foundPending {
+		t.Fatalf("expected pending namespace %q in pending cleanup targets %v (owned=%v)", pendingNS, cleanedPending, cleanedOwned)
+	}
+}
+
+func TestCollectPendingProvisioningNamespacesExcludesTransferred(t *testing.T) {
+	store, _ := identityTestStore(t)
+	ctx := t.Context()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	nsAlice := "buddy-xfer-a-" + suffix
+	nsBob := "buddy-xfer-b-" + suffix
+	if err := store.EnableNamespace(ctx, nsAlice); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnableNamespace(ctx, nsBob); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE id = $1", "op_xfer_"+suffix)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace IN ($1,$2)", nsAlice, nsBob)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name IN ($1,$2)", nsAlice, nsBob)
+	})
+	alice, err := store.CreateUser(ctx, "alice-xfer-"+suffix+"@example.com", "Alice", nsAlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := store.CreateUser(ctx, "bob-xfer-"+suffix+"@example.com", "Bob", nsBob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE tenant_memberships SET role = 'member' WHERE namespace = $1 AND user_id = $2`, nsAlice, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner')`, nsAlice, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status)
+		VALUES($1, $2, $3, $4, 'Transferred NS', 'user', 'create_namespace', decode('1112','hex'), decode('1314','hex'), 'v1', 'repair_required')`,
+		"op_xfer_"+suffix, alice.ID, alice.Email, nsAlice); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := store.fencePendingProvisioningNamespaces(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range got {
+		if ns == nsAlice {
+			t.Fatalf("expected transferred namespace %q to be excluded from %v", nsAlice, got)
+		}
+	}
+
+	// Active-lease cancellation rejects deletion with ErrNamespaceConflict while preserving the
+	// cleanup target for subsequent retries once the lease expires.
+	nsCarol := "buddy-xfer-c-" + suffix
+	if err := store.EnableNamespace(ctx, nsCarol); err != nil {
+		t.Fatal(err)
+	}
+	retryNS := "buddy-retry-" + suffix
+	retryOpID := "op_retry_" + suffix
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM personal_tenant_operations WHERE id = $1", retryOpID)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM users WHERE namespace = $1", nsCarol)
+		_, _ = store.pool.Exec(context.WithoutCancel(ctx), "DELETE FROM namespace_registry WHERE name = $1", nsCarol)
+	})
+	carol, err := store.CreateUser(ctx, "carol-xfer-"+suffix+"@example.com", "Carol", nsCarol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO personal_tenant_operations(id, user_id, email, namespace, display_name, source, action, idempotency_key_hash, payload_hash, policy_version, status, lease_owner, lease_id, lease_expires_at)
+		VALUES($1, $2, $3, $4, 'Retry NS', 'user', 'create_namespace', decode('2122','hex'), decode('2324','hex'), 'v1', 'pending', 'worker-1', 'lease-1', now() + interval '10 seconds')`,
+		retryOpID, carol.ID, carol.Email, retryNS); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteUserAccount(ctx, carol.ID, nil); !errors.Is(err, ErrNamespaceConflict) {
+		t.Fatalf("expected ErrNamespaceConflict while lease active, got %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE personal_tenant_operations SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, retryOpID); err != nil {
+		t.Fatal(err)
+	}
+	var retriedPending []string
+	if err := store.DeleteUserAccount(ctx, carol.ID, func(_ context.Context, _, pending []string) error {
+		retriedPending = append(retriedPending, pending...)
+		return nil
+	}); err != nil {
+		t.Fatalf("retry DeleteUserAccount after lease expiry: %v", err)
+	}
+	foundRetry := false
+	for _, ns := range retriedPending {
+		if ns == retryNS {
+			foundRetry = true
+		}
+	}
+	if !foundRetry {
+		t.Fatalf("expected cancelled namespace %q to be retained in retry pending targets %v", retryNS, retriedPending)
 	}
 }

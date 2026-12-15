@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 const maxIdentityRequestBytes = 8 << 10
@@ -68,6 +70,8 @@ func (h *IdentityHandlers) AdminUsersHandler(w http.ResponseWriter, r *http.Requ
 	switch {
 	case len(parts) == 2 && parts[1] == "role" && r.Method == http.MethodPatch:
 		h.UpdateRole(w, r, principal.ID, userID)
+	case len(parts) == 2 && parts[1] == "quota" && r.Method == http.MethodPatch:
+		h.UpdateQuota(w, r, principal.ID, userID)
 	case len(parts) == 2 && parts[1] == pathSegmentTokens && r.Method == http.MethodPost:
 		h.IssueToken(w, r, principal.ID, userID)
 	case len(parts) == 3 && parts[1] == pathSegmentTokens && r.Method == http.MethodDelete:
@@ -283,6 +287,91 @@ func (h *IdentityHandlers) RevokeOwnToken(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type systemSettingsStore interface {
+	GetSystemSettings(context.Context) (identity.SystemSettings, error)
+	UpdateSystemSettings(context.Context, string, identity.SystemSettingsPatch) (identity.SystemSettings, error)
+	UpdateUserQuota(context.Context, string, string, *int) (identity.User, error)
+}
+
+// GetSystemSettings returns runtime-configurable platform settings.
+func (h *IdentityHandlers) GetSystemSettings(w http.ResponseWriter, r *http.Request) {
+	settingsStore, ok := h.store.(systemSettingsStore)
+	if !ok {
+		http.Error(w, "System settings store is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	settings, err := settingsStore.GetSystemSettings(r.Context())
+	if err != nil {
+		http.Error(w, "Unable to load system settings", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiv1.SystemSettingsResponse{
+		DefaultMaxOwnedNamespaces:   settings.DefaultMaxOwnedNamespaces,
+		ProvisioningEnabled:         settings.ProvisioningEnabled,
+		ProvisioningTenantLimit:     settings.ProvisioningTenantLimit,
+		ProvisioningConcurrentLimit: settings.ProvisioningConcurrentLimit,
+	})
+}
+
+// UpdateSystemSettings updates runtime-configurable platform settings.
+func (h *IdentityHandlers) UpdateSystemSettings(w http.ResponseWriter, r *http.Request, actorID string) {
+	settingsStore, ok := h.store.(systemSettingsStore)
+	if !ok {
+		http.Error(w, "System settings store is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req apiv1.UpdateSystemSettingsRequest
+	if !decodeIdentityRequest(w, r, &req) {
+		return
+	}
+	updated, err := settingsStore.UpdateSystemSettings(r.Context(), actorID, identity.SystemSettingsPatch{
+		DefaultMaxOwnedNamespaces:   req.DefaultMaxOwnedNamespaces,
+		ProvisioningEnabled:         req.ProvisioningEnabled,
+		ProvisioningTenantLimit:     req.ProvisioningTenantLimit,
+		ProvisioningConcurrentLimit: req.ProvisioningConcurrentLimit,
+	})
+	if err != nil {
+		if errors.Is(err, identity.ErrInvalidSetting) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "Unable to update system settings", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiv1.SystemSettingsResponse{
+		DefaultMaxOwnedNamespaces:   updated.DefaultMaxOwnedNamespaces,
+		ProvisioningEnabled:         updated.ProvisioningEnabled,
+		ProvisioningTenantLimit:     updated.ProvisioningTenantLimit,
+		ProvisioningConcurrentLimit: updated.ProvisioningConcurrentLimit,
+	})
+}
+
+// UpdateQuota sets or clears a user's owned-namespace quota override.
+func (h *IdentityHandlers) UpdateQuota(w http.ResponseWriter, r *http.Request, actorID, targetUserID string) {
+	settingsStore, ok := h.store.(systemSettingsStore)
+	if !ok {
+		http.Error(w, "System settings store is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req apiv1.UpdateUserQuotaRequest
+	if !decodeIdentityRequest(w, r, &req) {
+		return
+	}
+	updated, err := settingsStore.UpdateUserQuota(r.Context(), actorID, targetUserID, req.MaxOwnedNamespaces)
+	if err != nil {
+		switch {
+		case errors.Is(err, identity.ErrInvalidSetting):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		case errors.Is(err, identity.ErrUserNotFound):
+			http.NotFound(w, r)
+		default:
+			http.Error(w, "Unable to update user quota", http.StatusInternalServerError)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func decodeIdentityRequest(w http.ResponseWriter, r *http.Request, target any) bool {

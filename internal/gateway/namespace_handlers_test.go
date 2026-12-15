@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	pkgstore "github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -359,12 +361,12 @@ type stubAccountDeleter struct {
 	err          error
 }
 
-func (s *stubAccountDeleter) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string) error) error {
+func (s *stubAccountDeleter) DeleteUserAccount(ctx context.Context, userID string, preDBCleanup func(context.Context, []string, []string) error) error {
 	if s.err != nil {
 		return s.err
 	}
 	if preDBCleanup != nil {
-		if err := preDBCleanup(ctx, s.owned); err != nil {
+		if err := preDBCleanup(ctx, s.owned, nil); err != nil {
 			return err
 		}
 	}
@@ -528,5 +530,69 @@ func TestWhoAmIHandlerIncludesNamespacesAndDisplayName(t *testing.T) {
 	}
 	if resp.Namespaces[1].MemberCount != 3 || !resp.Namespaces[1].IsShared {
 		t.Fatalf("Namespaces[1] sharing = (%d, %v), want (3, true)", resp.Namespaces[1].MemberCount, resp.Namespaces[1].IsShared)
+	}
+}
+
+type stubNamespaceProvisioner struct {
+	op       provisioning.Operation
+	existing bool
+	err      error
+}
+
+func (s *stubNamespaceProvisioner) Reserve(_ context.Context, req provisioning.ReservationRequest, _ provisioning.AdmissionConfig) (provisioning.Operation, bool, error) {
+	if s.err != nil {
+		return provisioning.Operation{}, false, s.err
+	}
+	op := s.op
+	op.DisplayName = req.DisplayName
+	return op, s.existing, nil
+}
+
+func (s *stubNamespaceProvisioner) GetOperation(_ context.Context, _ string) (provisioning.Operation, error) {
+	if s.err != nil {
+		return provisioning.Operation{}, s.err
+	}
+	return s.op, nil
+}
+
+func TestCreateNamespaceAndGetProvisioningStatus(t *testing.T) {
+	prov := &stubNamespaceProvisioner{
+		op: provisioning.Operation{
+			ID:        "op_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Namespace: "buddy-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Status:    "pending",
+			Stage:     "reserved",
+		},
+	}
+	nh := NewNamespaceHandlers(newMemNamespaceStore())
+	nh.SetProvisioner(prov, provisioning.AdmissionConfig{Enabled: true, TenantLimit: 10, ConcurrentLimit: 2, PolicyVersion: "v1"})
+
+	ctx := WithPrincipal(context.Background(), identity.Principal{ID: "usr-1", Role: identity.RoleUser})
+
+	// Missing displayName -> 400
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/namespaces", strings.NewReader(`{"displayName":""}`)).WithContext(ctx)
+	badRec := httptest.NewRecorder()
+	nh.CreateNamespace(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("empty displayName status = %d, want 400", badRec.Code)
+	}
+
+	// Valid -> 202
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/namespaces", strings.NewReader(`{"displayName":"Team Beta"}`)).WithContext(ctx)
+	req.Header.Set("Idempotency-Key", "idem-ns-1")
+	rec := httptest.NewRecorder()
+	nh.CreateNamespace(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create namespace status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+
+	// Quota exceeded -> 403
+	prov.err = provisioning.ErrNamespaceQuotaExceeded
+	quotaReq := httptest.NewRequest(http.MethodPost, "/api/v1/namespaces", strings.NewReader(`{"displayName":"Team Gamma"}`)).WithContext(ctx)
+	quotaReq.Header.Set("Idempotency-Key", "idem-ns-2")
+	quotaRec := httptest.NewRecorder()
+	nh.CreateNamespace(quotaRec, quotaReq)
+	if quotaRec.Code != http.StatusForbidden {
+		t.Fatalf("quota exceeded status = %d, want 403", quotaRec.Code)
 	}
 }

@@ -973,6 +973,35 @@ func (c *Client) ListNamespaces(ctx context.Context) ([]apiv1.NamespaceSummary, 
 	return out.Items, nil
 }
 
+// CreateNamespace reserves and provisions a new namespace owned by the authenticated user.
+func (c *Client) CreateNamespace(
+	ctx context.Context,
+	displayName, idempotencyKey string,
+) (*apiv1.NamespaceProvisioningResponse, error) {
+	var out apiv1.NamespaceProvisioningResponse
+	req := apiv1.CreateNamespaceRequest{
+		DisplayName:    displayName,
+		IdempotencyKey: idempotencyKey,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/namespaces", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetNamespaceProvisioningStatus returns the status of a namespace provisioning operation.
+func (c *Client) GetNamespaceProvisioningStatus(
+	ctx context.Context,
+	operationID string,
+) (*apiv1.NamespaceProvisioningResponse, error) {
+	var out apiv1.NamespaceProvisioningResponse
+	path := "/api/v1/namespaces/provisioning/" + url.PathEscape(operationID)
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // UpdateNamespaceDisplayName updates a namespace display name.
 func (c *Client) UpdateNamespaceDisplayName(
 	ctx context.Context,

@@ -376,6 +376,21 @@
         ],
         "type": "object"
       },
+      "CreateNamespaceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "displayName"
+        ],
+        "type": "object"
+      },
       "CreateSandboxRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1436,6 +1451,50 @@
         ],
         "type": "object"
       },
+      "NamespaceProvisioningResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "failureCode": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "retryAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "namespace",
+          "status",
+          "stage",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "NamespaceSummary": {
         "additionalProperties": false,
         "properties": {
@@ -2139,6 +2198,33 @@
         ],
         "type": "object"
       },
+      "SystemSettingsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "defaultMaxOwnedNamespaces": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provisioningConcurrentLimit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provisioningEnabled": {
+            "type": "boolean"
+          },
+          "provisioningTenantLimit": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "defaultMaxOwnedNamespaces",
+          "provisioningEnabled",
+          "provisioningTenantLimit",
+          "provisioningConcurrentLimit"
+        ],
+        "type": "object"
+      },
       "TaskResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2452,6 +2538,43 @@
         ],
         "type": "object"
       },
+      "UpdateSystemSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "defaultMaxOwnedNamespaces": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provisioningConcurrentLimit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provisioningEnabled": {
+            "type": "boolean"
+          },
+          "provisioningTenantLimit": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateUserQuotaRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "maxOwnedNamespaces": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "maxOwnedNamespaces"
+        ],
+        "type": "object"
+      },
       "UpdateUserRoleInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2519,14 +2642,26 @@
           "displayName": {
             "type": "string"
           },
+          "effectiveMaxOwnedNamespaces": {
+            "format": "int64",
+            "type": "integer"
+          },
           "email": {
             "type": "string"
           },
           "id": {
             "type": "string"
           },
+          "maxOwnedNamespaces": {
+            "format": "int64",
+            "type": "integer"
+          },
           "namespace": {
             "type": "string"
+          },
+          "ownedNamespaces": {
+            "format": "int64",
+            "type": "integer"
           },
           "role": {
             "type": "string"
@@ -2538,7 +2673,8 @@
           "namespace",
           "role",
           "disabled",
-          "created"
+          "created",
+          "ownedNamespaces"
         ],
         "type": "object"
       },
@@ -2585,6 +2721,10 @@
           "authMode": {
             "type": "string"
           },
+          "effectiveMaxOwnedNamespaces": {
+            "format": "int64",
+            "type": "integer"
+          },
           "email": {
             "type": "string"
           },
@@ -2600,6 +2740,10 @@
           "id": {
             "type": "string"
           },
+          "maxOwnedNamespaces": {
+            "format": "int64",
+            "type": "integer"
+          },
           "namespace": {
             "type": "string"
           },
@@ -2611,6 +2755,10 @@
               "array",
               "null"
             ]
+          },
+          "ownedNamespaces": {
+            "format": "int64",
+            "type": "integer"
           },
           "role": {
             "type": "string"
@@ -2631,6 +2779,7 @@
         "required": [
           "user",
           "namespace",
+          "ownedNamespaces",
           "authMode"
         ],
         "type": "object"
@@ -2943,6 +3092,80 @@
         ]
       }
     },
+    "/api/v1/admin/settings": {
+      "get": {
+        "description": "Returns runtime-configurable platform defaults and provisioning limits.",
+        "operationId": "getSystemSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemSettingsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get runtime system settings (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      },
+      "patch": {
+        "description": "Updates runtime-configurable platform defaults and provisioning limits.",
+        "operationId": "updateSystemSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSystemSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemSettingsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update runtime system settings (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "description": "Lists all registered users and assigned tenant namespaces across the cluster.",
@@ -3071,6 +3294,61 @@
           }
         },
         "summary": "Update tenant user status (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{id}/quota": {
+      "patch": {
+        "description": "Sets or clears a per-user owned-namespace quota override.",
+        "operationId": "updateUserQuota",
+        "parameters": [
+          {
+            "description": "Target user identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Target user identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserQuotaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update user namespace quota (Admin)",
         "tags": [
           "Admin"
         ]
@@ -4704,6 +4982,92 @@
           }
         },
         "summary": "List namespaces",
+        "tags": [
+          "Namespaces"
+        ]
+      },
+      "post": {
+        "description": "Reserves and provisions a new namespace owned by the authenticated user within their namespace quota.",
+        "operationId": "createNamespace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNamespaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespaceProvisioningResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create a new namespace",
+        "tags": [
+          "Namespaces"
+        ]
+      }
+    },
+    "/api/v1/namespaces/provisioning/{operationID}": {
+      "get": {
+        "description": "Returns the status of an asynchronous self-service namespace provisioning operation.",
+        "operationId": "getNamespaceProvisioningStatus",
+        "parameters": [
+          {
+            "description": "Provisioning operation identifier",
+            "in": "path",
+            "name": "operationID",
+            "required": true,
+            "schema": {
+              "description": "Provisioning operation identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespaceProvisioningResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get namespace provisioning status",
         "tags": [
           "Namespaces"
         ]

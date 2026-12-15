@@ -1228,6 +1228,16 @@ func (h *Handlers) WhoAmIHandler(w http.ResponseWriter, r *http.Request) {
 					resp.ActiveNamespaceDisplayName = item.DisplayName
 				}
 			}
+			type userQuotaReader interface {
+				GetUserNamespaceQuota(context.Context, string) (int, int, *int, error)
+			}
+			if qr, ok := h.userNamespaces.(userQuotaReader); ok {
+				if owned, effectiveMax, override, err := qr.GetUserNamespaceQuota(r.Context(), principal.ID); err == nil {
+					resp.OwnedNamespaces = owned
+					resp.EffectiveMaxOwnedNamespaces = effectiveMax
+					resp.MaxOwnedNamespaces = override
+				}
+			}
 		}
 	}
 
