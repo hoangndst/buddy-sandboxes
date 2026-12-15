@@ -49,6 +49,7 @@ export function NamespaceSwitcher({
   const [displayName, setDisplayName] = useState("");
   const [creating, setCreating] = useState(false);
   const recoveredNamespaceRef = useRef("");
+  const pendingCreateRef = useRef<{ displayName: string; idempotencyKey: string; operationId?: string } | null>(null);
 
   useEffect(() => {
     if (pending || !items.length || !activeNamespace) return;
@@ -119,15 +120,34 @@ const MAX_POLL_ATTEMPTS = 40;
     if (!trimmed) return;
     setCreating(true);
     try {
-      const response = await gatewayClientFetch("/api/gateway/namespaces", {
-        method: "POST",
-        headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
-        body: JSON.stringify({ displayName: trimmed }),
-      });
-      if (!response.ok) throw new Error(await readGatewayError(response));
-      let op = await response.json() as { operationId: string; namespace: string; status: string; failureCode?: string };
+      if (!pendingCreateRef.current || pendingCreateRef.current.displayName !== trimmed) {
+        pendingCreateRef.current = { displayName: trimmed, idempotencyKey: crypto.randomUUID() };
+      }
+      const submission = pendingCreateRef.current;
+      let op: { operationId: string; namespace: string; status: string; failureCode?: string };
+      if (submission.operationId) {
+        const resumeRes = await gatewayClientFetch(`/api/gateway/namespaces/provisioning/${encodeURIComponent(submission.operationId)}`, { cache: "no-store" });
+        if (!resumeRes.ok) {
+          if (resumeRes.status >= 400 && resumeRes.status < 500) pendingCreateRef.current = null;
+          throw new Error(await readGatewayError(resumeRes));
+        }
+        op = await resumeRes.json() as typeof op;
+      } else {
+        const response = await gatewayClientFetch("/api/gateway/namespaces", {
+          method: "POST",
+          headers: { "content-type": "application/json", "idempotency-key": submission.idempotencyKey },
+          body: JSON.stringify({ displayName: trimmed }),
+        });
+        if (!response.ok) {
+          if (response.status >= 400 && response.status < 500) pendingCreateRef.current = null;
+          throw new Error(await readGatewayError(response));
+        }
+        op = await response.json() as typeof op;
+        submission.operationId = op.operationId;
+      }
       for (let i = 0; i < MAX_POLL_ATTEMPTS && op.status !== "ready"; i++) {
         if (op.status === "conflict" || op.status === "repair_required" || op.status === "cancelled") {
+          pendingCreateRef.current = null;
           throw new Error(op.failureCode || `Namespace provisioning ${op.status}`);
         }
         await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
@@ -135,7 +155,8 @@ const MAX_POLL_ATTEMPTS = 40;
         if (!pollRes.ok) throw new Error(await readGatewayError(pollRes));
         op = await pollRes.json() as typeof op;
       }
-      if (op.status !== "ready") throw new Error("Namespace provisioning timed out; check again shortly.");
+      if (op.status !== "ready") throw new Error("Namespace provisioning timed out; submit again to resume checking.");
+      pendingCreateRef.current = null;
       await fetch("/api/auth/namespace", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -233,7 +254,7 @@ const MAX_POLL_ATTEMPTS = 40;
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
-      <Dialog open={createOpen} onOpenChange={(open) => { if (!creating) setCreateOpen(open); }}>
+      <Dialog open={createOpen} onOpenChange={(open) => { if (!creating) { setCreateOpen(open); if (!open) pendingCreateRef.current = null; } }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Create namespace</DialogTitle>
@@ -258,7 +279,7 @@ const MAX_POLL_ATTEMPTS = 40;
               </Field>
             </FieldGroup>
             <DialogFooter className="mt-6">
-              <Button type="button" variant="outline" disabled={creating} onClick={() => setCreateOpen(false)}>Cancel</Button>
+              <Button type="button" variant="outline" disabled={creating} onClick={() => { pendingCreateRef.current = null; setCreateOpen(false); }}>Cancel</Button>
               <Button type="submit" disabled={creating || !displayName.trim() || atQuota}>{creating ? "Provisioning…" : "Create namespace"}</Button>
             </DialogFooter>
           </form>
