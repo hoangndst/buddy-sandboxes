@@ -16,12 +16,20 @@ export default async function ResourcesPage({
   const { active, options, sandboxUsers, unavailable } = await adminNamespaces();
   const query = await searchParams;
   const tab = query.tab === "agents" || query.tab === "tasks" ? query.tab : "sandboxes";
+  const requested = query.namespace?.trim() ?? "";
+  if (requested && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(requested)) {
+    const { redirect } = await import("next/navigation");
+    redirect("/admin/resources");
+  }
+  if (requested && !options.some((item) => item.value === requested)) {
+    options.push({ value: requested, label: requested });
+  }
   const choices =
     tab === "sandboxes"
       ? options.filter((item) => sandboxUsers.has(item.value) || item.value === active)
       : options;
   const namespace =
-    choices.find((item) => item.value === query.namespace)?.value ||
+    choices.find((item) => item.value === requested)?.value ||
     (tab === "sandboxes" ? active || choices[0]?.value : "") ||
     "";
   const user = sandboxUsers.get(namespace);
