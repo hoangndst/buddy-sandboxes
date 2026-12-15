@@ -142,7 +142,8 @@ func (h *WSHandler) ExecHandler(w http.ResponseWriter, r *http.Request) {
 	defer sessionCancel()
 
 	sessionID := generateRandomID("sess")
-	h.server.registerSession(sessionID, requestTokenID(r), wsConn, sessionCancel)
+	principal, _ := PrincipalFromContext(r.Context())
+	h.server.registerScopedSession(sessionID, requestTokenID(r), principal.ID, ns, wsConn, sessionCancel)
 	defer h.server.deregisterSession(sessionID)
 
 	stdinReader, stdinWriter := io.Pipe()
@@ -380,7 +381,8 @@ func (h *WSHandler) PortForwardHandler(w http.ResponseWriter, r *http.Request) {
 	defer sessionCancel()
 
 	sessionID := generateRandomID("pf")
-	h.server.registerSession(sessionID, requestTokenID(r), wsConn, sessionCancel)
+	principal, _ := PrincipalFromContext(r.Context())
+	h.server.registerScopedSession(sessionID, requestTokenID(r), principal.ID, ns, wsConn, sessionCancel)
 	defer h.server.deregisterSession(sessionID)
 
 	var wg sync.WaitGroup
