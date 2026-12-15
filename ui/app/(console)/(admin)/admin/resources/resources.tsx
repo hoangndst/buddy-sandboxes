@@ -1,0 +1,135 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { AgentsConsole } from "@/app/(console)/agents/agents-console";
+import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
+import { StatusBadge } from "@/components/status-badge";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+export type Sandbox = { name: string; image?: string; phase?: string; createdAt?: string };
+
+export function Resources({
+  tab,
+  namespace,
+  choices,
+  sandboxes,
+}: {
+  tab: "tasks" | "agents" | "sandboxes";
+  namespace: string;
+  choices: { value: string; label: string }[];
+  sandboxes: Sandbox[] | null;
+}) {
+  const router = useRouter();
+  const options = tab === "sandboxes" ? choices : [{ value: "*", label: "All namespaces" }, ...choices];
+  function navigate(next: string, scope: string) {
+    const params = new URLSearchParams();
+    if (next !== "tasks") params.set("tab", next);
+    if (scope && scope !== "*") params.set("namespace", scope);
+    router.push(params.size ? `/admin/resources?${params}` : "/admin/resources");
+  }
+  return (
+    <Tabs value={tab} onValueChange={(value) => navigate(value, namespace)} className="min-w-0 gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <TabsList variant="line" aria-label="Resource type">
+          <TabsTrigger value="tasks">Tasks</TabsTrigger>
+          <TabsTrigger value="agents">Agents</TabsTrigger>
+          <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
+        </TabsList>
+        {options.length > 0 && (
+          <Select
+            value={namespace || "*"}
+            items={options}
+            onValueChange={(value) => {
+              if (value) navigate(tab, value);
+            }}
+          >
+            <SelectTrigger aria-label="Namespace" className="w-full sm:w-60">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {options.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{item.label}</span>
+                      {item.label !== item.value && (
+                        <span className="text-muted-foreground">{item.value}</span>
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      <TabsContent value="tasks" className="min-w-0">
+        {tab === "tasks" && (
+          <TasksConsole key={namespace} namespace={namespace} platform canManageNamespace />
+        )}
+      </TabsContent>
+      <TabsContent value="agents" className="min-w-0">
+        {tab === "agents" && <AgentsConsole namespace={namespace} platform />}
+      </TabsContent>
+      <TabsContent value="sandboxes" className="min-w-0">
+        {!namespace ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>No namespaces available</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        ) : !sandboxes ? (
+          <Button variant="outline" onClick={() => router.refresh()}>
+            Retry loading sandboxes
+          </Button>
+        ) : sandboxes.length ? (
+          <div className="min-w-0 border">
+            <Table aria-label="Sandboxes">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Image</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Created</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sandboxes.map((item) => (
+                  <TableRow key={item.name}>
+                    <TableCell>{item.name}</TableCell>
+                    <TableCell className="max-w-80 whitespace-normal wrap-anywhere">
+                      {item.image || "-"}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={item.phase} />
+                    </TableCell>
+                    <TableCell>
+                      {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "-"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        ) : (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>No sandboxes in this namespace</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        )}
+      </TabsContent>
+    </Tabs>
+  );
+}

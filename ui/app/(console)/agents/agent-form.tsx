@@ -30,7 +30,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
   const [harnessId, setHarnessId] = useState(agent?.harnessId ?? (canManage ? "" : "codex"));
   const [credentialId, setCredentialId] = useState(agent?.credentialId ?? "");
-  const [ownerKind, setOwnerKind] = useState(agent?.ownerKind ?? (canManage ? "platform" : "namespace"));
+  const [ownerKind, setOwnerKind] = useState(agent?.ownerKind ?? (namespace ? "namespace" : "platform"));
   const [enabled, setEnabled] = useState(agent?.enabled !== false);
   const [description, setDescription] = useState(agent?.description ?? "");
   const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt ?? "");
@@ -41,7 +41,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
     gatewayClientFetch("/api/gateway/admin/harnesses", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ items?: Harness[] }>;
-    }).then(({ items = [] }) => { setHarnesses(items); setHarnessId((current) => current || items.find((item) => item.enabled)?.id || ""); }).catch((cause: unknown) => { setHarnesses([]); toast.add({ title: "Could not load harnesses", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
+    }).then(({ items = [] }) => { setHarnesses(items); setHarnessId((current) => current || items.find((item) => item.enabled)?.id || ""); }).catch((cause: unknown) => { setHarnesses([]); toast.add({ title: "Could not load runtimes", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
   }, [canManage]);
   useEffect(() => {
     let current = true;
@@ -80,7 +80,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   return <form className="grid grid-cols-1 gap-8" onSubmit={save}>
     <FieldGroup>
       <FieldSet className="min-w-0"><FieldLegend>Agent</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-name">Name</FieldLabel><Input id="agent-name" name="name" defaultValue={agent?.name} required/></Field>{agent && <Field orientation="horizontal" className="min-h-9 items-center justify-between sm:translate-y-3 sm:self-center"><FieldLabel htmlFor="agent-enabled">Enabled</FieldLabel><Switch id="agent-enabled" checked={enabled} onCheckedChange={setEnabled}/></Field>}{!agent && <Field><FieldLabel htmlFor="agent-id">ID (optional)</FieldLabel><Input id="agent-id" name="id"/></Field>}</div></FieldSet>
-      <FieldSet className="min-w-0"><FieldLegend>Runtime</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-harness">Harness</FieldLabel>{canManage && harnesses === undefined ? <ControlSkeleton label="Loading harnesses" /> : <><Select value={harnessId} onValueChange={(value) => { if (value) { setHarnessId(value); setCredentialId(""); } }}><SelectTrigger id="agent-harness" className="w-full"><SelectValue placeholder="Choose a harness">{harnessId && <><HarnessIcon id={harnessId}/>{choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId}</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{choices.map(([id, name]) => <SelectItem key={id} value={id}><HarnessIcon id={id}/>{name}</SelectItem>)}</SelectGroup></SelectContent></Select></>}</Field><Field><FieldLabel htmlFor="agent-model">Model name (optional)</FieldLabel><Input id="agent-model" name="modelName" defaultValue={agent?.modelName} placeholder="Optional default model"/></Field>
+      <FieldSet className="min-w-0"><FieldLegend>Runtime</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-harness">Runtime</FieldLabel>{canManage && harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : <><Select value={harnessId} onValueChange={(value) => { if (value) { setHarnessId(value); setCredentialId(""); } }}><SelectTrigger id="agent-harness" className="w-full"><SelectValue placeholder="Choose a runtime">{harnessId && <><HarnessIcon id={harnessId}/>{choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId}</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{choices.map(([id, name]) => <SelectItem key={id} value={id}><HarnessIcon id={id}/>{name}</SelectItem>)}</SelectGroup></SelectContent></Select></>}</Field><Field><FieldLabel htmlFor="agent-model">Model name (optional)</FieldLabel><Input id="agent-model" name="modelName" defaultValue={agent?.modelName} placeholder="Optional default model"/></Field>
         {ownerKind !== "platform" && <Field><FieldLabel htmlFor="agent-credential">Provider credential (optional)</FieldLabel>{credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
           <CredentialSelect
             id="agent-credential"

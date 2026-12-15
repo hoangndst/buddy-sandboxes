@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
-import { Cube, Gear, House, Key, ListChecks, Robot, Scroll } from "@phosphor-icons/react";
+import { Cube, Gear, House, Key, ListChecks, Robot, Scroll, Stack, Cpu } from "@phosphor-icons/react";
 import { ConsoleUserMenu } from "@/app/console-nav";
 import { NamespaceSwitcher } from "@/components/namespace-switcher";
 import { NavMain } from "@/components/nav-main";
@@ -42,7 +42,7 @@ function IdentitySkeleton() {
 
 export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity; pending?: boolean }) {
   const pathname = usePathname();
-  const platformItems = [
+  const workspaceItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
     { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
     { title: "Tasks", url: "/tasks", icon: <ListChecks weight="regular" aria-hidden="true"/> },
@@ -55,6 +55,8 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
     { title: "Settings", url: "/namespace/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/settings" },
   ];
   const adminItems = identity?.role === "admin" ? [
+    { title: "Platform resources", url: "/admin/resources", icon: <Stack aria-hidden="true"/>, isActive: pathname === "/admin/resources" },
+    { title: "Runtimes", url: "/admin/runtimes", icon: <Cpu aria-hidden="true"/>, isActive: pathname === "/admin/runtimes" },
     { title: "Audit log", url: "/admin/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/audit-log" },
     { title: "Settings", url: "/admin/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/settings" },
   ] : [];
@@ -69,7 +71,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
         ) : <IdentitySkeleton />}
       </SidebarHeader>
       <SidebarContent>
-        <NavMain items={platformItems}/>
+        <NavMain label="Workspace" items={workspaceItems}/>
         <NavSecondary label="Namespace" items={namespaceItems}/>
         {adminItems.length > 0 && <NavSecondary label="Administration" items={adminItems} className="mt-auto"/>}
       </SidebarContent>

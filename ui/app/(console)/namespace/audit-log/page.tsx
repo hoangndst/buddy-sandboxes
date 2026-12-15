@@ -7,6 +7,8 @@ import { getSession } from "@/lib/session";
 
 export const instant = false;
 
+export const metadata = { title: "Namespace audit log" };
+
 export default async function AuditPage() {
   await connection();
   const session = await getSession();
@@ -22,7 +24,7 @@ export default async function AuditPage() {
     <ConsoleLayout>
       <div className="mx-auto w-full min-w-0 max-w-7xl">
         <header className="mb-6">
-          <h1 className="text-3xl font-medium tracking-tight">Audit log</h1>
+          <h1 className="text-3xl font-medium tracking-tight">Namespace audit log</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Last 90 days
           </p>

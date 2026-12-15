@@ -6,6 +6,8 @@ import { CredentialsConsole } from "@/app/(console)/credentials/credentials-cons
 import { getSession } from "@/lib/session";
 import { getConsoleIdentity } from "@/lib/console-identity";
 
+export const metadata = { title: "Credentials" };
+
 export default async function CredentialsPage() {
   await connection();
   const [session, identity] = await Promise.all([getSession(), getConsoleIdentity()]);

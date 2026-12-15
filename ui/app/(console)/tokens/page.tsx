@@ -5,6 +5,8 @@ export const instant = false;
 import { ConsoleLayout } from "@/app/console-layout";
 import { TokensConsole } from "@/app/(console)/tokens/tokens-console";
 
+export const metadata = { title: "Tokens & sessions" };
+
 export default async function TokensPage({ searchParams }: PageProps<"/tokens">) {
   await connection();
   const [params, identity] = await Promise.all([searchParams, getConsoleIdentity()]);

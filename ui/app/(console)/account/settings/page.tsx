@@ -6,6 +6,8 @@ import { getSession } from "@/lib/session";
 
 export const instant = false;
 
+export const metadata = { title: "Account settings" };
+
 export default async function SettingsPage() {
   await connection();
   const [identity, session] = await Promise.all([getConsoleIdentity(), getSession()]);

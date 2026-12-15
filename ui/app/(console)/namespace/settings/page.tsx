@@ -7,6 +7,8 @@ import { getSession } from "@/lib/session";
 
 export const instant = false;
 
+export const metadata = { title: "Namespace settings" };
+
 export default async function NamespaceSettingsPage() {
   await connection();
   const session = await getSession();

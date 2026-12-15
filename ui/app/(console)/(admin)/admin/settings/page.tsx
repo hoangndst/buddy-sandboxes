@@ -3,6 +3,8 @@ import { AdminSettingsConsole } from "./settings-console";
 
 export const instant = false;
 
+export const metadata = { title: "Administration settings" };
+
 export default function AdminSettingsPage() {
   return (
     <ConsoleLayout>

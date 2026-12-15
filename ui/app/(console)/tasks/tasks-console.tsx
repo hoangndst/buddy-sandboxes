@@ -1,6 +1,7 @@
 "use client";
 
 import { type ColumnDef, flexRender, getCoreRowModel, getPaginationRowModel, useReactTable } from "@tanstack/react-table";
+import { inWorkspace } from "../agents/agent-types";
 import { CredentialSelect } from "@/components/credential-select";
 import { attributionLabel, credentialLabel, type Attribution, type CredentialBinding, type ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton, TableSkeleton } from "@/components/loading-content";
@@ -23,6 +24,7 @@ import { MarkdownField } from "@/components/markdown-field";
 import { toast } from "@/components/ui/toast";
 
 type Task = Attribution & CredentialBinding & {
+  namespace?: string;
   agentName?: string;
   id: string;
   userId?: string;
@@ -42,11 +44,13 @@ type Task = Attribution & CredentialBinding & {
   maxCostCents?: number;
   maxTurns?: number;
 };
-type Agent = CredentialBinding & { id: string; name: string; harnessId?: string; credentialId?: string | null; ownerKind?: string; enabled?: boolean };
+type Agent = CredentialBinding & { id: string; name: string; harnessId?: string; credentialId?: string | null; ownerKind?: string; ownerNamespace?: string; enabled?: boolean };
 const batchSize = 100;
 
-async function fetchTasks(offset: number) {
-  const response = await gatewayClientFetch(`/api/gateway/tasks?limit=${batchSize}&offset=${offset}`, { cache: "no-store" });
+async function fetchTasks(offset: number, namespace: string) {
+  const query = new URLSearchParams({ limit: String(batchSize), offset: String(offset) });
+  if (namespace) query.set("namespace", namespace);
+  const response = await gatewayClientFetch(`/api/gateway/tasks?${query}`, { cache: "no-store" });
   if (!response.ok) throw new Error(await readGatewayError(response));
   const data = await response.json() as { tasks?: Task[] };
   return data.tasks ?? [];
@@ -67,7 +71,7 @@ function formatTaskCost(task: Task): string {
   return task.maxCostCents ? `${usedStr} / $${(task.maxCostCents / 100).toFixed(2)}` : usedStr;
 }
 
-export function TasksConsole({ userId = "", canManageNamespace = false }: { userId?: string; canManageNamespace?: boolean }) {
+export function TasksConsole({ namespace, platform = false, userId = "", canManageNamespace = false }: { namespace: string; platform?: boolean; userId?: string; canManageNamespace?: boolean }) {
   const [tasks, setTasks] = useState<Task[] | null>();
   const [agents, setAgents] = useState<Agent[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
@@ -77,7 +81,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
   const [credentialId, setCredentialId] = useState("");
   const [modelName, setModelName] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
-  const [namespace, setNamespace] = useState("");
+
   const [maxAttempts, setMaxAttempts] = useState("");
   const [maxTotalTokens, setMaxTotalTokens] = useState("");
   const [maxCostCents, setMaxCostCents] = useState("");
@@ -100,7 +104,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
 
   useEffect(() => {
     let current = true;
-    fetchTasks(0).then(rows => {
+    fetchTasks(0, namespace).then(rows => {
       if (current) resetTasks(rows);
     }).catch((cause: unknown) => {
       if (!current) return;
@@ -108,7 +112,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
       toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
     return () => { current = false; };
-  }, [resetTasks]);
+  }, [resetTasks, namespace]);
   useEffect(() => {
     if (!createOpen) return;
     let current = true;
@@ -126,9 +130,9 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
     gatewayClientFetch("/api/gateway/agents", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error(await readGatewayError(response));
       return response.json() as Promise<{ agents?: Agent[]; items?: Agent[] }>;
-    }).then((data) => { if (current) { const items = data.agents ?? data.items ?? []; setAgents(items); setAgentId((id) => id || items.find((agent) => agent.enabled !== false)?.id || ""); } }).catch((cause: unknown) => { if (!current) return; setAgents([]); toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
+    }).then((data) => { if (current) { const items = (data.agents ?? data.items ?? []).filter(agent => inWorkspace(agent, namespace)); setAgents(items); setAgentId((id) => id || items.find((agent) => agent.enabled !== false)?.id || ""); } }).catch((cause: unknown) => { if (!current) return; setAgents([]); toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
     return () => { current = false; };
-  }, [createOpen]);
+  }, [createOpen, namespace]);
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -160,7 +164,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
       const created = await response.json() as Task;
       setTasks((current) => [created, ...(current ?? []).filter((task) => task.id !== created.id)]);
       submissionRef.current = null;
-      setWorkspaceName(""); setPrompt(""); setAgentId(""); setCredentialId(""); setModelName(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); toast.add({ title: "Task submitted", type: "success" });
+      setWorkspaceName(""); setPrompt(""); setAgentId(""); setCredentialId(""); setModelName(""); setTargetBranch(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); toast.add({ title: "Task submitted", type: "success" });
     } catch (cause) { toast.add({ title: "Could not submit task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -171,7 +175,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
       if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      resetTasks(await fetchTasks(0)); toast.add({ title: "Task cancellation requested", type: "success" });
+      resetTasks(await fetchTasks(0, namespace)); toast.add({ title: "Task cancellation requested", type: "success" });
     } catch (cause) { toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -227,6 +231,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
       cell: ({ row: { original: task } }) => <div className="whitespace-nowrap text-muted-foreground"><span>{new Date(task.createdAt).toLocaleString()}</span>{attributionLabel(task) && <span className="block text-xs">by {attributionLabel(task)}</span>}</div>,
     },
   ];
+  if (platform) columns.splice(1, 0, { accessorKey: "namespace", header: "Namespace" });
   const active = useReactTable({
     data: activeTasks,
     autoResetPageIndex: false,
@@ -262,7 +267,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
         let offset = tasks.length;
         let more = true;
         while (more && count <= end) {
-          const batch = await fetchTasks(offset);
+          const batch = await fetchTasks(offset, namespace);
           offset += batch.length;
           more = batch.length === batchSize;
           const before = rows.size;
@@ -317,6 +322,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
   }
 
   return <div className="grid min-w-0 gap-6">
+    {!platform && <>
     <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <div><h1 className="text-3xl font-medium tracking-tight">Tasks</h1></div>
       <Button className="sm:shrink-0" disabled={tasks === undefined || paging} onClick={() => { setAgents(undefined); setCredentials(undefined); setCreateOpen(true); }}>Submit task</Button>
@@ -336,12 +342,13 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
           />
         )}<FieldDescription>{needsCredential ? taskCredentials.length ? "Select a credential to run this task." : "Add a compatible provider credential under Credentials." : "Choose a different credential for this task, or keep the agent setting."}</FieldDescription></Field>}
       <Field><FieldLabel htmlFor="task-model">Model override (optional)</FieldLabel><Input id="task-model" value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="Use agent or credential default"/></Field>
-      <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
+      <Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet className="min-w-0"><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents?.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
+    </>}
     <section className="min-w-0">
       {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tasks</Button> : tasks.length ? <div className="grid min-w-0 gap-8">
-        <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="active-tasks-heading" className="text-sm font-medium">Active runs</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>
+        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="active-tasks-heading" className="text-sm font-medium">Active runs</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <h3 id="task-history-heading" className="text-sm font-medium">History</h3>
           {taskTable(history, "No finished runs")}
@@ -370,7 +377,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
             </div>
           )}
         </section>
-      </div> : <Empty className="border-y"><EmptyHeader><EmptyTitle>No tasks yet</EmptyTitle><EmptyDescription>Submit a task to start an agent run.</EmptyDescription></EmptyHeader></Empty>}
+      </div> : <Empty className="border-y"><EmptyHeader><EmptyTitle>No tasks yet</EmptyTitle>{!platform && <EmptyDescription>Submit a task to start an agent run.</EmptyDescription>}</EmptyHeader></Empty>}
     </section>
   </div>;
 }

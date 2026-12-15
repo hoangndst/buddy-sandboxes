@@ -7,6 +7,8 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 
 const labels: Record<string, string> = {
   admin: "Administration",
+  resources: "Platform resources",
+  runtimes: "Runtimes",
   "audit-log": "Audit log",
   agents: "Agents",
   credentials: "Credentials",
@@ -34,7 +36,7 @@ export function RouteBreadcrumb() {
       <BreadcrumbList>
         {segments.map((segment, index) => {
           const href = `/${segments.slice(0, index + 1).join("/")}`;
-          const label = labels[segment] ?? decodeURIComponent(segment).replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+          const label = (segment === "new" && segments[0] === "sandboxes" ? "Create sandbox" : labels[segment]) ?? decodeURIComponent(segment).replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
           const current = index === segments.length - 1;
           const linkable = linkableRoutes.has(href);
 

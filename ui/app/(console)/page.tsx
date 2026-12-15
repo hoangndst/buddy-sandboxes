@@ -27,6 +27,8 @@ type OverviewData = {
   recentSandboxes?: Sandbox[];
 };
 
+export const metadata = { title: "Overview" };
+
 export default function Home() {
   return <Suspense fallback={<ConsoleLoading view="overview" label="Loading overview" />}><Overview /></Suspense>;
 }
@@ -53,13 +55,13 @@ async function Overview() {
   }
   return <ConsoleLayout><div className="mx-auto w-full max-w-7xl">
     <header className="mb-8 flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
-      <div className="min-w-0"><h1 className="text-3xl font-medium tracking-tight">Your workspaces</h1></div>
-      <Link className={buttonVariants()} href="/sandboxes/new"><Plus data-icon="inline-start" aria-hidden="true"/>New sandbox</Link>
+      <div className="min-w-0"><h1 className="text-3xl font-medium tracking-tight">Overview</h1></div>
+      <Link className={buttonVariants()} href="/sandboxes/new"><Plus data-icon="inline-start" aria-hidden="true"/>Create sandbox</Link>
     </header>
     <section className="mb-8 grid gap-4 sm:grid-cols-3" aria-label="Workspace summary">
-      {[["Sandboxes", failed ? "-" : sandboxesTotal, "Across your namespace"], ["Running now", failed ? "-" : running, "Ready for work"], ["Tasks tracked", failed ? "-" : taskCount, tasksActive ? `${tasksActive} active` : "Recent and active runs"]].map(([label, value, note]) => <Card key={label}><CardContent className="grid gap-2"><span className="text-sm text-muted-foreground">{label}</span><strong className="font-mono text-3xl font-normal tabular-nums">{value}</strong><span className="text-xs text-muted-foreground">{note}</span></CardContent></Card>)}
+      {[["Sandboxes", failed ? "-" : sandboxesTotal], ["Running", failed ? "-" : running], ["Tasks", failed ? "-" : taskCount, tasksActive ? `${tasksActive} active` : null]].map(([label, value, note]) => <Card key={label}><CardContent className="grid gap-2"><span className="text-sm text-muted-foreground">{label}</span><strong className="font-mono text-3xl font-normal tabular-nums">{value}</strong>{note && <span className="text-xs text-muted-foreground">{note}</span>}</CardContent></Card>)}
     </section>
     <div className="mb-3 mt-8 flex items-baseline justify-between gap-4"><h2 className="text-base font-medium">Recent sandboxes</h2><Link href="/sandboxes" className="text-sm text-primary hover:underline">View all <ArrowRight className="ml-1 inline" size={16} aria-hidden="true"/></Link></div>
-    {failed ? <ToastOnMount title="Workspace data is unavailable" description="Buddy API did not return the overview. Try again in a moment."/> : sandboxes.length ? <Card className="overflow-x-auto"><CardContent className="p-0"><Table className="min-w-[620px]"><TableHeader><TableRow><TableHead>Sandbox</TableHead><TableHead>Image</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Namespace</TableHead></TableRow></TableHeader><TableBody>{sandboxes.slice(0, 8).map((sandbox) => <TableRow key={sandbox.name}><TableCell><Link className="font-medium hover:text-primary hover:underline" href={`/sandboxes/${encodeURIComponent(sandbox.name)}`}>{sandbox.name}</Link></TableCell><TableCell className="max-w-72 truncate text-muted-foreground">{sandbox.image || "-"}</TableCell><TableCell><StatusBadge status={sandbox.phase}/></TableCell><TableCell className="text-right text-muted-foreground">{sandbox.namespace || "-"}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card> : <Card><CardContent><Empty><EmptyHeader><EmptyTitle>No sandboxes yet</EmptyTitle><EmptyDescription>Start with a container image or Git repository.</EmptyDescription></EmptyHeader><Link className={buttonVariants()} href="/sandboxes/new"><Plus data-icon="inline-start" aria-hidden="true"/>Create a sandbox</Link></Empty></CardContent></Card>}
+    {failed ? <ToastOnMount title="Workspace data is unavailable" description="Refresh the page to try again."/> : sandboxes.length ? <Card className="overflow-x-auto"><CardContent className="p-0"><Table className="min-w-[620px]"><TableHeader><TableRow><TableHead>Sandbox</TableHead><TableHead>Image</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Namespace</TableHead></TableRow></TableHeader><TableBody>{sandboxes.slice(0, 8).map((sandbox) => <TableRow key={sandbox.name}><TableCell><Link className="font-medium hover:text-primary hover:underline" href={`/sandboxes/${encodeURIComponent(sandbox.name)}`}>{sandbox.name}</Link></TableCell><TableCell className="max-w-72 truncate text-muted-foreground">{sandbox.image || "-"}</TableCell><TableCell><StatusBadge status={sandbox.phase}/></TableCell><TableCell className="text-right text-muted-foreground">{sandbox.namespace || "-"}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card> : <Card><CardContent><Empty><EmptyHeader><EmptyTitle>No sandboxes yet</EmptyTitle><EmptyDescription>Start with a container image or Git repository.</EmptyDescription></EmptyHeader><Link className={buttonVariants()} href="/sandboxes/new"><Plus data-icon="inline-start" aria-hidden="true"/>Create sandbox</Link></Empty></CardContent></Card>}
   </div></ConsoleLayout>;
 }
