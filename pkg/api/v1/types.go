@@ -193,6 +193,14 @@ type IssuedTokenResponse struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+// Attribution records actor user IDs and display names for resource mutations.
+type Attribution struct {
+	CreatedBy            string `json:"createdBy,omitempty"`
+	CreatedByDisplayName string `json:"createdByDisplayName,omitempty"`
+	UpdatedBy            string `json:"updatedBy,omitempty"`
+	UpdatedByDisplayName string `json:"updatedByDisplayName,omitempty"`
+}
+
 // CredentialMetadata describes a stored provider key without revealing its value.
 type CredentialMetadata struct {
 	ID                string    `json:"id"`
@@ -209,6 +217,7 @@ type CredentialMetadata struct {
 	MaxConcurrent     int       `json:"maxConcurrent,omitempty"`
 	TokensPerMinute   int64     `json:"tokensPerMinute,omitempty"`
 	UpdatedAt         time.Time `json:"updatedAt"`
+	Attribution
 }
 
 // SetGitCredentialRequest defines a GitHub repository credential value.
@@ -284,6 +293,7 @@ type SandboxResponse struct {
 	TaskPassthroughPrefixes []string            `json:"taskPassthroughPrefixes,omitempty"`
 	InitWorkspaceGit        bool                `json:"initWorkspaceGit,omitempty"`
 	CreatedAt               time.Time           `json:"createdAt"`
+	Attribution
 }
 
 // ListSandboxesResponse represents a paginated list of sandboxes.
@@ -432,6 +442,7 @@ type TaskResponse struct {
 	CreatedAt         time.Time  `json:"createdAt"`
 	UpdatedAt         time.Time  `json:"updatedAt"`
 	CompletedAt       *time.Time `json:"completedAt,omitempty"`
+	Attribution
 }
 
 // ListTasksResponse represents a list of tasks.
@@ -498,6 +509,7 @@ type AgentResponse struct {
 	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
 	CreatedAt                  time.Time `json:"createdAt"`
 	UpdatedAt                  time.Time `json:"updatedAt"`
+	Attribution
 }
 
 // CreateAgentRequest defines the payload to create an agent.
@@ -704,4 +716,34 @@ type NamespaceMembershipResponse struct {
 	UserID    string    `json:"userId"`
 	Role      string    `json:"role"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// NamespaceAuditEvent represents an immutable audit log entry within a namespace.
+type NamespaceAuditEvent struct {
+	EventID          string         `json:"eventId"`
+	Namespace        string         `json:"namespace"`
+	OccurredAt       time.Time      `json:"occurredAt"`
+	ActorUserID      string         `json:"actorUserId,omitempty"`
+	ActorDisplayName string         `json:"actorDisplayName,omitempty"`
+	ActorEmail       string         `json:"actorEmail,omitempty"`
+	ActorType        string         `json:"actorType"`
+	RequestID        string         `json:"requestId,omitempty"`
+	SourceIP         string         `json:"sourceIp,omitempty"`
+	UserAgent        string         `json:"userAgent,omitempty"`
+	Action           string         `json:"action"`
+	Outcome          string         `json:"outcome"`
+	StatusCode       int            `json:"statusCode"`
+	Reason           string         `json:"reason,omitempty"`
+	ResourceType     string         `json:"resourceType"`
+	ResourceID       string         `json:"resourceId,omitempty"`
+	ResourceName     string         `json:"resourceName,omitempty"`
+	ChangedFields    []string       `json:"changedFields,omitempty"`
+	Metadata         map[string]any `json:"metadata,omitempty"`
+}
+
+// ListNamespaceAuditResponse represents a cursor-paginated page of namespace audit events.
+type ListNamespaceAuditResponse struct {
+	Items      []NamespaceAuditEvent `json:"items"`
+	NextCursor string                `json:"nextCursor,omitempty"`
+	HasMore    bool                  `json:"hasMore"`
 }

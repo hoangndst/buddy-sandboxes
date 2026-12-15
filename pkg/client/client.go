@@ -1094,6 +1094,52 @@ func (c *Client) AcceptNamespaceInvitation(
 	return &out, nil
 }
 
+// NamespaceAuditListOptions filters namespace audit log queries.
+type NamespaceAuditListOptions struct {
+	Action       string
+	ResourceType string
+	ActorUserID  string
+	Outcome      string
+	Cursor       string
+	Limit        int
+}
+
+// ListNamespaceAudit returns cursor-paginated audit events for a namespace.
+func (c *Client) ListNamespaceAudit(
+	ctx context.Context,
+	namespace string,
+	opts NamespaceAuditListOptions,
+) (*apiv1.ListNamespaceAuditResponse, error) {
+	q := url.Values{}
+	if opts.Action != "" {
+		q.Set("action", opts.Action)
+	}
+	if opts.ResourceType != "" {
+		q.Set("resourceType", opts.ResourceType)
+	}
+	if opts.ActorUserID != "" {
+		q.Set("actorUserId", opts.ActorUserID)
+	}
+	if opts.Outcome != "" {
+		q.Set("outcome", opts.Outcome)
+	}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", opts.Limit))
+	}
+	path := "/api/v1/namespaces/" + url.PathEscape(namespace) + "/audit"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out apiv1.ListNamespaceAuditResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // WSURL returns the WebSocket URL corresponding to an HTTP endpoint path.
 func (c *Client) WSURL(path string) string {
 	u := c.endpoint + path

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -683,5 +684,89 @@ func TestResolveActiveNamespaceFallback(t *testing.T) {
 	handler.ServeHTTP(rec4, httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/sbx-1/exec?ticket=wst_abc", nil))
 	if rec4.Code != http.StatusForbidden {
 		t.Fatalf("ticket with inactive bound namespace status=%d, want 403", rec4.Code)
+	}
+}
+
+type mockAuditStore struct {
+	*memNamespaceStore
+	records []identity.NamespaceAuditRecord
+}
+
+func (m *mockAuditStore) RecordNamespaceAudit(_ context.Context, rec identity.NamespaceAuditRecord) error {
+	m.records = append(m.records, rec)
+	return nil
+}
+
+func (m *mockAuditStore) ListNamespaceAuditEvents(_ context.Context, filter identity.NamespaceAuditFilter) (identity.NamespaceAuditPage, error) {
+	items := make([]identity.NamespaceAuditEvent, 0, len(m.records))
+	for i, r := range m.records {
+		if r.Namespace != filter.Namespace {
+			continue
+		}
+		items = append(items, identity.NamespaceAuditEvent{
+			ID:               int64(i + 1),
+			EventID:          "evt_" + strconv.Itoa(i+1),
+			Namespace:        r.Namespace,
+			ActorUserID:      r.ActorUserID,
+			ActorDisplayName: r.ActorDisplayName,
+			ActorType:        r.ActorType,
+			Action:           r.Action,
+			Outcome:          r.Outcome,
+			StatusCode:       r.StatusCode,
+			ResourceType:     r.ResourceType,
+			ResourceID:       r.ResourceID,
+			ResourceName:     r.ResourceName,
+		})
+	}
+	return identity.NamespaceAuditPage{Items: items}, nil
+}
+
+func TestNamespaceAuditMiddlewareAndRBAC(t *testing.T) {
+	ms := newMemNamespaceStore()
+	ms.memberships[membershipKey("buddy-ns", "usr_owner")] = identity.NamespaceMembership{Namespace: "buddy-ns", UserID: "usr_owner", Role: identity.NamespaceRoleOwner}
+	ms.memberships[membershipKey("buddy-ns", "usr_member")] = identity.NamespaceMembership{Namespace: "buddy-ns", UserID: "usr_member", Role: identity.NamespaceRoleMember}
+	auditStore := &mockAuditStore{memNamespaceStore: ms}
+	nh := NewNamespaceHandlers(auditStore)
+
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return NamespaceAuditMiddleware(auditStore, next)
+	})
+	r.Post("/api/v1/sandboxes/", func(w http.ResponseWriter, req *http.Request) {
+		SetAuditResource(req.Context(), "sbx-1", "sbx-1")
+		w.WriteHeader(http.StatusCreated)
+	})
+	r.Get("/api/v1/namespaces/{namespace}/audit", nh.ListAuditEvents)
+
+	ctx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_owner", DisplayName: "Owner", Role: "user", TokenKind: identity.TokenKindCLI})
+	ctx = WithTenantNamespace(ctx, "buddy-ns")
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes/", nil).WithContext(ctx)
+	createRec := httptest.NewRecorder()
+	r.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create sandbox status = %d", createRec.Code)
+	}
+	if len(auditStore.records) != 1 || auditStore.records[0].Action != "sandbox.create" ||
+		auditStore.records[0].ResourceID != "sbx-1" || auditStore.records[0].ActorType != "cli" {
+		t.Fatalf("unexpected audit records: %+v", auditStore.records)
+	}
+
+	// Member is forbidden from reading audit log.
+	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "usr_member", Role: "user"})
+	memRec := httptest.NewRecorder()
+	r.ServeHTTP(memRec, httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/buddy-ns/audit", nil).WithContext(memberCtx))
+	if memRec.Code != http.StatusForbidden {
+		t.Fatalf("member audit list status = %d, want 403", memRec.Code)
+	}
+
+	// Owner can read audit log.
+	ownerRec := httptest.NewRecorder()
+	r.ServeHTTP(ownerRec, httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/buddy-ns/audit", nil).WithContext(ctx))
+	if ownerRec.Code != http.StatusOK {
+		t.Fatalf("owner audit list status = %d, want 200", ownerRec.Code)
+	}
+	var out apiv1.ListNamespaceAuditResponse
+	if err := json.NewDecoder(ownerRec.Body).Decode(&out); err != nil || len(out.Items) != 1 {
+		t.Fatalf("decode audit response: items=%d err=%v", len(out.Items), err)
 	}
 }

@@ -89,6 +89,18 @@ func TestConfigSetContextNamespaceAndKubectlNamespaceVerbs(t *testing.T) {
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/namespaces/buddy-team/invitations/inv_1":
 			revokedInvite = "inv_1"
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/buddy-team/audit":
+			_ = json.NewEncoder(w).Encode(apiv1.ListNamespaceAuditResponse{
+				Items: []apiv1.NamespaceAuditEvent{{
+					EventID:      "evt_1",
+					Namespace:    "buddy-team",
+					Action:       "sandbox.create",
+					Outcome:      "succeeded",
+					StatusCode:   201,
+					ResourceType: "sandbox",
+					ResourceID:   "sbx-1",
+				}},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -114,6 +126,7 @@ func TestConfigSetContextNamespaceAndKubectlNamespaceVerbs(t *testing.T) {
 	run("set", "member-role", "usr_2", "admin")
 	run("delete", "member", "usr_2")
 	run("delete", "invitation", "inv_1")
+	run("get", "audit")
 
 	if gotMembersNS != "buddy-team" || gotInviteEmail != "invitee@example.com" || gotAcceptTok != "tok_inv" ||
 		gotRenameName != "Team Alpha" || gotMemberRole != "admin" || removedMember != "usr_2" || revokedInvite != "inv_1" {

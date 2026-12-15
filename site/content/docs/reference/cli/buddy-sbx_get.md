@@ -25,6 +25,7 @@ Supported resource types:
   - agents     (aliases: agent)
   - namespaces (aliases: namespace, ns)
   - members    (aliases: member)
+  - audit      (namespace audit events)
   - provisioning (administrator user operation)
 
 ```

@@ -32,6 +32,10 @@ type Agent struct {
 	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
 	CreatedAt                  time.Time `json:"createdAt"`
 	UpdatedAt                  time.Time `json:"updatedAt"`
+	CreatedBy                  string    `json:"createdBy,omitempty"`
+	CreatedByDisplayName       string    `json:"createdByDisplayName,omitempty"`
+	UpdatedBy                  string    `json:"updatedBy,omitempty"`
+	UpdatedByDisplayName       string    `json:"updatedByDisplayName,omitempty"`
 }
 
 // AgentUpdate describes fields to patch on an existing agent.
@@ -47,13 +51,14 @@ type AgentUpdate struct {
 	TimeoutSeconds             *int
 	VerificationTimeoutSeconds *int
 	Enabled                    *bool
+	UpdatedBy                  *string
 }
 
-const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at`
+const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at, COALESCE(created_by, '') AS created_by, COALESCE(updated_by, '') AS updated_by`
 
-const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, a.created_at, a.updated_at`
+const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
 
-const agentEnrichedJoin = `LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github'`
+const agentEnrichedJoin = `LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github' LEFT JOIN users cu ON cu.id = a.created_by LEFT JOIN users uu ON uu.id = a.updated_by`
 
 func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
@@ -95,6 +100,7 @@ func scanAgent(row pgx.Row) (*Agent, error) {
 		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &agent.Enabled,
 		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
 		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+		&agent.CreatedBy, &agent.UpdatedBy,
 	)
 	if err != nil {
 		return nil, err
@@ -111,6 +117,7 @@ func scanEnrichedAgent(row pgx.Row) (*Agent, error) {
 		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &credName, &credService, &agent.Enabled,
 		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
 		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+		&agent.CreatedBy, &agent.CreatedByDisplayName, &agent.UpdatedBy, &agent.UpdatedByDisplayName,
 	)
 	if err != nil {
 		return nil, err
@@ -171,14 +178,14 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 			INSERT INTO agents (
 				id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled,
 				model_name, system_prompt, verification_command, max_steps,
-				timeout_seconds, verification_timeout_seconds, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
+				timeout_seconds, verification_timeout_seconds, created_by, updated_by, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''), NOW(), NOW())
 			RETURNING `+agentSelectCols+`
 		)
 		SELECT `+agentEnrichedCols+` FROM a `+agentEnrichedJoin,
 		agent.ID, agent.Name, agent.Description, harnessID, ownerKind, agent.OwnerNamespace, credID, agent.Enabled,
 		agent.ModelName, agent.SystemPrompt, agent.VerificationCommand, agent.MaxSteps,
-		agent.TimeoutSeconds, agent.VerificationTimeoutSeconds,
+		agent.TimeoutSeconds, agent.VerificationTimeoutSeconds, agent.CreatedBy, agent.UpdatedBy,
 	))
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -367,6 +374,10 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 		return nil, err
 	}
 
+	updatedBy := ""
+	if patch.UpdatedBy != nil {
+		updatedBy = strings.TrimSpace(*patch.UpdatedBy)
+	}
 	updated, err := scanEnrichedAgent(tx.QueryRow(ctx, `
 		WITH a AS (
 			UPDATE agents
@@ -381,13 +392,14 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 			    timeout_seconds = $10,
 			    verification_timeout_seconds = $11,
 			    enabled = $12,
+			    updated_by = COALESCE(NULLIF($13, ''), updated_by),
 			    updated_at = NOW()
 			WHERE id = $1
 			RETURNING `+agentSelectCols+`
 		)
 		SELECT `+agentEnrichedCols+` FROM a `+agentEnrichedJoin,
 		id, vals.name, vals.description, vals.harnessID, vals.credentialID, vals.modelName, vals.systemPrompt,
-		vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled,
+		vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled, updatedBy,
 	))
 	if err != nil {
 		var pgErr *pgconn.PgError

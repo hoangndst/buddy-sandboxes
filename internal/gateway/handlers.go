@@ -42,6 +42,8 @@ var dnsSubdomainRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 const (
 	sandboxCreationIDAnnotation       = "sandboxes.buddy.io/creation-id"
 	sandboxCredentialIDAnnotation     = "sandboxes.buddy.io/credential-id"
+	sandboxCreatedByAnnotation        = "sandboxes.buddy.io/created-by"
+	sandboxCreatedByNameAnnotation    = "sandboxes.buddy.io/created-by-name"
 	gitCredentialRedemptionAnnotation = "sandboxes.buddy.io/git-credential-redemption"
 	workspaceMountPath                = "/workspace"
 	queryTrue                         = "true"
@@ -337,6 +339,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 			RuntimeClassName:      req.RuntimeClassName,
 		},
 	}
+	setSandboxCreatorAnnotations(&sbx, principal)
 
 	if req.Workspace != nil {
 		sbx.Spec.Workspace = sandboxesv1alpha1.WorkspaceSpec{
@@ -538,6 +541,7 @@ func (h *Handlers) CreateSandboxHandler(w http.ResponseWriter, r *http.Request) 
 		resp.TaskPassthroughPrefixes = interactivePlan.TaskPassthroughPrefixes
 		resp.InitWorkspaceGit = interactivePlan.InitWorkspaceGit
 	}
+	SetAuditResource(r.Context(), sbx.Name, sbx.Name)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(resp)
@@ -1597,6 +1601,30 @@ func mapSandboxToResponse(sbx *sandboxesv1alpha1.Sandbox) apiv1.SandboxResponse 
 		ExitCode:       sbx.Status.ExitCode,
 		CreatedAt:      sbx.CreationTimestamp.Time,
 		CreationID:     sbx.Annotations[sandboxCreationIDAnnotation],
+		Attribution:    sandboxAttribution(sbx),
+	}
+}
+
+func setSandboxCreatorAnnotations(sbx *sandboxesv1alpha1.Sandbox, principal identity.Principal) {
+	if sbx == nil || strings.TrimSpace(principal.ID) == "" {
+		return
+	}
+	if sbx.Annotations == nil {
+		sbx.Annotations = make(map[string]string)
+	}
+	sbx.Annotations[sandboxCreatedByAnnotation] = strings.TrimSpace(principal.ID)
+	if name := strings.TrimSpace(principal.DisplayName); name != "" {
+		sbx.Annotations[sandboxCreatedByNameAnnotation] = name
+	}
+}
+
+func sandboxAttribution(sbx *sandboxesv1alpha1.Sandbox) apiv1.Attribution {
+	if sbx == nil || sbx.Annotations == nil {
+		return apiv1.Attribution{}
+	}
+	return apiv1.Attribution{
+		CreatedBy:            strings.TrimSpace(sbx.Annotations[sandboxCreatedByAnnotation]),
+		CreatedByDisplayName: strings.TrimSpace(sbx.Annotations[sandboxCreatedByNameAnnotation]),
 	}
 }
 

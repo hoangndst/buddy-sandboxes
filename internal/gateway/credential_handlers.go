@@ -171,6 +171,7 @@ func (h *CredentialHandlers) UpdateCredentialByIDHandler(w http.ResponseWriter, 
 		}
 		return
 	}
+	SetAuditResource(r.Context(), updated.ID, updated.Name)
 	writeJSON(w, http.StatusOK, credentialMetadataToAPI(updated))
 }
 
@@ -189,6 +190,12 @@ func credentialMetadataToAPI(item credentials.Metadata) apiv1.CredentialMetadata
 		MaxConcurrent:     item.MaxConcurrent,
 		TokensPerMinute:   item.TokensPerMinute,
 		UpdatedAt:         item.UpdatedAt,
+		Attribution: apiv1.Attribution{
+			CreatedBy:            item.CreatedBy,
+			CreatedByDisplayName: item.CreatedByDisplayName,
+			UpdatedBy:            item.UpdatedBy,
+			UpdatedByDisplayName: item.UpdatedByDisplayName,
+		},
 	}
 }
 

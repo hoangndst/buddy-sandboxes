@@ -357,6 +357,7 @@ func (h *TaskHandlers) CreateTaskHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	SetAuditResource(r.Context(), created.ID, created.WorkspaceName)
 	resp := taskToResponse(created)
 	w.Header().Set("Content-Type", "application/json")
 	if isNew {
@@ -632,6 +633,12 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		CreatedAt:         t.CreatedAt,
 		UpdatedAt:         t.UpdatedAt,
 		CompletedAt:       t.CompletedAt,
+		Attribution: apiv1.Attribution{
+			CreatedBy:            t.UserID,
+			CreatedByDisplayName: t.CreatedByDisplayName,
+			UpdatedBy:            t.UpdatedBy,
+			UpdatedByDisplayName: t.UpdatedByDisplayName,
+		},
 	}
 }
 

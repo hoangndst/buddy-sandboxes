@@ -432,7 +432,11 @@ func NewServer(cfg Config) *Server {
 	// API v1 routes wrapped in Auth and RateLimiter
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(func(next http.Handler) http.Handler {
-			handler := RateLimitMiddlewareWithProxies(s.readRateLimiter, s.writeRateLimiter, trustedProxies, SessionRoutePolicy(s.identityStore, next))
+			audited := next
+			if recorder, ok := s.identityStore.(namespaceAuditRecorder); ok {
+				audited = NamespaceAuditMiddleware(recorder, next)
+			}
+			handler := RateLimitMiddlewareWithProxies(s.readRateLimiter, s.writeRateLimiter, trustedProxies, SessionRoutePolicy(s.identityStore, audited))
 			handler = AuthMiddleware(cfg.Auth, handler)
 			return wsTicketOriginMiddleware(s.wsHandler.checkOrigin, handler)
 		})
@@ -661,6 +665,7 @@ func NewServer(cfg Config) *Server {
 				singleNS.Get("/invitations", s.namespaceHandlers.ListInvitations)
 				singleNS.Post("/invitations", s.namespaceHandlers.CreateInvitation)
 				singleNS.Delete("/invitations/{invitationId}", s.namespaceHandlers.RevokeInvitation)
+				singleNS.Get("/audit", s.namespaceHandlers.ListAuditEvents)
 			})
 		})
 		sub.Post("/invitations/accept", s.namespaceHandlers.AcceptInvitation)
