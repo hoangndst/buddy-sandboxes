@@ -72,6 +72,10 @@ type SandboxTemplateSpec struct {
 	// NetworkProfileRef references an independent NetworkProfile custom resource.
 	// +optional
 	NetworkProfileRef *corev1.LocalObjectReference `json:"networkProfileRef,omitempty"`
+
+	// AllowAPIBroker permits standby runners in this pool to reach the buddy-api credential broker.
+	// +optional
+	AllowAPIBroker bool `json:"allowAPIBroker,omitempty"`
 }
 
 // SandboxPoolSpec defines the desired state of SandboxPool.

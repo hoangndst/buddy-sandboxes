@@ -263,6 +263,18 @@ func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, ta
 		}
 		_ = os.Setenv(kTrim, v)
 	}
+	for k, v := range taskSpec.ProviderEnv {
+		kTrim := strings.TrimSpace(k)
+		if kTrim == "" || strings.Contains(kTrim, "=") {
+			continue
+		}
+		upper := strings.ToUpper(kTrim)
+		if upper == "PATH" || upper == "HOME" || upper == "USER" || upper == "SHELL" ||
+			strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+			continue
+		}
+		_ = os.Setenv(kTrim, v)
+	}
 
 	_ = os.Setenv("BUDDY_TASK_FILE", taskFile)
 	_ = os.Setenv("BUDDY_RESULT_FILE", resultFile)

@@ -47,6 +47,7 @@ type TaskSpec struct {
 	Verify           *VerifySpec       `json:"verify,omitempty"`
 	TestOracle       []string          `json:"test_oracle,omitempty"`
 	Env              map[string]string `json:"env,omitempty"`
+	ProviderEnv      map[string]string `json:"provider_env,omitempty"`
 	Context          map[string]string `json:"context,omitempty"`
 }
 
@@ -140,6 +141,27 @@ type RunPlan struct {
 	TimeoutSeconds             int
 	VerificationTimeoutSeconds int
 	Env                        map[string]string
+}
+
+// SetProviderEnv updates the control-plane ProviderEnv on TaskJSON without exposing it to user Env sanitization.
+func (p *RunPlan) SetProviderEnv(env map[string]string) error {
+	if len(env) == 0 || len(p.TaskJSON) == 0 {
+		return nil
+	}
+	var spec TaskSpec
+	if err := json.Unmarshal(p.TaskJSON, &spec); err != nil {
+		return fmt.Errorf("unmarshal task spec for provider env: %w", err)
+	}
+	spec.ProviderEnv = make(map[string]string, len(env))
+	for k, v := range env {
+		spec.ProviderEnv[k] = v
+	}
+	updated, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal task spec with provider env: %w", err)
+	}
+	p.TaskJSON = updated
+	return nil
 }
 
 // InteractiveOptions customizes an interactive sandbox plan.

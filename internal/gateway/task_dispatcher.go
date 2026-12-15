@@ -369,6 +369,7 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 					}
 				}
 			}
+			d.sweepWarmThreads(ctx)
 		}
 	}
 }
@@ -810,12 +811,22 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 	}
 }
 
-func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, plan agents.RunPlan) (RunnerInstance, error) {
+func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, plan *agents.RunPlan) (RunnerInstance, error) {
 	if d.client == nil {
 		return nil, fmt.Errorf("kubernetes client not configured")
 	}
 
-	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, plan)
+	if task != nil && task.ThreadID != nil && strings.TrimSpace(*task.ThreadID) != "" {
+		return d.acquireThreadWarmRunner(ctx, task, exec, profile, plan)
+	}
+	if task != nil && strings.TrimSpace(task.WorkspaceName) != "" {
+		d.preemptIdleWarmWorkspace(ctx, task.Namespace, task.WorkspaceName, "")
+		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+	}
+	if runner, used, err := d.acquirePoolScratchRunner(ctx, task, exec, profile, plan); used || err != nil {
+		return runner, err
+	}
+	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
 }
 
 func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *store.Agent) (*agents.HarnessSpec, error) {
@@ -1000,7 +1011,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, nil
 	}
 
-	runner, err := d.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		exitCode := 1
 		var nonRetryable *NonRetryableExecutionError

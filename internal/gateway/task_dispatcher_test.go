@@ -640,7 +640,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -685,7 +685,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	runner2, err := dispatcher2.acquireRunner(ctx, task2, exec2, profile2, plan2)
+	runner2, err := dispatcher2.acquireRunner(ctx, task2, exec2, profile2, &plan2)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -795,7 +795,7 @@ func TestAcquireRunnerDedicatedWorkspaceProviderCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -1308,7 +1308,7 @@ func TestAcquireRunnerAllowsScratchWithoutWorkspaceForCodexAndClaude(t *testing.
 		HarnessType: "codex",
 	}
 	planCodex, _ := agents.Plan(task, agents.AgentFromStore(codexProf), nil)
-	runnerCodex, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, planCodex)
+	runnerCodex, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, &planCodex)
 	if errCodex != nil {
 		t.Fatalf("expected codex scratch task without workspace to acquire sandbox, got %v", errCodex)
 	}
@@ -1323,7 +1323,7 @@ func TestAcquireRunnerAllowsScratchWithoutWorkspaceForCodexAndClaude(t *testing.
 		HarnessType: "claude-code",
 	}
 	planClaude, _ := agents.Plan(task, agents.AgentFromStore(claudeProf), nil)
-	if _, errClaude := dispatcher.acquireRunner(ctx, task, execClaude, claudeProf, planClaude); errClaude != nil {
+	if _, errClaude := dispatcher.acquireRunner(ctx, task, execClaude, claudeProf, &planClaude); errClaude != nil {
 		t.Fatalf("expected claude scratch task without workspace to acquire sandbox, got %v", errClaude)
 	}
 }
@@ -1760,7 +1760,7 @@ func TestTaskDispatcherExecutionDeadlineAndImageOverrides(t *testing.T) {
 		}
 	}()
 
-	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}

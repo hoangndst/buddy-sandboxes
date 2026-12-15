@@ -55,6 +55,8 @@ type taskAwareCapabilityIssuer interface {
 	IssuePendingWithTask(ctx context.Context, userID, namespace, sandboxName, creationID, service, credentialKey string, expiresAt time.Time, routes []string, taskID, executionID string) (string, []byte, error)
 }
 
+const providerModeBroker = "broker"
+
 // BuildProviderBinding validates provider credentials, configures environment variables,
 // enables API broker networking, and issues a pending capability token for the sandbox.
 // It returns the capability hash if a capability was issued, or nil if no provider was requested.
@@ -192,7 +194,7 @@ func BuildProviderBinding(
 
 	sbx.Spec.Env = append(sbx.Spec.Env,
 		corev1.EnvVar{Name: providerService.ValueEnvironment, Value: token},
-		corev1.EnvVar{Name: "BUDDY_PROVIDER_MODE", Value: "broker"},
+		corev1.EnvVar{Name: "BUDDY_PROVIDER_MODE", Value: providerModeBroker},
 	)
 	sbx.Spec.Network.AllowAPIBroker = true
 	if params.CredentialID != "" {
@@ -203,6 +205,127 @@ func BuildProviderBinding(
 	}
 
 	return hash, nil
+}
+
+// BuildTurnProviderEnv validates credentials and issues a per-turn broker capability,
+// returning the environment variables for TaskSpec.ProviderEnv without mutating Sandbox.Spec.Env.
+func BuildTurnProviderEnv(
+	ctx context.Context,
+	providerCreds credentials.ProviderCredentialPolicy,
+	brokerCaps credentials.ProviderCapabilityLifecycle,
+	params ProviderBindingParams,
+) (map[string]string, []byte, error) {
+	if params.Provider == "" && params.CredentialID == "" {
+		return nil, nil, nil
+	}
+	if providerCreds == nil || brokerCaps == nil {
+		return nil, nil, &ProviderBindingError{
+			StatusCode: http.StatusServiceUnavailable,
+			Message:    "Provider credential store is unavailable",
+		}
+	}
+
+	resolvedMeta, resolvedByID, err := resolveProviderBindingCredential(ctx, providerCreds, &params)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	providerService, providerSupported := credentials.LookupService(params.Provider)
+	if !providerSupported || providerService.Kind != credentials.ServiceKindProvider {
+		return nil, nil, &ProviderBindingError{
+			StatusCode: http.StatusBadRequest,
+			Message:    fmt.Sprintf("Unsupported provider %q", params.Provider),
+		}
+	}
+
+	type namespaceProviderPolicy interface {
+		HasForSandboxInNamespace(context.Context, string, string, string, string, string) (bool, error)
+		GetRecordForSandboxInNamespace(context.Context, string, string, string, string, string) (credentials.Record, error)
+	}
+	if !resolvedByID {
+		var exists bool
+		if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
+			exists, err = nsPolicy.HasForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey)
+		} else {
+			exists, err = providerCreds.HasForSandbox(ctx, params.UserID, params.Provider, params.SandboxName, params.CredentialKey)
+		}
+		if err != nil {
+			return nil, nil, &ProviderBindingError{
+				StatusCode: http.StatusServiceUnavailable,
+				Message:    "Provider credential store is unavailable",
+				Err:        err,
+			}
+		}
+		if !exists {
+			return nil, nil, &ProviderBindingError{
+				StatusCode: http.StatusConflict,
+				Message:    "Provider credential is not configured; run buddy-sbx secret set first",
+			}
+		}
+	}
+
+	env := make(map[string]string, 4)
+	if providerService.BaseURLEnvironment != "" {
+		env[providerService.BaseURLEnvironment] = providerService.ClientBaseURL
+	}
+	if providerService.SupportsDefaultModel {
+		effectiveModel := params.Model
+		if effectiveModel == "" {
+			if resolvedByID {
+				effectiveModel = resolvedMeta.DefaultModel
+			} else if nsPolicy, ok := providerCreds.(namespaceProviderPolicy); ok {
+				if rec, recErr := nsPolicy.GetRecordForSandboxInNamespace(ctx, params.UserID, params.Namespace, params.Provider, params.SandboxName, params.CredentialKey); recErr == nil && rec.DefaultModel != "" {
+					effectiveModel = rec.DefaultModel
+				}
+			}
+		}
+		if effectiveModel != "" {
+			if err := credentials.ValidateModelName(effectiveModel); err != nil {
+				return nil, nil, &ProviderBindingError{
+					StatusCode: http.StatusBadRequest,
+					Message:    err.Error(),
+					Err:        err,
+				}
+			}
+			env[providerService.ModelEnvironment] = effectiveModel
+		}
+	}
+
+	expiresAt := resolveProviderCapabilityExpiresAt(time.Now(), params)
+	routes := []string{providerService.BrokerRoute}
+
+	var (
+		token string
+		hash  []byte
+	)
+	if params.CredentialID != "" {
+		type credentialIDCapabilityIssuer interface {
+			IssuePendingWithCredentialID(context.Context, string, string, string, string, string, string, string, time.Time, []string, string, string) (string, []byte, error)
+		}
+		issuer, ok := brokerCaps.(credentialIDCapabilityIssuer)
+		if !ok {
+			return nil, nil, &ProviderBindingError{
+				StatusCode: http.StatusServiceUnavailable,
+				Message:    "Broker capability store does not support credentialId binding",
+			}
+		}
+		token, hash, err = issuer.IssuePendingWithCredentialID(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialID, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
+	} else if issuer, ok := brokerCaps.(taskAwareCapabilityIssuer); ok {
+		token, hash, err = issuer.IssuePendingWithTask(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes, params.TaskID, params.ExecutionID)
+	} else {
+		token, hash, err = brokerCaps.IssuePending(ctx, params.UserID, params.Namespace, params.SandboxName, params.CreationID, params.Provider, params.CredentialKey, expiresAt, routes)
+	}
+	if err != nil {
+		return nil, nil, &ProviderBindingError{
+			StatusCode: http.StatusServiceUnavailable,
+			Message:    "Unable to create provider capability",
+			Err:        err,
+		}
+	}
+
+	env[providerService.ValueEnvironment] = token
+	env["BUDDY_PROVIDER_MODE"] = providerModeBroker
+	return env, hash, nil
 }
 
 func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) (credentials.Metadata, bool, error) {

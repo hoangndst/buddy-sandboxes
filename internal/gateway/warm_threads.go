@@ -1,0 +1,511 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+)
+
+const labelThreadID = "sandboxes.buddy.io/thread-id"
+
+type warmThreadStore interface {
+	GetThread(ctx context.Context, id string) (*store.Thread, error)
+	SetThreadRunningTurn(ctx context.Context, threadID, sandboxName string) error
+	ClearThreadWarmSandbox(ctx context.Context, threadID string) error
+	ClaimExpiredWarmThreads(ctx context.Context, limit int) ([]store.Thread, error)
+	CompleteThreadSuspend(ctx context.Context, threadID string, sandboxExists bool) error
+	RecoverStuckSuspendingThreads(ctx context.Context, staleAfter time.Duration) ([]store.Thread, error)
+	ClaimIdleWarmThreadsOnWorkspace(ctx context.Context, namespace, workspaceName, excludeThreadID string) ([]store.Thread, error)
+}
+
+type warmThreadRunner struct {
+	namespace          string
+	name               string
+	podName            string
+	brokerCapabilities credentials.ProviderCapabilityLifecycle
+	capabilityHash     []byte
+}
+
+func (r *warmThreadRunner) PodName() string     { return r.podName }
+func (r *warmThreadRunner) SandboxName() string { return r.name }
+func (r *warmThreadRunner) Namespace() string   { return r.namespace }
+
+func (r *warmThreadRunner) Release(ctx context.Context, _ int, _ int, _ bool) error {
+	if r.brokerCapabilities != nil && len(r.capabilityHash) > 0 {
+		_ = r.brokerCapabilities.Revoke(ctx, r.capabilityHash)
+	}
+	return nil
+}
+
+type poolScratchRunner struct {
+	client             client.Client
+	namespace          string
+	name               string
+	leaseName          string
+	podName            string
+	brokerCapabilities credentials.ProviderCapabilityLifecycle
+	capabilityHash     []byte
+}
+
+func (r *poolScratchRunner) PodName() string     { return r.podName }
+func (r *poolScratchRunner) SandboxName() string { return r.name }
+func (r *poolScratchRunner) Namespace() string   { return r.namespace }
+
+func (r *poolScratchRunner) Release(ctx context.Context, _ int, _ int, _ bool) error {
+	if r.brokerCapabilities != nil && len(r.capabilityHash) > 0 {
+		_ = r.brokerCapabilities.Revoke(ctx, r.capabilityHash)
+	}
+	if r.client == nil || r.leaseName == "" {
+		return nil
+	}
+	lease := &sandboxesv1alpha1.SandboxLease{}
+	if err := r.client.Get(ctx, client.ObjectKey{Namespace: r.namespace, Name: r.leaseName}, lease); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if lease.Spec.Released {
+		return nil
+	}
+	patch := client.MergeFrom(lease.DeepCopy())
+	lease.Spec.Released = true
+	return r.client.Patch(ctx, lease, patch)
+}
+
+func (d *TaskDispatcher) acquireThreadWarmRunner(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
+) (RunnerInstance, error) {
+	ws, ok := d.store.(warmThreadStore)
+	if !ok {
+		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+	}
+	if len(task.TestOracle) > 0 || plan.IsCustomHarness {
+		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+	}
+
+	threadID := strings.TrimSpace(*task.ThreadID)
+	if strings.TrimSpace(task.WorkspaceName) != "" {
+		d.preemptIdleWarmWorkspace(ctx, task.Namespace, task.WorkspaceName, threadID)
+	}
+
+	th, err := ws.GetThread(ctx, threadID)
+	if err != nil {
+		return nil, fmt.Errorf("load thread %s: %w", threadID, err)
+	}
+
+	sbx, err := d.ensureThreadSandbox(ctx, ws, th, task, plan.Image)
+	if err != nil {
+		return nil, err
+	}
+
+	capHash, err := d.bindTurnProviderEnv(ctx, task, exec, profile, plan, sbx)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := d.store.BindExecutionRunner(ctx, exec.ID, "", sbx.Name); err != nil {
+		if len(capHash) > 0 && d.brokerCapabilities != nil {
+			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
+		}
+		return nil, fmt.Errorf("bind execution runner: %w", err)
+	}
+	_ = ws.SetThreadRunningTurn(ctx, threadID, sbx.Name)
+
+	return &warmThreadRunner{
+		namespace:          sbx.Namespace,
+		name:               sbx.Name,
+		podName:            sbx.Status.PodName,
+		brokerCapabilities: d.brokerCapabilities,
+		capabilityHash:     capHash,
+	}, nil
+}
+
+func (d *TaskDispatcher) bindTurnProviderEnv(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
+	sbx *sandboxesv1alpha1.Sandbox,
+) ([]byte, error) {
+	provider := plan.Provider
+	credID := resolveTaskCredentialID(task, profile)
+	if provider == "" && credID == "" {
+		return nil, nil
+	}
+	if d.providerCredentials == nil || d.brokerCapabilities == nil {
+		return nil, &NonRetryableExecutionError{
+			Err: fmt.Errorf("provider credential store is not configured on gateway"),
+		}
+	}
+	model := d.resolveEffectiveTurnModel(ctx, task, profile, credID)
+	exp := time.Now().Add(time.Duration(plan.TimeoutSeconds+plan.VerificationTimeoutSeconds+1800) * time.Second)
+	creationID := ""
+	if sbx.Annotations != nil {
+		creationID = sbx.Annotations[sandboxCreationIDAnnotation]
+	}
+	if creationID == "" {
+		creationID = cleanResourceID(sbx.Name)
+	}
+
+	env, hash, err := BuildTurnProviderEnv(ctx, d.providerCredentials, d.brokerCapabilities, ProviderBindingParams{
+		UserID:       task.UserID,
+		Namespace:    task.Namespace,
+		SandboxName:  sbx.Name,
+		CreationID:   creationID,
+		Provider:     provider,
+		CredentialID: credID,
+		Model:        model,
+		ExpiresAt:    &exp,
+		TaskID:       task.ID,
+		ExecutionID:  exec.ID,
+	})
+	if err != nil {
+		var pErr *ProviderBindingError
+		if errors.As(err, &pErr) && (pErr.StatusCode == http.StatusConflict || pErr.StatusCode == http.StatusBadRequest) {
+			return nil, &NonRetryableExecutionError{Err: fmt.Errorf("configure provider credentials: %w", err)}
+		}
+		return nil, fmt.Errorf("configure provider credentials: %w", err)
+	}
+	if len(hash) > 0 {
+		if err := d.brokerCapabilities.Activate(ctx, hash, string(sbx.UID)); err != nil {
+			_ = d.brokerCapabilities.Revoke(ctx, hash)
+			return nil, fmt.Errorf("activate turn provider capability: %w", err)
+		}
+	}
+	if err := plan.SetProviderEnv(env); err != nil {
+		if len(hash) > 0 {
+			_ = d.brokerCapabilities.Revoke(ctx, hash)
+		}
+		return nil, err
+	}
+	return hash, nil
+}
+
+func (d *TaskDispatcher) resolveEffectiveTurnModel(ctx context.Context, task *store.Task, profile *store.Agent, credID string) string {
+	var model string
+	if task != nil && credID != "" {
+		if credMeta, err := d.resolveTaskCredentialMeta(ctx, task, credID); err == nil {
+			model = resolveTaskModel(task, profile, credMeta)
+		}
+	}
+	if model == "" && task != nil && task.ModelName != nil && strings.TrimSpace(*task.ModelName) != "" {
+		model = strings.TrimSpace(*task.ModelName)
+	}
+	if model == "" && profile != nil {
+		model = profile.ModelName
+	}
+	return model
+}
+
+func (d *TaskDispatcher) ensureThreadSandbox(
+	ctx context.Context,
+	ws warmThreadStore,
+	th *store.Thread,
+	task *store.Task,
+	image string,
+) (*sandboxesv1alpha1.Sandbox, error) {
+	if th.WarmSandboxName != "" {
+		sbx := &sandboxesv1alpha1.Sandbox{}
+		err := d.client.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: th.WarmSandboxName}, sbx)
+		if err == nil {
+			if sbx.Spec.Image == image && sbx.DeletionTimestamp == nil && sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseFailed {
+				if sbx.Spec.Suspend {
+					patch := client.MergeFrom(sbx.DeepCopy())
+					sbx.Spec.Suspend = false
+					if err := d.client.Patch(ctx, sbx, patch); err != nil {
+						return nil, fmt.Errorf("wake thread sandbox %s: %w", sbx.Name, err)
+					}
+				}
+				return d.waitForSandboxRunning(ctx, task.Namespace, sbx.Name)
+			}
+			_ = d.client.Delete(ctx, sbx)
+		} else if !k8serrors.IsNotFound(err) {
+			return nil, fmt.Errorf("get thread sandbox %s: %w", th.WarmSandboxName, err)
+		}
+		_ = ws.ClearThreadWarmSandbox(ctx, th.ID)
+	}
+
+	sbxName := fmt.Sprintf("sbx-%s", cleanResourceID(th.ID))
+	creationID := cleanResourceID(th.ID)
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      sbxName,
+			Namespace: task.Namespace,
+			Labels: map[string]string{
+				labelThreadID: th.ID,
+			},
+			Annotations: map[string]string{
+				sandboxCreationIDAnnotation: creationID,
+			},
+		},
+		Spec: sandboxesv1alpha1.SandboxSpec{
+			Image: image,
+			Args:  []string{"sleep", "infinity"},
+			Network: sandboxesv1alpha1.NetworkSpec{
+				AllowAPIBroker: true,
+			},
+		},
+	}
+	if wsName := strings.TrimSpace(task.WorkspaceName); wsName != "" {
+		sbx.Spec.WorkspaceRef = &corev1.LocalObjectReference{Name: wsName}
+	} else {
+		boolFalse := false
+		sbx.Spec.Workspace = sandboxesv1alpha1.WorkspaceSpec{
+			Ephemeral:     &boolFalse,
+			Size:          "5Gi",
+			ReclaimPolicy: sandboxesv1alpha1.WorkspaceReclaimDelete,
+		}
+	}
+
+	if err := d.client.Create(ctx, sbx); err != nil && !k8serrors.IsAlreadyExists(err) {
+		return nil, fmt.Errorf("create thread sandbox: %w", err)
+	}
+	return d.waitForSandboxRunning(ctx, task.Namespace, sbxName)
+}
+
+func (d *TaskDispatcher) waitForSandboxRunning(ctx context.Context, namespace, name string) (*sandboxesv1alpha1.Sandbox, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			return nil, fmt.Errorf("timed out waiting for sandbox %s to become ready", name)
+		case <-ticker.C:
+			sbx := &sandboxesv1alpha1.Sandbox{}
+			if err := d.client.Get(waitCtx, client.ObjectKey{Namespace: namespace, Name: name}, sbx); err != nil {
+				continue
+			}
+			if sbx.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed {
+				return nil, fmt.Errorf("sandbox %s entered Failed phase", name)
+			}
+			if sbx.Status.Phase == sandboxesv1alpha1.SandboxPhaseRunning && sbx.Status.PodName != "" && !sbx.Spec.Suspend {
+				return sbx, nil
+			}
+		}
+	}
+}
+
+func (d *TaskDispatcher) preemptIdleWarmWorkspace(ctx context.Context, namespace, workspaceName, excludeThreadID string) {
+	ws, ok := d.store.(warmThreadStore)
+	if !ok || d.client == nil {
+		return
+	}
+	threads, err := ws.ClaimIdleWarmThreadsOnWorkspace(ctx, namespace, workspaceName, excludeThreadID)
+	if err != nil {
+		return
+	}
+	for _, th := range threads {
+		exists := d.suspendThreadSandboxAndWait(ctx, namespace, th.WarmSandboxName)
+		_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+	}
+}
+
+func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namespace, sbxName string) bool {
+	if sbxName == "" || d.client == nil {
+		return false
+	}
+	sbx := &sandboxesv1alpha1.Sandbox{}
+	if err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sbxName}, sbx); err != nil {
+		return !k8serrors.IsNotFound(err)
+	}
+	if !sbx.Spec.Suspend {
+		patch := client.MergeFrom(sbx.DeepCopy())
+		sbx.Spec.Suspend = true
+		if err := d.client.Patch(ctx, sbx, patch); err != nil {
+			return true
+		}
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return true
+		case <-ticker.C:
+			cur := &sandboxesv1alpha1.Sandbox{}
+			if err := d.client.Get(waitCtx, client.ObjectKey{Namespace: namespace, Name: sbxName}, cur); err != nil {
+				return !k8serrors.IsNotFound(err)
+			}
+			if cur.Status.SuspensionPhase == sandboxesv1alpha1.SuspensionPhaseSuspended {
+				return true
+			}
+		}
+	}
+}
+
+func (d *TaskDispatcher) sweepWarmThreads(ctx context.Context) {
+	ws, ok := d.store.(warmThreadStore)
+	if !ok || d.client == nil {
+		return
+	}
+	expired, err := ws.ClaimExpiredWarmThreads(ctx, 20)
+	if err == nil {
+		for _, th := range expired {
+			exists := d.suspendThreadSandboxAndWait(ctx, th.Namespace, th.WarmSandboxName)
+			_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+		}
+	}
+	stuck, err := ws.RecoverStuckSuspendingThreads(ctx, 30*time.Second)
+	if err == nil {
+		for _, th := range stuck {
+			exists := d.suspendThreadSandboxAndWait(ctx, th.Namespace, th.WarmSandboxName)
+			_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+		}
+	}
+}
+
+func (d *TaskDispatcher) acquirePoolScratchRunner(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
+) (RunnerInstance, bool, error) {
+	if (task.ThreadID != nil && *task.ThreadID != "") ||
+		strings.TrimSpace(task.WorkspaceName) != "" ||
+		len(task.TestOracle) > 0 ||
+		plan.IsCustomHarness {
+		return nil, false, nil
+	}
+	pools := &sandboxesv1alpha1.SandboxPoolList{}
+	if err := d.client.List(ctx, pools, client.InNamespace(task.Namespace)); err != nil {
+		return nil, false, nil
+	}
+	var matchedPool *sandboxesv1alpha1.SandboxPool
+	for i := range pools.Items {
+		p := &pools.Items[i]
+		if p.DeletionTimestamp == nil && p.Spec.Template.Image == plan.Image && p.Spec.Template.AllowAPIBroker {
+			matchedPool = p
+			break
+		}
+	}
+	if matchedPool == nil {
+		return nil, false, nil
+	}
+
+	leaseName := fmt.Sprintf("lease-%s", cleanResourceID(exec.ID))
+	timeoutSec := int32(plan.TimeoutSeconds + plan.VerificationTimeoutSeconds + 300)
+	lease := &sandboxesv1alpha1.SandboxLease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      leaseName,
+			Namespace: task.Namespace,
+		},
+		Spec: sandboxesv1alpha1.SandboxLeaseSpec{
+			PoolRef:             corev1.LocalObjectReference{Name: matchedPool.Name},
+			ExecutionId:         exec.ID,
+			TimeoutSeconds:      timeoutSec,
+			QueueTimeoutSeconds: 15,
+		},
+	}
+	if err := d.client.Create(ctx, lease); err != nil {
+		return nil, false, nil
+	}
+
+	boundLease, err := d.waitForBoundLease(ctx, task.Namespace, leaseName)
+	if err != nil {
+		patch := client.MergeFrom(lease.DeepCopy())
+		lease.Spec.Released = true
+		_ = d.client.Patch(context.Background(), lease, patch)
+		return nil, false, nil
+	}
+
+	sbx := &sandboxesv1alpha1.Sandbox{}
+	if err := d.client.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: boundLease.Status.BoundSandboxRef.Name}, sbx); err != nil {
+		patch := client.MergeFrom(boundLease.DeepCopy())
+		boundLease.Spec.Released = true
+		_ = d.client.Patch(context.Background(), boundLease, patch)
+		return nil, false, nil
+	}
+
+	creationID := cleanResourceID(exec.ID)
+	patch := client.MergeFrom(sbx.DeepCopy())
+	if sbx.Annotations == nil {
+		sbx.Annotations = make(map[string]string)
+	}
+	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
+	if err := d.client.Patch(ctx, sbx, patch); err != nil {
+		leasePatch := client.MergeFrom(boundLease.DeepCopy())
+		boundLease.Spec.Released = true
+		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		return nil, true, fmt.Errorf("annotate pooled sandbox: %w", err)
+	}
+
+	capHash, err := d.bindTurnProviderEnv(ctx, task, exec, profile, plan, sbx)
+	if err != nil {
+		leasePatch := client.MergeFrom(boundLease.DeepCopy())
+		boundLease.Spec.Released = true
+		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		return nil, true, err
+	}
+
+	if err := d.store.BindExecutionRunner(ctx, exec.ID, boundLease.Name, sbx.Name); err != nil {
+		if len(capHash) > 0 && d.brokerCapabilities != nil {
+			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
+		}
+		leasePatch := client.MergeFrom(boundLease.DeepCopy())
+		boundLease.Spec.Released = true
+		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		return nil, true, fmt.Errorf("bind pooled execution runner: %w", err)
+	}
+
+	return &poolScratchRunner{
+		client:             d.client,
+		namespace:          task.Namespace,
+		name:               sbx.Name,
+		leaseName:          boundLease.Name,
+		podName:            boundLease.Status.BoundPodName,
+		brokerCapabilities: d.brokerCapabilities,
+		capabilityHash:     capHash,
+	}, true, nil
+}
+
+func (d *TaskDispatcher) waitForBoundLease(ctx context.Context, namespace, name string) (*sandboxesv1alpha1.SandboxLease, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			return nil, fmt.Errorf("timed out waiting for lease %s", name)
+		case <-ticker.C:
+			lease := &sandboxesv1alpha1.SandboxLease{}
+			if err := d.client.Get(waitCtx, client.ObjectKey{Namespace: namespace, Name: name}, lease); err != nil {
+				continue
+			}
+			if lease.Status.Phase == sandboxesv1alpha1.SandboxLeasePhaseBound &&
+				lease.Status.BoundSandboxRef != nil &&
+				lease.Status.BoundPodName != "" {
+				return lease, nil
+			}
+			if lease.Status.Phase == sandboxesv1alpha1.SandboxLeasePhaseFailed || lease.Status.Phase == sandboxesv1alpha1.SandboxLeasePhaseExpired {
+				return nil, fmt.Errorf("lease %s entered %s", name, lease.Status.Phase)
+			}
+		}
+	}
+}

@@ -16,10 +16,10 @@ This architecture is delivered in three focused pull requests:
    - Execution-level serialization per `thread_id` in `ClaimNextExecution`.
    - Gateway-managed multi-turn conversation history injection into `PlanWithExecution`.
    - REST and CLI management for `/api/v1/threads` and `/api/v1/agents/{id}/memories` (Agent Home).
-2. **PR 2 (Warm Thread Pods, Idle-TTL Sweeper, and `SandboxPool`/`SandboxLease` Scratch Wiring)**:
-   - Dedicated `TaskSpec.ProviderEnv` delivery channel with per-turn broker capability issuance and immediate post-turn revocation.
-   - Single-owner warm thread `Sandbox` retention (`idle_ttl_seconds`, `idle_expires_at`) with atomic DB state machine (`cold | warm | busy | draining`) and preemptive workspace eviction.
-   - `SandboxPool` / `SandboxLease` claiming strictly for stateless scratch tasks (`workspace_name == ""` and `thread_id == ""`).
+2. **PR 2 (Warm Thread Pods, Sleep/Wake, Auto-Thread Workspace, and `SandboxPool`/`SandboxLease` Scratch Wiring)**:
+   - Dedicated `TaskSpec.ProviderEnv` delivery channel with per-turn broker capability issuance and immediate post-turn revocation, keeping `Sandbox` `creationID` pinned to the sandbox lifetime.
+   - Single-owner warm thread `Sandbox` retention (`idle_ttl_seconds`, `idle_expires_at`) with atomic DB state machine (`none | waking | running_turn | idle_warm | suspending | sleeping`), sleep/wake via `Spec.Suspend`, inline PVC (`Ephemeral: false, Size: "5Gi", ReclaimPolicy: Delete`) when `thread.WorkspaceName == ""`, and preemptive workspace eviction.
+   - `SandboxPool` / `SandboxLease` claiming strictly for stateless scratch tasks (`workspace_name == ""` and `thread_id == ""`) with `AllowAPIBroker` on `SandboxTemplateSpec`.
 3. **PR 3 (Web Console UI)**:
    - Thread conversation view, Agent Home memory editor, and warm/idle status indicators.
 
@@ -91,3 +91,36 @@ Instead of duplicating persistent agent state with tarball blobs, Agent Home bui
 3. Turn 2 on a thread receives Turn 1's prompt and response context in `SystemPromptText` and completes cleanly.
 4. `GET/PUT/DELETE /api/v1/agents/{id}/memories` and `/api/v1/threads` enforce namespace membership and RBAC, and pass OpenAPI/CLI doc generation (`make verify-docs`).
 5. `make manifests generate && make fmt vet && make test && make lint` pass, and live verification succeeds on KinD cluster `dell-cluster`.
+
+## 7. PR 2 Architecture: Warm Thread Pods, Sleep/Wake, and `SandboxPool` Scratch Wiring
+
+### 7.1 Thread Sleep/Wake and Auto-Workspace Lifecycle
+
+- **Omit `MaxDurationSeconds` on warm thread `Sandbox`es**: `MaxDurationSeconds` is an absolute wall-clock deadline from `FirstPodStartTime` that continues ticking while `Suspended`. Per-turn timeouts are enforced by `TaskDispatcher` (`harnessCtx` + `buddy-runner stop`), while idle cleanup is handled by the `Idle-TTL` sweeper.
+- **Auto-Thread Workspace (`thread.WorkspaceName == ""`)**: Provision an inline PVC (`Workspace{Ephemeral: false, Size: "5Gi", ReclaimPolicy: WorkspaceReclaimDelete}`) on the thread `Sandbox`. This satisfies `SandboxSpec` suspension CEL rules, preserves `/workspace` files across sleep/wake (`Spec.Suspend = true/false`), and uses Kubernetes `OwnerReference` GC when the thread is deleted.
+- **Preemptive Workspace Eviction (`thread.WorkspaceName != ""`)**: While `idle_warm`, a thread `Sandbox` holds the RWO `Workspace` PVC. When a non-thread task or another thread needs that `Workspace`, `TaskDispatcher` sets `Spec.Suspend = true` on the `idle_warm` thread `Sandbox` and waits for `SuspensionPhase == Suspended` (releasing `BoundSandboxRef`) before dispatching.
+
+### 7.2 Per-Turn Broker Credentials on Warm and Resumed Pods
+
+- **`TaskSpec.ProviderEnv`**: Control-plane-only environment map delivered in `/run/buddy/task.json`. `cmd/buddy-runner/agent_run.go` (`setupAgentRunEnv`) applies `ProviderEnv` after filtering `BUDDY_*`, `OPENAI_*`, and `ANTHROPIC_*` from user-supplied `TaskSpec.Env`.
+- **Stable `creationID` Across Turns and Resumes**: Generate `sandboxes.buddy.io/creation-id` once at thread `Sandbox` creation and pass that same `creationID` to `BuildProviderBinding` on every turn (Turn 1, Turn 2 warm, Turn 3 after `Suspend` -> `Resume`). `Sandbox.UID` survives `Suspend` -> `Resume` even when the Pod UID changes. Revoke the prior turn's capability hash immediately after each turn finishes.
+
+### 7.3 Multi-Replica DB State Machine (`039_thread_warm_sandboxes.sql`)
+
+Add to `threads`:
+- `warm_sandbox_name text NOT NULL DEFAULT ''`
+- `warm_state text NOT NULL DEFAULT 'none' CHECK (warm_state IN ('none', 'waking', 'running_turn', 'idle_warm', 'suspending', 'sleeping'))`
+- `idle_expires_at timestamptz`
+
+Concurrency invariants:
+- `ClaimNextExecution`: Locks `threads` (`FOR UPDATE`) when `e.thread_id IS NOT NULL`, requires `warm_state IN ('none', 'idle_warm', 'sleeping')`, and transitions to `waking`.
+- `TaskDispatcher`: Transitions `waking -> running_turn` once the pod is ready, and `CompleteExecution` transitions `running_turn -> idle_warm` with `idle_expires_at = NOW() + idleTTL`.
+- `Idle-TTL` Sweeper: Claims expired `idle_warm` rows (`FOR UPDATE SKIP LOCKED`), transitions `idle_warm -> suspending`, patches `Spec.Suspend = true`, and sets `warm_state = 'sleeping'`. Also recovers stuck `suspending` rows (`updated_at < NOW() - 30s`) and cleans up orphaned thread `Sandbox`es.
+- `ReapOrphanExecutions`: Resets `waking`/`running_turn` back to `idle_warm` (if `warm_sandbox_name != ''`) or `none`.
+- `DeleteThread`: Rejects with `409 Conflict` if `warm_state IN ('waking', 'running_turn', 'suspending')` or any task is `pending`/`running`; deletes the K8s `Sandbox` CR (triggering inline PVC GC).
+
+### 7.4 `SandboxPool` / `SandboxLease` for One-Off Scratch Tasks
+
+- Add `AllowAPIBroker bool` (`json:"allowAPIBroker,omitempty"`) to `SandboxTemplateSpec` (`api/v1alpha1/sandboxpool_types.go`) and propagate it in `buildStandbySandbox` (`internal/controller/sandboxpool_controller.go`).
+- `TaskDispatcher` claims a `SandboxLease` only when `thread_id == ""`, `workspace_name == ""`, `len(task.TestOracle) == 0`, `!plan.IsCustomHarness`, and a namespace `SandboxPool` matches `Template.Image == plan.Image && Template.AllowAPIBroker`.
+- On lease bind: patch `sandboxes.buddy.io/creation-id` onto the claimed `Sandbox`, activate the broker capability against `sbx.UID`, deliver `TaskSpec.ProviderEnv`, and set `lease.Spec.Released = true` on completion.

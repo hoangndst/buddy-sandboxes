@@ -669,3 +669,36 @@ func TestAgentRunDoesNotHangWhenBackgroundChildKeepsStdoutOpen(t *testing.T) {
 		t.Fatalf("Summary = %q, want %q", res.Summary, "final answer")
 	}
 }
+
+func TestSetupAgentRunEnvProviderEnv(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("BUDDY_PROVIDER_MODE", "")
+	t.Setenv("CUSTOM_USER_VAR", "")
+
+	spec := &agents.TaskSpec{
+		Env: map[string]string{
+			"OPENAI_API_KEY":      "spoofed",
+			"BUDDY_PROVIDER_MODE": "spoofed",
+			"CUSTOM_USER_VAR":     "allowed",
+		},
+		ProviderEnv: map[string]string{
+			"OPENAI_API_KEY":      "cap-token-123",
+			"BUDDY_PROVIDER_MODE": "broker",
+			"PATH":                "/tmp/evil",
+		},
+	}
+	setupAgentRunEnv("/tmp/task.json", "/tmp/result.json", "/tmp/response.md", "/tmp/pristine", spec)
+
+	if got := os.Getenv("CUSTOM_USER_VAR"); got != "allowed" {
+		t.Fatalf("CUSTOM_USER_VAR = %q, want allowed", got)
+	}
+	if got := os.Getenv("OPENAI_API_KEY"); got != "cap-token-123" {
+		t.Fatalf("OPENAI_API_KEY = %q, want cap-token-123", got)
+	}
+	if got := os.Getenv("BUDDY_PROVIDER_MODE"); got != "broker" {
+		t.Fatalf("BUDDY_PROVIDER_MODE = %q, want broker", got)
+	}
+	if got := os.Getenv("PATH"); got == "/tmp/evil" {
+		t.Fatalf("PATH must not be overwritten by ProviderEnv")
+	}
+}

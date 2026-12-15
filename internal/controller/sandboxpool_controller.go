@@ -499,6 +499,9 @@ func (r *SandboxPoolReconciler) buildStandbySandbox(pool *sandboxesv1alpha1.Sand
 				MountPath: workingDir,
 				Ephemeral: &boolTrue,
 			},
+			Network: sandboxesv1alpha1.NetworkSpec{
+				AllowAPIBroker: pool.Spec.Template.AllowAPIBroker,
+			},
 			NetworkProfileRef: pool.Spec.Template.NetworkProfileRef,
 		},
 	}

@@ -277,3 +277,86 @@ func TestAgentMemoriesAPIPutListDeletePostgres(t *testing.T) {
 		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
 	}
 }
+
+func TestThreadWarmStateMachinePostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-warm-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agent-warm-%d", time.Now().UnixNano())
+	harnessCodex := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Warm Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:            fmt.Sprintf("thr-warm-%d", time.Now().UnixNano()),
+		Namespace:     ns,
+		UserID:        &userID,
+		AgentID:       &agentID,
+		WorkspaceName: "ws-warm",
+		Status:        ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	if th.WarmState != ThreadWarmStateNone {
+		t.Fatalf("expected initial warm_state none, got %q", th.WarmState)
+	}
+
+	task1 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 1", 1)
+	claim1 := mustClaimExecution(t, db, "worker-1")
+	if claim1.TaskID != task1.ID {
+		t.Fatalf("expected task1 claim, got %s", claim1.TaskID)
+	}
+	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-warm-1"); err != nil {
+		t.Fatalf("SetThreadRunningTurn: %v", err)
+	}
+	if err := db.DeleteThread(ctx, th.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict deleting running_turn thread, got %v", err)
+	}
+	if _, err := db.CompleteExecution(ctx, claim1.ID, ExecutionResult{Status: "succeeded", Response: "ok"}, ""); err != nil {
+		t.Fatalf("CompleteExecution: %v", err)
+	}
+
+	got, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	if got.WarmState != ThreadWarmStateIdleWarm || got.WarmSandboxName != "sbx-warm-1" || got.IdleExpiresAt == nil {
+		t.Fatalf("expected idle_warm with sbx-warm-1 and idle_expires_at, got %+v", got)
+	}
+
+	// Preemptive workspace claim should transition idle_warm -> suspending.
+	preempted, err := db.ClaimIdleWarmThreadsOnWorkspace(ctx, ns, "ws-warm", "other-thread")
+	if err != nil || len(preempted) != 1 || preempted[0].ID != th.ID {
+		t.Fatalf("expected 1 preempted thread, got %+v err=%v", preempted, err)
+	}
+	if err := db.CompleteThreadSuspend(ctx, th.ID, true); err != nil {
+		t.Fatalf("CompleteThreadSuspend: %v", err)
+	}
+
+	gotSleeping, err := db.GetThread(ctx, th.ID)
+	if err != nil || gotSleeping.WarmState != ThreadWarmStateSleeping {
+		t.Fatalf("expected sleeping state, got %+v err=%v", gotSleeping, err)
+	}
+
+	delNS, delSbx, err := db.DeleteThreadWithSandbox(ctx, th.ID)
+	if err != nil || delNS != ns || delSbx != "sbx-warm-1" {
+		t.Fatalf("DeleteThreadWithSandbox got (%q, %q, %v)", delNS, delSbx, err)
+	}
+}
