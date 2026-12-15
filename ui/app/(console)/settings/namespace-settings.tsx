@@ -47,6 +47,7 @@ import {
 } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
+import { NamespaceAuditCard } from "@/app/(console)/settings/namespace-audit-card";
 
 type Member = { userId: string; email: string; displayName?: string; role: string; createdAt: string };
 type Invitation = {
@@ -706,6 +707,7 @@ export function NamespaceSettings({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {canManage && <NamespaceAuditCard namespace={namespace} />}
       <AlertDialog
         open={Boolean(transferTarget)}
         onOpenChange={(open) => {

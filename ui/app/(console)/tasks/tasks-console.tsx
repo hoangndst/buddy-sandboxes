@@ -1,10 +1,9 @@
 "use client";
 
 import { CredentialSelect } from "@/components/credential-select";
-import type { ProviderCredential } from "@/lib/credential-label";
+import { attributionLabel, credentialLabel, type Attribution, type CredentialBinding, type ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton, TableSkeleton } from "@/components/loading-content";
 import { CredentialName } from "@/components/credential-name";
-import { credentialLabel, type CredentialBinding } from "@/lib/credential-label";
 import { StatusBadge } from "@/components/status-badge";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -22,11 +21,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { MarkdownField } from "@/components/markdown-field";
 import { toast } from "@/components/ui/toast";
 
-type Task = CredentialBinding & {
+type Task = Attribution & CredentialBinding & {
   agentName?: string;
   id: string;
+  userId?: string;
   workspaceName: string;
   prompt: string;
+  modelName?: string;
   status: string;
   createdAt: string;
   agentId?: string;
@@ -56,7 +57,7 @@ function formatTaskCost(task: Task): string {
   return task.maxCostCents ? `${usedStr} / $${(task.maxCostCents / 100).toFixed(2)}` : usedStr;
 }
 
-export function TasksConsole() {
+export function TasksConsole({ userId = "", canManageNamespace = false }: { userId?: string; canManageNamespace?: boolean }) {
   const [tasks, setTasks] = useState<Task[] | null>();
   const [agents, setAgents] = useState<Agent[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
@@ -64,6 +65,7 @@ export function TasksConsole() {
   const [prompt, setPrompt] = useState("");
   const [agentId, setAgentId] = useState("");
   const [credentialId, setCredentialId] = useState("");
+  const [modelName, setModelName] = useState("");
   const [targetBranch, setTargetBranch] = useState("");
   const [namespace, setNamespace] = useState("");
   const [maxAttempts, setMaxAttempts] = useState("");
@@ -125,6 +127,7 @@ export function TasksConsole() {
         prompt,
         agentId,
         ...(credentialId ? { credentialId } : {}),
+        ...(modelName.trim() ? { modelName: modelName.trim() } : {}),
         ...(targetBranch ? { targetBranch } : {}),
         ...(namespace ? { namespace } : {}),
         ...(maxAttempts ? { maxAttempts: Number(maxAttempts) } : {}),
@@ -140,7 +143,7 @@ export function TasksConsole() {
       const created = await response.json() as Task;
       setTasks((current) => [created, ...(current ?? []).filter((task) => task.id !== created.id)]);
       submissionRef.current = null;
-      setWorkspaceName(""); setPrompt(""); setAgentId(""); setCredentialId(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); toast.add({ title: "Task submitted", type: "success" });
+      setWorkspaceName(""); setPrompt(""); setAgentId(""); setCredentialId(""); setModelName(""); setTargetBranch(""); setNamespace(""); setMaxAttempts(""); setMaxTotalTokens(""); setMaxCostCents(""); setMaxTurns(""); setTestOracle(""); setCreateOpen(false); toast.add({ title: "Task submitted", type: "success" });
     } catch (cause) { toast.add({ title: "Could not submit task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -174,9 +177,10 @@ export function TasksConsole() {
   const needsCredential = Boolean(selectedAgent && !selectedAgent.credentialId && knownProviderHarness);
   const activeTasks = (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase()));
   const finishedTasks = (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase()));
+  const canCancelTask = (task: Task) => canManageNamespace || (Boolean(userId) && task.userId === userId);
   function taskTable(rows: Task[], allowCancel: boolean, emptyTitle: string, emptyDescription: string) {
     if (!rows.length) return <Empty className="border-y"><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle><EmptyDescription>{emptyDescription}</EmptyDescription></EmptyHeader></Empty>;
-    return <div className="overflow-x-auto border-y"><Table className="min-w-[780px]"><TableHeader><TableRow><TableHead>Task</TableHead><TableHead>Agent</TableHead><TableHead>Credential</TableHead><TableHead>Usage</TableHead><TableHead>Status</TableHead><TableHead>Submitted</TableHead>{allowCancel && <TableHead className="text-right">Action</TableHead>}</TableRow></TableHeader><TableBody>{rows.map((task) => <TableRow key={task.id}><TableCell className="max-w-[32rem]"><Link className="font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`}>{task.workspaceName || "Scratch workspace"}</Link><span className="block truncate font-mono text-xs text-muted-foreground">{task.id}</span><span className="mt-1 block line-clamp-2 whitespace-normal text-xs text-muted-foreground">{task.prompt}</span></TableCell><TableCell className="text-sm">{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}</TableCell><TableCell><CredentialName binding={task} id={task.credentialId} fallback="-"/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div><div>{formatTaskCost(task)}{task.usedTurns || task.maxTurns ? ` · ${task.usedTurns ?? 0}${task.maxTurns ? `/${task.maxTurns}` : ""}t` : ""}</div></TableCell><TableCell><StatusBadge status={task.status}/></TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{new Date(task.createdAt).toLocaleString()}</TableCell>{allowCancel && <TableCell className="text-right">{activeStatuses.has(task.status.toLowerCase()) && <Button variant="outline" size="sm" disabled={busy} onClick={() => void cancel(task.id, "DELETE")}>Cancel</Button>}</TableCell>}</TableRow>)}</TableBody></Table></div>;
+    return <div className="overflow-x-auto border-y"><Table className="min-w-[780px]"><TableHeader><TableRow><TableHead>Task</TableHead><TableHead>Agent</TableHead><TableHead>Credential</TableHead><TableHead>Usage</TableHead><TableHead>Status</TableHead><TableHead>Submitted</TableHead>{allowCancel && <TableHead className="text-right">Action</TableHead>}</TableRow></TableHeader><TableBody>{rows.map((task) => <TableRow key={task.id}><TableCell className="max-w-[32rem]"><Link className="font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`}>{task.workspaceName || "Scratch workspace"}</Link><span className="block truncate font-mono text-xs text-muted-foreground">{task.id}</span><span className="mt-1 block line-clamp-2 whitespace-normal text-xs text-muted-foreground">{task.prompt}</span></TableCell><TableCell className="text-sm">{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}{task.modelName && <span className="block text-xs text-muted-foreground">{task.modelName}</span>}</TableCell><TableCell><CredentialName binding={task} id={task.credentialId} fallback="-"/></TableCell><TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div><div>{formatTaskCost(task)}{task.usedTurns || task.maxTurns ? ` · ${task.usedTurns ?? 0}${task.maxTurns ? `/${task.maxTurns}` : ""}t` : ""}</div></TableCell><TableCell><StatusBadge status={task.status}/></TableCell><TableCell className="whitespace-nowrap text-muted-foreground"><span>{new Date(task.createdAt).toLocaleString()}</span>{attributionLabel(task) && <span className="block text-xs">by {attributionLabel(task)}</span>}</TableCell>{allowCancel && <TableCell className="text-right">{activeStatuses.has(task.status.toLowerCase()) && canCancelTask(task) && <Button variant="outline" size="sm" disabled={busy} onClick={() => void cancel(task.id, "DELETE")}>Cancel</Button>}</TableCell>}</TableRow>)}</TableBody></Table></div>;
   }
 
   return <div className="grid min-w-0 gap-6">
@@ -198,6 +202,7 @@ export function TasksConsole() {
             defaultBinding={selectedAgent?.credentialId ? selectedAgent : undefined}
           />
         )}<FieldDescription>{needsCredential ? taskCredentials.length ? "Select a credential to run this task." : "Add a compatible provider credential under Credentials." : "Choose a different credential for this task, or keep the agent setting."}</FieldDescription></Field>}
+      <Field><FieldLabel htmlFor="task-model">Model override (optional)</FieldLabel><Input id="task-model" value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="Use agent or credential default"/></Field>
       <Field><FieldLabel htmlFor="task-namespace">Namespace (optional)</FieldLabel><Input id="task-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} placeholder="Use your current namespace"/></Field><Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet className="min-w-0"><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents?.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>

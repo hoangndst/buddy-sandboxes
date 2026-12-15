@@ -5,8 +5,14 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
-import { CaretUpDown, Check, Gear } from "@phosphor-icons/react";
+import { CaretUpDown, Check, Gear, Plus } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
+import { readGatewayError } from "@/lib/gateway-error";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,16 +31,23 @@ export function NamespaceSwitcher({
   label,
   activeRole,
   items,
+  ownedCount,
+  maxOwned,
 }: {
   pending?: boolean;
   activeNamespace: string;
   label: string;
   activeRole?: string;
   items: NamespaceSummary[];
+  ownedCount?: number;
+  maxOwned?: number;
 }) {
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const [busy, setBusy] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [displayName, setDisplayName] = useState("");
+  const [creating, setCreating] = useState(false);
   const recoveredNamespaceRef = useRef("");
 
   useEffect(() => {
@@ -95,6 +108,52 @@ export function NamespaceSwitcher({
 
   const current = items.find((item) => item.name === activeNamespace);
   const role = current?.role || activeRole;
+  const atQuota = typeof ownedCount === "number" && typeof maxOwned === "number" && maxOwned > 0 && ownedCount >= maxOwned;
+
+  async function createNamespace(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = displayName.trim();
+    if (!trimmed) return;
+    setCreating(true);
+    try {
+      const response = await gatewayClientFetch("/api/gateway/namespaces", {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({ displayName: trimmed }),
+      });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      let op = await response.json() as { id: string; namespace: string; status: string; failureCode?: string };
+      for (let i = 0; i < 40 && op.status !== "ready"; i++) {
+        if (op.status === "conflict" || op.status === "repair_required" || op.status === "cancelled") {
+          throw new Error(op.failureCode || `Namespace provisioning ${op.status}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const pollRes = await gatewayClientFetch(`/api/gateway/namespaces/provisioning/${encodeURIComponent(op.id)}`, { cache: "no-store" });
+        if (!pollRes.ok) throw new Error(await readGatewayError(pollRes));
+        op = await pollRes.json() as typeof op;
+      }
+      if (op.status !== "ready") throw new Error("Namespace provisioning timed out; check again shortly.");
+      await fetch("/api/auth/namespace", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ namespace: op.namespace }),
+      });
+      invalidatePendingGetsForNamespaceChange();
+      setDisplayName("");
+      setCreateOpen(false);
+      setOpenMobile(false);
+      toast.add({ title: `Created ${trimmed}`, type: "success" });
+      router.refresh();
+    } catch (cause) {
+      toast.add({
+        title: "Could not create namespace",
+        description: cause instanceof Error ? cause.message : undefined,
+        type: "error",
+      });
+    } finally {
+      setCreating(false);
+    }
+  }
 
   return (
     <SidebarMenu>
@@ -157,6 +216,13 @@ export function NamespaceSwitcher({
               })}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setCreateOpen(true)} disabled={atQuota}>
+              <Plus aria-hidden="true" />
+              Create namespace
+              {typeof ownedCount === "number" && typeof maxOwned === "number" && (
+                <span className="ml-auto font-mono text-xs text-muted-foreground">{ownedCount}/{maxOwned}</span>
+              )}
+            </DropdownMenuItem>
             <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/settings/namespace" />}>
               <Gear aria-hidden="true" />
               Namespace settings
@@ -164,6 +230,37 @@ export function NamespaceSwitcher({
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
+      <Dialog open={createOpen} onOpenChange={(open) => { if (!creating) setCreateOpen(open); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create namespace</DialogTitle>
+            <DialogDescription>Provision an isolated workspace namespace owned by your account.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={createNamespace}>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="new-namespace-name">Display name</FieldLabel>
+                <Input
+                  id="new-namespace-name"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  placeholder="Team Alpha"
+                  maxLength={64}
+                  required
+                  disabled={creating}
+                />
+                {typeof ownedCount === "number" && typeof maxOwned === "number" && (
+                  <FieldDescription>Owned namespaces: {ownedCount} of {maxOwned}</FieldDescription>
+                )}
+              </Field>
+            </FieldGroup>
+            <DialogFooter className="mt-6">
+              <Button type="button" variant="outline" disabled={creating} onClick={() => setCreateOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={creating || !displayName.trim() || atQuota}>{creating ? "Provisioning…" : "Create namespace"}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </SidebarMenu>
   );
 }

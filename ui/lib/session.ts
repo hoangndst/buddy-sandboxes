@@ -21,6 +21,9 @@ export type UserIdentity = {
   activeNamespaceDisplayName?: string;
   namespaces?: NamespaceSummary[];
   activeNamespaceRole?: "owner" | "admin" | "member" | string;
+  ownedNamespaceCount?: number;
+  maxOwnedNamespaces?: number | null;
+  effectiveMaxOwnedNamespaces?: number;
   role?: string;
   roles?: string[];
   authMode?: string;

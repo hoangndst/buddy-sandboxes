@@ -43,6 +43,8 @@ function sidebarIdentity(identity: UserIdentity, selected?: string) {
     namespaceRole: identity.activeNamespaceRole,
     namespaceLabel: namespaceDisplayName(identity, namespace) || namespace,
     namespaces: identity.namespaces ?? [],
+    ownedNamespaceCount: identity.ownedNamespaceCount,
+    effectiveMaxOwnedNamespaces: identity.effectiveMaxOwnedNamespaces,
   };
 }
 
