@@ -109,10 +109,43 @@ export function NamespaceSwitcher({
 
 const POLL_INTERVAL_MS = 1500;
 const MAX_POLL_ATTEMPTS = 40;
+const STORAGE_PREFIX = "buddy-ns-create:";
+
+type PendingCreate = { displayName: string; idempotencyKey: string; operationId?: string };
+
+function readPendingCreate(name: string): PendingCreate | null {
+  try {
+    const raw = window.sessionStorage.getItem(`${STORAGE_PREFIX}${name}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingCreate>;
+    if (parsed.displayName === name && typeof parsed.idempotencyKey === "string") {
+      return { displayName: parsed.displayName, idempotencyKey: parsed.idempotencyKey, operationId: parsed.operationId };
+    }
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return null;
+}
+
+function writePendingCreate(value: PendingCreate) {
+  try {
+    window.sessionStorage.setItem(`${STORAGE_PREFIX}${value.displayName}`, JSON.stringify(value));
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+function clearPendingCreate(name: string) {
+  try {
+    window.sessionStorage.removeItem(`${STORAGE_PREFIX}${name}`);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
 
   const current = items.find((item) => item.name === activeNamespace);
   const role = current?.role || activeRole;
-  const atQuota = typeof ownedCount === "number" && typeof maxOwned === "number" && maxOwned > 0 && ownedCount >= maxOwned;
+  const atQuota = typeof ownedCount === "number" && typeof maxOwned === "number" && maxOwned >= 0 && ownedCount >= maxOwned;
 
   async function createNamespace(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -121,14 +154,18 @@ const MAX_POLL_ATTEMPTS = 40;
     setCreating(true);
     try {
       if (!pendingCreateRef.current || pendingCreateRef.current.displayName !== trimmed) {
-        pendingCreateRef.current = { displayName: trimmed, idempotencyKey: crypto.randomUUID() };
+        pendingCreateRef.current = readPendingCreate(trimmed) ?? { displayName: trimmed, idempotencyKey: crypto.randomUUID() };
+        writePendingCreate(pendingCreateRef.current);
       }
       const submission = pendingCreateRef.current;
       let op: { operationId: string; namespace: string; status: string; failureCode?: string };
       if (submission.operationId) {
         const resumeRes = await gatewayClientFetch(`/api/gateway/namespaces/provisioning/${encodeURIComponent(submission.operationId)}`, { cache: "no-store" });
         if (!resumeRes.ok) {
-          if (resumeRes.status >= 400 && resumeRes.status < 500) pendingCreateRef.current = null;
+          if (resumeRes.status >= 400 && resumeRes.status < 500) {
+            pendingCreateRef.current = null;
+            clearPendingCreate(trimmed);
+          }
           throw new Error(await readGatewayError(resumeRes));
         }
         op = await resumeRes.json() as typeof op;
@@ -139,15 +176,20 @@ const MAX_POLL_ATTEMPTS = 40;
           body: JSON.stringify({ displayName: trimmed }),
         });
         if (!response.ok) {
-          if (response.status >= 400 && response.status < 500) pendingCreateRef.current = null;
+          if (response.status >= 400 && response.status < 500) {
+            pendingCreateRef.current = null;
+            clearPendingCreate(trimmed);
+          }
           throw new Error(await readGatewayError(response));
         }
         op = await response.json() as typeof op;
         submission.operationId = op.operationId;
+        writePendingCreate(submission);
       }
       for (let i = 0; i < MAX_POLL_ATTEMPTS && op.status !== "ready"; i++) {
         if (op.status === "conflict" || op.status === "repair_required" || op.status === "cancelled") {
           pendingCreateRef.current = null;
+          clearPendingCreate(trimmed);
           throw new Error(op.failureCode || `Namespace provisioning ${op.status}`);
         }
         await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
@@ -157,7 +199,8 @@ const MAX_POLL_ATTEMPTS = 40;
       }
       if (op.status !== "ready") throw new Error("Namespace provisioning timed out; submit again to resume checking.");
       pendingCreateRef.current = null;
-      await fetch("/api/auth/namespace", {
+      clearPendingCreate(trimmed);
+      const switchRes = await fetch("/api/auth/namespace", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ namespace: op.namespace }),
@@ -166,6 +209,16 @@ const MAX_POLL_ATTEMPTS = 40;
       setDisplayName("");
       setCreateOpen(false);
       setOpenMobile(false);
+      if (!switchRes.ok) {
+        const reason = (await switchRes.text().catch(() => "")) || `Could not switch namespace (${switchRes.status})`;
+        toast.add({
+          title: `Created ${trimmed}, but could not switch to it`,
+          description: `${reason}. Select it from the namespace switcher.`,
+          type: "error",
+        });
+        router.refresh();
+        return;
+      }
       toast.add({ title: `Created ${trimmed}`, type: "success" });
       router.refresh();
     } catch (cause) {
@@ -279,7 +332,7 @@ const MAX_POLL_ATTEMPTS = 40;
               </Field>
             </FieldGroup>
             <DialogFooter className="mt-6">
-              <Button type="button" variant="outline" disabled={creating} onClick={() => { pendingCreateRef.current = null; setCreateOpen(false); }}>Cancel</Button>
+              <Button type="button" variant="outline" disabled={creating} onClick={() => { if (displayName.trim()) clearPendingCreate(displayName.trim()); pendingCreateRef.current = null; setCreateOpen(false); }}>Cancel</Button>
               <Button type="submit" disabled={creating || !displayName.trim() || atQuota}>{creating ? "Provisioning…" : "Create namespace"}</Button>
             </DialogFooter>
           </form>
