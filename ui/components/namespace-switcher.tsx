@@ -293,7 +293,7 @@ function clearPendingCreate(name: string) {
               })}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setCreateOpen(true)} disabled={atQuota}>
+            <DropdownMenuItem onClick={() => setCreateOpen(true)} disabled={atQuota}>
               <Plus aria-hidden="true" />
               Create namespace
               {typeof ownedCount === "number" && typeof maxOwned === "number" && (
