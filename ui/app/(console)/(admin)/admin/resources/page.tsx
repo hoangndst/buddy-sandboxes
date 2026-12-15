@@ -15,7 +15,7 @@ export default async function ResourcesPage({
   await connection();
   const { active, options, sandboxUsers, unavailable } = await adminNamespaces();
   const query = await searchParams;
-  const tab = query.tab === "agents" || query.tab === "sandboxes" ? query.tab : "tasks";
+  const tab = query.tab === "agents" || query.tab === "tasks" ? query.tab : "sandboxes";
   const choices =
     tab === "sandboxes"
       ? options.filter((item) => sandboxUsers.has(item.value) || item.value === active)

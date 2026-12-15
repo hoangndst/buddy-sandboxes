@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Fragment } from "react";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 
 const labels: Record<string, string> = {
   admin: "Administration",
+  namespace: "Namespace",
+  settings: "Settings",
+  platform: "Platform",
   resources: "Platform resources",
   runtimes: "Runtimes",
   "audit-log": "Audit log",
@@ -24,16 +27,23 @@ const labels: Record<string, string> = {
   users: "Users",
 };
 
-const linkableRoutes = new Set(["/agents", "/credentials", "/sandboxes", "/tasks", "/tokens"]);
+const linkableRoutes = new Set(["/agents", "/credentials", "/sandboxes", "/tasks", "/tokens", "/admin/resources", "/admin/settings"]);
 
 export function RouteBreadcrumb() {
   const pathname = usePathname();
+  const tab = useSearchParams().get("tab");
   const segments = pathname.split("/").filter(Boolean);
   if (!segments.length) segments.push("overview");
+  if (pathname === "/admin/resources") {
+    segments.push(tab === "agents" || tab === "tasks" ? tab : "sandboxes");
+  }
+  if (pathname === "/admin/settings") {
+    segments.push(tab === "users" ? "users" : "platform");
+  }
 
   return (
     <Breadcrumb>
-      <BreadcrumbList>
+      <BreadcrumbList className="flex-nowrap whitespace-nowrap">
         {segments.map((segment, index) => {
           const href = `/${segments.slice(0, index + 1).join("/")}`;
           const label = (segment === "new" && segments[0] === "sandboxes" ? "Create sandbox" : labels[segment]) ?? decodeURIComponent(segment).replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -42,8 +52,8 @@ export function RouteBreadcrumb() {
 
           return (
             <Fragment key={href}>
-              {index > 0 && <BreadcrumbSeparator />}
-              <BreadcrumbItem>
+              {index > 0 && <BreadcrumbSeparator className={index === 1 && segments.length > 2 ? "hidden sm:block" : undefined} />}
+              <BreadcrumbItem className={index === 0 && segments.length > 2 ? "hidden sm:inline-flex" : undefined}>
                 {current ? (
                   <BreadcrumbPage>{label}</BreadcrumbPage>
                 ) : linkable ? (

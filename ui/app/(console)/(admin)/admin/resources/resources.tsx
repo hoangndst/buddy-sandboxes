@@ -34,7 +34,7 @@ export function Resources({
   const options = tab === "sandboxes" ? choices : [{ value: "*", label: "All namespaces" }, ...choices];
   function navigate(next: string, scope: string) {
     const params = new URLSearchParams();
-    if (next !== "tasks") params.set("tab", next);
+    if (next !== "sandboxes") params.set("tab", next);
     if (scope && scope !== "*") params.set("namespace", scope);
     router.push(params.size ? `/admin/resources?${params}` : "/admin/resources");
   }
@@ -42,9 +42,9 @@ export function Resources({
     <Tabs value={tab} onValueChange={(value) => navigate(value, namespace)} className="min-w-0 gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <TabsList variant="line" aria-label="Resource type">
-          <TabsTrigger value="tasks">Tasks</TabsTrigger>
-          <TabsTrigger value="agents">Agents</TabsTrigger>
           <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
+          <TabsTrigger value="agents">Agents</TabsTrigger>
+          <TabsTrigger value="tasks">Tasks</TabsTrigger>
         </TabsList>
         {options.length > 0 && (
           <Select
@@ -74,14 +74,6 @@ export function Resources({
           </Select>
         )}
       </div>
-      <TabsContent value="tasks" className="min-w-0">
-        {tab === "tasks" && (
-          <TasksConsole key={namespace} namespace={namespace} platform canManageNamespace />
-        )}
-      </TabsContent>
-      <TabsContent value="agents" className="min-w-0">
-        {tab === "agents" && <AgentsConsole namespace={namespace} platform />}
-      </TabsContent>
       <TabsContent value="sandboxes" className="min-w-0">
         {!namespace ? (
           <Empty>
@@ -128,6 +120,14 @@ export function Resources({
               <EmptyTitle>No sandboxes in this namespace</EmptyTitle>
             </EmptyHeader>
           </Empty>
+        )}
+      </TabsContent>
+      <TabsContent value="agents" className="min-w-0">
+        {tab === "agents" && <AgentsConsole namespace={namespace} platform />}
+      </TabsContent>
+      <TabsContent value="tasks" className="min-w-0">
+        {tab === "tasks" && (
+          <TasksConsole key={namespace} namespace={namespace} platform canManageNamespace />
         )}
       </TabsContent>
     </Tabs>
