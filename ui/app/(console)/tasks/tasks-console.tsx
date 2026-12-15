@@ -187,7 +187,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
     ? ["Use agent credential", credentialLabel({
         credentialName: selectedAgent.credentialName || inherited?.name,
         credentialService: selectedAgent.credentialService || inherited?.service,
-      })].filter(Boolean).join(" · ")
+      })].filter(Boolean).join(": ")
     : undefined;
   const taskCredentials = (credentials ?? []).filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && item.scope !== "sandbox" && (!agentProvider || item.service === agentProvider));
   const knownProviderHarness = ["codex", "claude", "claude-code", "opencode", "hermes"].includes(selectedHarness);
@@ -204,7 +204,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
     {
       id: "agent",
       header: "Agent",
-      cell: ({ row: { original: task } }) => <div className="text-sm">{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}{task.modelName && <span className="block text-xs text-muted-foreground">{task.modelName}</span>}</div>,
+      cell: ({ row: { original: task } }) => <div>{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}{task.modelName && <span className="block text-xs text-muted-foreground">{task.modelName}</span>}</div>,
     },
     {
       id: "credential",
@@ -214,7 +214,7 @@ export function TasksConsole({ userId = "", canManageNamespace = false }: { user
     {
       id: "usage",
       header: "Usage",
-      cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div><div>{formatTaskCost(task)}{task.usedTurns || task.maxTurns ? ` · ${task.usedTurns ?? 0}${task.maxTurns ? `/${task.maxTurns}` : ""}t` : ""}</div></div>,
+      cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
     },
     {
       id: "status",

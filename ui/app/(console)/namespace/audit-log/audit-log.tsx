@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { TableSkeleton } from "@/components/loading-content";
@@ -80,8 +81,12 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
   },
 ];
 
-export function AuditLog({ namespace }: { namespace: string }) {
+export function AuditLog({ namespace, namespaces }: {
+  namespace: string;
+  namespaces?: {value: string; label: string}[];
+}) {
   "use no memo"; // TanStack Table v8 reads mutable table state during render.
+  const router = useRouter();
   const [page, setPage] = useState<AuditPage | null>();
   const [cursors, setCursors] = useState([""]);
   const [pageSize, setPageSize] = useState(25);
@@ -158,6 +163,27 @@ export function AuditLog({ namespace }: { namespace: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap gap-2">
+        {namespaces && (
+          <Select value={namespace} items={namespaces} onValueChange={value => {
+            if (value && value !== namespace) router.push(`/admin/audit-log?namespace=${encodeURIComponent(value)}`);
+          }}>
+            <SelectTrigger aria-label="Namespace" className="w-full sm:w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {namespaces.map(item => (
+                  <SelectItem key={item.value} value={item.value}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{item.label}</span>
+                      {item.value !== item.label && <span className="text-muted-foreground">{item.value}</span>}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        )}
         <Input
           type="search"
           aria-label="Search audit events on this page"

@@ -284,7 +284,7 @@ function clearPendingCreate(name: string) {
                       <span className="wrap-anywhere">{item.displayName?.trim() || item.name}</span>
                       <span className="truncate text-xs capitalize text-muted-foreground">
                         {item.role}
-                        {item.isDefault ? " · default" : ""}
+                        {item.isDefault ? " (default)" : ""}
                       </span>
                     </div>
                     {selected && <Check className="size-4" aria-label="Current namespace" />}
