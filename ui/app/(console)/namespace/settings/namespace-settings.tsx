@@ -48,6 +48,8 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 
+const memberRoles = { member: "Member", admin: "Admin" };
+
 type Member = { userId: string; email: string; displayName?: string; role: string; createdAt: string };
 type Invitation = {
   id: string;
@@ -462,17 +464,18 @@ export function NamespaceSettings({
                       <FieldLabel htmlFor="invite-role">Role</FieldLabel>
                       {isOwner ? (
                         <Select
+                          items={memberRoles}
                           value={inviteRole}
                           disabled={!!busy}
                           onValueChange={(value) => value && setInviteRole(value)}
                         >
                           <SelectTrigger id="invite-role" className="w-full">
-                            <SelectValue>{inviteRole === "admin" ? "Admin" : "Member"}</SelectValue>
+                            <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectGroup>
-                              <SelectItem value="member">Member</SelectItem>
-                              <SelectItem value="admin">Admin</SelectItem>
+                              <SelectItem value="member">{memberRoles.member}</SelectItem>
+                              <SelectItem value="admin">{memberRoles.admin}</SelectItem>
                             </SelectGroup>
                           </SelectContent>
                         </Select>
@@ -524,6 +527,7 @@ export function NamespaceSettings({
                       <TableCell className="capitalize">
                         {isOwner && !self && member.role !== "owner" ? (
                           <Select
+                            items={memberRoles}
                             value={member.role}
                             disabled={!!busy}
                             onValueChange={(value) => void changeRole(member, value)}
@@ -533,8 +537,8 @@ export function NamespaceSettings({
                             </SelectTrigger>
                             <SelectContent>
                               <SelectGroup>
-                                <SelectItem value="member">Member</SelectItem>
-                                <SelectItem value="admin">Admin</SelectItem>
+                                <SelectItem value="member">{memberRoles.member}</SelectItem>
+                                <SelectItem value="admin">{memberRoles.admin}</SelectItem>
                               </SelectGroup>
                             </SelectContent>
                           </Select>

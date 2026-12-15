@@ -40,6 +40,8 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 
+const accountRoles: Record<string, string> = { user: "User", admin: "Admin" };
+
 const actions = {
   account: "Account access",
   quota: "Namespace quota",
@@ -307,7 +309,7 @@ export function AdminSettingsConsole() {
         />
       ),
     },
-    { accessorKey: "role", header: "Role" },
+    { accessorKey: "role", header: "Role", cell: ({ row }) => accountRoles[row.original.role] ?? row.original.role },
     {
       accessorKey: "created",
       header: "Created",
@@ -593,6 +595,7 @@ export function AdminSettingsConsole() {
                   <Field orientation="horizontal">
                     <FieldLabel htmlFor="user-role">Role</FieldLabel>
                     <Select
+                      items={accountRoles}
                       value={selected.role}
                       disabled={!!busy}
                       onValueChange={(role) => {
@@ -604,8 +607,8 @@ export function AdminSettingsConsole() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectGroup>
-                          <SelectItem value="user">User</SelectItem>
-                          <SelectItem value="admin">Admin</SelectItem>
+                          <SelectItem value="user">{accountRoles.user}</SelectItem>
+                          <SelectItem value="admin">{accountRoles.admin}</SelectItem>
                         </SelectGroup>
                       </SelectContent>
                     </Select>

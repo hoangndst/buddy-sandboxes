@@ -44,6 +44,25 @@ type AuditPage = {
 
 const ALL_VALUE = "__all__";
 
+const resourceLabels: Record<string, string> = {
+  [ALL_VALUE]: "All resources",
+  sandbox: "Sandbox",
+  session: "Session",
+  task: "Task",
+  agent: "Agent",
+  credential: "Credential",
+  git_credential: "Git credential",
+  member: "Member",
+  invitation: "Invitation",
+};
+
+const outcomeLabels: Record<string, string> = {
+  [ALL_VALUE]: "All outcomes",
+  succeeded: "Succeeded",
+  denied: "Denied",
+  failed: "Failed",
+};
+
 const columns: ColumnDef<NamespaceAuditEvent>[] = [
   {
     accessorKey: "occurredAt",
@@ -75,7 +94,7 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
     header: "Outcome",
     cell: ({ row }) => (
       <Badge variant={row.original.outcome === "succeeded" ? "secondary" : "destructive"}>
-        {row.original.outcome}
+        {outcomeLabels[row.original.outcome] ?? row.original.outcome}
       </Badge>
     ),
   },
@@ -193,6 +212,7 @@ export function AuditLog({ namespace, namespaces }: {
           onChange={(event) => setSearch(event.target.value)}
         />
         <Select
+          items={resourceLabels}
           value={resourceType || ALL_VALUE}
           onValueChange={(next) => {
             navigate([""]);
@@ -200,23 +220,18 @@ export function AuditLog({ namespace, namespaces }: {
           }}
         >
           <SelectTrigger className="w-36" aria-label="Filter by resource type">
-            <SelectValue>{resourceType || "All resources"}</SelectValue>
+            <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              <SelectItem value={ALL_VALUE}>All resources</SelectItem>
-              <SelectItem value="sandbox">Sandbox</SelectItem>
-              <SelectItem value="session">Session</SelectItem>
-              <SelectItem value="task">Task</SelectItem>
-              <SelectItem value="agent">Agent</SelectItem>
-              <SelectItem value="credential">Credential</SelectItem>
-              <SelectItem value="git_credential">Git credential</SelectItem>
-              <SelectItem value="member">Member</SelectItem>
-              <SelectItem value="invitation">Invitation</SelectItem>
+              {Object.entries(resourceLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
             </SelectGroup>
           </SelectContent>
         </Select>
         <Select
+          items={outcomeLabels}
           value={outcome || ALL_VALUE}
           onValueChange={(next) => {
             navigate([""]);
@@ -224,14 +239,13 @@ export function AuditLog({ namespace, namespaces }: {
           }}
         >
           <SelectTrigger className="w-32" aria-label="Filter by outcome">
-            <SelectValue>{outcome || "All outcomes"}</SelectValue>
+            <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              <SelectItem value={ALL_VALUE}>All outcomes</SelectItem>
-              <SelectItem value="succeeded">Succeeded</SelectItem>
-              <SelectItem value="denied">Denied</SelectItem>
-              <SelectItem value="failed">Failed</SelectItem>
+              {Object.entries(outcomeLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
             </SelectGroup>
           </SelectContent>
         </Select>
