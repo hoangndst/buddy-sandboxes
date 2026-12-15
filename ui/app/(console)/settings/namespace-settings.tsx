@@ -77,12 +77,14 @@ export function NamespaceSettings({
   namespaces,
   savedName,
   role,
+  canViewAudit,
   userId,
 }: {
   namespace: string;
   namespaces: NamespaceSummary[];
   savedName: string;
   role: string;
+  canViewAudit?: boolean;
   userId?: string;
 }) {
   const router = useRouter();
@@ -707,7 +709,7 @@ export function NamespaceSettings({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {canManage && <NamespaceAuditCard namespace={namespace} />}
+      {(canViewAudit ?? canManage) && <NamespaceAuditCard namespace={namespace} />}
       <AlertDialog
         open={Boolean(transferTarget)}
         onOpenChange={(open) => {
