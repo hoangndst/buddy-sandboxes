@@ -192,7 +192,6 @@ export function CreateSandboxForm() {
 
           <FieldSet>
             <FieldLegend>Agent image</FieldLegend>
-            <FieldDescription>Choose which command line agent is available in the sandbox.</FieldDescription>
             <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); setCredentialId(""); if (choice === "codex" || choice === "opencode" || choice === "hermes") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); if (choice === "custom") setProvider("none"); }} orientation="horizontal" variant="outline" spacing={2} className="grid w-full max-w-3xl grid-cols-2 gap-2 sm:grid-cols-3">
               <ToggleGroupItem value="codex" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/codex.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Codex</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
               <ToggleGroupItem value="claude" className="h-14 justify-start gap-3 px-3"><Image src="/claude.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Claude Code</span><span className="text-muted-foreground">Anthropic</span></span></ToggleGroupItem>
@@ -211,14 +210,14 @@ export function CreateSandboxForm() {
             credentials={availableCredentials}
             className="w-full sm:max-w-sm"
           />
-        )}<FieldDescription>A provider credential is required. Add one under Credentials if none are available.</FieldDescription></Field>}
+        )}<FieldDescription>If no keys are available, add one under Credentials.</FieldDescription></Field>}
           </FieldSet>
 
           <Separator/>
 
           <FieldSet>
             <FieldLegend>Repository</FieldLegend>
-            <FieldDescription>Optional. Buddy clones this repository into the workspace at startup.</FieldDescription>
+            <FieldDescription>The repository is cloned at startup.</FieldDescription>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field><FieldLabel htmlFor="git">Repository URL</FieldLabel><Input id="git" type="url" autoComplete="url" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/team/project.git"/></Field>
               {gitUrl && <Field><FieldLabel htmlFor="revision">Branch or revision</FieldLabel><Input id="revision" autoComplete="off" value={revision} onChange={(event) => setRevision(event.target.value)} placeholder="main"/></Field>}

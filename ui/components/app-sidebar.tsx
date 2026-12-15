@@ -49,12 +49,13 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
     { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
     { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
   ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
-  const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin" || identity?.role === "admin";
+  const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin";
   const namespaceItems = [
     ...(canViewAudit ? [{ title: "Audit log", url: "/namespace/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/audit-log" }] : []),
     { title: "Settings", url: "/namespace/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/settings" },
   ];
   const adminItems = identity?.role === "admin" ? [
+    { title: "Audit log", url: "/admin/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/audit-log" },
     { title: "Settings", url: "/admin/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/admin/settings" },
   ] : [];
 

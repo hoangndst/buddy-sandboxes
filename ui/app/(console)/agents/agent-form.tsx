@@ -89,7 +89,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
             credentials={compatibleCredentials}
             defaultLabel="No credential assigned" binding={agent}
           />
-        )}<FieldDescription>Choose a namespace credential, or leave it for the task to supply.</FieldDescription></Field>}
+        )}<FieldDescription>Leave blank to choose a credential when starting a task.</FieldDescription></Field>}
         {ownerChoices.length > 0 && <Field><FieldLabel htmlFor="agent-owner-kind">Agent ownership</FieldLabel><Select items={{ namespace: "Namespace", platform: "Platform" }} value={ownerKind} onValueChange={(value) => { if (value) { setOwnerKind(value); setCredentialId(""); } }}><SelectTrigger id="agent-owner-kind" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup>{ownerChoices.map((kind) => <SelectItem key={kind} value={kind}>{kind === "platform" ? "Platform" : "Namespace"}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{ownerKind === "namespace" ? "Namespace members can use this agent." : "Available across the platform."}</FieldDescription></Field>}
       </div></FieldSet>
       <FieldSet className="min-w-0"><FieldLegend>Instructions</FieldLegend>

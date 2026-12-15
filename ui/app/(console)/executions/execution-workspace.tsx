@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { CaretRight, Info } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
@@ -97,7 +97,7 @@ export function ExecutionWorkspace({
           <aside className="h-full min-w-0">
             <Card className="flex h-full min-h-0 min-w-0 flex-col">
               <CardHeader className="flex flex-row items-start justify-between gap-2">
-                <div className="min-w-0"><CardTitle>Execution details</CardTitle><CardDescription>Run metadata and result.</CardDescription></div>
+                <div className="min-w-0"><CardTitle>Execution details</CardTitle></div>
                 <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label="Collapse execution details" />}>
                   <CaretRight aria-hidden="true" />
                 </CollapsibleTrigger>

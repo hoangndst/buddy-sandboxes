@@ -13,5 +13,5 @@ export default async function AgentsPage() {
   const canManage = currentIdentity?.role === "admin";
   const namespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace || "";
   const canManageNamespace = canManage || currentIdentity?.activeNamespaceRole === "owner" || currentIdentity?.activeNamespaceRole === "admin";
-  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Agents</h1><p className="mt-2 max-w-prose text-sm text-muted-foreground">Configure agents for task runs.</p></header><AgentsConsole canManage={canManage} canManageNamespace={canManageNamespace} namespace={namespace}/></div></ConsoleLayout>;
+  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Agents</h1></header><AgentsConsole canManage={canManage} canManageNamespace={canManageNamespace} namespace={namespace}/></div></ConsoleLayout>;
 }

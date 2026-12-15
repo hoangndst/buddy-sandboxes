@@ -8,6 +8,14 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { DotsThree } from "@phosphor-icons/react";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -16,7 +24,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -31,6 +39,13 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
+
+const actions = {
+  account: "Account access",
+  quota: "Namespace quota",
+  sandboxes: "Sandboxes",
+  tokens: "API tokens",
+} as const;
 
 type User = {
   id: string;
@@ -81,6 +96,7 @@ export function AdminSettingsConsole() {
   const [provEnabled, setProvEnabled] = useState(true);
   const [provTenantLimit, setProvTenantLimit] = useState("0");
   const [provConcurrentLimit, setProvConcurrentLimit] = useState("0");
+  const [action, setAction] = useState<keyof typeof actions>("account");
   const [selectedId, setSelectedId] = useState("");
   const selected = users?.find((user) => user.id === selectedId);
   const userPath = `admin/users/${encodeURIComponent(selectedId)}`;
@@ -237,11 +253,13 @@ export function AdminSettingsConsole() {
     }
   }
 
-  function manage(user: User) {
+  function manage(user: User, next: keyof typeof actions) {
+    setAction(next);
     setSelectedId(user.id);
     setQuotaValue(user.maxOwnedNamespaces?.toString() ?? "");
     setSandboxUser("");
     setSandboxes([]);
+    if (next === "sandboxes") void showSandboxes(user);
     setConfirmDelete("");
     setIssued(null);
     setRevokeTokenID("");
@@ -249,13 +267,19 @@ export function AdminSettingsConsole() {
 
   const columns: ColumnDef<User>[] = [
     {
+      accessorKey: "displayName",
+      header: "Name",
+      cell: ({ row }) => (
+        <span className="block min-w-28 max-w-48 whitespace-normal wrap-anywhere">
+          {row.original.displayName || "-"}
+        </span>
+      ),
+    },
+    {
       accessorKey: "email",
-      header: "User",
-      cell: ({ row: { original: user } }) => (
-        <div className="max-w-64 wrap-anywhere whitespace-normal">
-          {user.displayName || user.email}
-          <span className="block text-muted-foreground">{user.displayName ? user.email : user.id}</span>
-        </div>
+      header: "Email",
+      cell: ({ row }) => (
+        <span className="block min-w-44 max-w-72 whitespace-normal wrap-anywhere">{row.original.email}</span>
       ),
     },
     {
@@ -293,14 +317,29 @@ export function AdminSettingsConsole() {
       id: "actions",
       header: "Actions",
       cell: ({ row }) => (
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={`Manage ${row.original.email}`}
-          onClick={() => manage(row.original)}
-        >
-          Manage
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={`Manage ${row.original.email}`}
+                disabled={!!busy}
+              />
+            }
+          >
+            <DotsThree weight="bold" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuGroup>
+              {(Object.keys(actions) as (keyof typeof actions)[]).map((key) => (
+                <DropdownMenuItem key={key} onClick={() => manage(row.original, key)}>
+                  {actions[key]}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       ),
     },
   ];
@@ -335,7 +374,6 @@ export function AdminSettingsConsole() {
           <Card>
             <CardHeader>
               <CardTitle>Platform settings</CardTitle>
-              <CardDescription>Runtime namespace quotas and provisioning admission limits.</CardDescription>
             </CardHeader>
             <CardContent>
               <form onSubmit={saveSettings} className="grid gap-4">
@@ -351,7 +389,7 @@ export function AdminSettingsConsole() {
                     />
                   </Field>
                   <Field>
-                    <FieldLabel htmlFor="sys-tenant-limit">Provisioning tenant limit</FieldLabel>
+                    <FieldLabel htmlFor="sys-tenant-limit">Tenant provisioning limit</FieldLabel>
                     <Input
                       id="sys-tenant-limit"
                       type="number"
@@ -404,7 +442,7 @@ export function AdminSettingsConsole() {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Create user</DialogTitle>
-              <DialogDescription>The namespace must already be enabled for this tenant.</DialogDescription>
+              <DialogDescription>Choose an existing namespace.</DialogDescription>
             </DialogHeader>
             <form onSubmit={create}>
               <FieldGroup>
@@ -545,95 +583,77 @@ export function AdminSettingsConsole() {
           }}
         >
           {selected && (
-            <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+            <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
               <DialogHeader>
-                <DialogTitle>Manage user</DialogTitle>
-                <DialogDescription className="wrap-anywhere">
-                  {selected.email} · {selected.id}
-                </DialogDescription>
+                <DialogTitle>{actions[action]}</DialogTitle>
+                <DialogDescription className="wrap-anywhere">{selected.email}</DialogDescription>
               </DialogHeader>
-              <Tabs
-                defaultValue="account"
-                className="min-w-0 gap-5"
-                onValueChange={(value) => {
-                  if (value === "sandboxes" && !sandboxUser && !busy) void showSandboxes(selected);
-                }}
-              >
-                <TabsList variant="line" aria-label="User settings">
-                  <TabsTrigger value="account">Account</TabsTrigger>
-                  <TabsTrigger value="sandboxes">
-                    Sandboxes
-                  </TabsTrigger>
-                  <TabsTrigger value="tokens">API tokens</TabsTrigger>
-                </TabsList>
-                <TabsContent value="account">
-                  <FieldGroup>
-                    <Field orientation="horizontal">
-                      <FieldLabel htmlFor="user-role">Role</FieldLabel>
-                      <Select
-                        value={selected.role}
-                        disabled={!!busy}
-                        onValueChange={(role) => {
-                          if (role) void mutate(userPath + "/role", "PATCH", { role });
-                        }}
-                      >
-                        <SelectTrigger id="user-role" className="w-32">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value="user">User</SelectItem>
-                            <SelectItem value="admin">Admin</SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field orientation="horizontal">
-                      <FieldLabel htmlFor="user-enabled">Account enabled</FieldLabel>
-                      <Switch
-                        id="user-enabled"
-                        disabled={!!busy}
-                        checked={!selected.disabled}
-                        onCheckedChange={(enabled) => void mutate(userPath, "PATCH", { disabled: !enabled })}
-                      />
-                    </Field>
-                    <form
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void mutate(userPath + "/quota", "PATCH", {
-                          maxOwnedNamespaces: quotaValue.trim() === "" ? null : Number(quotaValue),
-                        });
+              {action === "account" && (
+                <FieldGroup>
+                  <Field orientation="horizontal">
+                    <FieldLabel htmlFor="user-role">Role</FieldLabel>
+                    <Select
+                      value={selected.role}
+                      disabled={!!busy}
+                      onValueChange={(role) => {
+                        if (role) void mutate(userPath + "/role", "PATCH", { role });
                       }}
                     >
-                      <Field>
-                        <FieldLabel htmlFor="user-quota">Max owned namespaces</FieldLabel>
-                        <div className="flex gap-2">
-                          <Input
-                            id="user-quota"
-                            type="number"
-                            min="0"
-                            value={quotaValue}
-                            onChange={(event) => setQuotaValue(event.target.value)}
-                            placeholder="Platform default"
-                          />
-                          <Button
-                            type="submit"
-                            disabled={
-                              !!busy || quotaValue === (selected.maxOwnedNamespaces?.toString() ?? "")
-                            }
-                          >
-                            Save quota
-                          </Button>
-                        </div>
-                        <FieldDescription>
-                          This user owns {selected.ownedNamespaces ?? 0} namespaces. Leave blank to use the platform
-                          default.
-                        </FieldDescription>
-                      </Field>
-                    </form>
-                  </FieldGroup>
-                </TabsContent>
-                <TabsContent value="sandboxes" className="grid gap-3">
+                      <SelectTrigger id="user-role" className="w-32">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="user">User</SelectItem>
+                          <SelectItem value="admin">Admin</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field orientation="horizontal">
+                    <FieldLabel htmlFor="user-enabled">Account enabled</FieldLabel>
+                    <Switch
+                      id="user-enabled"
+                      disabled={!!busy}
+                      checked={!selected.disabled}
+                      onCheckedChange={(enabled) => void mutate(userPath, "PATCH", { disabled: !enabled })}
+                    />
+                  </Field>
+                </FieldGroup>
+              )}
+              {action === "quota" && (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void mutate(userPath + "/quota", "PATCH", {
+                      maxOwnedNamespaces: quotaValue.trim() === "" ? null : Number(quotaValue),
+                    });
+                  }}
+                >
+                  <Field>
+                    <FieldLabel htmlFor="user-quota">Max owned namespaces</FieldLabel>
+                    <div className="flex gap-2">
+                      <Input
+                        id="user-quota"
+                        type="number"
+                        min="0"
+                        value={quotaValue}
+                        onChange={(event) => setQuotaValue(event.target.value)}
+                        placeholder="Platform default"
+                      />
+                      <Button
+                        type="submit"
+                        disabled={!!busy || quotaValue === (selected.maxOwnedNamespaces?.toString() ?? "")}
+                      >
+                        Save quota
+                      </Button>
+                    </div>
+                    <FieldDescription>Leave blank to use the platform default.</FieldDescription>
+                  </Field>
+                </form>
+              )}
+              {action === "sandboxes" && (
+                <div className="grid gap-3">
                   {busy === selected.id ? (
                     <TableSkeleton label="Loading sandboxes" />
                   ) : !sandboxUser ? (
@@ -667,7 +687,7 @@ export function AdminSettingsConsole() {
                                 }
                               }}
                             >
-                              Confirm deletion
+                              Delete sandbox
                             </Button>
                           </div>
                         ) : (
@@ -689,8 +709,10 @@ export function AdminSettingsConsole() {
                       </EmptyHeader>
                     </Empty>
                   )}
-                </TabsContent>
-                <TabsContent value="tokens" className="grid min-w-0 gap-5">
+                </div>
+              )}
+              {action === "tokens" && (
+                <FieldGroup>
                   {issued ? (
                     <Field>
                       <FieldLabel htmlFor="issued-token">New API token</FieldLabel>
@@ -700,9 +722,7 @@ export function AdminSettingsConsole() {
                         value={issued.token}
                         onFocus={(e) => e.target.select()}
                       />
-                      <FieldDescription>
-                        Copy this token before closing the dialog. You won’t see it again.
-                      </FieldDescription>
+                      <FieldDescription>Copy this token now. It appears only once.</FieldDescription>
                     </Field>
                   ) : (
                     <Button disabled={!!busy} onClick={() => void mutate(userPath + "/tokens", "POST")}>
@@ -730,8 +750,8 @@ export function AdminSettingsConsole() {
                       Revoke token
                     </Button>
                   </Field>
-                </TabsContent>
-              </Tabs>
+                </FieldGroup>
+              )}
             </DialogContent>
           )}
         </Dialog>

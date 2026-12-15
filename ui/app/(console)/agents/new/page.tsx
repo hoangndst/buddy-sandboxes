@@ -22,5 +22,5 @@ export default async function NewAgentPage() {
     ? active.memberCount > 1
     : (members?.items?.length ?? 0) > 1);
   const breadcrumb = <Breadcrumb><BreadcrumbList><BreadcrumbItem><BreadcrumbLink render={<Link href="/agents"/>}>Agents</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem><BreadcrumbPage>Create agent</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
-  return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-3xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Create an agent</h1><p className="mt-2 text-sm text-muted-foreground">Set the runtime, model, and instructions for this agent.</p></header><AgentForm canManage={identity?.role === "admin"} namespace={namespace} namespaceRole={namespaceRole} sharedNamespace={sharedNamespace}/></div></ConsoleLayout>;
+  return <ConsoleLayout breadcrumb={breadcrumb}><div className="mx-auto w-full max-w-3xl"><header className="mb-8"><h1 className="text-3xl font-medium tracking-tight">Create an agent</h1></header><AgentForm canManage={identity?.role === "admin"} namespace={namespace} namespaceRole={namespaceRole} sharedNamespace={sharedNamespace}/></div></ConsoleLayout>;
 }

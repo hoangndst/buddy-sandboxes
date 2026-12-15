@@ -16,7 +16,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -104,7 +104,6 @@ export function SandboxDetail({
         <Card>
           <CardHeader>
             <CardTitle>Sandbox operations</CardTitle>
-            <CardDescription>Manage its lifecycle or open an interactive terminal.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
             <div className="flex flex-wrap gap-2">

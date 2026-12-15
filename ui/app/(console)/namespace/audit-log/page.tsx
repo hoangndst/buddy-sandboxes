@@ -16,7 +16,7 @@ export default async function AuditPage() {
   if (!namespace) redirect("/");
   const role = identity?.activeNamespaceRole ?? "member";
   const canViewAudit =
-    role === "owner" || role === "admin" || identity?.role === "admin";
+    role === "owner" || role === "admin";
   if (!canViewAudit) redirect("/");
   return (
     <ConsoleLayout>
@@ -24,7 +24,7 @@ export default async function AuditPage() {
         <header className="mb-6">
           <h1 className="text-3xl font-medium tracking-tight">Audit log</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Namespace changes and access decisions from the past 90 days.
+            Last 90 days
           </p>
         </header>
         <AuditLog key={namespace} namespace={namespace} />

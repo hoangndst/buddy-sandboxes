@@ -9,7 +9,7 @@ import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -88,7 +88,7 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
         <Button type="submit" disabled={!enabled || busy}>{busy ? "Starting…" : "Start session"}</Button>
       </FieldGroup></form></DialogContent></Dialog>
     <Card>
-      <CardHeader><CardTitle>Process sessions</CardTitle><CardDescription>Inspect output or stop a running process.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Process sessions</CardTitle></CardHeader>
       <CardContent>
         {sessions === undefined ? <TableSkeleton label="Loading sessions" /> : sessions === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading sessions</Button> : sessions.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Command</TableHead><TableHead>State</TableHead><TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{sessions.map((session) => <TableRow key={session.id}>
           <TableCell><span className="block max-w-96 truncate font-mono text-xs">{session.command.join(" ")}</span><span className="text-xs text-muted-foreground">{session.workingDir} · {session.id}</span></TableCell>

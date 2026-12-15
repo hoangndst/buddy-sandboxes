@@ -8,7 +8,7 @@ import { LinkSimple } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
@@ -86,7 +86,6 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
     <section className="grid gap-4" aria-labelledby="connected-accounts-title">
       <header className="grid gap-1">
         <h2 id="connected-accounts-title" className="text-lg font-medium tracking-tight">Connected accounts</h2>
-        <p className="text-sm text-muted-foreground">External identities linked to your Buddy account.</p>
       </header>
       <Card size="sm">
         <CardContent className="grid gap-4">
@@ -115,7 +114,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                   <GithubMark className="size-5 shrink-0" aria-hidden="true" />
                   <div className="grid gap-0.5">
                     <p className="font-medium">GitHub</p>
-                    <p className="text-sm text-muted-foreground">Link an account to use GitHub sign-in.</p>
+                    <p className="text-sm text-muted-foreground">Sign in with GitHub.</p>
                   </div>
                 </div>
                 <Button size="sm" variant="outline" disabled={linking} onClick={() => void linkGitHub()}>{linking ? "Opening GitHub…" : "Link account"}</Button>
@@ -128,13 +127,12 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
 
     <section className="grid gap-4" aria-labelledby="tokens-table-title">
       <header className="grid gap-1">
-        <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Tokens and sessions</h2>
-        <p className="text-sm text-muted-foreground">Review active credentials and revoke ones you no longer use.</p>
+        <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Active sessions and tokens</h2>
       </header>
       <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tokens</Button> : tokens.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{tokens.map((token) => {
       const canRevoke = token.kind === "session" || token.kind === "cli";
       return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void revoke(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
-    })}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No active credentials</EmptyTitle><EmptyDescription>There are no active tokens or sessions to manage.</EmptyDescription></EmptyHeader></Empty>}{tokens?.some((token) => token.kind === "api") && <p className="mt-4 text-xs text-muted-foreground">API tokens cannot be revoked from a browser session. Use the CLI with an API token to revoke them.</p>}</CardContent></Card>
+    })}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No active tokens or sessions</EmptyTitle></EmptyHeader></Empty>}</CardContent></Card>
     </section>
   </div>;
 }

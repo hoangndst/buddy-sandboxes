@@ -8,7 +8,7 @@ import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { gatewayGet } from "@/lib/gateway";
@@ -108,7 +108,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                     <MarkdownContent content={taskResponse!}/>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground">No structured response was returned. Check the execution logs in the attempts below.</p>
+                  <p className="text-sm text-muted-foreground">No response. Check the run logs.</p>
                 )}
               </CardContent>
             </Card>
@@ -127,7 +127,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
       <aside className="min-w-0" aria-label="Task information">
         <Card>
-          <CardHeader><CardTitle>Task information</CardTitle><CardDescription>Run metadata and usage.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Task information</CardTitle></CardHeader>
           <CardContent><Table className="table-fixed"><TableBody>
             {[
               ["Namespace", task.namespace],
