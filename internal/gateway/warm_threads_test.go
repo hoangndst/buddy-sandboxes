@@ -167,8 +167,9 @@ func TestSandboxPoolScratchDispatchEligibility(t *testing.T) {
 
 type memWarmThreadStore struct {
 	*memTaskStore
-	wmu     sync.Mutex
-	threads map[string]*store.Thread
+	wmu           sync.Mutex
+	threads       map[string]*store.Thread
+	bindRunnerErr error
 }
 
 func newMemWarmThreadStore() *memWarmThreadStore {
@@ -176,6 +177,13 @@ func newMemWarmThreadStore() *memWarmThreadStore {
 		memTaskStore: newMemTaskStore(),
 		threads:      make(map[string]*store.Thread),
 	}
+}
+
+func (m *memWarmThreadStore) BindExecutionRunner(ctx context.Context, executionID, leaseName, sandboxName string) error {
+	if m.bindRunnerErr != nil {
+		return m.bindRunnerErr
+	}
+	return m.memTaskStore.BindExecutionRunner(ctx, executionID, leaseName, sandboxName)
 }
 
 func (m *memWarmThreadStore) GetThread(_ context.Context, id string) (*store.Thread, error) {
@@ -667,5 +675,76 @@ func TestSweepWarmThreadsLeavesThreadSuspendingOnPatchFailure(t *testing.T) {
 
 	if got := st.threads[thID].WarmState; got != store.ThreadWarmStateSuspending {
 		t.Fatalf("expected thread to remain in suspending for recovery after patch failure, got %q", got)
+	}
+}
+
+func TestAcquireThreadWarmRunnerRecordsSandboxBeforeBindFailures(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+
+	for _, tc := range []struct {
+		name          string
+		provider      string
+		bindRunnerErr error
+	}{
+		{
+			name:     "bindTurnProviderEnv failure",
+			provider: "openai",
+		},
+		{
+			name:          "BindExecutionRunner failure",
+			bindRunnerErr: fmt.Errorf("db bind failure"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			thID := "thr-bind-fail"
+			sbxName := fmt.Sprintf("sbx-%s", cleanResourceID(thID))
+			sbx := &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      sbxName,
+					Namespace: "team-a",
+					Labels:    map[string]string{labelThreadID: thID},
+				},
+				Spec: sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1},
+				Status: sandboxesv1alpha1.SandboxStatus{
+					Phase:   sandboxesv1alpha1.SandboxPhaseRunning,
+					PodName: "pod-1",
+				},
+			}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
+
+			st := newMemWarmThreadStore()
+			st.bindRunnerErr = tc.bindRunnerErr
+			st.threads[thID] = &store.Thread{
+				ID:        thID,
+				Namespace: "team-a",
+				WarmState: store.ThreadWarmStateWaking,
+			}
+			execID := "exec-bind-fail"
+			st.executions[execID] = &store.Execution{ID: execID, TaskID: "task-bind-fail"}
+
+			d := NewTaskDispatcher(st, k8sClient, nil, "worker-test")
+			task := &store.Task{
+				ID:        "task-bind-fail",
+				Namespace: "team-a",
+				ThreadID:  &thID,
+			}
+			exec := &store.Execution{ID: execID, TaskID: task.ID}
+			profile := &store.Agent{ID: "agent-1", HarnessType: "codex"}
+			plan := &agents.RunPlan{Image: testWarmImgV1, Provider: tc.provider, TimeoutSeconds: 60}
+
+			if _, err := d.acquireThreadWarmRunner(context.Background(), task, exec, profile, plan); err == nil {
+				t.Fatalf("expected acquireThreadWarmRunner to fail")
+			}
+
+			got := st.threads[thID]
+			if got.WarmSandboxName != sbxName {
+				t.Fatalf("expected warm_sandbox_name %q recorded before failure, got %q", sbxName, got.WarmSandboxName)
+			}
+			if got.WarmState != store.ThreadWarmStateRunningTurn {
+				t.Fatalf("expected warm_state %q recorded before failure, got %q", store.ThreadWarmStateRunningTurn, got.WarmState)
+			}
+		})
 	}
 }

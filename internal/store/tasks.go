@@ -800,7 +800,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 			committed = true
 		}
 		if threadID != nil && *threadID != "" {
-			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID); err != nil {
+			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID); err != nil {
 				return false, err
 			}
 			committed = true
@@ -849,7 +849,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	if err != nil {
 		return false, err
 	}
-	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID); err != nil {
+	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID); err != nil {
 		return false, err
 	}
 
@@ -859,7 +859,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	return retried, nil
 }
 
-func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID *string) error {
+func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID *string, executionID string) error {
 	if threadID == nil || *threadID == "" {
 		return nil
 	}
@@ -868,8 +868,17 @@ func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID
 		SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
 		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
 		    updated_at = NOW()
-		WHERE id = $1 AND warm_state IN ('waking', 'running_turn')
-	`, *threadID); err != nil {
+		WHERE id = $1
+		  AND warm_state IN ('waking', 'running_turn')
+		  AND NOT EXISTS (
+			  SELECT 1
+			  FROM executions e2
+			  JOIN tasks t2 ON t2.id = e2.task_id
+			  WHERE t2.thread_id = $1
+			    AND e2.id <> $2
+			    AND e2.status IN ('running', 'verifying')
+		  )
+	`, *threadID, executionID); err != nil {
 		return fmt.Errorf("transition thread warm_state on completion: %w", err)
 	}
 	return nil

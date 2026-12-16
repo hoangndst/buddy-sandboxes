@@ -447,3 +447,93 @@ func TestCompleteExecutionResetsThreadWarmStateOnCancelledAndBudgetExceeded(t *t
 		t.Fatalf("expected warm_state none after budget-exceeded turn without sandbox, got %+v", got2)
 	}
 }
+
+func TestCompleteExecutionTerminalDoesNotReleaseActiveRetryTurn(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-reap-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agent-reap-%d", time.Now().UnixNano())
+	harnessCodex := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Reap Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:            fmt.Sprintf("thr-reap-%d", time.Now().UnixNano()),
+		Namespace:     ns,
+		UserID:        &userID,
+		AgentID:       &agentID,
+		WorkspaceName: "ws-reap",
+		Status:        ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	task := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 1", 1)
+	if _, err := db.Pool.Exec(ctx, `UPDATE tasks SET max_attempts = 2 WHERE id = $1`, task.ID); err != nil {
+		t.Fatalf("update max_attempts: %v", err)
+	}
+
+	claim1 := mustClaimExecution(t, db, "worker-1")
+	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-warm-reap"); err != nil {
+		t.Fatalf("SetThreadRunningTurn: %v", err)
+	}
+
+	// Simulate worker-1 heartbeat timeout and orphan reaping, which marks claim1 failed and schedules retry.
+	if _, err := db.Pool.Exec(ctx, `UPDATE executions SET last_heartbeat_at = NOW() - interval '10 minutes' WHERE id = $1`, claim1.ID); err != nil {
+		t.Fatalf("backdate heartbeat: %v", err)
+	}
+	orphans, err := db.ReapOrphanExecutions(ctx, 1*time.Minute)
+	if err != nil || len(orphans) != 1 {
+		t.Fatalf("ReapOrphanExecutions: orphans=%d err=%v", len(orphans), err)
+	}
+
+	// Worker-2 claims the retry execution and starts running the turn.
+	claim2 := mustClaimExecution(t, db, "worker-2")
+	if claim2.ID == claim1.ID {
+		t.Fatalf("expected retry execution, got same execution %s", claim2.ID)
+	}
+	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-warm-reap"); err != nil {
+		t.Fatalf("SetThreadRunningTurn retry: %v", err)
+	}
+
+	// Stale worker-1 calls CompleteExecution for terminal claim1; it must not reset worker-2's running_turn.
+	if _, err := db.CompleteExecution(ctx, claim1.ID, ExecutionResult{Status: "succeeded", Response: "late"}, ""); err != nil {
+		t.Fatalf("CompleteExecution (stale claim1): %v", err)
+	}
+	got, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after stale CompleteExecution: %v", err)
+	}
+	if got.WarmState != ThreadWarmStateRunningTurn {
+		t.Fatalf("expected warm_state to remain %q while retry is running, got %q", ThreadWarmStateRunningTurn, got.WarmState)
+	}
+
+	// Completing the active retry execution should release the thread back to idle_warm.
+	if _, err := db.CompleteExecution(ctx, claim2.ID, ExecutionResult{Status: "succeeded", Response: "ok"}, ""); err != nil {
+		t.Fatalf("CompleteExecution (claim2): %v", err)
+	}
+	gotAfterRetry, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after claim2 CompleteExecution: %v", err)
+	}
+	if gotAfterRetry.WarmState != ThreadWarmStateIdleWarm {
+		t.Fatalf("expected warm_state %q after retry completes, got %q", ThreadWarmStateIdleWarm, gotAfterRetry.WarmState)
+	}
+}

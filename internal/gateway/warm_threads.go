@@ -122,6 +122,10 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 		return nil, err
 	}
 
+	if err := ws.SetThreadRunningTurn(ctx, threadID, sbx.Name); err != nil {
+		return nil, fmt.Errorf("record thread running turn: %w", err)
+	}
+
 	capHash, err := d.bindTurnProviderEnv(ctx, task, exec, profile, plan, sbx)
 	if err != nil {
 		return nil, err
@@ -133,7 +137,6 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 		}
 		return nil, fmt.Errorf("bind execution runner: %w", err)
 	}
-	_ = ws.SetThreadRunningTurn(ctx, threadID, sbx.Name)
 
 	return &warmThreadRunner{
 		namespace:          sbx.Namespace,
