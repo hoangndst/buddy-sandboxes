@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
@@ -210,8 +211,23 @@ func (m *memWarmThreadStore) ClearThreadWarmSandbox(_ context.Context, threadID 
 	return nil
 }
 
-func (m *memWarmThreadStore) ClaimExpiredWarmThreads(context.Context, int) ([]store.Thread, error) {
-	return nil, nil
+func (m *memWarmThreadStore) ClaimExpiredWarmThreads(_ context.Context, limit int) ([]store.Thread, error) {
+	m.wmu.Lock()
+	defer m.wmu.Unlock()
+	now := time.Now()
+	var out []store.Thread
+	for _, th := range m.threads {
+		if th.WarmState == store.ThreadWarmStateIdleWarm &&
+			th.IdleExpiresAt != nil &&
+			!th.IdleExpiresAt.After(now) {
+			th.WarmState = store.ThreadWarmStateSuspending
+			out = append(out, *th)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func (m *memWarmThreadStore) CompleteThreadSuspend(_ context.Context, threadID string, sandboxExists bool) error {
@@ -566,4 +582,90 @@ func TestWaitForSandboxDeletedReturnsNotFoundImmediately(t *testing.T) {
 		t.Fatalf("expected nil for missing sandbox, got %v", err)
 	}
 	_ = k8serrors.IsNotFound(nil)
+}
+
+func TestCreateOrReuseThreadSandboxDeletesAndRecreatesFailedSandbox(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+
+	thID := "thr-failed-recreate"
+	sbxName := fmt.Sprintf("sbx-%s", cleanResourceID(thID))
+	failedSbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      sbxName,
+			Namespace: "team-a",
+			Labels:    map[string]string{labelThreadID: thID},
+		},
+		Spec: sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1},
+		Status: sandboxesv1alpha1.SandboxStatus{
+			Phase: sandboxesv1alpha1.SandboxPhaseFailed,
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(failedSbx).Build()
+	d := NewTaskDispatcher(newMemWarmThreadStore(), k8sClient, nil, "worker-test")
+
+	freshSbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      sbxName,
+			Namespace: "team-a",
+			Labels:    map[string]string{labelThreadID: thID},
+		},
+		Spec: sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1},
+	}
+	if err := d.createOrReuseThreadSandbox(context.Background(), "team-a", thID, testWarmImgV1, freshSbx); err != nil {
+		t.Fatalf("createOrReuseThreadSandbox: %v", err)
+	}
+
+	got := &sandboxesv1alpha1.Sandbox{}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: sbxName}, got); err != nil {
+		t.Fatalf("Get recreated sandbox: %v", err)
+	}
+	if got.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed {
+		t.Fatalf("expected failed sandbox to be deleted and recreated, still got phase %q", got.Status.Phase)
+	}
+}
+
+func TestSweepWarmThreadsLeavesThreadSuspendingOnPatchFailure(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+
+	thID := "thr-suspend-fail"
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sbx-suspend-fail",
+			Namespace: "team-a",
+		},
+		Spec: sandboxesv1alpha1.SandboxSpec{
+			Image:   testWarmImgV1,
+			Suspend: false,
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(sbx).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				return fmt.Errorf("apiserver transient patch error")
+			},
+		}).
+		Build()
+
+	st := newMemWarmThreadStore()
+	past := time.Now().Add(-1 * time.Minute)
+	st.threads[thID] = &store.Thread{
+		ID:              thID,
+		Namespace:       "team-a",
+		WarmSandboxName: sbx.Name,
+		WarmState:       store.ThreadWarmStateIdleWarm,
+		IdleExpiresAt:   &past,
+	}
+
+	d := NewTaskDispatcher(st, k8sClient, nil, "worker-test")
+	d.sweepWarmThreads(context.Background())
+
+	if got := st.threads[thID].WarmState; got != store.ThreadWarmStateSuspending {
+		t.Fatalf("expected thread to remain in suspending for recovery after patch failure, got %q", got)
+	}
 }

@@ -792,10 +792,20 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	}
 
 	if isTerminalExecutionStatus(execStatus) {
+		committed := false
 		if execStatus == statusBudgetExceeded {
 			if err := updateBudgetExceededExecutionDiagnostics(ctx, tx, executionID, res); err != nil {
 				return false, err
 			}
+			committed = true
+		}
+		if threadID != nil && *threadID != "" {
+			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID); err != nil {
+				return false, err
+			}
+			committed = true
+		}
+		if committed {
 			if err := tx.Commit(ctx); err != nil {
 				return false, fmt.Errorf("commit complete execution: %w", err)
 			}
@@ -839,22 +849,30 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	if err != nil {
 		return false, err
 	}
-	if threadID != nil && *threadID != "" {
-		if _, err := tx.Exec(ctx, `
-			UPDATE threads
-			SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
-			    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
-			    updated_at = NOW()
-			WHERE id = $1 AND warm_state IN ('waking', 'running_turn')
-		`, *threadID); err != nil {
-			return false, fmt.Errorf("transition thread warm_state on completion: %w", err)
-		}
+	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID); err != nil {
+		return false, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit complete execution: %w", err)
 	}
 	return retried, nil
+}
+
+func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID *string) error {
+	if threadID == nil || *threadID == "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE threads
+		SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
+		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
+		    updated_at = NOW()
+		WHERE id = $1 AND warm_state IN ('waking', 'running_turn')
+	`, *threadID); err != nil {
+		return fmt.Errorf("transition thread warm_state on completion: %w", err)
+	}
+	return nil
 }
 
 func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, executionID string, res ExecutionResult) error {

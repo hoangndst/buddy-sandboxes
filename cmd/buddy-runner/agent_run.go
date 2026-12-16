@@ -81,8 +81,15 @@ func runAgentRun(args []string) error {
 	if responseFile == "" {
 		responseFile = agents.DefaultResponseFile
 	}
-	// Remove stale response output from any prior attempt on reused pods.
-	_ = os.Remove(responseFile)
+	// Remove stale response and result artifacts from any prior attempt on reused pods.
+	for _, artifactPath := range []string{responseFile, strings.TrimSpace(*resultFile)} {
+		if artifactPath == "" {
+			continue
+		}
+		if rmErr := os.Remove(artifactPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("remove stale artifact %q: %w", artifactPath, rmErr)
+		}
+	}
 
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
 	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)

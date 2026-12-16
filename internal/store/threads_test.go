@@ -360,3 +360,90 @@ func TestThreadWarmStateMachinePostgres(t *testing.T) {
 		t.Fatalf("DeleteThreadWithSandbox got (%q, %q, %v)", delNS, delSbx, err)
 	}
 }
+
+func TestCompleteExecutionResetsThreadWarmStateOnCancelledAndBudgetExceeded(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-cancel-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agent-cancel-%d", time.Now().UnixNano())
+	harnessCodex := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Cancel Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:            fmt.Sprintf("thr-cancel-%d", time.Now().UnixNano()),
+		Namespace:     ns,
+		UserID:        &userID,
+		AgentID:       &agentID,
+		WorkspaceName: "ws-cancel",
+		Status:        ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Case 1: Cancelled execution while thread is waking/running_turn with a warm sandbox attached.
+	task1 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 1", 1)
+	claim1 := mustClaimExecution(t, db, "worker-1")
+	if claim1.TaskID != task1.ID {
+		t.Fatalf("expected task1 claim, got %s", claim1.TaskID)
+	}
+	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-warm-cancel"); err != nil {
+		t.Fatalf("SetThreadRunningTurn: %v", err)
+	}
+	if err := db.CancelTask(ctx, task1.ID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	if _, err := db.CompleteExecution(ctx, claim1.ID, ExecutionResult{Status: "cancelled"}, ""); err != nil {
+		t.Fatalf("CompleteExecution (cancelled): %v", err)
+	}
+	got1, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after cancel: %v", err)
+	}
+	if got1.WarmState != ThreadWarmStateIdleWarm || got1.IdleExpiresAt == nil {
+		t.Fatalf("expected idle_warm with idle_expires_at after cancelled turn, got %+v", got1)
+	}
+
+	// Case 2: Budget-exceeded execution while thread is waking without a warm sandbox attached.
+	if err := db.ClearThreadWarmSandbox(ctx, th.ID); err != nil {
+		t.Fatalf("ClearThreadWarmSandbox: %v", err)
+	}
+	task2 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 2", 2)
+	claim2 := mustClaimExecution(t, db, "worker-1")
+	if claim2.TaskID != task2.ID {
+		t.Fatalf("expected task2 claim, got %s", claim2.TaskID)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE threads SET warm_state = 'waking', warm_sandbox_name = '' WHERE id = $1`, th.ID); err != nil {
+		t.Fatalf("set thread waking: %v", err)
+	}
+	if _, err := db.MarkTaskBudgetExceeded(ctx, task2.ID, "cost limit exceeded"); err != nil {
+		t.Fatalf("MarkTaskBudgetExceeded: %v", err)
+	}
+	if _, err := db.CompleteExecution(ctx, claim2.ID, ExecutionResult{Status: "failed", Response: "partial"}, ""); err != nil {
+		t.Fatalf("CompleteExecution (budget exceeded): %v", err)
+	}
+	got2, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after budget exceeded: %v", err)
+	}
+	if got2.WarmState != ThreadWarmStateNone || got2.IdleExpiresAt != nil {
+		t.Fatalf("expected warm_state none after budget-exceeded turn without sandbox, got %+v", got2)
+	}
+}

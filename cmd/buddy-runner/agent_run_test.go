@@ -702,3 +702,77 @@ func TestSetupAgentRunEnvProviderEnv(t *testing.T) {
 		t.Fatalf("PATH must not be overwritten by ProviderEnv")
 	}
 }
+
+func TestAgentRunClearsStaleResultArtifactBeforeHarness(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	pristineDir := filepath.Join(dir, "pristine")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pristineDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+
+	// Seed stale artifacts from a previous turn on a reused warm pod.
+	staleResultBytes, _ := json.Marshal(agents.ResultSpec{
+		SpecVersion: agents.SpecVersion,
+		Status:      statusSucceeded,
+		Summary:     "stale summary from turn 1",
+		ProposedMemories: []agents.ProposedMemory{
+			{Key: "stale-key", Content: "stale memory"},
+		},
+	})
+	if err := os.WriteFile(resultFile, staleResultBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(responseFile, []byte("stale response"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	taskBytes, _ := json.Marshal(agents.TaskSpec{
+		SpecVersion:  agents.SpecVersion,
+		TaskID:       "task-turn2",
+		ExecutionID:  "exec-turn2",
+		ResponseFile: responseFile,
+		Prompt:       "turn 2",
+	})
+	if err := os.WriteFile(taskFile, taskBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Harness exits 0 without writing result.json, response.md, or stdout.
+	scriptPath := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--workdir", workDir,
+		"--pristine-dir", pristineDir,
+		"--entrypoint", scriptPath,
+	}); err != nil {
+		t.Fatalf("runAgentRun: %v", err)
+	}
+
+	resBytes, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatalf("read result.json: %v", err)
+	}
+	var res agents.ResultSpec
+	if err := json.Unmarshal(resBytes, &res); err != nil {
+		t.Fatalf("unmarshal result.json: %v", err)
+	}
+	if res.Summary != "" {
+		t.Fatalf("expected empty Summary, got %q", res.Summary)
+	}
+	if len(res.ProposedMemories) != 0 {
+		t.Fatalf("expected no ProposedMemories, got %+v", res.ProposedMemories)
+	}
+}

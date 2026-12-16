@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -105,8 +106,7 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 	if len(task.TestOracle) > 0 || plan.IsCustomHarness {
 		if strings.TrimSpace(task.WorkspaceName) != "" {
 			if th, err := ws.GetThread(ctx, threadID); err == nil && th.WarmSandboxName != "" {
-				exists := d.suspendThreadSandboxAndWait(ctx, task.Namespace, th.WarmSandboxName)
-				_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+				d.suspendAndCompleteThread(ctx, ws, task.Namespace, th.ID, th.WarmSandboxName)
 			}
 		}
 		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
@@ -241,7 +241,12 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 						return nil, fmt.Errorf("wake thread sandbox %s: %w", sbx.Name, err)
 					}
 				}
-				return d.waitForSandboxRunning(ctx, task.Namespace, sbx.Name)
+				running, waitErr := d.waitForSandboxRunning(ctx, task.Namespace, sbx.Name)
+				if waitErr != nil {
+					d.cleanupFailedThreadSandbox(ws, th.ID, sbx)
+					return nil, waitErr
+				}
+				return running, nil
 			}
 			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
 				return nil, fmt.Errorf("delete thread sandbox %s: %w", sbx.Name, err)
@@ -290,7 +295,24 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 	if err := d.createOrReuseThreadSandbox(ctx, task.Namespace, th.ID, image, sbx); err != nil {
 		return nil, err
 	}
-	return d.waitForSandboxRunning(ctx, task.Namespace, sbxName)
+	running, err := d.waitForSandboxRunning(ctx, task.Namespace, sbxName)
+	if err != nil {
+		d.cleanupFailedThreadSandbox(ws, th.ID, sbx)
+		return nil, err
+	}
+	return running, nil
+}
+
+func (d *TaskDispatcher) cleanupFailedThreadSandbox(ws warmThreadStore, threadID string, sbx *sandboxesv1alpha1.Sandbox) {
+	if sbx == nil || d.client == nil {
+		return
+	}
+	delCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = d.client.Delete(delCtx, sbx)
+	if ws != nil {
+		_ = ws.ClearThreadWarmSandbox(delCtx, threadID)
+	}
 }
 
 func (d *TaskDispatcher) createOrReuseThreadSandbox(
@@ -328,18 +350,29 @@ func (d *TaskDispatcher) createOrReuseThreadSandbox(
 		}
 		return nil
 	}
-	if existing.Spec.Image == image &&
-		existing.Status.Phase != sandboxesv1alpha1.SandboxPhaseFailed &&
-		existing.Labels != nil &&
-		existing.Labels[labelThreadID] == threadID {
-		if existing.Spec.Suspend {
-			patch := client.MergeFrom(existing.DeepCopy())
-			existing.Spec.Suspend = false
-			if patchErr := d.client.Patch(ctx, existing, patch); patchErr != nil {
-				return fmt.Errorf("wake thread sandbox %s: %w", existing.Name, patchErr)
+	if existing.Labels != nil && existing.Labels[labelThreadID] == threadID {
+		if existing.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed {
+			if delErr := d.client.Delete(ctx, existing); delErr != nil && !k8serrors.IsNotFound(delErr) {
+				return fmt.Errorf("delete failed thread sandbox %s: %w", existing.Name, delErr)
 			}
+			if waitErr := d.waitForSandboxDeleted(ctx, namespace, sbx.Name); waitErr != nil {
+				return waitErr
+			}
+			if createErr := d.client.Create(ctx, sbx); createErr != nil {
+				return fmt.Errorf("create thread sandbox: %w", createErr)
+			}
+			return nil
 		}
-		return nil
+		if existing.Spec.Image == image {
+			if existing.Spec.Suspend {
+				patch := client.MergeFrom(existing.DeepCopy())
+				existing.Spec.Suspend = false
+				if patchErr := d.client.Patch(ctx, existing, patch); patchErr != nil {
+					return fmt.Errorf("wake thread sandbox %s: %w", existing.Name, patchErr)
+				}
+			}
+			return nil
+		}
 	}
 	return fmt.Errorf("create thread sandbox %s: %w", sbx.Name, err)
 }
@@ -403,24 +436,35 @@ func (d *TaskDispatcher) preemptIdleWarmWorkspace(ctx context.Context, namespace
 		return
 	}
 	for _, th := range threads {
-		exists := d.suspendThreadSandboxAndWait(ctx, namespace, th.WarmSandboxName)
-		_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+		d.suspendAndCompleteThread(ctx, ws, namespace, th.ID, th.WarmSandboxName)
 	}
 }
 
-func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namespace, sbxName string) bool {
+func (d *TaskDispatcher) suspendAndCompleteThread(ctx context.Context, ws warmThreadStore, namespace, threadID, sbxName string) {
+	exists, err := d.suspendThreadSandboxAndWait(ctx, namespace, sbxName)
+	if err != nil {
+		slog.Warn("failed to suspend warm thread sandbox", "thread_id", threadID, "sandbox", sbxName, "error", err)
+		return
+	}
+	_ = ws.CompleteThreadSuspend(ctx, threadID, exists)
+}
+
+func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namespace, sbxName string) (bool, error) {
 	if sbxName == "" || d.client == nil {
-		return false
+		return false, nil
 	}
 	sbx := &sandboxesv1alpha1.Sandbox{}
 	if err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sbxName}, sbx); err != nil {
-		return !k8serrors.IsNotFound(err)
+		if k8serrors.IsNotFound(err) {
+			return false, nil
+		}
+		return true, fmt.Errorf("get thread sandbox %s for suspend: %w", sbxName, err)
 	}
 	if !sbx.Spec.Suspend {
 		patch := client.MergeFrom(sbx.DeepCopy())
 		sbx.Spec.Suspend = true
 		if err := d.client.Patch(ctx, sbx, patch); err != nil {
-			return true
+			return true, fmt.Errorf("patch thread sandbox %s suspend: %w", sbxName, err)
 		}
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -430,14 +474,17 @@ func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namesp
 	for {
 		select {
 		case <-waitCtx.Done():
-			return true
+			return true, fmt.Errorf("timed out waiting for sandbox %s suspension: %w", sbxName, waitCtx.Err())
 		case <-ticker.C:
 			cur := &sandboxesv1alpha1.Sandbox{}
 			if err := d.client.Get(waitCtx, client.ObjectKey{Namespace: namespace, Name: sbxName}, cur); err != nil {
-				return !k8serrors.IsNotFound(err)
+				if k8serrors.IsNotFound(err) {
+					return false, nil
+				}
+				return true, fmt.Errorf("poll thread sandbox %s suspension: %w", sbxName, err)
 			}
 			if cur.Status.SuspensionPhase == sandboxesv1alpha1.SuspensionPhaseSuspended {
-				return true
+				return true, nil
 			}
 		}
 	}
@@ -451,15 +498,13 @@ func (d *TaskDispatcher) sweepWarmThreads(ctx context.Context) {
 	expired, err := ws.ClaimExpiredWarmThreads(ctx, 20)
 	if err == nil {
 		for _, th := range expired {
-			exists := d.suspendThreadSandboxAndWait(ctx, th.Namespace, th.WarmSandboxName)
-			_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+			d.suspendAndCompleteThread(ctx, ws, th.Namespace, th.ID, th.WarmSandboxName)
 		}
 	}
 	stuck, err := ws.RecoverStuckSuspendingThreads(ctx, 30*time.Second)
 	if err == nil {
 		for _, th := range stuck {
-			exists := d.suspendThreadSandboxAndWait(ctx, th.Namespace, th.WarmSandboxName)
-			_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+			d.suspendAndCompleteThread(ctx, ws, th.Namespace, th.ID, th.WarmSandboxName)
 		}
 	}
 }
