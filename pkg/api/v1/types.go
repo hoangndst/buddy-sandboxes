@@ -468,17 +468,20 @@ type UpdateThreadRequest struct {
 
 // ThreadResponse represents a persistent agent thread.
 type ThreadResponse struct {
-	ID            string     `json:"id"`
-	Namespace     string     `json:"namespace"`
-	UserID        *string    `json:"userId,omitempty"`
-	AgentID       *string    `json:"agentId,omitempty"`
-	AgentName     *string    `json:"agentName,omitempty"`
-	WorkspaceName string     `json:"workspaceName"`
-	Title         string     `json:"title"`
-	Status        string     `json:"status"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	UpdatedAt     time.Time  `json:"updatedAt"`
-	LastTaskAt    *time.Time `json:"lastTaskAt,omitempty"`
+	ID              string     `json:"id"`
+	Namespace       string     `json:"namespace"`
+	UserID          *string    `json:"userId,omitempty"`
+	AgentID         *string    `json:"agentId,omitempty"`
+	AgentName       *string    `json:"agentName,omitempty"`
+	WorkspaceName   string     `json:"workspaceName"`
+	Title           string     `json:"title"`
+	Status          string     `json:"status"`
+	WarmSandboxName string     `json:"warmSandboxName,omitempty"`
+	WarmState       string     `json:"warmState,omitempty"`
+	IdleExpiresAt   *time.Time `json:"idleExpiresAt,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+	LastTaskAt      *time.Time `json:"lastTaskAt,omitempty"`
 }
 
 // ThreadTurnResponse summarizes one task turn inside a thread.

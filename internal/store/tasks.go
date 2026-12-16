@@ -525,17 +525,31 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 			WHERE e.status = 'scheduled'
 			  AND (
 				  e.workspace_name = ''
-				  OR NOT EXISTS (
-					  SELECT 1 FROM executions active
-					  WHERE active.namespace = e.namespace
-					    AND active.workspace_name = e.workspace_name
-					    AND active.status IN ('running', 'verifying')
+				  OR (
+					  NOT EXISTS (
+						  SELECT 1 FROM executions active
+						  WHERE active.namespace = e.namespace
+						    AND active.workspace_name = e.workspace_name
+						    AND active.status IN ('running', 'verifying')
+					  )
+					  AND NOT EXISTS (
+						  SELECT 1 FROM threads th_ws
+						  WHERE th_ws.namespace = e.namespace
+						    AND th_ws.workspace_name = e.workspace_name
+						    AND th_ws.warm_state IN ('waking', 'running_turn')
+						    AND (e.thread_id IS NULL OR th_ws.id <> e.thread_id)
+					  )
 				  )
 			  )
 			  AND (
 				  e.thread_id IS NULL
 				  OR (
-					  NOT EXISTS (
+					  EXISTS (
+						  SELECT 1 FROM threads th_ready
+						  WHERE th_ready.id = e.thread_id
+						    AND th_ready.warm_state IN ('none', 'idle_warm', 'sleeping')
+					  )
+					  AND NOT EXISTS (
 						  SELECT 1 FROM executions active_thread
 						  WHERE active_thread.thread_id = e.thread_id
 						    AND active_thread.status IN ('running', 'verifying')
@@ -583,6 +597,23 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 			return nil, nil // Concurrent worker claimed another execution on same workspace
 		}
 		return nil, fmt.Errorf("claim next execution: %w", err)
+	}
+
+	if e.ThreadID != nil && *e.ThreadID != "" {
+		var warmState string
+		if err := tx.QueryRow(ctx, `SELECT warm_state FROM threads WHERE id = $1 FOR UPDATE`, *e.ThreadID).Scan(&warmState); err != nil {
+			return nil, fmt.Errorf("lock thread on claim: %w", err)
+		}
+		if warmState != ThreadWarmStateNone && warmState != ThreadWarmStateIdleWarm && warmState != ThreadWarmStateSleeping {
+			return nil, nil
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE threads
+			SET warm_state = 'waking', idle_expires_at = NULL, updated_at = NOW()
+			WHERE id = $1
+		`, *e.ThreadID); err != nil {
+			return nil, fmt.Errorf("update thread warm_state to waking: %w", err)
+		}
 	}
 
 	// Update task status from pending to running
@@ -761,10 +792,20 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	}
 
 	if isTerminalExecutionStatus(execStatus) {
+		committed := false
 		if execStatus == statusBudgetExceeded {
 			if err := updateBudgetExceededExecutionDiagnostics(ctx, tx, executionID, res); err != nil {
 				return false, err
 			}
+			committed = true
+		}
+		if threadID != nil && *threadID != "" {
+			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID); err != nil {
+				return false, err
+			}
+			committed = true
+		}
+		if committed {
 			if err := tx.Commit(ctx); err != nil {
 				return false, fmt.Errorf("commit complete execution: %w", err)
 			}
@@ -808,11 +849,39 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	if err != nil {
 		return false, err
 	}
+	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID); err != nil {
+		return false, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit complete execution: %w", err)
 	}
 	return retried, nil
+}
+
+func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID *string, executionID string) error {
+	if threadID == nil || *threadID == "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE threads
+		SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
+		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND warm_state IN ('waking', 'running_turn')
+		  AND NOT EXISTS (
+			  SELECT 1
+			  FROM executions e2
+			  JOIN tasks t2 ON t2.id = e2.task_id
+			  WHERE t2.thread_id = $1
+			    AND e2.id <> $2
+			    AND e2.status IN ('running', 'verifying')
+		  )
+	`, *threadID, executionID); err != nil {
+		return fmt.Errorf("transition thread warm_state on completion: %w", err)
+	}
+	return nil
 }
 
 func updateBudgetExceededExecutionDiagnostics(ctx context.Context, tx pgx.Tx, executionID string, res ExecutionResult) error {
@@ -971,6 +1040,19 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 				SET status = 'failed', completed_at = NOW(), updated_at = NOW()
 				WHERE id = $1 AND status NOT IN ('cancelled', 'BudgetExceeded')
 			`, orphan.TaskID)
+		}
+		if orphan.ThreadID != nil && *orphan.ThreadID != "" {
+			orphanSandboxName := ""
+			if orphan.SandboxName != nil {
+				orphanSandboxName = *orphan.SandboxName
+			}
+			_, _ = tx.Exec(ctx, `
+				UPDATE threads
+				SET warm_state = CASE WHEN warm_sandbox_name <> '' OR $2 <> '' THEN 'suspending' ELSE 'none' END,
+				    idle_expires_at = NULL,
+				    updated_at = NOW()
+				WHERE id = $1 AND warm_state IN ('waking', 'running_turn')
+			`, *orphan.ThreadID, orphanSandboxName)
 		}
 	}
 

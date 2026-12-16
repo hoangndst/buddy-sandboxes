@@ -640,7 +640,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -685,7 +685,7 @@ func TestAcquireRunnerDedicatedWorkspaceImageResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	runner2, err := dispatcher2.acquireRunner(ctx, task2, exec2, profile2, plan2)
+	runner2, err := dispatcher2.acquireRunner(ctx, task2, exec2, profile2, &plan2)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -795,7 +795,7 @@ func TestAcquireRunnerDedicatedWorkspaceProviderCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -1308,7 +1308,7 @@ func TestAcquireRunnerAllowsScratchWithoutWorkspaceForCodexAndClaude(t *testing.
 		HarnessType: "codex",
 	}
 	planCodex, _ := agents.Plan(task, agents.AgentFromStore(codexProf), nil)
-	runnerCodex, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, planCodex)
+	runnerCodex, errCodex := dispatcher.acquireRunner(ctx, task, exec, codexProf, &planCodex)
 	if errCodex != nil {
 		t.Fatalf("expected codex scratch task without workspace to acquire sandbox, got %v", errCodex)
 	}
@@ -1323,7 +1323,7 @@ func TestAcquireRunnerAllowsScratchWithoutWorkspaceForCodexAndClaude(t *testing.
 		HarnessType: "claude-code",
 	}
 	planClaude, _ := agents.Plan(task, agents.AgentFromStore(claudeProf), nil)
-	if _, errClaude := dispatcher.acquireRunner(ctx, task, execClaude, claudeProf, planClaude); errClaude != nil {
+	if _, errClaude := dispatcher.acquireRunner(ctx, task, execClaude, claudeProf, &planClaude); errClaude != nil {
 		t.Fatalf("expected claude scratch task without workspace to acquire sandbox, got %v", errClaude)
 	}
 }
@@ -1760,7 +1760,7 @@ func TestTaskDispatcherExecutionDeadlineAndImageOverrides(t *testing.T) {
 		}
 	}()
 
-	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := dispatcher.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		t.Fatalf("acquireRunner failed: %v", err)
 	}
@@ -2621,5 +2621,204 @@ func TestResolveTaskModelPrecedence(t *testing.T) {
 	// 4. Empty Agent.ModelName falls back to Credential.DefaultModel
 	if got := resolveTaskModel(&store.Task{CredentialID: &agentCred}, &store.Agent{CredentialID: &agentCred}, credentials.Metadata{DefaultModel: modelCred}); got != modelCred {
 		t.Fatalf("got %q, want %s", got, modelCred)
+	}
+}
+
+type budgetOrderCheckingStore struct {
+	*memWarmThreadStore
+	onComplete func(ctx context.Context)
+}
+
+func (s *budgetOrderCheckingStore) CompleteExecution(ctx context.Context, executionID string, res store.ExecutionResult, nextExecutionID string) (bool, error) {
+	if s.onComplete != nil {
+		s.onComplete(ctx)
+	}
+	return s.memWarmThreadStore.CompleteExecution(ctx, executionID, res, nextExecutionID)
+}
+
+func TestDispatcherBudgetExceededCleanupRunsBeforeCompleteExecution(t *testing.T) {
+	scheme := setupTestScheme(t)
+	baseStore := newMemWarmThreadStore()
+	threadID := "thr-budget-order"
+	sbxName := "sbx-thread-budget"
+	podName := "pod-thread-budget"
+	baseStore.threads[threadID] = &store.Thread{
+		ID:              threadID,
+		Namespace:       "default",
+		WorkspaceName:   "ws-budget-order",
+		Status:          store.ThreadStatusActive,
+		WarmSandboxName: sbxName,
+		WarmState:       store.ThreadWarmStateRunningTurn,
+	}
+
+	task := &store.Task{
+		ID:             "task-budget-order",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		ThreadID:       &threadID,
+		WorkspaceName:  "ws-budget-order",
+		Prompt:         "Run until budget exceeded",
+		MaxAttempts:    3,
+		IdempotencyKey: "idem-budget-order",
+	}
+	if _, _, err := baseStore.CreateTask(context.Background(), task, "exec-budget-order"); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: sbxName, Namespace: "default"},
+		Status:     sandboxesv1alpha1.SandboxStatus{PodName: podName},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: "default"}}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx, pod).Build()
+
+	var sandboxDeletedBeforeComplete bool
+	var threadClearedBeforeComplete bool
+	checkedStore := &budgetOrderCheckingStore{
+		memWarmThreadStore: baseStore,
+		onComplete: func(ctx context.Context) {
+			err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: sbxName}, &sandboxesv1alpha1.Sandbox{})
+			sandboxDeletedBeforeComplete = k8serrors.IsNotFound(err)
+			if th, thErr := baseStore.GetThread(ctx, threadID); thErr == nil {
+				threadClearedBeforeComplete = th.WarmSandboxName == "" && th.WarmState == store.ThreadWarmStateNone
+			}
+		},
+	}
+
+	dispatcher := NewTaskDispatcher(checkedStore, fakeClient, nil, "worker-budget-order")
+	startedCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, _ *store.Agent) (store.ExecutionResult, error) {
+		_ = checkedStore.BindExecutionRunner(execCtx, exec.ID, "", sbxName)
+		close(startedCh)
+		<-execCtx.Done()
+		return store.ExecutionResult{}, execCtx.Err()
+	})
+
+	exec, err := checkedStore.ClaimNextExecution(context.Background(), "worker-budget-order")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	go func() {
+		dispatcher.runExecution(context.Background(), exec)
+		close(doneCh)
+	}()
+
+	<-startedCh
+	dispatcher.BudgetExceedTaskExecution(task.ID, "cost limit reached")
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for runExecution to finish")
+	}
+
+	if !sandboxDeletedBeforeComplete {
+		t.Fatalf("expected sandbox %s to be deleted before CompleteExecution", sbxName)
+	}
+	if !threadClearedBeforeComplete {
+		t.Fatalf("expected thread %s warm sandbox to be cleared before CompleteExecution", threadID)
+	}
+}
+
+func TestDispatcherBudgetExceededCompleteRunsWithFreshContextAfterCleanupTimeout(t *testing.T) {
+	scheme := setupTestScheme(t)
+	baseStore := newMemWarmThreadStore()
+	threadID := "thr-budget-timeout"
+	sbxName := "sbx-thread-budget-timeout"
+	baseStore.threads[threadID] = &store.Thread{
+		ID:              threadID,
+		Namespace:       "default",
+		WorkspaceName:   "ws-budget-timeout",
+		Status:          store.ThreadStatusActive,
+		WarmSandboxName: sbxName,
+		WarmState:       store.ThreadWarmStateRunningTurn,
+	}
+
+	task := &store.Task{
+		ID:             "task-budget-timeout",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		ThreadID:       &threadID,
+		WorkspaceName:  "ws-budget-timeout",
+		Prompt:         "Run until budget exceeded",
+		MaxAttempts:    3,
+		IdempotencyKey: "idem-budget-timeout",
+	}
+	if _, _, err := baseStore.CreateTask(context.Background(), task, "exec-budget-timeout"); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	// Finalizer keeps the Sandbox in terminating state so waitForSandboxDeleted times out.
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       sbxName,
+			Namespace:  "default",
+			Finalizers: []string{"test.buddy.io/block-delete"},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
+
+	var completeCtxErr error
+	completeCalled := false
+	checkedStore := &budgetOrderCheckingStore{
+		memWarmThreadStore: baseStore,
+		onComplete: func(ctx context.Context) {
+			completeCalled = true
+			completeCtxErr = ctx.Err()
+		},
+	}
+
+	dispatcher := NewTaskDispatcher(checkedStore, fakeClient, nil, "worker-budget-timeout")
+	dispatcher.budgetCleanupTimeout = 50 * time.Millisecond
+
+	startedCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, _ *store.Agent) (store.ExecutionResult, error) {
+		_ = checkedStore.BindExecutionRunner(execCtx, exec.ID, "", sbxName)
+		close(startedCh)
+		<-execCtx.Done()
+		return store.ExecutionResult{}, execCtx.Err()
+	})
+
+	exec, err := checkedStore.ClaimNextExecution(context.Background(), "worker-budget-timeout")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	go func() {
+		dispatcher.runExecution(context.Background(), exec)
+		close(doneCh)
+	}()
+
+	<-startedCh
+	dispatcher.BudgetExceedTaskExecution(task.ID, "cost limit reached")
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for runExecution to finish")
+	}
+
+	if !completeCalled {
+		t.Fatal("expected CompleteExecution to be called after cleanup timeout")
+	}
+	if completeCtxErr != nil {
+		t.Fatalf("expected CompleteExecution to receive an unexpired context, got %v", completeCtxErr)
+	}
+	gotTask, err := baseStore.GetTask(context.Background(), task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if gotTask.Status != statusBudgetExceeded {
+		t.Fatalf("expected task status %q, got %q", statusBudgetExceeded, gotTask.Status)
+	}
+	gotThread, err := baseStore.GetThread(context.Background(), threadID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	if gotThread.WarmSandboxName != sbxName {
+		t.Fatalf("expected warm_sandbox_name %q to remain intact when deletion timed out, got %q", sbxName, gotThread.WarmSandboxName)
 	}
 }

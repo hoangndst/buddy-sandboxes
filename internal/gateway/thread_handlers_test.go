@@ -10,9 +10,16 @@ import (
 	"testing"
 	"time"
 
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 const testHarnessCodex = "codex"
@@ -346,5 +353,64 @@ func TestSessionRoutePolicyThreadsAndMemories(t *testing.T) {
 		if got := sessionRouteAllowed(tc.method, tc.path); got != tc.want {
 			t.Errorf("sessionRouteAllowed(%s, %s) = %v, want %v", tc.method, tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestDeleteThreadHandlerCleansUpRetainedPVC(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+
+	thID := "thr_del_pvc_1"
+	detSbx := "sbx-" + cleanResourceID(thID)
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      detSbx + "-workspace",
+			Namespace: "team-a",
+			Labels: map[string]string{
+				"sandboxes.buddy.io/sandbox": detSbx,
+			},
+		},
+	}
+	unrelatedPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "ws-named-pvc",
+			Namespace: "team-a",
+			Labels: map[string]string{
+				"sandboxes.buddy.io/workspace": "ws-named",
+			},
+		},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc, unrelatedPVC).Build()
+
+	st := newMemThreadTaskStore()
+	owner := "user-a"
+	_, err := st.CreateThread(context.Background(), &store.Thread{
+		ID:        thID,
+		Namespace: "team-a",
+		UserID:    &owner,
+		Status:    store.ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+
+	disp := NewTaskDispatcher(st, k8sClient, nil, "worker-test")
+	h := NewTaskHandlers(nil, st, disp)
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/threads/"+thID, nil)
+	req = withGatewayAuth(req, identity.Principal{ID: "user-a", Role: "user"}, "team-a", "member")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 No Content, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	err = k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: pvc.Name}, &corev1.PersistentVolumeClaim{})
+	if !k8serrors.IsNotFound(err) {
+		t.Fatalf("expected retained thread PVC %q to be deleted, got err=%v", pvc.Name, err)
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: unrelatedPVC.Name}, &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("expected unrelated named workspace PVC to remain, got err=%v", err)
 	}
 }

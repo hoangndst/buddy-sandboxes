@@ -81,8 +81,15 @@ func runAgentRun(args []string) error {
 	if responseFile == "" {
 		responseFile = agents.DefaultResponseFile
 	}
-	// Remove stale response output from any prior attempt on reused pods.
-	_ = os.Remove(responseFile)
+	// Remove stale response and result artifacts from any prior attempt on reused pods.
+	for _, artifactPath := range []string{responseFile, strings.TrimSpace(*resultFile)} {
+		if artifactPath == "" {
+			continue
+		}
+		if rmErr := os.Remove(artifactPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("remove stale artifact %q: %w", artifactPath, rmErr)
+		}
+	}
 
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
 	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)
@@ -258,6 +265,18 @@ func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, ta
 		}
 		if strings.HasPrefix(upper, "BUDDY_") || strings.HasPrefix(upper, "OPENAI_") ||
 			strings.HasPrefix(upper, "ANTHROPIC_") ||
+			strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+			continue
+		}
+		_ = os.Setenv(kTrim, v)
+	}
+	for k, v := range taskSpec.ProviderEnv {
+		kTrim := strings.TrimSpace(k)
+		if kTrim == "" || strings.Contains(kTrim, "=") {
+			continue
+		}
+		upper := strings.ToUpper(kTrim)
+		if upper == "PATH" || upper == "HOME" || upper == "USER" || upper == "SHELL" ||
 			strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
 			continue
 		}

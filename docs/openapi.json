@@ -2689,6 +2689,10 @@
           "id": {
             "type": "string"
           },
+          "idleExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
           "lastTaskAt": {
             "format": "date-time",
             "type": "string"
@@ -2707,6 +2711,12 @@
             "type": "string"
           },
           "userId": {
+            "type": "string"
+          },
+          "warmSandboxName": {
+            "type": "string"
+          },
+          "warmState": {
             "type": "string"
           },
           "workspaceName": {

@@ -86,6 +86,10 @@ spec:
                 description: Template defines the container blueprint for runners
                   spawned by this pool.
                 properties:
+                  allowAPIBroker:
+                    description: AllowAPIBroker permits standby runners in this pool
+                      to reach the buddy-api credential broker.
+                    type: boolean
                   args:
                     description: Args is the arguments array for the entrypoint.
                     items:

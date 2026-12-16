@@ -10,10 +10,14 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // ThreadStore persists and retrieves multi-turn agent threads.
@@ -351,7 +355,16 @@ func (h *TaskHandlers) DeleteThreadHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := ts.DeleteThread(r.Context(), id); err != nil {
+	var warmNS, warmSandbox string
+	type sandboxDeletingThreadStore interface {
+		DeleteThreadWithSandbox(ctx context.Context, id string) (string, string, error)
+	}
+	if dts, ok := h.store.(sandboxDeletingThreadStore); ok {
+		warmNS, warmSandbox, err = dts.DeleteThreadWithSandbox(r.Context(), id)
+	} else {
+		err = ts.DeleteThread(r.Context(), id)
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			http.Error(w, "Conflict: cannot delete thread while a task is active", http.StatusConflict)
 			return
@@ -362,6 +375,37 @@ func (h *TaskHandlers) DeleteThreadHandler(w http.ResponseWriter, r *http.Reques
 		}
 		http.Error(w, msgInternalServerError, http.StatusInternalServerError)
 		return
+	}
+	if h.dispatcher != nil && h.dispatcher.client != nil {
+		cleanNS := warmNS
+		if cleanNS == "" {
+			cleanNS = th.Namespace
+		}
+		if warmSandbox != "" {
+			_ = h.dispatcher.client.Delete(r.Context(), &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: cleanNS,
+					Name:      warmSandbox,
+				},
+			})
+		}
+		sandboxNames := []string{fmt.Sprintf("sbx-%s", cleanResourceID(th.ID))}
+		if warmSandbox != "" && warmSandbox != sandboxNames[0] {
+			sandboxNames = append(sandboxNames, warmSandbox)
+		}
+		for _, sbxName := range sandboxNames {
+			var pvcList corev1.PersistentVolumeClaimList
+			if err := h.dispatcher.client.List(
+				r.Context(),
+				&pvcList,
+				client.InNamespace(cleanNS),
+				client.MatchingLabels{"sandboxes.buddy.io/sandbox": sbxName},
+			); err == nil {
+				for i := range pvcList.Items {
+					_ = h.dispatcher.client.Delete(r.Context(), &pvcList.Items[i])
+				}
+			}
+		}
 	}
 
 	SetAuditResource(r.Context(), th.ID, th.Title)
@@ -546,17 +590,20 @@ func (h *TaskHandlers) resolveTaskThread(
 
 func threadToResponse(th *store.Thread) apiv1.ThreadResponse {
 	return apiv1.ThreadResponse{
-		ID:            th.ID,
-		Namespace:     th.Namespace,
-		UserID:        th.UserID,
-		AgentID:       th.AgentID,
-		AgentName:     th.AgentName,
-		WorkspaceName: th.WorkspaceName,
-		Title:         th.Title,
-		Status:        th.Status,
-		CreatedAt:     th.CreatedAt,
-		UpdatedAt:     th.UpdatedAt,
-		LastTaskAt:    th.LastTaskAt,
+		ID:              th.ID,
+		Namespace:       th.Namespace,
+		UserID:          th.UserID,
+		AgentID:         th.AgentID,
+		AgentName:       th.AgentName,
+		WorkspaceName:   th.WorkspaceName,
+		Title:           th.Title,
+		Status:          th.Status,
+		WarmSandboxName: th.WarmSandboxName,
+		WarmState:       th.WarmState,
+		IdleExpiresAt:   th.IdleExpiresAt,
+		CreatedAt:       th.CreatedAt,
+		UpdatedAt:       th.UpdatedAt,
+		LastTaskAt:      th.LastTaskAt,
 	}
 }
 

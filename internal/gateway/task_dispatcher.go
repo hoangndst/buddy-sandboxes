@@ -141,24 +141,25 @@ type ThreadHistoryStore interface {
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
 // and orphan sweeping.
 type TaskDispatcher struct {
-	store               TaskStore
-	harnesses           HarnessReader
-	customHarnesses     CustomHarnessConfig
-	client              client.Client
-	executor            RemoteStreamExecutor
-	workerID            string
-	runnerFunc          TaskRunnerFunc
-	providerCredentials credentials.ProviderCredentialPolicy
-	brokerCapabilities  credentials.ProviderCapabilityLifecycle
-	pollInterval        time.Duration
-	sweepInterval       time.Duration
-	orphanTimeout       time.Duration
-	stopCh              chan struct{}
-	wg                  sync.WaitGroup
-	mu                  sync.Mutex
-	running             bool
-	workerSem           chan struct{}
-	activeCancels       map[string]context.CancelCauseFunc
+	store                TaskStore
+	harnesses            HarnessReader
+	customHarnesses      CustomHarnessConfig
+	client               client.Client
+	executor             RemoteStreamExecutor
+	workerID             string
+	runnerFunc           TaskRunnerFunc
+	providerCredentials  credentials.ProviderCredentialPolicy
+	brokerCapabilities   credentials.ProviderCapabilityLifecycle
+	pollInterval         time.Duration
+	sweepInterval        time.Duration
+	orphanTimeout        time.Duration
+	budgetCleanupTimeout time.Duration
+	stopCh               chan struct{}
+	wg                   sync.WaitGroup
+	mu                   sync.Mutex
+	running              bool
+	workerSem            chan struct{}
+	activeCancels        map[string]context.CancelCauseFunc
 }
 
 var (
@@ -346,29 +347,56 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			orphans, _ := d.store.ReapOrphanExecutions(ctx, d.orphanTimeout)
-			if d.client != nil {
-				for _, orphan := range orphans {
-					if orphan.SandboxName != nil && *orphan.SandboxName != "" {
-						_ = d.client.Delete(ctx, &sandboxesv1alpha1.Sandbox{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: orphan.Namespace,
-								Name:      *orphan.SandboxName,
-							},
-						})
-						if d.brokerCapabilities != nil {
-							_ = d.brokerCapabilities.RevokeSandbox(ctx, orphan.Namespace, *orphan.SandboxName, cleanResourceID(orphan.ID))
-						}
-					}
-					if orphan.LeaseName != nil && *orphan.LeaseName != "" {
-						lease := &sandboxesv1alpha1.SandboxLease{}
-						if err := d.client.Get(ctx, client.ObjectKey{Namespace: orphan.Namespace, Name: *orphan.LeaseName}, lease); err == nil {
-							patch := client.MergeFrom(lease.DeepCopy())
-							lease.Spec.Released = true
-							_ = d.client.Patch(ctx, lease, patch)
-						}
-					}
-				}
+			for _, orphan := range orphans {
+				d.cleanupOrphanSandbox(ctx, orphan)
 			}
+			d.sweepWarmThreads(ctx)
+		}
+	}
+}
+
+func (d *TaskDispatcher) cleanupOrphanSandbox(ctx context.Context, orphan store.Execution) {
+	sbxName := ""
+	if orphan.SandboxName != nil {
+		sbxName = *orphan.SandboxName
+	}
+	if sbxName == "" && orphan.ThreadID != nil && *orphan.ThreadID != "" {
+		if ws, ok := d.store.(warmThreadStore); ok {
+			if th, err := ws.GetThread(ctx, *orphan.ThreadID); err == nil && th != nil {
+				sbxName = th.WarmSandboxName
+			}
+		}
+	}
+
+	sandboxDeleted := true
+	if d.client != nil {
+		if sbxName != "" {
+			_ = d.client.Delete(ctx, &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: orphan.Namespace,
+					Name:      sbxName,
+				},
+			})
+			if d.brokerCapabilities != nil {
+				_ = d.brokerCapabilities.RevokeSandbox(ctx, orphan.Namespace, sbxName, cleanResourceID(orphan.ID))
+			}
+			if err := d.waitForSandboxDeleted(ctx, orphan.Namespace, sbxName); err != nil {
+				sandboxDeleted = false
+			}
+		}
+		if orphan.LeaseName != nil && *orphan.LeaseName != "" {
+			lease := &sandboxesv1alpha1.SandboxLease{}
+			if err := d.client.Get(ctx, client.ObjectKey{Namespace: orphan.Namespace, Name: *orphan.LeaseName}, lease); err == nil {
+				patch := client.MergeFrom(lease.DeepCopy())
+				lease.Spec.Released = true
+				_ = d.client.Patch(ctx, lease, patch)
+			}
+		}
+	}
+
+	if sandboxDeleted && orphan.ThreadID != nil && *orphan.ThreadID != "" {
+		if ws, ok := d.store.(warmThreadStore); ok {
+			_ = ws.CompleteThreadSuspend(ctx, *orphan.ThreadID, false)
 		}
 	}
 }
@@ -473,10 +501,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 				result.ErrorMessage = errBudgetExceeded.Error()
 			}
 		}
-		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer saveCancel()
-		_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
-		d.cleanupBudgetExceededRunner(saveCtx, exec)
+		d.finishBudgetExceededExecution(ctx, task, exec, result)
 		return
 	}
 	if ctx.Err() != nil {
@@ -484,10 +509,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 			if result.ErrorMessage == "" {
 				result.ErrorMessage = errBudgetExceeded.Error()
 			}
-			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer saveCancel()
-			_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
-			d.cleanupBudgetExceededRunner(saveCtx, exec)
+			d.finishBudgetExceededExecution(ctx, task, exec, result)
 			return
 		}
 		if result.Status == statusSucceeded || result.Status == statusTestTamperingDetected {
@@ -520,7 +542,24 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 	_, _ = d.store.CompleteExecution(ctx, exec.ID, result, nextExecID)
 }
 
-func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, exec *store.Execution) {
+func (d *TaskDispatcher) budgetCleanupTimeoutDuration() time.Duration {
+	if d.budgetCleanupTimeout > 0 {
+		return d.budgetCleanupTimeout
+	}
+	return 30 * time.Second
+}
+
+func (d *TaskDispatcher) finishBudgetExceededExecution(ctx context.Context, task *store.Task, exec *store.Execution, result store.ExecutionResult) {
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), d.budgetCleanupTimeoutDuration())
+	defer cleanupCancel()
+	d.cleanupBudgetExceededRunner(cleanupCtx, task, exec)
+
+	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer saveCancel()
+	_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
+}
+
+func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, task *store.Task, exec *store.Execution) {
 	if exec == nil {
 		return
 	}
@@ -539,6 +578,7 @@ func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, exec *
 	if d.brokerCapabilities != nil {
 		_ = d.brokerCapabilities.RevokeSandbox(ctx, exec.Namespace, sbxName, cleanResourceID(exec.ID))
 	}
+	sandboxDeleted := true
 	if d.client != nil {
 		sbx := &sandboxesv1alpha1.Sandbox{}
 		if err := d.client.Get(ctx, client.ObjectKey{Namespace: exec.Namespace, Name: sbxName}, sbx); err == nil {
@@ -551,6 +591,20 @@ func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, exec *
 				})
 			}
 			_ = d.client.Delete(ctx, sbx)
+			if err := d.waitForSandboxDeleted(ctx, exec.Namespace, sbxName); err != nil {
+				sandboxDeleted = false
+			}
+		} else if !k8serrors.IsNotFound(err) {
+			sandboxDeleted = false
+		}
+	}
+	if sandboxDeleted && task != nil && task.ThreadID != nil && *task.ThreadID != "" {
+		if ws, ok := d.store.(warmThreadStore); ok {
+			dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer dbCancel()
+			if th, err := ws.GetThread(dbCtx, *task.ThreadID); err == nil && th != nil && th.WarmSandboxName == sbxName {
+				_ = ws.ClearThreadWarmSandbox(dbCtx, th.ID)
+			}
 		}
 	}
 }
@@ -810,12 +864,22 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 	}
 }
 
-func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, plan agents.RunPlan) (RunnerInstance, error) {
+func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, plan *agents.RunPlan) (RunnerInstance, error) {
 	if d.client == nil {
 		return nil, fmt.Errorf("kubernetes client not configured")
 	}
 
-	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, plan)
+	if task != nil && task.ThreadID != nil && strings.TrimSpace(*task.ThreadID) != "" {
+		return d.acquireThreadWarmRunner(ctx, task, exec, profile, plan)
+	}
+	if task != nil && strings.TrimSpace(task.WorkspaceName) != "" {
+		d.preemptIdleWarmWorkspace(ctx, task.Namespace, task.WorkspaceName, "")
+		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+	}
+	if runner, used, err := d.acquirePoolScratchRunner(ctx, task, exec, profile, plan); used || err != nil {
+		return runner, err
+	}
+	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
 }
 
 func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *store.Agent) (*agents.HarnessSpec, error) {
@@ -1000,7 +1064,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, nil
 	}
 
-	runner, err := d.acquireRunner(ctx, task, exec, profile, plan)
+	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		exitCode := 1
 		var nonRetryable *NonRetryableExecutionError
