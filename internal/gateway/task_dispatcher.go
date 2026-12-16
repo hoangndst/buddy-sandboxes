@@ -476,8 +476,8 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		}
 		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer saveCancel()
+		d.cleanupBudgetExceededRunner(saveCtx, task, exec)
 		_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
-		d.cleanupBudgetExceededRunner(saveCtx, exec)
 		return
 	}
 	if ctx.Err() != nil {
@@ -487,8 +487,8 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 			}
 			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer saveCancel()
+			d.cleanupBudgetExceededRunner(saveCtx, task, exec)
 			_, _ = d.store.CompleteExecution(saveCtx, exec.ID, result, "")
-			d.cleanupBudgetExceededRunner(saveCtx, exec)
 			return
 		}
 		if result.Status == statusSucceeded || result.Status == statusTestTamperingDetected {
@@ -521,7 +521,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 	_, _ = d.store.CompleteExecution(ctx, exec.ID, result, nextExecID)
 }
 
-func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, exec *store.Execution) {
+func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, task *store.Task, exec *store.Execution) {
 	if exec == nil {
 		return
 	}
@@ -552,6 +552,14 @@ func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, exec *
 				})
 			}
 			_ = d.client.Delete(ctx, sbx)
+			_ = d.waitForSandboxDeleted(ctx, exec.Namespace, sbxName)
+		}
+	}
+	if task != nil && task.ThreadID != nil && *task.ThreadID != "" {
+		if ws, ok := d.store.(warmThreadStore); ok {
+			if th, err := ws.GetThread(ctx, *task.ThreadID); err == nil && th != nil && th.WarmSandboxName == sbxName {
+				_ = ws.ClearThreadWarmSandbox(ctx, th.ID)
+			}
 		}
 	}
 }

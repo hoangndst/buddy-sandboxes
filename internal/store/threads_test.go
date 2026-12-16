@@ -537,3 +537,53 @@ func TestCompleteExecutionTerminalDoesNotReleaseActiveRetryTurn(t *testing.T) {
 		t.Fatalf("expected warm_state %q after retry completes, got %q", ThreadWarmStateIdleWarm, gotAfterRetry.WarmState)
 	}
 }
+
+func TestRecoverStuckSuspendingThreadsExclusiveClaimPostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+
+	ns := fmt.Sprintf("ns-recover-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:            fmt.Sprintf("thr-recover-%d", time.Now().UnixNano()),
+		Namespace:     ns,
+		UserID:        &userID,
+		WorkspaceName: "ws-recover",
+		Status:        ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `
+		UPDATE threads
+		SET warm_state = 'suspending',
+		    warm_sandbox_name = 'sbx-stuck',
+		    updated_at = NOW() - interval '2 minutes'
+		WHERE id = $1
+	`, th.ID); err != nil {
+		t.Fatalf("mark thread suspending: %v", err)
+	}
+
+	first, err := db.RecoverStuckSuspendingThreads(ctx, 30*time.Second)
+	if err != nil {
+		t.Fatalf("first RecoverStuckSuspendingThreads: %v", err)
+	}
+	if len(first) != 1 || first[0].ID != th.ID {
+		t.Fatalf("expected 1 claimed thread %s, got %+v", th.ID, first)
+	}
+
+	second, err := db.RecoverStuckSuspendingThreads(ctx, 30*time.Second)
+	if err != nil {
+		t.Fatalf("second RecoverStuckSuspendingThreads: %v", err)
+	}
+	if len(second) != 0 {
+		t.Fatalf("expected 0 claimed threads on immediate second call, got %+v", second)
+	}
+}

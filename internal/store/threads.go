@@ -357,19 +357,30 @@ func (p *Postgres) CompleteThreadSuspend(ctx context.Context, threadID string, s
 	return err
 }
 
-// RecoverStuckSuspendingThreads returns threads stuck in suspending longer than staleAfter.
+// RecoverStuckSuspendingThreads atomically claims threads stuck in suspending longer than staleAfter.
 func (p *Postgres) RecoverStuckSuspendingThreads(ctx context.Context, staleAfter time.Duration) ([]Thread, error) {
-	secs := fmt.Sprintf("%d seconds", int(staleAfter.Seconds()))
+	ms := fmt.Sprintf("%d milliseconds", staleAfter.Milliseconds())
 	rows, err := p.Pool.Query(ctx, `
-		SELECT `+threadSelectColumns+`
-		FROM threads th
-		LEFT JOIN agents a ON a.id = th.agent_id
-		WHERE th.warm_state = 'suspending'
-		  AND th.updated_at < NOW() - $1::interval
-		LIMIT 20
-	`, secs)
+		WITH stuck AS (
+			SELECT id
+			FROM threads
+			WHERE warm_state = 'suspending'
+			  AND updated_at < NOW() - $1::interval
+			ORDER BY updated_at ASC
+			FOR UPDATE SKIP LOCKED
+			LIMIT 20
+		)
+		UPDATE threads th
+		SET updated_at = NOW()
+		FROM stuck
+		WHERE th.id = stuck.id
+		RETURNING th.id, th.namespace, th.user_id, th.agent_id, NULL::text,
+		          th.workspace_name, th.title, th.status,
+		          th.warm_sandbox_name, th.warm_state, th.idle_expires_at,
+		          th.created_at, th.updated_at, th.last_task_at
+	`, ms)
 	if err != nil {
-		return nil, fmt.Errorf("query stuck suspending threads: %w", err)
+		return nil, fmt.Errorf("claim stuck suspending threads: %w", err)
 	}
 	defer rows.Close()
 
@@ -377,7 +388,7 @@ func (p *Postgres) RecoverStuckSuspendingThreads(ctx context.Context, staleAfter
 	for rows.Next() {
 		th, err := scanThread(rows)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan stuck suspending thread: %w", err)
 		}
 		out = append(out, th)
 	}

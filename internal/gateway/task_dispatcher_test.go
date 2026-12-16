@@ -2623,3 +2623,101 @@ func TestResolveTaskModelPrecedence(t *testing.T) {
 		t.Fatalf("got %q, want %s", got, modelCred)
 	}
 }
+
+type budgetOrderCheckingStore struct {
+	*memWarmThreadStore
+	onComplete func(ctx context.Context)
+}
+
+func (s *budgetOrderCheckingStore) CompleteExecution(ctx context.Context, executionID string, res store.ExecutionResult, nextExecutionID string) (bool, error) {
+	if s.onComplete != nil {
+		s.onComplete(ctx)
+	}
+	return s.memWarmThreadStore.CompleteExecution(ctx, executionID, res, nextExecutionID)
+}
+
+func TestDispatcherBudgetExceededCleanupRunsBeforeCompleteExecution(t *testing.T) {
+	scheme := setupTestScheme(t)
+	baseStore := newMemWarmThreadStore()
+	threadID := "thr-budget-order"
+	sbxName := "sbx-thread-budget"
+	podName := "pod-thread-budget"
+	baseStore.threads[threadID] = &store.Thread{
+		ID:              threadID,
+		Namespace:       "default",
+		WorkspaceName:   "ws-budget-order",
+		Status:          store.ThreadStatusActive,
+		WarmSandboxName: sbxName,
+		WarmState:       store.ThreadWarmStateRunningTurn,
+	}
+
+	task := &store.Task{
+		ID:             "task-budget-order",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		ThreadID:       &threadID,
+		WorkspaceName:  "ws-budget-order",
+		Prompt:         "Run until budget exceeded",
+		MaxAttempts:    3,
+		IdempotencyKey: "idem-budget-order",
+	}
+	if _, _, err := baseStore.CreateTask(context.Background(), task, "exec-budget-order"); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: sbxName, Namespace: "default"},
+		Status:     sandboxesv1alpha1.SandboxStatus{PodName: podName},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: "default"}}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx, pod).Build()
+
+	var sandboxDeletedBeforeComplete bool
+	var threadClearedBeforeComplete bool
+	checkedStore := &budgetOrderCheckingStore{
+		memWarmThreadStore: baseStore,
+		onComplete: func(ctx context.Context) {
+			err := fakeClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: sbxName}, &sandboxesv1alpha1.Sandbox{})
+			sandboxDeletedBeforeComplete = k8serrors.IsNotFound(err)
+			if th, thErr := baseStore.GetThread(ctx, threadID); thErr == nil {
+				threadClearedBeforeComplete = th.WarmSandboxName == "" && th.WarmState == store.ThreadWarmStateNone
+			}
+		},
+	}
+
+	dispatcher := NewTaskDispatcher(checkedStore, fakeClient, nil, "worker-budget-order")
+	startedCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, _ *store.Agent) (store.ExecutionResult, error) {
+		_ = checkedStore.BindExecutionRunner(execCtx, exec.ID, "", sbxName)
+		close(startedCh)
+		<-execCtx.Done()
+		return store.ExecutionResult{}, execCtx.Err()
+	})
+
+	exec, err := checkedStore.ClaimNextExecution(context.Background(), "worker-budget-order")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	go func() {
+		dispatcher.runExecution(context.Background(), exec)
+		close(doneCh)
+	}()
+
+	<-startedCh
+	dispatcher.BudgetExceedTaskExecution(task.ID, "cost limit reached")
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for runExecution to finish")
+	}
+
+	if !sandboxDeletedBeforeComplete {
+		t.Fatalf("expected sandbox %s to be deleted before CompleteExecution", sbxName)
+	}
+	if !threadClearedBeforeComplete {
+		t.Fatalf("expected thread %s warm sandbox to be cleared before CompleteExecution", threadID)
+	}
+}
