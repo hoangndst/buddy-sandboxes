@@ -503,6 +503,27 @@ func TestCompleteExecutionTerminalDoesNotReleaseActiveRetryTurn(t *testing.T) {
 	if err != nil || len(orphans) != 1 {
 		t.Fatalf("ReapOrphanExecutions: orphans=%d err=%v", len(orphans), err)
 	}
+	if orphans[0].ThreadID == nil || *orphans[0].ThreadID != th.ID {
+		t.Fatalf("expected orphan ThreadID=%q, got %v", th.ID, orphans[0].ThreadID)
+	}
+
+	// Reaped thread with a sandbox must transition to suspending and block retry claim until cleanup completes.
+	gotAfterReap, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after reap: %v", err)
+	}
+	if gotAfterReap.WarmState != ThreadWarmStateSuspending {
+		t.Fatalf("expected warm_state %q after reap, got %q", ThreadWarmStateSuspending, gotAfterReap.WarmState)
+	}
+	if blocked, err := db.ClaimNextExecution(ctx, "worker-2"); err != nil {
+		t.Fatalf("ClaimNextExecution while suspending: %v", err)
+	} else if blocked != nil {
+		t.Fatalf("expected retry claim to be fenced while thread is suspending, got %s", blocked.ID)
+	}
+
+	if err := db.CompleteThreadSuspend(ctx, th.ID, false); err != nil {
+		t.Fatalf("CompleteThreadSuspend after orphan cleanup: %v", err)
+	}
 
 	// Worker-2 claims the retry execution and starts running the turn.
 	claim2 := mustClaimExecution(t, db, "worker-2")

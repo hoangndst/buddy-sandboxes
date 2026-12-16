@@ -2721,3 +2721,104 @@ func TestDispatcherBudgetExceededCleanupRunsBeforeCompleteExecution(t *testing.T
 		t.Fatalf("expected thread %s warm sandbox to be cleared before CompleteExecution", threadID)
 	}
 }
+
+func TestDispatcherBudgetExceededCompleteRunsWithFreshContextAfterCleanupTimeout(t *testing.T) {
+	scheme := setupTestScheme(t)
+	baseStore := newMemWarmThreadStore()
+	threadID := "thr-budget-timeout"
+	sbxName := "sbx-thread-budget-timeout"
+	baseStore.threads[threadID] = &store.Thread{
+		ID:              threadID,
+		Namespace:       "default",
+		WorkspaceName:   "ws-budget-timeout",
+		Status:          store.ThreadStatusActive,
+		WarmSandboxName: sbxName,
+		WarmState:       store.ThreadWarmStateRunningTurn,
+	}
+
+	task := &store.Task{
+		ID:             "task-budget-timeout",
+		UserID:         "usr-1",
+		Namespace:      "default",
+		ThreadID:       &threadID,
+		WorkspaceName:  "ws-budget-timeout",
+		Prompt:         "Run until budget exceeded",
+		MaxAttempts:    3,
+		IdempotencyKey: "idem-budget-timeout",
+	}
+	if _, _, err := baseStore.CreateTask(context.Background(), task, "exec-budget-timeout"); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	// Finalizer keeps the Sandbox in terminating state so waitForSandboxDeleted times out.
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       sbxName,
+			Namespace:  "default",
+			Finalizers: []string{"test.buddy.io/block-delete"},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
+
+	var completeCtxErr error
+	completeCalled := false
+	checkedStore := &budgetOrderCheckingStore{
+		memWarmThreadStore: baseStore,
+		onComplete: func(ctx context.Context) {
+			completeCalled = true
+			completeCtxErr = ctx.Err()
+		},
+	}
+
+	dispatcher := NewTaskDispatcher(checkedStore, fakeClient, nil, "worker-budget-timeout")
+	dispatcher.budgetCleanupTimeout = 50 * time.Millisecond
+
+	startedCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	dispatcher.SetRunnerFunc(func(execCtx context.Context, exec *store.Execution, _ *store.Agent) (store.ExecutionResult, error) {
+		_ = checkedStore.BindExecutionRunner(execCtx, exec.ID, "", sbxName)
+		close(startedCh)
+		<-execCtx.Done()
+		return store.ExecutionResult{}, execCtx.Err()
+	})
+
+	exec, err := checkedStore.ClaimNextExecution(context.Background(), "worker-budget-timeout")
+	if err != nil || exec == nil {
+		t.Fatalf("ClaimNextExecution: exec=%v err=%v", exec, err)
+	}
+
+	go func() {
+		dispatcher.runExecution(context.Background(), exec)
+		close(doneCh)
+	}()
+
+	<-startedCh
+	dispatcher.BudgetExceedTaskExecution(task.ID, "cost limit reached")
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for runExecution to finish")
+	}
+
+	if !completeCalled {
+		t.Fatal("expected CompleteExecution to be called after cleanup timeout")
+	}
+	if completeCtxErr != nil {
+		t.Fatalf("expected CompleteExecution to receive an unexpired context, got %v", completeCtxErr)
+	}
+	gotTask, err := baseStore.GetTask(context.Background(), task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if gotTask.Status != statusBudgetExceeded {
+		t.Fatalf("expected task status %q, got %q", statusBudgetExceeded, gotTask.Status)
+	}
+	gotThread, err := baseStore.GetThread(context.Background(), threadID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	if gotThread.WarmSandboxName != sbxName {
+		t.Fatalf("expected warm_sandbox_name %q to remain intact when deletion timed out, got %q", sbxName, gotThread.WarmSandboxName)
+	}
+}

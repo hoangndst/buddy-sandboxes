@@ -1042,13 +1042,17 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 			`, orphan.TaskID)
 		}
 		if orphan.ThreadID != nil && *orphan.ThreadID != "" {
+			orphanSandboxName := ""
+			if orphan.SandboxName != nil {
+				orphanSandboxName = *orphan.SandboxName
+			}
 			_, _ = tx.Exec(ctx, `
 				UPDATE threads
-				SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
-				    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
+				SET warm_state = CASE WHEN warm_sandbox_name <> '' OR $2 <> '' THEN 'suspending' ELSE 'none' END,
+				    idle_expires_at = NULL,
 				    updated_at = NOW()
 				WHERE id = $1 AND warm_state IN ('waking', 'running_turn')
-			`, *orphan.ThreadID)
+			`, *orphan.ThreadID, orphanSandboxName)
 		}
 	}
 
