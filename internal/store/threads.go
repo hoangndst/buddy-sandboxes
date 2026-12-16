@@ -343,7 +343,7 @@ func (p *Postgres) CompleteThreadSuspend(ctx context.Context, threadID string, s
 			    warm_state = 'none',
 			    idle_expires_at = NULL,
 			    updated_at = NOW()
-			WHERE id = $1 AND warm_state IN ('suspending', 'idle_warm')
+			WHERE id = $1 AND warm_state IN ('suspending', 'idle_warm', 'waking')
 		`, threadID)
 		return err
 	}
@@ -352,7 +352,7 @@ func (p *Postgres) CompleteThreadSuspend(ctx context.Context, threadID string, s
 		SET warm_state = 'sleeping',
 		    idle_expires_at = NULL,
 		    updated_at = NOW()
-		WHERE id = $1 AND warm_state IN ('suspending', 'idle_warm')
+		WHERE id = $1 AND warm_state IN ('suspending', 'idle_warm', 'waking')
 	`, threadID)
 	return err
 }

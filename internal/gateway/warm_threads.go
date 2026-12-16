@@ -93,17 +93,23 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 	profile *store.Agent,
 	plan *agents.RunPlan,
 ) (RunnerInstance, error) {
+	threadID := strings.TrimSpace(*task.ThreadID)
+	if strings.TrimSpace(task.WorkspaceName) != "" {
+		d.preemptIdleWarmWorkspace(ctx, task.Namespace, task.WorkspaceName, threadID)
+	}
+
 	ws, ok := d.store.(warmThreadStore)
 	if !ok {
 		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
 	}
 	if len(task.TestOracle) > 0 || plan.IsCustomHarness {
+		if strings.TrimSpace(task.WorkspaceName) != "" {
+			if th, err := ws.GetThread(ctx, threadID); err == nil && th.WarmSandboxName != "" {
+				exists := d.suspendThreadSandboxAndWait(ctx, task.Namespace, th.WarmSandboxName)
+				_ = ws.CompleteThreadSuspend(ctx, th.ID, exists)
+			}
+		}
 		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
-	}
-
-	threadID := strings.TrimSpace(*task.ThreadID)
-	if strings.TrimSpace(task.WorkspaceName) != "" {
-		d.preemptIdleWarmWorkspace(ctx, task.Namespace, task.WorkspaceName, threadID)
 	}
 
 	th, err := ws.GetThread(ctx, threadID)
@@ -237,7 +243,12 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 				}
 				return d.waitForSandboxRunning(ctx, task.Namespace, sbx.Name)
 			}
-			_ = d.client.Delete(ctx, sbx)
+			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				return nil, fmt.Errorf("delete thread sandbox %s: %w", sbx.Name, err)
+			}
+			if err := d.waitForSandboxDeleted(ctx, task.Namespace, sbx.Name); err != nil {
+				return nil, err
+			}
 		} else if !k8serrors.IsNotFound(err) {
 			return nil, fmt.Errorf("get thread sandbox %s: %w", th.WarmSandboxName, err)
 		}
@@ -272,14 +283,89 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 		sbx.Spec.Workspace = sandboxesv1alpha1.WorkspaceSpec{
 			Ephemeral:     &boolFalse,
 			Size:          "5Gi",
-			ReclaimPolicy: sandboxesv1alpha1.WorkspaceReclaimDelete,
+			ReclaimPolicy: sandboxesv1alpha1.WorkspaceReclaimRetain,
 		}
 	}
 
-	if err := d.client.Create(ctx, sbx); err != nil && !k8serrors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("create thread sandbox: %w", err)
+	if err := d.createOrReuseThreadSandbox(ctx, task.Namespace, th.ID, image, sbx); err != nil {
+		return nil, err
 	}
 	return d.waitForSandboxRunning(ctx, task.Namespace, sbxName)
+}
+
+func (d *TaskDispatcher) createOrReuseThreadSandbox(
+	ctx context.Context,
+	namespace string,
+	threadID string,
+	image string,
+	sbx *sandboxesv1alpha1.Sandbox,
+) error {
+	err := d.client.Create(ctx, sbx)
+	if err == nil {
+		return nil
+	}
+	if !k8serrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create thread sandbox: %w", err)
+	}
+
+	existing := &sandboxesv1alpha1.Sandbox{}
+	getErr := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sbx.Name}, existing)
+	if k8serrors.IsNotFound(getErr) {
+		if createErr := d.client.Create(ctx, sbx); createErr != nil {
+			return fmt.Errorf("create thread sandbox: %w", createErr)
+		}
+		return nil
+	}
+	if getErr != nil {
+		return fmt.Errorf("get existing thread sandbox %s: %w", sbx.Name, getErr)
+	}
+	if existing.DeletionTimestamp != nil {
+		if waitErr := d.waitForSandboxDeleted(ctx, namespace, sbx.Name); waitErr != nil {
+			return waitErr
+		}
+		if createErr := d.client.Create(ctx, sbx); createErr != nil {
+			return fmt.Errorf("create thread sandbox: %w", createErr)
+		}
+		return nil
+	}
+	if existing.Spec.Image == image &&
+		existing.Status.Phase != sandboxesv1alpha1.SandboxPhaseFailed &&
+		existing.Labels != nil &&
+		existing.Labels[labelThreadID] == threadID {
+		if existing.Spec.Suspend {
+			patch := client.MergeFrom(existing.DeepCopy())
+			existing.Spec.Suspend = false
+			if patchErr := d.client.Patch(ctx, existing, patch); patchErr != nil {
+				return fmt.Errorf("wake thread sandbox %s: %w", existing.Name, patchErr)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("create thread sandbox %s: %w", sbx.Name, err)
+}
+
+func (d *TaskDispatcher) waitForSandboxDeleted(ctx context.Context, namespace, name string) error {
+	existing := &sandboxesv1alpha1.Sandbox{}
+	if err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, existing); k8serrors.IsNotFound(err) {
+		return nil
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("timed out waiting for sandbox %s deletion", name)
+		case <-ticker.C:
+			cur := &sandboxesv1alpha1.Sandbox{}
+			if err := d.client.Get(waitCtx, client.ObjectKey{Namespace: namespace, Name: name}, cur); k8serrors.IsNotFound(err) {
+				return nil
+			}
+		}
+	}
 }
 
 func (d *TaskDispatcher) waitForSandboxRunning(ctx context.Context, namespace, name string) (*sandboxesv1alpha1.Sandbox, error) {
