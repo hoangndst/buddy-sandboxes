@@ -61,21 +61,15 @@ func runAgentRun(args []string) error {
 		return sessionExitError(exitConfig)
 	}
 
-	epFields := strings.Fields(*entrypoint)
-	if len(epFields) == 0 {
-		epFields = []string{agents.DefaultEntrypoint}
-	}
-	epBinary := epFields[0]
-	if _, statErr := os.Stat(epBinary); statErr != nil {
-		if _, lookErr := exec.LookPath(epBinary); lookErr != nil {
-			resultSpec := agents.ResultSpec{
-				SpecVersion: agents.SpecVersion,
-				Status:      statusFailed,
-				ExitCode:    exitConfig,
-			}
-			writeResultFile(*resultFile, resultSpec)
-			return sessionExitError(exitConfig)
+	epBinary, epArgs, validEntrypoint := resolveAgentEntrypoint(*entrypoint)
+	if !validEntrypoint {
+		resultSpec := agents.ResultSpec{
+			SpecVersion: agents.SpecVersion,
+			Status:      statusFailed,
+			ExitCode:    exitConfig,
 		}
+		writeResultFile(*resultFile, resultSpec)
+		return sessionExitError(exitConfig)
 	}
 
 	responseFile := strings.TrimSpace(taskSpec.ResponseFile)
@@ -119,7 +113,7 @@ func runAgentRun(args []string) error {
 			}
 		}
 	}
-	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh, stream)
+	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
 	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
 		if readResponseFile(responseFile) == "" {
 			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
@@ -157,6 +151,20 @@ func runAgentRun(args []string) error {
 		resultSpec.ResumeUsed = resume
 	}
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
+}
+
+func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
+	fields := strings.Fields(entrypoint)
+	if len(fields) == 0 {
+		fields = []string{agents.DefaultEntrypoint}
+	}
+	binary := fields[0]
+	if _, err := os.Stat(binary); err != nil {
+		if _, err := exec.LookPath(binary); err != nil {
+			return "", nil, false
+		}
+	}
+	return binary, fields[1:], true
 }
 
 func finalizeAgentRun(
