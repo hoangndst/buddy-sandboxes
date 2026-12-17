@@ -10,6 +10,7 @@ import { attributionLabel, type Attribution } from "@/lib/credential-label";
 import Image from "next/image";
 import { GithubMark } from "@/components/icons/github-mark";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -20,6 +21,7 @@ import { toast } from "@/components/ui/toast";
 
 type Credential = Attribution & { id: string; service: string; name?: string; scope: string; repository?: string; baseUrl?: string; defaultModel?: string; authType?: string; requestsPerMinute?: number; tokensPerMinute?: number; maxConcurrent?: number; updatedAt: string };
 type CredentialErrors = Partial<Record<"name" | "value" | "baseUrl" | "defaultModel" | "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent" | "repository" | "gitValue", string>>;
+type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 
 const MAX_CREDENTIAL_BYTES = 8192;
 const BLOCKED_HOST_SUFFIXES = [".cluster.local", ".svc", ".internal", ".local", ".onion", ".test", ".example", ".invalid"];
@@ -72,6 +74,18 @@ function validateModel(value: string) {
     return "Use up to 128 letters, numbers, _, -, ., :, or /. Do not start with - or /, end with /, or include ..";
   }
   return "";
+}
+
+function providerStatusLabel(status: string) {
+  switch (status) {
+    case "accepted": return "Accepted";
+    case "rejected": return "Rejected";
+    case "reachable": return "Reachable";
+    case "unreachable": return "Unreachable";
+    case "supported": return "Supported";
+    case "unsupported": return "Unsupported";
+    default: return "Unknown";
+  }
 }
 
 function validateRepository(value: string) {
@@ -129,6 +143,8 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
   const [editRpm, setEditRpm] = useState("");
   const [editTpm, setEditTpm] = useState("");
   const [editMaxConcurrent, setEditMaxConcurrent] = useState("");
+  const [providerTest, setProviderTest] = useState<ProviderConnectionResult | null>(null);
+  const [testingProvider, setTestingProvider] = useState(false);
   const [editErrors, setEditErrors] = useState<CredentialErrors>({});
   const [providerErrors, setProviderErrors] = useState<CredentialErrors>({});
   const [gitErrors, setGitErrors] = useState<CredentialErrors>({});
@@ -187,6 +203,26 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
     setEditTpm(item.tokensPerMinute ? String(item.tokensPerMinute) : "");
     setEditMaxConcurrent(item.maxConcurrent ? String(item.maxConcurrent) : "");
     setEditErrors({});
+    setProviderTest(null);
+  }
+
+  async function testProvider() {
+    if (!editing) return;
+    setTestingProvider(true);
+    setProviderTest(null);
+    try {
+      const response = await gatewayClientFetch("/api/gateway/credentials/test-connection", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ credentialId: editing.id }),
+      });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      setProviderTest(await response.json() as ProviderConnectionResult);
+    } catch (cause) {
+      toast.add({ title: "Connection test failed", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
+      setTestingProvider(false);
+    }
   }
 
   async function updateProvider(event: React.FormEvent<HTMLFormElement>) {
@@ -229,7 +265,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       };
       if (editValue) payload.value = editValue;
       if (editing.service === "openai") {
-        payload.baseUrl = editBaseUrl.trim();
+        payload.baseUrl = editBaseUrl;
         payload.defaultModel = editDefaultModel.trim();
       }
       const response = await gatewayClientFetch(`/api/gateway/credentials?id=${encodeURIComponent(editing.id)}`, {
@@ -277,7 +313,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
 
     setBusy(true);
     try {
-      const response = await fetch(`/api/gateway/credentials/${encodeURIComponent(service)}?scope=namespace`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, value, ...(service === "openai" && baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}), ...(service === "openai" && defaultModel.trim() ? { defaultModel: defaultModel.trim() } : {}), ...(authType.trim() ? { authType: authType.trim() } : {}), ...(requestsPerMinute ? { requestsPerMinute: Number(requestsPerMinute) } : {}), ...(tokensPerMinute ? { tokensPerMinute: Number(tokensPerMinute) } : {}), ...(maxConcurrent ? { maxConcurrent: Number(maxConcurrent) } : {}) }) });
+      const response = await fetch(`/api/gateway/credentials/${encodeURIComponent(service)}?scope=namespace`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, value, ...(service === "openai" && baseUrl.trim() ? { baseUrl } : {}), ...(service === "openai" && defaultModel.trim() ? { defaultModel: defaultModel.trim() } : {}), ...(authType.trim() ? { authType: authType.trim() } : {}), ...(requestsPerMinute ? { requestsPerMinute: Number(requestsPerMinute) } : {}), ...(tokensPerMinute ? { tokensPerMinute: Number(tokensPerMinute) } : {}), ...(maxConcurrent ? { maxConcurrent: Number(maxConcurrent) } : {}) }) });
       if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
       setName(""); setValue(""); setBaseUrl(""); setDefaultModel(""); setAuthType(""); setRequestsPerMinute(""); setTokensPerMinute(""); setMaxConcurrent(""); setProviderErrors({}); setProviderOpen(false); await refresh(); toast.add({ title: "Provider credential saved", type: "success" });
     } catch (cause) { toast.add({ title: "Could not save credential", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
@@ -336,7 +372,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       <Field><FieldLabel htmlFor="provider-service">Provider</FieldLabel><Select value={service} onValueChange={(next) => { if (next) setService(next); }}><SelectTrigger id="provider-service" className="w-full"><SelectValue>{service === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem></SelectGroup></SelectContent></Select></Field>
       <Field data-invalid={Boolean(providerErrors.name)}><FieldLabel htmlFor="provider-name">Credential name</FieldLabel><Input id="provider-name" value={name} onChange={(event) => { setName(event.target.value); clearProviderError("name"); }} maxLength={63} placeholder="openai-primary" required aria-invalid={Boolean(providerErrors.name)}/>{providerErrors.name && <FieldDescription className="text-destructive">{providerErrors.name}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(providerErrors.value)}><FieldLabel htmlFor="provider-value">API key</FieldLabel><Input id="provider-value" type="password" autoComplete="new-password" value={value} onChange={(event) => { setValue(event.target.value); clearProviderError("value"); }} required aria-invalid={Boolean(providerErrors.value)}/>{providerErrors.value && <FieldDescription className="text-destructive">{providerErrors.value}</FieldDescription>}</Field>
-      {service === "openai" && <div className="grid gap-4 sm:grid-cols-2"><Field data-invalid={Boolean(providerErrors.baseUrl)}><FieldLabel htmlFor="provider-base-url">Base URL (optional)</FieldLabel><Input id="provider-base-url" type="text" inputMode="url" value={baseUrl} onChange={(event) => { setBaseUrl(event.target.value); clearProviderError("baseUrl"); }} aria-invalid={Boolean(providerErrors.baseUrl)}/>{providerErrors.baseUrl && <FieldDescription className="text-destructive">{providerErrors.baseUrl}</FieldDescription>}</Field>
+      {service === "openai" && <div className="grid gap-4 sm:grid-cols-2"><Field data-invalid={Boolean(providerErrors.baseUrl)}><FieldLabel htmlFor="provider-base-url">Base URL (optional)</FieldLabel><Input id="provider-base-url" type="text" inputMode="url" value={baseUrl} onChange={(event) => { setBaseUrl(event.target.value); clearProviderError("baseUrl"); }} placeholder="https://api.openai.com/v1" aria-invalid={Boolean(providerErrors.baseUrl)}/>{providerErrors.baseUrl && <FieldDescription className="text-destructive">{providerErrors.baseUrl}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(providerErrors.defaultModel)}><FieldLabel htmlFor="provider-model">Default model (optional)</FieldLabel><Input id="provider-model" value={defaultModel} onChange={(event) => { setDefaultModel(event.target.value); clearProviderError("defaultModel"); }} aria-invalid={Boolean(providerErrors.defaultModel)}/>{providerErrors.defaultModel && <FieldDescription className="text-destructive">{providerErrors.defaultModel}</FieldDescription>}</Field></div>}
       <Field><FieldLabel htmlFor="provider-auth-type">Authentication type (optional)</FieldLabel><Input id="provider-auth-type" value={authType} onChange={(event) => setAuthType(event.target.value)} placeholder="For compatible providers"/></Field>
       <div className="grid gap-4 sm:grid-cols-3">{[["provider-rpm", "Requests / min", requestsPerMinute, setRequestsPerMinute, "requestsPerMinute"], ["provider-tpm", "Tokens / min", tokensPerMinute, setTokensPerMinute, "tokensPerMinute"], ["provider-concurrent", "Concurrent jobs", maxConcurrent, setMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(providerErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearProviderError(key); }} aria-invalid={Boolean(providerErrors[key])}/>{providerErrors[key] && <FieldDescription className="text-destructive">{providerErrors[key]}</FieldDescription>}</Field>; })}</div>
@@ -350,8 +386,9 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       <Field><FieldLabel>Provider</FieldLabel><div className="flex h-9 items-center gap-2 border bg-muted/40 px-3 text-sm">{editing.service === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</>}</div></Field>
       <Field data-invalid={Boolean(editErrors.name)}><FieldLabel htmlFor="edit-provider-name">Credential name</FieldLabel><Input id="edit-provider-name" value={editName} onChange={(event) => { setEditName(event.target.value); clearEditError("name"); }} maxLength={63} required aria-invalid={Boolean(editErrors.name)}/>{editErrors.name && <FieldDescription className="text-destructive">{editErrors.name}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(editErrors.value)}><FieldLabel htmlFor="edit-provider-value">Rotate secret key (optional)</FieldLabel><Input id="edit-provider-value" type="password" autoComplete="new-password" value={editValue} onChange={(event) => { setEditValue(event.target.value); clearEditError("value"); }} placeholder="Leave blank to keep the current key" aria-invalid={Boolean(editErrors.value)}/>{editErrors.value && <FieldDescription className="text-destructive">{editErrors.value}</FieldDescription>}</Field>
-      {editing.service === "openai" && <div className="grid gap-4 sm:grid-cols-2"><Field data-invalid={Boolean(editErrors.baseUrl)}><FieldLabel htmlFor="edit-provider-base-url">Base URL (optional)</FieldLabel><Input id="edit-provider-base-url" type="text" inputMode="url" value={editBaseUrl} onChange={(event) => { setEditBaseUrl(event.target.value); clearEditError("baseUrl"); }} placeholder="Leave blank to clear" aria-invalid={Boolean(editErrors.baseUrl)}/>{editErrors.baseUrl && <FieldDescription className="text-destructive">{editErrors.baseUrl}</FieldDescription>}</Field>
+      {editing.service === "openai" && <div className="grid gap-4 sm:grid-cols-2"><Field data-invalid={Boolean(editErrors.baseUrl)}><FieldLabel htmlFor="edit-provider-base-url">Base URL (optional)</FieldLabel><Input id="edit-provider-base-url" type="text" inputMode="url" value={editBaseUrl} onChange={(event) => { setEditBaseUrl(event.target.value); clearEditError("baseUrl"); }} placeholder="https://api.openai.com/v1" aria-invalid={Boolean(editErrors.baseUrl)}/>{editErrors.baseUrl && <FieldDescription className="text-destructive">{editErrors.baseUrl}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(editErrors.defaultModel)}><FieldLabel htmlFor="edit-provider-model">Default model (optional)</FieldLabel><Input id="edit-provider-model" value={editDefaultModel} onChange={(event) => { setEditDefaultModel(event.target.value); clearEditError("defaultModel"); }} placeholder="Leave blank to clear" aria-invalid={Boolean(editErrors.defaultModel)}/>{editErrors.defaultModel && <FieldDescription className="text-destructive">{editErrors.defaultModel}</FieldDescription>}</Field></div>}
+      {editing.service === "openai" && <div className="flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={testingProvider || busy} onClick={() => void testProvider()}>{testingProvider ? "Testing…" : "Test saved connection"}</Button>{providerTest && <><Badge variant={providerTest.connection === "reachable" ? "outline" : "destructive"}>Connection: {providerStatusLabel(providerTest.connection)}</Badge><Badge variant={providerTest.authentication === "rejected" ? "destructive" : "outline"}>Key: {providerStatusLabel(providerTest.authentication)}</Badge><Badge variant={providerTest.chatCompletions === "unsupported" ? "destructive" : "outline"}>Chat: {providerStatusLabel(providerTest.chatCompletions)}</Badge><Badge variant={providerTest.responsesApi === "unsupported" ? "destructive" : "outline"}>Responses: {providerStatusLabel(providerTest.responsesApi)}</Badge></>}</div>}
       <Field><FieldLabel htmlFor="edit-provider-auth-type">Authentication type (optional)</FieldLabel><Input id="edit-provider-auth-type" value={editAuthType} onChange={(event) => setEditAuthType(event.target.value)} placeholder="Leave blank to clear"/></Field>
       <div className="grid gap-4 sm:grid-cols-3">{[["edit-provider-rpm", "Requests / min", editRpm, setEditRpm, "requestsPerMinute"], ["edit-provider-tpm", "Tokens / min", editTpm, setEditTpm, "tokensPerMinute"], ["edit-provider-concurrent", "Concurrent jobs", editMaxConcurrent, setEditMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(editErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearEditError(key); }} placeholder="0" aria-invalid={Boolean(editErrors[key])}/>{editErrors[key] && <FieldDescription className="text-destructive">{editErrors[key]}</FieldDescription>}</Field>; })}</div>
     </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save changes"}</Button></DialogFooter></form>}</DialogContent></Dialog>

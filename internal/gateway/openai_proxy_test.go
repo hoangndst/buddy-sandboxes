@@ -34,6 +34,78 @@ func withTestProviderRecordContext(req *http.Request, session *credentialSession
 	return req.WithContext(ctx)
 }
 
+func TestBuildOpenAIUpstreamURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		baseURL string
+		path    string
+		want    string
+	}{
+		{name: "default", want: "https://api.openai.com/v1/chat/completions"},
+		{name: "host only", baseURL: "https://api.openai.com", want: "https://api.openai.com/v1/chat/completions"},
+		{name: "NVIDIA", baseURL: "https://integrate.api.nvidia.com/v1", want: "https://integrate.api.nvidia.com/v1/chat/completions"},
+		{name: "Azure", baseURL: "https://get-spektro-rs.services.ai.azure.com/openai/v1", want: "https://get-spektro-rs.services.ai.azure.com/openai/v1/chat/completions"},
+		{name: "EdenAI", baseURL: "https://api.edenai.run/v3", want: "https://api.edenai.run/v3/chat/completions"},
+		{name: "custom path", baseURL: "https://proxy.example.com/custom/path/", want: "https://proxy.example.com/custom/path/chat/completions"},
+		{name: "EdenAI responses", baseURL: "https://api.edenai.run/v3", path: "/responses", want: "https://api.edenai.run/v3/responses"},
+		{name: "EdenAI models", baseURL: "https://api.edenai.run/v3", path: "/models", want: "https://api.edenai.run/v3/models"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requestPath := tt.path
+			if requestPath == "" {
+				requestPath = "/chat/completions"
+			}
+			got, _, err := buildOpenAIUpstreamURL(tt.baseURL, nil, requestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != tt.want {
+				t.Fatalf("buildOpenAIUpstreamURL() = %q, want %q", got.String(), tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenAIProxyProviderConnectionProbe(t *testing.T) {
+	var paths []string
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte{'x'}, 32),
+		Store:        NewCredentialSessionStore(),
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			paths = append(paths, request.Method+" "+request.URL.Path)
+			status := http.StatusBadRequest
+			if request.URL.Path == "/v3/models" {
+				status = http.StatusOK
+			}
+			if request.URL.Path == "/v3/responses" {
+				status = http.StatusForbidden
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := handler.(interface {
+		TestProviderConnection(context.Context, credentials.Record) (ProviderConnectionResult, error)
+	})
+	got, err := tester.TestProviderConnection(context.Background(), credentials.Record{
+		Key: "provider-secret", BaseURL: "https://api.edenai.run/v3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Connection != "reachable" || got.Authentication != "accepted" || got.ChatCompletions != "supported" || got.ResponsesAPI != providerStatusUnknown {
+		t.Fatalf("unexpected provider check: %+v", got)
+	}
+	wantPaths := []string{"GET /v3/models", "POST /v3/chat/completions", "POST /v3/responses"}
+	if strings.Join(paths, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("probe paths = %v, want %v", paths, wantPaths)
+	}
+}
+
 type staticSandboxAuthorizer struct{ allowed bool }
 
 func (s staticSandboxAuthorizer) Allows(string, string, string) bool { return s.allowed }

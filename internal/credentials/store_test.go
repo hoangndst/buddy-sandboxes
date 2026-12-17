@@ -10,6 +10,8 @@ func TestValidateBaseURL(t *testing.T) {
 		"",
 		"https://api.openai.com",
 		"https://api.openai.com/v1",
+		"https://api.edenai.run/v3",
+		"https://proxy.example.com/custom/path/",
 		"https://account.openai.azure.com/openai/v1",
 		"https://account.openai.azure.com/openai/v1?api-version=2024-02-15-preview",
 		"https://openrouter.ai/api/v1",
@@ -40,6 +42,9 @@ func TestValidateBaseURL(t *testing.T) {
 		{"https://kubernetes.default.svc:443", "not permitted"},
 		{"https://metadata.google.internal", "not permitted"},
 		{"https://secret.local", "not permitted"},
+		{"https://api.edenai.run/v3/chat/completions", "use https://api.edenai.run/v3 instead"},
+		{"https://api.openai.com/v1/models/", "use https://api.openai.com/v1 instead"},
+		{"https://api.openai.com/v1/models///", "use https://api.openai.com/v1 instead"},
 	}
 	for _, tc := range invalid {
 		err := ValidateBaseURL(tc.url)
@@ -47,6 +52,21 @@ func TestValidateBaseURL(t *testing.T) {
 			t.Errorf("ValidateBaseURL(%q) expected error containing %q, got nil", tc.url, tc.err)
 		} else if !strings.Contains(err.Error(), tc.err) {
 			t.Errorf("ValidateBaseURL(%q) error = %v, want substring %q", tc.url, err, tc.err)
+		}
+	}
+}
+
+func TestNormalizeBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: ""},
+		{input: " https://api.edenai.run/v3/ ", want: "https://api.edenai.run/v3"},
+		{input: "https://azure.example.com/openai/v1/?api-version=2024-02-15-preview", want: "https://azure.example.com/openai/v1?api-version=2024-02-15-preview"},
+	} {
+		if got := normalizeBaseURL(tc.input); got != tc.want {
+			t.Errorf("normalizeBaseURL(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
 }

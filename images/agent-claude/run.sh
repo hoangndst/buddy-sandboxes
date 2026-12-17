@@ -37,6 +37,9 @@ elif [ -n "$SYSTEM_PROMPT" ]; then
     CLAUDE_ARGS+=(--append-system-prompt "$SYSTEM_PROMPT")
 fi
 CLAUDE_ARGS+=(-p)
+if [ "${BUDDY_JSONL:-}" = 1 ]; then
+    CLAUDE_ARGS+=(--output-format stream-json --verbose)
+fi
 
 if [ -f "$PROMPT_FILE" ]; then
     exec /usr/local/bin/claude "${CLAUDE_ARGS[@]}" < "$PROMPT_FILE"

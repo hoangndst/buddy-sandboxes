@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -516,6 +517,112 @@ printf "## Final Answer\nAll checks passed.\n" > "$BUDDY_RESPONSE_FILE"
 	want := "## Final Answer\nAll checks passed."
 	if res.Summary != want {
 		t.Fatalf("expected Summary %q, got %q", want, res.Summary)
+	}
+}
+
+func TestStructuredStreamPreservesHarnessResponseFile(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	harnessScript := filepath.Join(dir, "run.sh")
+	spec := agents.TaskSpec{
+		SpecVersion:  agents.SpecVersion,
+		TaskID:       "task-structured-response",
+		HarnessID:    "claude-code",
+		EventFormat:  "jsonl",
+		EventNonce:   "test-nonce",
+		ResponseFile: responseFile,
+	}
+	specData, _ := json.Marshal(spec)
+	if err := os.WriteFile(taskFile, specData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+	printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"intermediate"}]}}'
+	printf '%s\n' '{"type":"result","result":"adapter fallback"}'
+	printf 'Harness final response' > "$BUDDY_RESPONSE_FILE"
+	`
+	if err := os.WriteFile(harnessScript, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harnessScript,
+		"--workdir", workDir,
+		"--pristine-dir", filepath.Join(dir, "pristine"),
+	}); err != nil {
+		t.Fatalf("runAgentRun failed: %v", err)
+	}
+	resultData, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result agents.ResultSpec
+	if err := json.Unmarshal(resultData, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary != "Harness final response" {
+		t.Fatalf("Summary = %q, want harness response file", result.Summary)
+	}
+}
+
+func TestStructuredStreamDoesNotSavePartialResponseOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	harnessScript := filepath.Join(dir, "run.sh")
+	spec := agents.TaskSpec{
+		SpecVersion:  agents.SpecVersion,
+		TaskID:       "task-structured-failure",
+		HarnessID:    "claude-code",
+		EventFormat:  "jsonl",
+		EventNonce:   "test-nonce",
+		ResponseFile: responseFile,
+	}
+	specData, _ := json.Marshal(spec)
+	if err := os.WriteFile(taskFile, specData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+	printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"partial answer"}]}}'
+	exit 7
+	`
+	if err := os.WriteFile(harnessScript, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harnessScript,
+		"--workdir", workDir,
+		"--pristine-dir", filepath.Join(dir, "pristine"),
+	}); err == nil {
+		t.Fatal("runAgentRun succeeded after harness exit 7")
+	}
+	if _, err := os.Stat(responseFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("response file exists after failed structured run: %v", err)
+	}
+	resultData, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result agents.ResultSpec
+	if err := json.Unmarshal(resultData, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != statusFailed || result.Summary != "" {
+		t.Fatalf("failed result = %+v, want failed with no partial summary", result)
 	}
 }
 

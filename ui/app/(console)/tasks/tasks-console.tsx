@@ -47,6 +47,7 @@ type Task = Attribution & CredentialBinding & {
   maxTurns?: number;
 };
 type Agent = CredentialBinding & { id: string; name: string; harnessId?: string; credentialId?: string | null; ownerKind?: string; ownerNamespace?: string; enabled?: boolean };
+type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 const batchSize = 100;
 
 async function fetchTasks(offset: number, namespace: string) {
@@ -92,6 +93,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [target, setTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [checkingProvider, setCheckingProvider] = useState(false);
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
 
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
@@ -199,6 +201,31 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const taskCredentials = (credentials ?? []).filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && item.scope !== "sandbox" && (!agentProvider || item.service === agentProvider));
   const knownProviderHarness = ["codex", "claude", "claude-code", "opencode", "hermes"].includes(selectedHarness);
   const needsCredential = Boolean(selectedAgent && !selectedAgent.credentialId && knownProviderHarness);
+  const effectiveCredentialId = credentialId || selectedAgent?.credentialId || "";
+  async function checkProviderCompatibility() {
+    if (!effectiveCredentialId || checkingProvider) return;
+    setCheckingProvider(true);
+    try {
+      const response = await gatewayClientFetch("/api/gateway/credentials/test-connection", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ credentialId: effectiveCredentialId }),
+      });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      const result = await response.json() as ProviderConnectionResult;
+      if (result.responsesApi === "supported") {
+        toast.add({ title: "Codex provider check passed", type: "success" });
+      } else if (result.responsesApi === "unsupported") {
+        toast.add({ title: "This provider does not support Codex", description: "Codex requires the Responses API.", type: "warning" });
+      } else {
+        toast.add({ title: "Could not confirm Codex support", description: "Check the credential and try again.", type: "warning" });
+      }
+    } catch (cause) {
+      toast.add({ title: "Provider check failed", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
+      setCheckingProvider(false);
+    }
+  }
   const activeTasks = (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase()));
   const finishedTasks = (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase()));
   const canCancelTask = (task: Task) => canManageNamespace || (Boolean(userId) && task.userId === userId);
@@ -358,6 +385,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
             defaultBinding={selectedAgent?.credentialId ? selectedAgent : undefined}
           />
         )}<FieldDescription>{needsCredential ? taskCredentials.length ? "Select a credential to run this task." : "Add a compatible provider credential under Credentials." : "Defaults to the agent’s credential."}</FieldDescription></Field>}
+      {canManageNamespace && selectedHarness === "codex" && effectiveCredentialId && <Button className="w-fit" type="button" size="sm" variant="outline" disabled={checkingProvider} onClick={() => void checkProviderCompatibility()}>{checkingProvider ? "Checking…" : "Check provider support"}</Button>}
       <Field><FieldLabel htmlFor="task-model">Model override (optional)</FieldLabel><Input id="task-model" value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="Use agent or credential default"/></Field>
       <Field><FieldLabel htmlFor="task-attempts">Maximum attempts (optional)</FieldLabel><Input id="task-attempts" type="number" min="1" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)}/></Field></div></FieldSet>
       <FieldSet className="min-w-0"><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>

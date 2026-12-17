@@ -140,6 +140,7 @@ func (s *Store) set(ctx context.Context, actorUserID, namespace, service, scope,
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
+	opt.BaseURL = normalizeBaseURL(opt.BaseURL)
 	if err := validateProviderOptions(descriptor, opt); err != nil {
 		return err
 	}
@@ -545,7 +546,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 		merged.Name = strings.TrimSpace(*patch.Name)
 	}
 	if patch.BaseURL != nil {
-		merged.BaseURL = strings.TrimSpace(*patch.BaseURL)
+		merged.BaseURL = normalizeBaseURL(*patch.BaseURL)
 	}
 	if patch.DefaultModel != nil {
 		merged.DefaultModel = strings.TrimSpace(*patch.DefaultModel)
@@ -681,6 +682,16 @@ func ValidateBaseURL(rawURL string) error {
 	if err != nil {
 		return fmt.Errorf("invalid provider URL: %w", err)
 	}
+	trimmedPath := strings.TrimRight(u.Path, "/")
+	providerPath := strings.ToLower(trimmedPath)
+	for _, endpoint := range []string{"/chat/completions", "/responses", "/embeddings", "/completions", "/models"} {
+		if strings.HasSuffix(providerPath, endpoint) {
+			baseURL := *u
+			baseURL.Path = strings.TrimRight(trimmedPath[:len(trimmedPath)-len(endpoint)], "/")
+			baseURL.RawPath = ""
+			return fmt.Errorf("provider URL must be a base URL; use %s instead", baseURL.String())
+		}
+	}
 	if u.Scheme != "https" {
 		// Allow plain http only for localhost/127.0.0.1 in testing/dev environments
 		if u.Scheme != "http" || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
@@ -709,6 +720,20 @@ func ValidateBaseURL(rawURL string) error {
 		}
 	}
 	return nil
+}
+
+func normalizeBaseURL(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	return u.String()
 }
 
 var credentialNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)

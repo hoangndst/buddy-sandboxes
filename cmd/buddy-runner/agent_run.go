@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/adapters"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
 
@@ -98,7 +99,21 @@ func runAgentRun(args []string) error {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
 
-	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh)
+	var stream *adapters.Stream
+	_ = os.Unsetenv("BUDDY_JSONL")
+	_ = os.Unsetenv("BUDDY_RESUME")
+	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
+		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
+		_ = os.Setenv("BUDDY_JSONL", "1")
+	}
+	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh, stream)
+	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
+		if readResponseFile(responseFile) == "" {
+			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
+				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+			}
+		}
+	}
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -124,9 +139,20 @@ func runAgentRun(args []string) error {
 		ProposedMemories: proposedMemories,
 	}
 
+	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
+}
+
+func finalizeAgentRun(
+	resultFile string,
+	resultSpec agents.ResultSpec,
+	taskSpec *agents.TaskSpec,
+	harnessExitCode int,
+	workDir, pristineDir string,
+	sigCh <-chan os.Signal,
+) error {
 	// Supervisor Verification Gate & Oracle Integrity Checks
 	if len(taskSpec.TestOracle) > 0 {
-		if tamperMsg, tampered := checkOracleTampering(*workDir, *pristineDir); tampered {
+		if tamperMsg, tampered := checkOracleTampering(workDir, pristineDir); tampered {
 			resultSpec.Status = statusFailed
 			resultSpec.ExitCode = exitTamperDetected
 			resultSpec.Verification = &agents.VerificationData{
@@ -134,13 +160,13 @@ func runAgentRun(args []string) error {
 				ExitCode: exitTamperDetected,
 				Output:   tamperMsg,
 			}
-			writeResultFile(*resultFile, resultSpec)
+			writeResultFile(resultFile, resultSpec)
 			return sessionExitError(exitTamperDetected)
 		}
 	}
 
 	if harnessExitCode == 0 && taskSpec.Verify != nil && strings.TrimSpace(taskSpec.Verify.Command) != "" {
-		vData := runVerificationGate(taskSpec.Verify, *workDir, sigCh)
+		vData := runVerificationGate(taskSpec.Verify, workDir, sigCh)
 		resultSpec.Verification = vData
 		if vData.Passed {
 			resultSpec.Status = statusSucceeded
@@ -155,7 +181,7 @@ func runAgentRun(args []string) error {
 	}
 
 	if len(taskSpec.TestOracle) > 0 {
-		if tamperMsg, tampered := checkOracleTampering(*workDir, *pristineDir); tampered {
+		if tamperMsg, tampered := checkOracleTampering(workDir, pristineDir); tampered {
 			resultSpec.Status = statusFailed
 			resultSpec.ExitCode = exitTamperDetected
 			resultSpec.Verification = &agents.VerificationData{
@@ -166,7 +192,7 @@ func runAgentRun(args []string) error {
 		}
 	}
 
-	writeResultFile(*resultFile, resultSpec)
+	writeResultFile(resultFile, resultSpec)
 
 	if resultSpec.ExitCode != 0 {
 		return sessionExitError(resultSpec.ExitCode)
@@ -313,7 +339,7 @@ func executeHarnessSubprocess(
 	epBinary string,
 	epArgs []string,
 	workDir string,
-	sigCh <-chan os.Signal,
+	sigCh <-chan os.Signal, stream *adapters.Stream,
 ) (int, string, error) {
 	var stdoutCapture boundedResponseWriter
 	stdoutCapture.limit = maxResponseBytes
@@ -322,6 +348,9 @@ func executeHarnessSubprocess(
 	harnessCmd.Dir = workDir
 	harnessCmd.Stdin = os.Stdin
 	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
+	if stream != nil {
+		harnessCmd.Stdout = stream
+	}
 	harnessCmd.Stderr = os.Stderr
 	harnessCmd.WaitDelay = harnessStdoutWaitDelay
 	harnessCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -354,12 +383,18 @@ func executeHarnessSubprocess(
 		}
 		return termCode, "", fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
+		if stream != nil {
+			stream.Flush()
+		}
 		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
 			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
 		}
 		if harnessErr != nil {
 			if errors.Is(harnessErr, exec.ErrWaitDelay) && harnessCmd.ProcessState != nil {
 				if code := harnessCmd.ProcessState.ExitCode(); code == 0 {
+					if stream != nil {
+						return 0, stream.ResponseText(), nil
+					}
 					return 0, stdoutCapture.String(), nil
 				} else if code > 0 {
 					return code, "", nil
@@ -372,6 +407,9 @@ func executeHarnessSubprocess(
 				return exitConfig, "", nil
 			}
 			return 1, "", nil
+		}
+		if stream != nil {
+			return 0, stream.ResponseText(), nil
 		}
 		return 0, stdoutCapture.String(), nil
 	}
