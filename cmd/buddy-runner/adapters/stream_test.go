@@ -207,6 +207,22 @@ func TestCodexEmptyTodoListUsesEmptyEntries(t *testing.T) {
 	}
 }
 
+func TestCodexFileChangeAndTodoListEvents(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Harness: "codex", Out: &output, Nonce: "n"}
+	_, _ = s.Write([]byte(`{"type":"item.completed","item":{"id":"files",` +
+		`"type":"file_change","changes":[{"kind":"add","path":"new.go"}]}}` + "\n"))
+	_, _ = s.Write([]byte(`{"type":"item.completed","item":{"id":"plan",` +
+		`"type":"todo_list","items":[{"text":"Run tests","completed":true}]}}` + "\n"))
+	got := output.String()
+	if !strings.Contains(got, `"type":"file_change"`) || !strings.Contains(got, `"path":"new.go"`) || !strings.Contains(got, `"op":"create"`) {
+		t.Fatalf("file change was not parsed: %s", got)
+	}
+	if !strings.Contains(got, `"type":"plan"`) || !strings.Contains(got, `"entries":[{"content":"Run tests","status":"completed"}]`) {
+		t.Fatalf("todo list was not parsed: %s", got)
+	}
+}
+
 func TestCodexCommandFailureUsesNonzeroExitCode(t *testing.T) {
 	var output bytes.Buffer
 	s := Stream{Harness: "codex", Out: &output, Nonce: "n"}
