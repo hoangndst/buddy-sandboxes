@@ -1065,12 +1065,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	events := startCapture(ctx, d.store, exec.ID)
-	defer func() {
-		if result.Status == statusFailed || retErr != nil {
-			events.phase("failed")
-		}
-		events.finish()
-	}()
+	defer func() { finishExecutionEvents(events, result.Status, retErr) }()
 	events.phase("waking")
 	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {

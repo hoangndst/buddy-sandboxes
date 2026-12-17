@@ -93,6 +93,13 @@ func (c *capture) finish() {
 	<-c.done
 }
 
+func finishExecutionEvents(c *capture, status string, runErr error) {
+	if status == statusFailed || runErr != nil {
+		c.phase("failed")
+	}
+	c.finish()
+}
+
 func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.EventTotals) {
 	var persistenceLost uint64
 	defer func() {
