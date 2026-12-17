@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
@@ -98,8 +99,13 @@ func (h *TaskHandlers) executionEvents(w http.ResponseWriter, r *http.Request) {
 	if controller.Flush() != nil {
 		return
 	}
-	follow := r.URL.Query().Get("follow") != "false"
+	follow := r.URL.Query().Get("follow") != queryFalse
+	h.streamExecutionEvents(ctx, w, r, controller, reader, id, principal, ns, exec, after, follow)
+}
+
+func (h *TaskHandlers) streamExecutionEvents(ctx context.Context, w http.ResponseWriter, r *http.Request, controller *http.ResponseController, reader eventReader, id string, principal identity.Principal, ns string, exec *store.Execution, after int64, follow bool) {
 	terminal := exec.CompletedAt != nil
+	var err error
 	delay := 500 * time.Millisecond
 	check := time.Now().Add(time.Minute)
 	heartbeat := time.Now().Add(15 * time.Second)
@@ -118,8 +124,8 @@ func (h *TaskHandlers) executionEvents(w http.ResponseWriter, r *http.Request) {
 					principal = fresh
 				}
 			}
-			task, err = h.store.GetTask(ctx, exec.TaskID)
-			if err != nil || !authorizeTask(task, principal, ns) {
+			task, taskErr := h.store.GetTask(ctx, exec.TaskID)
+			if taskErr != nil || !authorizeTask(task, principal, ns) {
 				return
 			}
 			check = time.Now().Add(time.Minute)

@@ -20,6 +20,11 @@ type eventWriter interface {
 	AppendExecutionEvents(context.Context, string, []store.ExecutionEvent) error
 }
 
+const (
+	eventTypeStatus  = "status"
+	eventTypeMessage = "message"
+)
+
 type capture struct {
 	queue chan store.ExecutionEvent
 	done  chan struct{}
@@ -49,7 +54,7 @@ func (c *capture) emit(kind string, data any) {
 		c.queue <- store.ExecutionEvent{Type: kind, Data: raw, TS: time.Now().UTC()}
 	}
 }
-func (c *capture) phase(name string) { c.emit("status", map[string]string{"phase": name}) }
+func (c *capture) phase(name string) { c.emit(eventTypeStatus, map[string]string{"phase": name}) }
 func (c *capture) finish() {
 	if c == nil {
 		return
@@ -104,7 +109,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				appendEvent(e)
 				continue
 			}
-			if e.Type == "status" && bytes.Equal(e.Data, []byte(`{"phase":"finished"}`)) {
+			if e.Type == eventTypeStatus && bytes.Equal(e.Data, []byte(`{"phase":"finished"}`)) {
 				if usage != nil {
 					appendEvent(store.ExecutionEvent{Type: "usage", Data: usage, TS: e.TS})
 				}
@@ -130,7 +135,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 					warned = true
 					appendEvent(store.ExecutionEvent{Type: "warning", Data: json.RawMessage(`{"message":"Event limit reached"}`), TS: e.TS})
 				}
-				if e.Type != "message" || t.Count >= 19997 || t.Bytes+size > 8<<20-4096 {
+				if e.Type != eventTypeMessage || t.Count >= 19997 || t.Bytes+size > 8<<20-4096 {
 					continue
 				}
 			}
@@ -231,7 +236,7 @@ func (w *lineCapture) line(line []byte) {
 		return
 	}
 	switch event.Type {
-	case "tool_call", "message", "reasoning", "usage", "plan", "file_change", "warning", "error", "log":
+	case "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", "log":
 	default:
 		w.warn("Unknown runner event")
 		return
