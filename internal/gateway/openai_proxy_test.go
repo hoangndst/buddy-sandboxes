@@ -34,6 +34,32 @@ func withTestProviderRecordContext(req *http.Request, session *credentialSession
 	return req.WithContext(ctx)
 }
 
+func TestBuildOpenAIUpstreamURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		baseURL string
+		want    string
+	}{
+		{name: "default", want: "https://api.openai.com/v1/chat/completions"},
+		{name: "host only", baseURL: "https://api.openai.com", want: "https://api.openai.com/v1/chat/completions"},
+		{name: "NVIDIA", baseURL: "https://integrate.api.nvidia.com/v1", want: "https://integrate.api.nvidia.com/v1/chat/completions"},
+		{name: "Azure", baseURL: "https://get-spektro-rs.services.ai.azure.com/openai/v1", want: "https://get-spektro-rs.services.ai.azure.com/openai/v1/chat/completions"},
+		{name: "EdenAI", baseURL: "https://api.edenai.run/v3", want: "https://api.edenai.run/v3/chat/completions"},
+		{name: "custom path", baseURL: "https://proxy.example.com/custom/path/", want: "https://proxy.example.com/custom/path/chat/completions"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, err := buildOpenAIUpstreamURL(tt.baseURL, nil, "/chat/completions")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != tt.want {
+				t.Fatalf("buildOpenAIUpstreamURL() = %q, want %q", got.String(), tt.want)
+			}
+		})
+	}
+}
+
 type staticSandboxAuthorizer struct{ allowed bool }
 
 func (s staticSandboxAuthorizer) Allows(string, string, string) bool { return s.allowed }
