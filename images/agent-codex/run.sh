@@ -27,7 +27,11 @@ CODEX_ARGS=(--no-daemon --dangerously-bypass-approvals-and-sandbox)
 if [ -n "$MODEL" ]; then
     CODEX_ARGS+=(--model "$MODEL")
 fi
-CODEX_ARGS+=(exec --skip-git-repo-check -)
+CODEX_ARGS+=(exec --skip-git-repo-check)
+if [ "${BUDDY_JSONL:-}" = 1 ]; then
+    CODEX_ARGS+=(--json)
+fi
+CODEX_ARGS+=(-)
 
 if [ -n "$SYSTEM_PROMPT" ]; then
     printf "%s\n\n%s" "$SYSTEM_PROMPT" "$PROMPT" | exec /usr/local/bin/codex "${CODEX_ARGS[@]}"

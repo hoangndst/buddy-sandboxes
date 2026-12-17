@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/adapters"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
 
@@ -98,7 +99,19 @@ func runAgentRun(args []string) error {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
 
-	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh)
+	var stream *adapters.Stream
+	_ = os.Unsetenv("BUDDY_JSONL")
+	_ = os.Unsetenv("BUDDY_RESUME")
+	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
+		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
+		_ = os.Setenv("BUDDY_JSONL", "1")
+	}
+	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh, stream)
+	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
+		if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
+			fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+		}
+	}
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -313,7 +326,7 @@ func executeHarnessSubprocess(
 	epBinary string,
 	epArgs []string,
 	workDir string,
-	sigCh <-chan os.Signal,
+	sigCh <-chan os.Signal, stream *adapters.Stream,
 ) (int, string, error) {
 	var stdoutCapture boundedResponseWriter
 	stdoutCapture.limit = maxResponseBytes
@@ -322,6 +335,10 @@ func executeHarnessSubprocess(
 	harnessCmd.Dir = workDir
 	harnessCmd.Stdin = os.Stdin
 	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
+	if stream != nil {
+		stream.Response = &stdoutCapture
+		harnessCmd.Stdout = stream
+	}
 	harnessCmd.Stderr = os.Stderr
 	harnessCmd.WaitDelay = harnessStdoutWaitDelay
 	harnessCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -354,6 +371,9 @@ func executeHarnessSubprocess(
 		}
 		return termCode, "", fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
+		if stream != nil {
+			stream.Flush()
+		}
 		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
 			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
 		}

@@ -29,6 +29,7 @@ var responseFileInstructionRaw string
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
 type TaskSpec struct {
+	HarnessID        string            `json:"harness_id,omitempty"`
 	EventFormat      string            `json:"event_format,omitempty"`
 	EventNonce       string            `json:"event_nonce,omitempty"`
 	SpecVersion      string            `json:"spec_version"`
@@ -477,6 +478,7 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 	sanitizedEnv := sanitizeAgentEnv(agent.Env)
 
 	taskSpec := TaskSpec{
+		HarnessID:   CanonicalHarnessID(spec.ID),
 		SpecVersion: SpecVersion,
 		TaskID:      task.ID,
 		Prompt:      task.Prompt,
