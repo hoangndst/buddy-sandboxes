@@ -1064,6 +1064,9 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		}, nil
 	}
 
+	events := startCapture(ctx, d.store, exec.ID)
+	defer events.finish()
+	events.phase("waking")
 	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
 		exitCode := 1
@@ -1087,6 +1090,8 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	cleanExecID := cleanResourceID(exec.ID)
 
+	events.phase("starting")
+	prefix := enableEvents(&plan, resolveTaskHarnessID(profile, harness))
 	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md)
 	if res, err := d.deliverTaskInputs(ctx, runner, plan); err != nil {
 		return res, err
@@ -1108,6 +1113,9 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		_ = logWriter.Close()
 	}()
 
+	stdout := &lineCapture{sink: events, logs: logWriter, stream: "stdout", prefix: prefix}
+	stderr := &lineCapture{sink: events, logs: logWriter, stream: "stderr"}
+	events.phase("running")
 	exitCode, execErr := d.executor.StreamExec(
 		harnessCtx,
 		runner.Namespace(),
@@ -1115,10 +1123,13 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 		harnessCmd,
 		false,
 		nil,
-		logWriter,
-		logWriter,
+		stdout,
+		stderr,
 		nil,
 	)
+	stdout.close()
+	stderr.close()
+	events.phase("verifying")
 
 	// Clean up any lingering supervisor process
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -1,0 +1,74 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+)
+
+type eventFixture struct {
+	TaskStore
+	events []store.ExecutionEvent
+}
+
+func (f *eventFixture) ExecutionEventTotals(context.Context, string) (store.EventTotals, error) {
+	return store.EventTotals{Last: 3}, nil
+}
+func (f *eventFixture) AppendExecutionEvents(_ context.Context, _ string, events []store.ExecutionEvent) error {
+	f.events = append(f.events, events...)
+	return nil
+}
+func (f *eventFixture) GetTask(context.Context, string) (*store.Task, error) {
+	return &store.Task{Namespace: "mine"}, nil
+}
+func (f *eventFixture) GetExecution(context.Context, string) (*store.Execution, error) {
+	now := time.Now()
+	return &store.Execution{TaskID: "task", CompletedAt: &now}, nil
+}
+func (f *eventFixture) ExecutionEvents(_ context.Context, _ string, after int) ([]store.ExecutionEvent, error) {
+	for i, e := range f.events {
+		if e.Seq > after {
+			return f.events[i:], nil
+		}
+	}
+	return nil, nil
+}
+
+func TestExecutionEventCapture(t *testing.T) {
+	f := &eventFixture{}
+	c := startCapture(context.Background(), f, "id")
+	var logs bytes.Buffer
+	out := lineCapture{sink: c, logs: &logs, stream: "stdout", prefix: "nonce "}
+	stderr := lineCapture{sink: c, logs: &logs, stream: "stderr"}
+	_, _ = out.Write([]byte("non"))
+	_, _ = stderr.Write([]byte("stderr\n"))
+	_, _ = out.Write([]byte("ce {\"type\":\"message\",\"data\":{\"text\":\"ok\"}}\n"))
+	_, _ = out.Write(bytes.Repeat([]byte("x"), (512<<10)+1))
+	_, _ = out.Write([]byte("ignored\nlast"))
+	out.close()
+	c.finish()
+	if logs.String() != "stderr\nlast" || len(f.events) != 5 || f.events[0].Seq != 4 || f.events[1].Type != "message" || f.events[2].Type != "warning" || f.events[4].Type != "status" {
+		t.Fatalf("logs=%q events=%v", logs.String(), f.events)
+	}
+	h := &TaskHandlers{store: f}
+	for _, tc := range []struct {
+		ns, cursor string
+		code       int
+	}{{"other", "", 404}, {"mine", "-1", 400}, {"mine", "5", 200}} {
+		r := httptest.NewRequest("GET", "/id/events", nil)
+		r.Header.Set("Last-Event-ID", tc.cursor)
+		w := httptest.NewRecorder()
+		h.ExecutionRouter().ServeHTTP(w, r.WithContext(WithTenantNamespace(r.Context(), tc.ns)))
+		if w.Code != tc.code {
+			t.Fatalf("response %d: %s", w.Code, w.Body.String())
+		}
+		if tc.code == 200 && (strings.Contains(w.Body.String(), "id: 5") || !strings.Contains(w.Body.String(), "id: 6\nevent: warning") || !strings.Contains(w.Body.String(), "event: end")) {
+			t.Fatal(w.Body.String())
+		}
+	}
+}
