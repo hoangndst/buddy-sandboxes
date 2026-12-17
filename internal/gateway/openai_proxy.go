@@ -40,6 +40,7 @@ const (
 	providerAuthTypeBearer      = "bearer"
 	providerJSONContentType     = "application/json"
 	providerStatusUnknown       = "unknown"
+	providerStatusAccepted      = "accepted"
 	errInvalidProviderRequest   = "Invalid provider request"
 	openAIResponsesSubpath      = "/responses"
 	openAIChatSubpath           = "/chat/completions"
@@ -176,7 +177,7 @@ func (p *openAIProxy) TestProviderConnection(ctx context.Context, cred credentia
 }
 
 func updateProviderAuthentication(result *ProviderConnectionResult, status int) {
-	if result.Authentication == "accepted" {
+	if result.Authentication == providerStatusAccepted {
 		return
 	}
 	switch {
@@ -185,7 +186,7 @@ func updateProviderAuthentication(result *ProviderConnectionResult, status int) 
 	case status >= http.StatusOK && status < http.StatusMultipleChoices,
 		status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		if result.Authentication == providerStatusUnknown {
-			result.Authentication = "accepted"
+			result.Authentication = providerStatusAccepted
 		}
 	}
 }
