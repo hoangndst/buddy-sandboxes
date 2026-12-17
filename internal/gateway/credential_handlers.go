@@ -26,6 +26,14 @@ type providerCredentialStore interface {
 	DeleteAudited(context.Context, string, string, string, string, ...string) error
 }
 
+type providerCredentialRecordGetter interface {
+	GetRecordByIDInNamespace(context.Context, string, string, string, string) (credentials.Record, credentials.Metadata, error)
+}
+
+type ProviderConnectionTester interface {
+	TestProviderConnection(context.Context, credentials.Record) (ProviderConnectionResult, error)
+}
+
 type namespaceProviderCredentialStore interface {
 	ListInNamespace(context.Context, string, string) ([]credentials.Metadata, error)
 	SetNamespaceAudited(context.Context, string, string, string, string, ...credentials.Options) error
@@ -53,12 +61,17 @@ type CredentialHandlers struct {
 	client client.Client
 	users  credentialAuditStore
 	git    gitCredentialStore
+	tester ProviderConnectionTester
 	router chi.Router
 }
 
 func (h *CredentialHandlers) SetGitStore(store gitCredentialStore) {
 	h.git = store
 	h.router = h.initRouter()
+}
+
+func (h *CredentialHandlers) SetProviderTester(tester ProviderConnectionTester) {
+	h.tester = tester
 }
 
 func NewCredentialHandlers(store providerCredentialStore, kubeClient client.Client, users credentialAuditStore) *CredentialHandlers {
@@ -71,6 +84,7 @@ func NewCredentialHandlers(store providerCredentialStore, kubeClient client.Clie
 func (h *CredentialHandlers) CredentialRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/", h.ListCredentialsHandler)
+	r.Post("/test-connection", h.TestProviderConnectionHandler)
 	r.Patch("/", h.UpdateCredentialByIDHandler)
 	r.Delete("/", h.DeleteCredentialByIDHandler)
 	r.Route("/{service}", func(srv chi.Router) {
@@ -78,6 +92,53 @@ func (h *CredentialHandlers) CredentialRouter() chi.Router {
 		srv.Delete("/", h.DeleteCredentialHandler)
 	})
 	return r
+}
+
+func (h *CredentialHandlers) TestProviderConnectionHandler(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok || principal.ID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	activeNS := activeNamespaceOrPrincipal(r, principal)
+	if activeNS == "" || !canManageActiveNamespace(r.Context(), principal) {
+		http.Error(w, "Forbidden: namespace admin or owner required", http.StatusForbidden)
+		return
+	}
+	if h.tester == nil {
+		http.Error(w, "Provider connection testing is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	getter, ok := h.store.(providerCredentialRecordGetter)
+	if !ok {
+		http.Error(w, "Credential lookup is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var request struct {
+		CredentialID string `json:"credentialId"`
+	}
+	if !decodeIdentityRequest(w, r, &request) {
+		return
+	}
+	if strings.TrimSpace(request.CredentialID) == "" {
+		http.Error(w, "Credential ID is required", http.StatusBadRequest)
+		return
+	}
+	credential, metadata, err := getter.GetRecordByIDInNamespace(r.Context(), request.CredentialID, principal.ID, activeNS, "")
+	if err != nil {
+		http.Error(w, "Credential not found", http.StatusNotFound)
+		return
+	}
+	if metadata.Service != credentials.ServiceOpenAI {
+		http.Error(w, "Connection testing is available for OpenAI-compatible credentials", http.StatusBadRequest)
+		return
+	}
+	result, err := h.tester.TestProviderConnection(r.Context(), credential)
+	if err != nil {
+		http.Error(w, "Unable to test provider connection", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h *CredentialHandlers) DeleteCredentialByIDHandler(w http.ResponseWriter, r *http.Request) {

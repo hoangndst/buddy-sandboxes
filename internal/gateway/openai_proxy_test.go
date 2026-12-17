@@ -67,6 +67,45 @@ func TestBuildOpenAIUpstreamURL(t *testing.T) {
 	}
 }
 
+func TestOpenAIProxyProviderConnectionProbe(t *testing.T) {
+	var paths []string
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   bytes.Repeat([]byte{'x'}, 32),
+		Store:        NewCredentialSessionStore(),
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			paths = append(paths, request.Method+" "+request.URL.Path)
+			status := http.StatusBadRequest
+			if request.URL.Path == "/v3/models" {
+				status = http.StatusOK
+			}
+			if request.URL.Path == "/v3/responses" {
+				status = http.StatusNotFound
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := handler.(interface {
+		TestProviderConnection(context.Context, credentials.Record) (ProviderConnectionResult, error)
+	})
+	got, err := tester.TestProviderConnection(context.Background(), credentials.Record{
+		Key: "provider-secret", BaseURL: "https://api.edenai.run/v3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Connection != "reachable" || got.Authentication != "accepted" || got.ChatCompletions != "supported" || got.ResponsesAPI != "unsupported" {
+		t.Fatalf("unexpected provider check: %+v", got)
+	}
+	wantPaths := []string{"GET /v3/models", "POST /v3/chat/completions", "POST /v3/responses"}
+	if strings.Join(paths, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("probe paths = %v, want %v", paths, wantPaths)
+	}
+}
+
 type staticSandboxAuthorizer struct{ allowed bool }
 
 func (s staticSandboxAuthorizer) Allows(string, string, string) bool { return s.allowed }

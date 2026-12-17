@@ -316,9 +316,10 @@ func main() {
 		credentialStore.Revoke(namespace, sandboxName, creationID)
 	})
 	providerHandler, err := gateway.NewOpenAIProxy(gateway.OpenAIProxyConfig{
-		HMACSecret:   hmacSecret,
-		Store:        credentialStore,
-		SandboxState: sandboxState,
+		HMACSecret:      hmacSecret,
+		SystemNamespace: os.Getenv("BUDDY_SYSTEM_NAMESPACE"),
+		Store:           credentialStore,
+		SandboxState:    sandboxState,
 	})
 	if err != nil {
 		log.Error(err, "unable to initialize provider broker")
@@ -332,6 +333,9 @@ func main() {
 		os.Exit(1)
 	}
 	credentialHandlers := gateway.NewCredentialHandlers(providerCredentials, k8sClient, identityStore)
+	if tester, ok := providerHandler.(gateway.ProviderConnectionTester); ok {
+		credentialHandlers.SetProviderTester(tester)
+	}
 	credentialHandlers.SetGitStore(gitCredentials)
 	gitCredentialHandler := gitbroker.NewHandler(clientset, k8sClient, gitCredentials, identityStore, gitbroker.Audience)
 	var trustedProxyCIDRs []string

@@ -37,6 +37,7 @@ const (
 	providerResponseHeaderLimit = 60 * time.Second
 	buddyAPISubject             = "buddy-api"
 	providerJSONContentType     = "application/json"
+	providerStatusUnknown       = "unknown"
 	errInvalidProviderRequest   = "Invalid provider request"
 	openAIResponsesSubpath      = "/responses"
 	openAIChatSubpath           = "/chat/completions"
@@ -50,12 +51,21 @@ const (
 
 // OpenAIProxyConfig configures the fixed-origin provider broker.
 type OpenAIProxyConfig struct {
-	HMACSecret     []byte
-	ProxyAddr      string
-	Store          *CredentialSessionStore
-	SandboxState   SandboxAuthorizer
-	Transport      http.RoundTripper
-	BudgetEnforcer *BudgetEnforcer
+	HMACSecret      []byte
+	ProxyAddr       string
+	SystemNamespace string
+	Store           *CredentialSessionStore
+	SandboxState    SandboxAuthorizer
+	Transport       http.RoundTripper
+	BudgetEnforcer  *BudgetEnforcer
+}
+
+// ProviderConnectionResult reports which OpenAI-compatible endpoints responded to a credential probe.
+type ProviderConnectionResult struct {
+	Connection      string `json:"connection"`
+	Authentication  string `json:"authentication"`
+	ChatCompletions string `json:"chatCompletions"`
+	ResponsesAPI    string `json:"responsesApi"`
 }
 
 // SandboxAuthorizer binds a credential session to the current Kubernetes Sandbox state.
@@ -65,13 +75,14 @@ type SandboxAuthorizer interface {
 }
 
 type openAIProxy struct {
-	store          *CredentialSessionStore
-	secret         []byte
-	client         *http.Client
-	sandboxState   SandboxAuthorizer
-	chatTokenCache *chatTokenParamCache
-	budgetMu       sync.RWMutex
-	budget         *BudgetEnforcer
+	store           *CredentialSessionStore
+	secret          []byte
+	systemNamespace string
+	client          *http.Client
+	sandboxState    SandboxAuthorizer
+	chatTokenCache  *chatTokenParamCache
+	budgetMu        sync.RWMutex
+	budget          *BudgetEnforcer
 }
 
 // NewOpenAIProxy creates a provider handler that forwards OpenAI-compatible endpoints.
@@ -87,6 +98,9 @@ func NewOpenAIProxy(cfg OpenAIProxyConfig) (http.Handler, error) {
 	}
 	if cfg.ProxyAddr == "" {
 		cfg.ProxyAddr = "buddy-sandboxes-egress-gateway.buddy-sandboxes-system.svc.cluster.local:8080"
+	}
+	if strings.TrimSpace(cfg.SystemNamespace) == "" {
+		cfg.SystemNamespace = "buddy-sandboxes-system"
 	}
 	if cfg.Transport == nil {
 		transport := &http.Transport{
@@ -106,12 +120,13 @@ func NewOpenAIProxy(cfg OpenAIProxyConfig) (http.Handler, error) {
 		cfg.Transport = transport
 	}
 	return &openAIProxy{
-		store:          cfg.Store,
-		secret:         append([]byte(nil), cfg.HMACSecret...),
-		client:         &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		sandboxState:   cfg.SandboxState,
-		chatTokenCache: newChatTokenParamCache(chatTokenCacheTTL, chatTokenCacheMaxEntries),
-		budget:         cfg.BudgetEnforcer,
+		store:           cfg.Store,
+		secret:          append([]byte(nil), cfg.HMACSecret...),
+		systemNamespace: strings.TrimSpace(cfg.SystemNamespace),
+		client:          &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		sandboxState:    cfg.SandboxState,
+		chatTokenCache:  newChatTokenParamCache(chatTokenCacheTTL, chatTokenCacheMaxEntries),
+		budget:          cfg.BudgetEnforcer,
 	}, nil
 }
 
@@ -120,6 +135,109 @@ func (p *openAIProxy) SetBudgetEnforcer(enforcer *BudgetEnforcer) {
 	p.budgetMu.Lock()
 	p.budget = enforcer
 	p.budgetMu.Unlock()
+}
+
+// TestProviderConnection checks the models, chat completions, and Responses routes without generating a model response.
+func (p *openAIProxy) TestProviderConnection(ctx context.Context, cred credentials.Record) (ProviderConnectionResult, error) {
+	result := ProviderConnectionResult{
+		Connection:      "unreachable",
+		Authentication:  providerStatusUnknown,
+		ChatCompletions: providerStatusUnknown,
+		ResponsesAPI:    providerStatusUnknown,
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	probes := []struct {
+		method string
+		path   string
+		apply  func(int)
+	}{
+		{http.MethodGet, "/models", func(status int) { updateProviderAuthentication(&result, status) }},
+		{http.MethodPost, openAIChatSubpath, func(status int) {
+			result.ChatCompletions = classifyProviderEndpointStatus(status)
+			updateProviderAuthentication(&result, status)
+		}},
+		{http.MethodPost, openAIResponsesSubpath, func(status int) {
+			result.ResponsesAPI = classifyProviderEndpointStatus(status)
+			updateProviderAuthentication(&result, status)
+		}},
+	}
+	for _, probe := range probes {
+		status, err := p.probeProviderEndpoint(ctx, probe.method, probe.path, cred)
+		if err != nil {
+			continue
+		}
+		result.Connection = "reachable"
+		probe.apply(status)
+	}
+	return result, nil
+}
+
+func updateProviderAuthentication(result *ProviderConnectionResult, status int) {
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		result.Authentication = "rejected"
+	case status >= http.StatusOK && status < http.StatusMultipleChoices,
+		status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		if result.Authentication == providerStatusUnknown {
+			result.Authentication = "accepted"
+		}
+	}
+}
+
+func (p *openAIProxy) probeProviderEndpoint(ctx context.Context, method, relPath string, cred credentials.Record) (int, error) {
+	upstreamURL, targetHost, err := buildOpenAIUpstreamURL(cred.BaseURL, nil, relPath)
+	if err != nil {
+		return 0, err
+	}
+	proxyToken, err := egressgateway.GenerateToken(egressgateway.Claims{
+		Sub: buddyAPISubject, Ns: p.systemNamespace, Domains: []string{targetHost},
+		Exp: time.Now().Add(15 * time.Second).Unix(),
+	}, p.secret)
+	if err != nil {
+		return 0, err
+	}
+	var body io.Reader
+	if method == http.MethodPost {
+		body = strings.NewReader(`{}`)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, upstreamURL.String(), body)
+	if err != nil {
+		return 0, err
+	}
+	request.Host = upstreamURL.Host
+	useAPIKey := cred.AuthType == "api-key" || (cred.AuthType != "bearer" && (strings.HasSuffix(targetHost, ".openai.azure.com") || strings.HasSuffix(targetHost, ".cognitiveservices.azure.com") || strings.HasSuffix(targetHost, ".azure.com")))
+	if useAPIKey {
+		request.Header.Set("api-key", cred.Key)
+	} else {
+		request.Header.Set("Authorization", "Bearer "+cred.Key)
+	}
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", providerJSONContentType)
+	}
+	request = request.WithContext(context.WithValue(request.Context(), egressProxyTokenContextKey{}, proxyToken))
+	response, err := p.client.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+	_ = response.Body.Close()
+	return response.StatusCode, nil
+}
+
+func classifyProviderEndpointStatus(status int) string {
+	switch status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return "unsupported"
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return providerStatusUnknown
+	default:
+		if status >= http.StatusOK && status < http.StatusMultipleChoices || status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+			return "supported"
+		}
+		return providerStatusUnknown
+	}
 }
 
 func (p *openAIProxy) budgetEnforcer() *BudgetEnforcer {
