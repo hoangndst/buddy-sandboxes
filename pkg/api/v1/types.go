@@ -449,7 +449,8 @@ type TaskResponse struct {
 
 // ListTasksResponse represents a list of tasks.
 type ListTasksResponse struct {
-	Tasks []TaskResponse `json:"tasks"`
+	NextCursor string         `json:"nextCursor,omitempty"`
+	Tasks      []TaskResponse `json:"tasks"`
 }
 
 // CreateThreadRequest represents a request to create a persistent agent thread.
@@ -633,7 +634,8 @@ type UpdateAgentRequest struct {
 
 // ListAgentsResponse represents a list of agents.
 type ListAgentsResponse struct {
-	Agents []AgentResponse `json:"agents"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+	Agents     []AgentResponse `json:"agents"`
 }
 
 // ContainerDiagnostic describes the runtime state of a single pod container.

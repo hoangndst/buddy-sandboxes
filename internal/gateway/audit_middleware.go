@@ -50,6 +50,10 @@ type auditRouteSpec struct {
 }
 
 var namespaceAuditRoutes = map[string]auditRouteSpec{
+	"GET /api/v1/admin/tasks":                                                        {action: "admin.task.list", resourceType: "task"},
+	"GET /api/v1/admin/agents":                                                       {action: "admin.agent.list", resourceType: "agent"},
+	"GET /api/v1/admin/namespaces":                                                   {action: "admin.namespace.list", resourceType: "namespace"},
+	"GET /api/v1/admin/sandboxes":                                                    {action: "admin.sandbox.list", resourceType: "sandbox"},
 	http.MethodPost + " /api/v1/sandboxes":                                           {action: "sandbox.create", resourceType: "sandbox"},
 	http.MethodDelete + " /api/v1/sandboxes/{name}":                                  {action: "sandbox.delete", resourceType: "sandbox", idParam: "name"},
 	http.MethodPost + " /api/v1/sandboxes/{name}/suspend":                            {action: "sandbox.suspend", resourceType: "sandbox", idParam: "name"},
@@ -113,6 +117,11 @@ func NamespaceAuditMiddleware(recorder namespaceAuditRecorder, next http.Handler
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
+		case http.MethodGet:
+			if !adminReadPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		default:
 			next.ServeHTTP(w, r)

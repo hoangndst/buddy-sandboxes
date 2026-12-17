@@ -74,6 +74,8 @@ type Task struct {
 }
 
 type TaskFilter struct {
+	BeforeTime    time.Time
+	BeforeID      string
 	UserID        string
 	Namespace     string
 	ThreadID      string
@@ -382,14 +384,15 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 		  AND ($3 = '' OR t.workspace_name = $3)
 		  AND ($4 = '' OR t.status = $4)
 		  AND ($5 = '' OR t.thread_id = $5)
-		ORDER BY t.created_at DESC
-		LIMIT $6 OFFSET $7
+		AND ($8 = '' OR (t.created_at,t.id) < ($9,$8))
+ ORDER BY t.created_at DESC, t.id DESC
+ LIMIT $6 OFFSET $7
 	`
 	limit := filter.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := p.Pool.Query(ctx, query, filter.UserID, filter.Namespace, filter.WorkspaceName, filter.Status, filter.ThreadID, limit, filter.Offset)
+	rows, err := p.Pool.Query(ctx, query, filter.UserID, filter.Namespace, filter.WorkspaceName, filter.Status, filter.ThreadID, limit, filter.Offset, filter.BeforeID, filter.BeforeTime)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
@@ -403,7 +406,7 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 		}
 		tasks = append(tasks, t)
 	}
-	return tasks, nil
+	return tasks, rows.Err()
 }
 
 func (p *Postgres) CancelTask(ctx context.Context, id string) error {

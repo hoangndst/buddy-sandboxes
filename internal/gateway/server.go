@@ -459,6 +459,10 @@ func NewServer(cfg Config) *Server {
 			sub.Post("/ws-tickets", s.wsTicketHandlers.Issue)
 		}
 
+		for _, route := range []string{"/admin/tasks", "/admin/agents", "/admin/namespaces", "/admin/sandboxes"} {
+			sub.Get(route, s.adminResources)
+		}
+
 		// 2. Admin users
 		sub.Route("/admin/users", func(users chi.Router) {
 			users.Use(func(next http.Handler) http.Handler {

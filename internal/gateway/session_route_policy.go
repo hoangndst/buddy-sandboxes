@@ -118,6 +118,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 	switch {
 	case (method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete) && (path == "/api/v1/credentials" || path == "/api/v1/credentials/"):
 		return true
+	case adminReadPath(path):
+		return method == http.MethodGet
 	case routeInGroup(path, "/api/v1/admin/users"):
 		return sessionAdminUserRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/provisioning"):
@@ -189,8 +191,16 @@ func sessionSandboxRouteAllowed(method, path string) bool {
 	}
 }
 
+func adminReadPath(path string) bool {
+	switch path {
+	case "/api/v1/admin/tasks", "/api/v1/admin/agents", "/api/v1/admin/namespaces", "/api/v1/admin/sandboxes":
+		return true
+	}
+	return false
+}
+
 func sessionRouteRequiresAdmin(path string) bool {
-	return routeInGroup(path, "/api/v1/admin/users") ||
+	return adminReadPath(path) || routeInGroup(path, "/api/v1/admin/users") ||
 		routeInGroup(path, "/api/v1/admin/provisioning") ||
 		routeInGroup(path, "/api/v1/admin/harnesses") ||
 		routeInGroup(path, "/api/v1/admin/settings")

@@ -330,6 +330,17 @@ type CreateAgentOutput struct {
 	Body apiv1.AgentResponse
 }
 
+type AdminResourceInput struct {
+	Namespace string `query:"namespace"`
+	User      string `query:"user"`
+	Cursor    string `query:"cursor"`
+	Limit     int    `query:"limit" minimum:"1" maximum:"99" default:"50"`
+}
+type AdminSandboxInput struct {
+	Namespace string `query:"namespace" required:"true"`
+}
+type AdminNamespacesOutput struct{ Body adminNamespaceList }
+
 type ListAgentsInput struct{}
 
 type ListAgentsOutput struct {
@@ -1424,6 +1435,30 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 	huma.Register(api, huma.Operation{OperationID: "issueWSTicket", Method: http.MethodPost, Path: "/api/v1/ws-tickets", Summary: "Issue a one-time WebSocket ticket", DefaultStatus: http.StatusCreated, Tags: []string{"Identity"}}, func(ctx context.Context, input *IssueWSTicketInput) (*IssueWSTicketOutput, error) {
 		return &IssueWSTicketOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listAdminSandboxes", Method: http.MethodGet, Path: "/api/v1/admin/sandboxes", Summary: "List sandboxes as a platform admin", Tags: []string{"Admin"},
+	}, func(ctx context.Context, input *AdminSandboxInput) (*ListSandboxesOutput, error) {
+		return &ListSandboxesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listAdminNamespaces", Method: http.MethodGet, Path: "/api/v1/admin/namespaces", Summary: "List namespaces as a platform admin", Tags: []string{"Admin"},
+	}, func(ctx context.Context, input *struct{}) (*AdminNamespacesOutput, error) {
+		return &AdminNamespacesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listAdminTasks", Method: http.MethodGet, Path: "/api/v1/admin/tasks", Summary: "List tasks as a platform admin", Tags: []string{"Admin"},
+	}, func(ctx context.Context, input *AdminResourceInput) (*ListTasksOutput, error) {
+		return &ListTasksOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listAdminAgents", Method: http.MethodGet, Path: "/api/v1/admin/agents", Summary: "List agents as a platform admin", Tags: []string{"Admin"},
+	}, func(ctx context.Context, input *AdminResourceInput) (*ListAgentsOutput, error) {
+		return &ListAgentsOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{
