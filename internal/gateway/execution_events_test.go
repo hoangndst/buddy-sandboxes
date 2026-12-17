@@ -72,6 +72,43 @@ func TestExecutionEventCapture(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 	}
+	responses := make([]string, 2)
+	for i, follow := range []string{"false", "true"} {
+		r := httptest.NewRequest("GET", "/id/events?follow="+follow, nil)
+		w := httptest.NewRecorder()
+		h.ExecutionRouter().ServeHTTP(w, r.WithContext(WithTenantNamespace(r.Context(), "mine")))
+		if w.Code != 200 {
+			t.Fatalf("replay response %d: %s", w.Code, w.Body.String())
+		}
+		responses[i] = w.Body.String()
+	}
+	if responses[0] != responses[1] {
+		t.Fatalf("follow=false replay differs from terminal follow replay:\nfalse: %s\ntrue: %s", responses[0], responses[1])
+	}
+	r := httptest.NewRequest("GET", "/id/events?follow=false", nil)
+	r.Header.Set("Last-Event-ID", "5")
+	w := httptest.NewRecorder()
+	h.ExecutionRouter().ServeHTTP(w, r.WithContext(WithTenantNamespace(r.Context(), "mine")))
+	if w.Code != 200 || strings.Contains(w.Body.String(), "id: 5") || !strings.Contains(w.Body.String(), "id: 6\nevent: warning") {
+		t.Fatalf("cursor replay did not resume after event 5: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLineCaptureTreatsForgedNonceAsLog(t *testing.T) {
+	var logs bytes.Buffer
+	c := &capture{queue: make(chan store.ExecutionEvent, 2)}
+	w := lineCapture{sink: c, logs: &logs, stream: "stdout", prefix: "expected-nonce "}
+	_, _ = w.Write([]byte("forged-nonce {\"type\":\"message\",\"data\":{\"text\":\"fake\"}}\n"))
+	if !strings.Contains(logs.String(), "forged-nonce") {
+		t.Fatalf("forged nonce was not preserved as a plain log: %q", logs.String())
+	}
+	if len(c.queue) != 1 {
+		t.Fatalf("queued %d events, want one log event", len(c.queue))
+	}
+	event := <-c.queue
+	if event.Type != "log" {
+		t.Fatalf("forged nonce created a structured event: %+v", event)
+	}
 }
 
 func TestCaptureEmitDoesNotBlockWhenQueueIsFull(t *testing.T) {

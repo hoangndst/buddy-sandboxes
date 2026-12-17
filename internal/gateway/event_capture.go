@@ -24,6 +24,7 @@ type eventWriter interface {
 const (
 	eventTypeStatus  = "status"
 	eventTypeMessage = "message"
+	eventTypeLog     = "log"
 )
 
 type capture struct {
@@ -124,7 +125,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 	}
 	process := func(e store.ExecutionEvent) {
 		size := len(e.Data) + 64
-		if e.Type == "log" {
+		if e.Type == eventTypeLog {
 			if t.Logs+size > 1<<20 {
 				return
 			}
@@ -258,7 +259,7 @@ func (w *lineCapture) plain(line []byte) {
 	_, _ = w.logs.Write(line)
 	for len(line) > 0 {
 		n := min(len(line), 64<<10)
-		w.sink.emit("log", map[string]string{"stream": w.stream, "text": strings.ReplaceAll(string(line[:n]), "\x00", "�")})
+		w.sink.emit(eventTypeLog, map[string]string{"stream": w.stream, "text": strings.ReplaceAll(string(line[:n]), "\x00", "�")})
 		line = line[n:]
 	}
 }
@@ -276,7 +277,7 @@ func (w *lineCapture) line(line []byte) {
 		return
 	}
 	switch event.Type {
-	case "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", "log":
+	case "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
 		return
