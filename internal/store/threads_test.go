@@ -407,6 +407,9 @@ func TestCompleteExecutionResetsThreadWarmStateOnCancelledAndBudgetExceeded(t *t
 	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-warm-cancel"); err != nil {
 		t.Fatalf("SetThreadRunningTurn: %v", err)
 	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE threads SET harness_session_id = 'session-before-cancel', session_fingerprint = 'fingerprint-before-cancel' WHERE id = $1`, th.ID); err != nil {
+		t.Fatalf("set existing harness session: %v", err)
+	}
 	if err := db.CancelTask(ctx, task1.ID); err != nil {
 		t.Fatalf("CancelTask: %v", err)
 	}
@@ -419,6 +422,9 @@ func TestCompleteExecutionResetsThreadWarmStateOnCancelledAndBudgetExceeded(t *t
 	}
 	if got1.WarmState != ThreadWarmStateIdleWarm || got1.IdleExpiresAt == nil {
 		t.Fatalf("expected idle_warm with idle_expires_at after cancelled turn, got %+v", got1)
+	}
+	if got1.HarnessSessionID != "session-before-cancel" || got1.SessionFingerprint != "fingerprint-before-cancel" {
+		t.Fatalf("cancelled turn cleared the existing harness session: %+v", got1)
 	}
 
 	// Case 2: Budget-exceeded execution while thread is waking without a warm sandbox attached.

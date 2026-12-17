@@ -72,7 +72,7 @@ func TestPlanPureDeterministic(t *testing.T) {
 	if spec.PromptFile != DefaultPromptFile {
 		t.Fatalf("expected prompt file %q, got %q", DefaultPromptFile, spec.PromptFile)
 	}
-	if !strings.HasPrefix(spec.SystemPrompt, "Follow zero-downtime rules") || strings.Contains(spec.SystemPrompt, DefaultResponseFile) {
+	if !strings.HasPrefix(spec.SystemPrompt, "Follow zero-downtime rules") || !strings.Contains(spec.SystemPrompt, "write your final user-facing response") {
 		t.Fatalf("unexpected system prompt: %q", spec.SystemPrompt)
 	}
 	if spec.SystemPromptFile != DefaultSystemPromptFile {
@@ -709,7 +709,7 @@ func TestPlanKeepsResponseFileOutOfPersona(t *testing.T) {
 	if spec.ResponseFile != DefaultResponseFile {
 		t.Fatalf("expected ResponseFile %q, got %q", DefaultResponseFile, spec.ResponseFile)
 	}
-	if strings.Contains(spec.SystemPrompt, DefaultResponseFile) {
-		t.Fatalf("unexpected output contract in SystemPrompt for %s, got %q", DefaultResponseFile, spec.SystemPrompt)
+	if !strings.Contains(spec.SystemPrompt, "write your final user-facing response") {
+		t.Fatalf("expected response instruction in SystemPrompt, got %q", spec.SystemPrompt)
 	}
 }

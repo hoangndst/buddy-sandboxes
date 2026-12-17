@@ -870,7 +870,9 @@ func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE threads
-		SET harness_session_id=$3, session_fingerprint=$4, warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
+		SET harness_session_id=CASE WHEN $3 <> '' THEN $3 ELSE harness_session_id END,
+		    session_fingerprint=CASE WHEN $3 <> '' THEN $4 ELSE session_fingerprint END,
+		    warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
 		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
 		    updated_at = NOW()
 		WHERE id = $1

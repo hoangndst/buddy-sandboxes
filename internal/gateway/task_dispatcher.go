@@ -1145,12 +1145,28 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	_ = logWriter.Close()
 	fullLog := logWriter.String()
 
+	result, succeeded, err := d.finishHarnessExecution(ctx, task, exec, profile, runner, harnessCtx, exitCode, execErr, fullLog)
+	result.SessionFingerprint = plan.SessionFingerprint
+	finalSuccess = succeeded
+	return result, err
+}
+
+func (d *TaskDispatcher) finishHarnessExecution(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	runner RunnerInstance,
+	harnessCtx context.Context,
+	exitCode int,
+	execErr error,
+	fullLog string,
+) (store.ExecutionResult, bool, error) {
 	if len(task.TestOracle) > 0 {
 		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
-			return tamperRes, tamperErr
+			return tamperRes, false, tamperErr
 		}
 	}
-
 	if execErr != nil {
 		if errors.Is(execErr, context.DeadlineExceeded) || errors.Is(harnessCtx.Err(), context.DeadlineExceeded) {
 			exitCode = 124
@@ -1159,7 +1175,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 				ExitCode:     &exitCode,
 				ErrorMessage: "execution total deadline exceeded",
 				LogBuffer:    fullLog,
-			}, execErr
+			}, false, execErr
 		}
 		exitCode = 1
 		return store.ExecutionResult{
@@ -1167,25 +1183,17 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			ExitCode:     &exitCode,
 			ErrorMessage: fmt.Sprintf("stream exec: %v", execErr),
 			LogBuffer:    fullLog,
-		}, execErr
+		}, false, execErr
 	}
-
 	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
-	result.SessionFingerprint = plan.SessionFingerprint
 	if !ok || err != nil {
-		return result, err
+		return result, false, err
 	}
-
-	// 6. Extract Git Diff when running against a workspace (skip for scratch runs without a git repo)
 	if strings.TrimSpace(task.WorkspaceName) != "" {
-		diffStat, diffPatch := d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
-		result.DiffStat = diffStat
-		result.Diff = diffPatch
+		result.DiffStat, result.Diff = d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
 	}
-
 	result.Status = statusSucceeded
-	finalSuccess = true
-	return result, nil
+	return result, true, nil
 }
 
 func (d *TaskDispatcher) evaluateInGuestResult(

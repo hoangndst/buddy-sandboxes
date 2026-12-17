@@ -40,7 +40,7 @@ func TestPlanWithExecutionInjectsBoundedThreadHistory(t *testing.T) {
 	if !strings.Contains(sys, "Be concise.") {
 		t.Fatalf("expected base system prompt")
 	}
-	if sys != "Be concise." {
+	if !strings.HasPrefix(sys, "Be concise.") || !strings.Contains(sys, "write your final user-facing response") {
 		t.Fatalf("unexpected persona %q", sys)
 	}
 	sys = string(plan.HistoryPrompt)

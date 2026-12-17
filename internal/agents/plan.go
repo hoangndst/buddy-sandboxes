@@ -2,6 +2,7 @@ package agents
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
+
+//go:embed prompts/response_instruction.md
+var responseInstruction string
 
 const (
 	SpecVersion = "buddy.agent/v1"
@@ -508,7 +512,7 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		taskSpec.ExecutionID = exec.ID
 		taskSpec.Attempt = exec.AttemptNumber
 	}
-	effectiveSystemPrompt := agent.SystemPrompt
+	effectiveSystemPrompt := appendPromptSection(agent.SystemPrompt, strings.TrimSpace(responseInstruction))
 	taskSpec.HarnessID = CanonicalHarnessID(spec.ID)
 	var historyPrompt []byte
 	if taskSpec.ThreadID != "" {

@@ -112,7 +112,8 @@ func runAgentRun(args []string) error {
 			resume = true
 			stream.Session = taskSpec.HarnessSessionID
 			_ = os.Setenv("BUDDY_RESUME", stream.Session)
-		} else if history := filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt"); len(taskSpec.HarnessID) > 0 {
+		} else {
+			history := filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt")
 			if _, e := os.Stat(history); e == nil {
 				_ = os.Setenv("BUDDY_PROMPT_FILE", history)
 			}
