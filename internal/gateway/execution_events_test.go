@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,5 +71,53 @@ func TestExecutionEventCapture(t *testing.T) {
 		if tc.code == 200 && (strings.Contains(w.Body.String(), "id: 5") || !strings.Contains(w.Body.String(), "id: 6\nevent: warning") || !strings.Contains(w.Body.String(), "event: end")) {
 			t.Fatal(w.Body.String())
 		}
+	}
+}
+
+func TestCaptureEmitDoesNotBlockWhenQueueIsFull(t *testing.T) {
+	c := &capture{queue: make(chan store.ExecutionEvent, 1), done: make(chan struct{}), stop: make(chan struct{})}
+	c.emit("log", map[string]string{"text": "first"})
+	returned := make(chan struct{})
+	go func() {
+		c.emit("log", map[string]string{"text": "second"})
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("emit blocked on a full event queue")
+	}
+	if c.dropped != 1 {
+		t.Fatalf("dropped events = %d, want 1", c.dropped)
+	}
+}
+
+func TestCaptureEmitAfterFinishIsSafe(t *testing.T) {
+	f := &eventFixture{}
+	c := startCapture(context.Background(), f, "id")
+	if c == nil {
+		t.Fatal("startCapture returned nil")
+	}
+	var workers sync.WaitGroup
+	for range 4 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for range 32 {
+				c.emit("message", map[string]string{"text": "concurrent event"})
+			}
+		}()
+	}
+	for range 4 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			c.finish()
+		}()
+	}
+	workers.Wait()
+	c.emit("message", map[string]string{"text": "late event"})
+	if len(f.events) == 0 || f.events[len(f.events)-1].Data == nil {
+		t.Fatalf("terminal event was not persisted: %+v", f.events)
 	}
 }

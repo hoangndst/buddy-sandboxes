@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
@@ -26,8 +27,13 @@ const (
 )
 
 type capture struct {
-	queue chan store.ExecutionEvent
-	done  chan struct{}
+	mu         sync.Mutex
+	queue      chan store.ExecutionEvent
+	done       chan struct{}
+	stop       chan struct{}
+	closed     bool
+	dropped    uint64
+	dropWarned bool
 }
 
 func startCapture(ctx context.Context, db TaskStore, id string) *capture {
@@ -40,7 +46,7 @@ func startCapture(ctx context.Context, db TaskStore, id string) *capture {
 		log.Printf("execution %s: load event totals: %v", id, err)
 		return nil
 	}
-	c := &capture{make(chan store.ExecutionEvent, 32), make(chan struct{})}
+	c := &capture{queue: make(chan store.ExecutionEvent, 32), done: make(chan struct{}), stop: make(chan struct{})}
 	go c.run(ctx, sink, id, totals)
 	return c
 }
@@ -51,7 +57,21 @@ func (c *capture) emit(kind string, data any) {
 	}
 	raw, err := json.Marshal(data)
 	if err == nil {
-		c.queue <- store.ExecutionEvent{Type: kind, Data: raw, TS: time.Now().UTC()}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.closed {
+			return
+		}
+		event := store.ExecutionEvent{Type: kind, Data: raw, TS: time.Now().UTC()}
+		select {
+		case c.queue <- event:
+		default:
+			c.dropped++
+			if !c.dropWarned {
+				c.dropWarned = true
+				log.Printf("dropping execution events because the persistence queue is full")
+			}
+		}
 	}
 }
 func (c *capture) phase(name string) { c.emit(eventTypeStatus, map[string]string{"phase": name}) }
@@ -59,8 +79,19 @@ func (c *capture) finish() {
 	if c == nil {
 		return
 	}
-	c.phase("finished")
-	close(c.queue)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		<-c.done
+		return
+	}
+	c.closed = true
+	finished, _ := json.Marshal(map[string]string{"phase": "finished"})
+	// finish runs after the harness has exited, so it may wait for queue space
+	// while preserving the terminal event after all captured output.
+	c.queue <- store.ExecutionEvent{Type: eventTypeStatus, Data: finished, TS: time.Now().UTC()}
+	close(c.stop)
+	c.mu.Unlock()
 	<-c.done
 }
 
@@ -91,57 +122,66 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 			flush()
 		}
 	}
-	for {
-		select {
-		case <-tick.C:
-			flush()
-		case e, ok := <-c.queue:
-			if !ok {
-				flush()
+	process := func(e store.ExecutionEvent) {
+		size := len(e.Data) + 64
+		if e.Type == "log" {
+			if t.Logs+size > 1<<20 {
 				return
 			}
-			size := len(e.Data) + 64
-			if e.Type == "log" {
-				if t.Logs+size > 1<<20 {
-					continue
-				}
-				t.Logs += size
-				appendEvent(e)
-				continue
-			}
-			if e.Type == eventTypeStatus && bytes.Equal(e.Data, []byte(`{"phase":"finished"}`)) {
-				if usage != nil {
-					appendEvent(store.ExecutionEvent{Type: "usage", Data: usage, TS: e.TS})
-				}
-				appendEvent(e)
-				continue
-			}
-			if e.Type == "plan" {
-				if bytes.Equal(plan, e.Data) {
-					continue
-				}
-				plan = e.Data
-			}
-			if e.Type == "usage" {
-				if e.TS.Sub(lastUsage) < 2*time.Second {
-					usage = e.Data
-					continue
-				}
-				usage = nil
-				lastUsage = e.TS
-			}
-			if t.Count >= 19996 || t.Bytes+size > 8<<20-128<<10 {
-				if !warned {
-					warned = true
-					appendEvent(store.ExecutionEvent{Type: "warning", Data: json.RawMessage(`{"message":"Event limit reached"}`), TS: e.TS})
-				}
-				if e.Type != eventTypeMessage || t.Count >= 19997 || t.Bytes+size > 8<<20-4096 {
-					continue
-				}
-			}
-			t.Count++
-			t.Bytes += size
+			t.Logs += size
 			appendEvent(e)
+			return
+		}
+		if e.Type == eventTypeStatus && bytes.Equal(e.Data, []byte(`{"phase":"finished"}`)) {
+			if usage != nil {
+				appendEvent(store.ExecutionEvent{Type: "usage", Data: usage, TS: e.TS})
+			}
+			appendEvent(e)
+			return
+		}
+		if e.Type == "plan" {
+			if bytes.Equal(plan, e.Data) {
+				return
+			}
+			plan = e.Data
+		}
+		if e.Type == "usage" {
+			if e.TS.Sub(lastUsage) < 2*time.Second {
+				usage = e.Data
+				return
+			}
+			usage = nil
+			lastUsage = e.TS
+		}
+		if t.Count >= 19996 || t.Bytes+size > 8<<20-128<<10 {
+			if !warned {
+				warned = true
+				appendEvent(store.ExecutionEvent{Type: "warning", Data: json.RawMessage(`{"message":"Event limit reached"}`), TS: e.TS})
+			}
+			if e.Type != eventTypeMessage || t.Count >= 19997 || t.Bytes+size > 8<<20-4096 {
+				return
+			}
+		}
+		t.Count++
+		t.Bytes += size
+		appendEvent(e)
+	}
+	for {
+		select {
+		case <-c.stop:
+			for {
+				select {
+				case e := <-c.queue:
+					process(e)
+				default:
+					flush()
+					return
+				}
+			}
+		case <-tick.C:
+			flush()
+		case e := <-c.queue:
+			process(e)
 		}
 	}
 }
