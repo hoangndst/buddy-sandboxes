@@ -734,6 +734,16 @@ type ListCredentialsOutput struct {
 	}
 }
 
+type TestProviderConnectionInput struct {
+	Body struct {
+		CredentialID string `json:"credentialId" required:"true" doc:"ID of a saved OpenAI-compatible credential in the active namespace"`
+	}
+}
+
+type TestProviderConnectionOutput struct {
+	Body ProviderConnectionResult
+}
+
 type SetCredentialInput struct {
 	Service string `path:"service" doc:"Model provider service name (e.g. openai, anthropic)"`
 	Sandbox string `query:"sandbox" doc:"Optional sandbox scope name"`
@@ -1671,6 +1681,18 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:          []string{"Credentials"},
 	}, func(ctx context.Context, input *ListCredentialsInput) (*ListCredentialsOutput, error) {
 		return &ListCredentialsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "testProviderConnection",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/credentials/test-connection",
+		Summary:       "Check provider API support",
+		Description:   "Namespace admins and owners can check whether a saved OpenAI-compatible credential can reach the provider and use Chat Completions or Responses. The check does not generate a model response.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Credentials"},
+	}, func(ctx context.Context, input *TestProviderConnectionInput) (*TestProviderConnectionOutput, error) {
+		return &TestProviderConnectionOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{

@@ -1975,6 +1975,30 @@
         ],
         "type": "object"
       },
+      "ProviderConnectionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "authentication": {
+            "type": "string"
+          },
+          "chatCompletions": {
+            "type": "string"
+          },
+          "connection": {
+            "type": "string"
+          },
+          "responsesApi": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection",
+          "authentication",
+          "chatCompletions",
+          "responsesApi"
+        ],
+        "type": "object"
+      },
       "ProvisioningOperation": {
         "additionalProperties": false,
         "properties": {
@@ -2670,6 +2694,19 @@
           "usedCostCents",
           "createdAt",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "TestProviderConnectionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "credentialId": {
+            "description": "ID of a saved OpenAI-compatible credential in the active namespace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credentialId"
         ],
         "type": "object"
       },
@@ -5153,6 +5190,49 @@
           }
         },
         "summary": "Update credential by ID",
+        "tags": [
+          "Credentials"
+        ]
+      }
+    },
+    "/api/v1/credentials/test-connection": {
+      "post": {
+        "description": "Namespace admins and owners can check whether a saved OpenAI-compatible credential can reach the provider and use Chat Completions or Responses. The check does not generate a model response.",
+        "operationId": "testProviderConnection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestProviderConnectionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderConnectionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Check provider API support",
         "tags": [
           "Credentials"
         ]
