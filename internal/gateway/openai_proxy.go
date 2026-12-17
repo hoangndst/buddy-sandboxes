@@ -36,6 +36,7 @@ const (
 	providerRequestTimeout      = 15 * time.Minute
 	providerResponseHeaderLimit = 60 * time.Second
 	buddyAPISubject             = "buddy-api"
+	providerAuthTypeBearer      = "bearer"
 	providerJSONContentType     = "application/json"
 	providerStatusUnknown       = "unknown"
 	errInvalidProviderRequest   = "Invalid provider request"
@@ -207,7 +208,7 @@ func (p *openAIProxy) probeProviderEndpoint(ctx context.Context, method, relPath
 		return 0, err
 	}
 	request.Host = upstreamURL.Host
-	useAPIKey := cred.AuthType == "api-key" || (cred.AuthType != "bearer" && (strings.HasSuffix(targetHost, ".openai.azure.com") || strings.HasSuffix(targetHost, ".cognitiveservices.azure.com") || strings.HasSuffix(targetHost, ".azure.com")))
+	useAPIKey := cred.AuthType == "api-key" || (cred.AuthType != providerAuthTypeBearer && (strings.HasSuffix(targetHost, ".openai.azure.com") || strings.HasSuffix(targetHost, ".cognitiveservices.azure.com") || strings.HasSuffix(targetHost, ".azure.com")))
 	if useAPIKey {
 		request.Header.Set("api-key", cred.Key)
 	} else {
