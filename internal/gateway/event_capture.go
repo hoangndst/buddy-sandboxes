@@ -302,14 +302,14 @@ func (w *lineCapture) line(line []byte) {
 	}
 	if json.Unmarshal(line[len(w.prefix):], &event) != nil || event.Data == nil {
 		w.warn("Invalid runner event")
-		w.plain(line)
+		w.plain(line[len(w.prefix):])
 		return
 	}
 	switch event.Type {
 	case "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
-		w.plain(line)
+		w.plain(line[len(w.prefix):])
 		return
 	}
 	for key, value := range event.Data {
