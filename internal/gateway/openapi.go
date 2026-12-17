@@ -313,6 +313,18 @@ type GetExecutionOutput struct {
 	Body apiv1.ExecutionResponse
 }
 
+type GetExecutionEventsInput struct {
+	ID     string `path:"id"`
+	After  int32  `query:"after" minimum:"0"`
+	LastID string `header:"Last-Event-ID"`
+	Follow bool   `query:"follow" default:"true"`
+}
+
+type GetExecutionEventsOutput struct {
+	ContentType string `header:"Content-Type" example:"text/event-stream; charset=utf-8"`
+	Body        []byte
+}
+
 type GetExecutionLogsInput struct {
 	ID string `path:"id" doc:"Unique execution identifier"`
 }
@@ -1183,6 +1195,28 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:          []string{"Tasks"},
 	}, func(ctx context.Context, input *GetExecutionInput) (*GetExecutionOutput, error) {
 		return &GetExecutionOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getExecutionEvents",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/executions/{id}/events",
+		Summary:       "Stream execution events",
+		Description:   "Replays execution events after the supplied cursor and follows live updates.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Tasks"},
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "Execution event stream",
+				Content: map[string]*huma.MediaType{
+					"text/event-stream": {
+						Schema: &huma.Schema{Type: "string"},
+					},
+				},
+			},
+		},
+	}, func(ctx context.Context, input *GetExecutionEventsInput) (*GetExecutionEventsOutput, error) {
+		return &GetExecutionEventsOutput{ContentType: "text/event-stream; charset=utf-8"}, nil
 	})
 
 	huma.Register(api, huma.Operation{

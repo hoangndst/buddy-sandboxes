@@ -5317,6 +5317,85 @@
         ]
       }
     },
+    "/api/v1/executions/{id}/events": {
+      "get": {
+        "description": "Replays execution events after the supplied cursor and follows live updates.",
+        "operationId": "getExecutionEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "follow",
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Execution event stream",
+            "headers": {
+              "Content-Type": {
+                "schema": {
+                  "examples": [
+                    "text/event-stream; charset=utf-8"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Stream execution events",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
     "/api/v1/executions/{id}/logs": {
       "get": {
         "description": "Fetches text execution output logs for a task execution.",

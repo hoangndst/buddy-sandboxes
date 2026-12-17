@@ -29,6 +29,8 @@ var responseFileInstructionRaw string
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
 type TaskSpec struct {
+	EventFormat      string            `json:"event_format,omitempty"`
+	EventNonce       string            `json:"event_nonce,omitempty"`
 	SpecVersion      string            `json:"spec_version"`
 	TaskID           string            `json:"task_id"`
 	ExecutionID      string            `json:"execution_id,omitempty"`
