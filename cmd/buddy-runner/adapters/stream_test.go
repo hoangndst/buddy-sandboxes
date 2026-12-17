@@ -2,8 +2,10 @@ package adapters
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const finalAnswer = "final answer"
@@ -126,5 +128,102 @@ func TestCodexCapturesToolReasoningSessionAndOversizeWarning(t *testing.T) {
 	}
 	if s.Session != "session-123" {
 		t.Fatalf("Session = %q, want session-123", s.Session)
+	}
+}
+
+func TestEmitTruncatesMalformedUTF8WithoutPanic(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Out: &output, Nonce: "n"}
+	malformed := strings.Repeat(string([]byte{0x80}), (64<<10)+1)
+	s.emit("message", object{"text": malformed})
+	if !strings.Contains(output.String(), `"text":""`) || !strings.Contains(output.String(), `"truncated":true`) {
+		t.Fatalf("malformed text was not safely truncated: %s", output.String())
+	}
+}
+
+func TestEmitTruncatesAtUTF8Boundary(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Out: &output, Nonce: "n"}
+	text := strings.Repeat("a", (64<<10)-1) + "€tail"
+	s.emit("message", object{"text": text})
+	_, eventJSON, ok := strings.Cut(output.String(), ":: ")
+	if !ok {
+		t.Fatalf("event prefix missing: %s", output.String())
+	}
+	var event struct {
+		Data struct {
+			Text      string `json:"text"`
+			Truncated bool   `json:"truncated"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(eventJSON), &event); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(event.Data.Text) || len(event.Data.Text) != (64<<10)-1 || !event.Data.Truncated {
+		t.Fatalf("truncated text = %d bytes valid=%v truncated=%v", len(event.Data.Text), utf8.ValidString(event.Data.Text), event.Data.Truncated)
+	}
+}
+
+func TestMalformedHarnessJSONEmitsWarning(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Harness: "codex", Out: &output, Nonce: "n"}
+	_, _ = s.Write([]byte("{bad json}\n"))
+	if !strings.Contains(output.String(), `"type":"warning"`) {
+		t.Fatalf("malformed record did not produce warning: %s", output.String())
+	}
+}
+
+func TestClaudeToolResultPreservesEmptyStringAndOmitsNil(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Harness: "claude-code", Out: &output, Nonce: "n"}
+	_, _ = s.Write([]byte(`{"type":"assistant","message":{"content":[` +
+		`{"type":"tool_result","tool_use_id":"empty","content":""},` +
+		`{"type":"tool_result","tool_use_id":"nil","content":null}]}}` + "\n"))
+	s.Flush()
+	var emptyEvent, nilEvent string
+	for _, line := range strings.Split(output.String(), "\n") {
+		if strings.Contains(line, `"id":"empty"`) {
+			emptyEvent = line
+		}
+		if strings.Contains(line, `"id":"nil"`) {
+			nilEvent = line
+		}
+	}
+	if !strings.Contains(emptyEvent, `"output":""`) {
+		t.Fatalf("empty string tool output changed: %s", emptyEvent)
+	}
+	if strings.Contains(nilEvent, `"output"`) {
+		t.Fatalf("nil tool output should be omitted: %s", nilEvent)
+	}
+}
+
+func TestCodexEmptyTodoListUsesEmptyEntries(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Harness: "codex", Out: &output, Nonce: "n"}
+	_, _ = s.Write([]byte(`{"type":"item.completed","item":{"id":"plan",` +
+		`"type":"todo_list","items":[]}}` + "\n"))
+	if !strings.Contains(output.String(), `"entries":[]`) {
+		t.Fatalf("empty plan entries were not encoded as an array: %s", output.String())
+	}
+}
+
+func TestCodexCommandFailureUsesNonzeroExitCode(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Harness: "codex", Out: &output, Nonce: "n"}
+	_, _ = s.Write([]byte(`{"type":"item.completed","item":{"id":"command",` +
+		`"type":"command_execution","status":"completed","exit_code":7}}` + "\n"))
+	if !strings.Contains(output.String(), `"status":"failed"`) {
+		t.Fatalf("nonzero command exit was not marked failed: %s", output.String())
+	}
+}
+
+func TestHermesResumesAfterUnclosedReasoningBox(t *testing.T) {
+	var output bytes.Buffer
+	s := Stream{Harness: "hermes", Out: &output, Nonce: "n"}
+	fixture := "┌─ Reasoning ─┐\n" + strings.Repeat("r", maxHermesReasoningBytes+1) + "\n" + finalAnswer + "\n"
+	_, _ = s.Write([]byte(fixture))
+	s.Flush()
+	if got := s.ResponseText(); got != finalAnswer {
+		t.Fatalf("ResponseText() = %q, want final answer", got)
 	}
 }

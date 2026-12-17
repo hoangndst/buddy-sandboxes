@@ -15,10 +15,11 @@ import (
 type object = map[string]any
 
 const (
-	messageType    = "message"
-	textType       = "text"
-	completedState = "completed"
-	failedState    = "failed"
+	messageType             = "message"
+	textType                = "text"
+	completedState          = "completed"
+	failedState             = "failed"
+	maxHermesReasoningBytes = 64 << 10
 )
 
 func obj(v any) object { m, _ := v.(object); return m }
@@ -35,6 +36,7 @@ type Stream struct {
 	index                   int
 	response                string
 	hermesReasoning         bool
+	hermesReasoningBytes    int
 	opencodeInputTokens     int64
 	opencodeOutputTokens    int64
 	opencodeCachedTokens    int64
@@ -82,7 +84,7 @@ func (s *Stream) emit(kind string, d object) {
 			}
 		}
 		if t := str(v); len(t) > limit {
-			for !utf8.RuneStart(t[limit]) {
+			for limit > 0 && !utf8.RuneStart(t[limit]) {
 				limit--
 			}
 			d[k] = t[:limit]
@@ -184,11 +186,19 @@ func (s *Stream) parseHermes(line []byte) {
 	if s.hermesReasoning {
 		if strings.Contains(t, "└") || strings.Contains(t, "╰") {
 			s.hermesReasoning = false
+			s.hermesReasoningBytes = 0
+			return
+		}
+		s.hermesReasoningBytes += len(line)
+		if s.hermesReasoningBytes > maxHermesReasoningBytes {
+			s.hermesReasoning = false
+			s.hermesReasoningBytes = 0
 		}
 		return
 	}
 	if strings.HasPrefix(t, "┌─ Reasoning") || strings.HasPrefix(t, "╭─ Reasoning") {
 		s.hermesReasoning = true
+		s.hermesReasoningBytes = 0
 		return
 	}
 	if strings.HasPrefix(t, "Security scanner:") || strings.HasPrefix(t, "⚠ tirith security scanner") {
@@ -219,8 +229,9 @@ func (s *Stream) parseCodex(e object, typ string) object {
 			s.text(kind, id, str(item["text"]))
 		}
 	case "todo_list":
-		var entries []object
-		for _, value := range list(item["items"]) {
+		items := list(item["items"])
+		entries := make([]object, 0, len(items))
+		for _, value := range items {
 			entry := obj(value)
 			state := "pending"
 			if entry["completed"] == true {
@@ -248,7 +259,7 @@ func (s *Stream) parseCodex(e object, typ string) object {
 		if done {
 			status = completedState
 			input = nil
-			if item["status"] == failedState {
+			if item["status"] == failedState || tokenCount(item["exit_code"]) != 0 {
 				status = failedState
 			}
 		}
@@ -280,9 +291,13 @@ func (s *Stream) parseClaude(e object, typ string) object {
 			if content["is_error"] == true {
 				status = failedState
 			}
-			out := str(content["content"])
-			if out == "" {
-				raw, _ := json.Marshal(content["content"])
+			var out any
+			switch value := content["content"].(type) {
+			case nil:
+			case string:
+				out = value
+			default:
+				raw, _ := json.Marshal(value)
 				out = string(raw)
 			}
 			s.tool(str(content["tool_use_id"]), "", status, nil, out)
