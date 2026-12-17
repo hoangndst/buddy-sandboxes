@@ -29,6 +29,14 @@ const (
 	hermesResumeFailedExitCode = 3
 )
 
+type harnessRunState struct {
+	exitCode       int
+	stdoutFallback string
+	err            error
+	stream         *adapters.Stream
+	resume         bool
+}
+
 func runAgentRun(args []string) error {
 	fs := flag.NewFlagSet("agent-run", flag.ContinueOnError)
 	taskFile := fs.String("task-file", agents.DefaultTaskFile, "Path to task specification JSON")
@@ -115,22 +123,11 @@ func runAgentRun(args []string) error {
 			}
 		}
 	}
-	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
-	if resume && taskSpec.HarnessID == "hermes" && err == nil && harnessExitCode == hermesResumeFailedExitCode {
-		history := filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt")
-		if info, statErr := os.Stat(history); statErr == nil && info.Mode().IsRegular() {
-			if removeErr := removeTaskRunArtifact(responseFile); removeErr == nil {
-				if removeErr = removeTaskRunArtifact(*resultFile); removeErr == nil {
-					fmt.Fprintln(os.Stderr, "Hermes session resume failed; retrying with thread history")
-					_ = os.Unsetenv("BUDDY_RESUME")
-					_ = os.Setenv("BUDDY_PROMPT_FILE", history)
-					stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
-					resume = false
-					harnessExitCode, stdoutFallback, err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
-				}
-			}
-		}
-	}
+	run := harnessRunState{stream: stream, resume: resume}
+	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
+	run = retryHermesWithHistory(taskSpec, *taskFile, responseFile, *resultFile, epBinary, epArgs, *workDir, sigCh, run)
+	stream, resume = run.stream, run.resume
+	harnessExitCode, stdoutFallback, err := run.exitCode, run.stdoutFallback, run.err
 	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
 		if readResponseFile(responseFile) == "" {
 			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
@@ -176,6 +173,39 @@ func removeTaskRunArtifact(path string) error {
 		return nil
 	}
 	return err
+}
+
+func retryHermesWithHistory(
+	taskSpec agents.TaskSpec,
+	taskFile, responseFile, resultFile, epBinary string,
+	epArgs []string,
+	workDir string,
+	sigCh <-chan os.Signal,
+	run harnessRunState,
+) harnessRunState {
+	if !run.resume || taskSpec.HarnessID != "hermes" || run.err != nil || run.exitCode != hermesResumeFailedExitCode {
+		return run
+	}
+
+	history := filepath.Join(filepath.Dir(taskFile), "prompt-with-history.txt")
+	info, err := os.Stat(history)
+	if err != nil || !info.Mode().IsRegular() {
+		return run
+	}
+	if err = removeTaskRunArtifact(responseFile); err != nil {
+		return run
+	}
+	if err = removeTaskRunArtifact(resultFile); err != nil {
+		return run
+	}
+
+	fmt.Fprintln(os.Stderr, "Hermes session resume failed; retrying with thread history")
+	_ = os.Unsetenv("BUDDY_RESUME")
+	_ = os.Setenv("BUDDY_PROMPT_FILE", history)
+	run.stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
+	run.resume = false
+	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, workDir, sigCh, run.stream)
+	return run
 }
 
 func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
