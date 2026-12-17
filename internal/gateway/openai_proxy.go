@@ -469,11 +469,10 @@ func buildOpenAIUpstreamURL(baseURL string, clientQuery url.Values, relPath stri
 		}
 		targetHost = parsed.Hostname()
 		basePath := strings.TrimSuffix(parsed.Path, "/")
-		if strings.HasSuffix(basePath, "/v1") {
-			upstreamURL.Path = path.Clean(basePath + relPath)
-		} else {
-			upstreamURL.Path = path.Clean(basePath + "/v1" + relPath)
+		if basePath == "" {
+			basePath = "/v1"
 		}
+		upstreamURL.Path = path.Clean(basePath + relPath)
 		upstreamURL.Scheme = parsed.Scheme
 		upstreamURL.Host = parsed.Host
 		merged := cloneURLValues(clientQuery)
