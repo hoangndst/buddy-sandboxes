@@ -1069,6 +1069,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	events.phase("waking")
 	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
 	if err != nil {
+		events.phase("failed")
 		exitCode := 1
 		var nonRetryable *NonRetryableExecutionError
 		var runErr error = err
@@ -1094,6 +1095,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	prefix := enableEvents(&plan, resolveTaskHarnessID(profile, harness))
 	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md)
 	if res, err := d.deliverTaskInputs(ctx, runner, plan); err != nil {
+		events.phase("failed")
 		return res, err
 	}
 
@@ -1142,11 +1144,13 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	if len(task.TestOracle) > 0 {
 		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
+			events.phase("failed")
 			return tamperRes, tamperErr
 		}
 	}
 
 	if execErr != nil {
+		events.phase("failed")
 		if errors.Is(execErr, context.DeadlineExceeded) || errors.Is(harnessCtx.Err(), context.DeadlineExceeded) {
 			exitCode = 124
 			return store.ExecutionResult{
@@ -1167,6 +1171,9 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 
 	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
 	if !ok || err != nil {
+		if err != nil || result.Status == statusFailed {
+			events.phase("failed")
+		}
 		return result, err
 	}
 

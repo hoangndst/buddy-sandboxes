@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -87,17 +88,22 @@ func (c *capture) finish() {
 		return
 	}
 	c.closed = true
-	finished, _ := json.Marshal(map[string]string{"phase": "finished"})
-	// finish runs after the harness has exited, so it may wait for queue space
-	// while preserving the terminal event after all captured output.
-	c.queue <- store.ExecutionEvent{Type: eventTypeStatus, Data: finished, TS: time.Now().UTC()}
 	close(c.stop)
 	c.mu.Unlock()
 	<-c.done
 }
 
 func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.EventTotals) {
-	defer close(c.done)
+	var persistenceLost uint64
+	defer func() {
+		c.mu.Lock()
+		dropped := c.dropped
+		c.mu.Unlock()
+		if dropped > 0 || persistenceLost > 0 {
+			log.Printf("execution %s: dropped %d queued events and failed to persist %d events", id, dropped, persistenceLost)
+		}
+		close(c.done)
+	}()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	var batch []store.ExecutionEvent
@@ -109,6 +115,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 		defer cancel()
 		if err := sink.AppendExecutionEvents(writeCtx, id, batch); err != nil {
 			log.Printf("execution %s: append events: %v", id, err)
+			persistenceLost += uint64(len(batch))
 		}
 		batch = nil
 	}
@@ -175,6 +182,8 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				case e := <-c.queue:
 					process(e)
 				default:
+					finished, _ := json.Marshal(map[string]string{"phase": "finished"})
+					process(store.ExecutionEvent{Type: eventTypeStatus, Data: finished, TS: time.Now().UTC()})
 					flush()
 					return
 				}
@@ -226,8 +235,12 @@ func (w *lineCapture) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
 		part, rest, found := bytes.Cut(p, []byte{'\n'})
-		if !w.discard {
+		if w.discard {
+			_, _ = w.logs.Write(part)
+		} else {
 			if len(w.buf)+len(part) > 512<<10 {
+				_, _ = w.logs.Write(w.buf)
+				_, _ = w.logs.Write(part)
 				w.buf = nil
 				w.discard = true
 				w.warn("Output line exceeds 512 KiB")
@@ -238,6 +251,8 @@ func (w *lineCapture) Write(p []byte) (int, error) {
 		if found {
 			if !w.discard {
 				w.line(append(w.buf, '\n'))
+			} else {
+				_, _ = w.logs.Write([]byte{'\n'})
 			}
 			w.buf = nil
 			w.discard = false
@@ -259,6 +274,12 @@ func (w *lineCapture) plain(line []byte) {
 	_, _ = w.logs.Write(line)
 	for len(line) > 0 {
 		n := min(len(line), 64<<10)
+		for n > 0 && n < len(line) && !utf8.RuneStart(line[n]) {
+			n--
+		}
+		if n == 0 {
+			n = min(len(line), 64<<10)
+		}
 		w.sink.emit(eventTypeLog, map[string]string{"stream": w.stream, "text": strings.ReplaceAll(string(line[:n]), "\x00", "�")})
 		line = line[n:]
 	}
@@ -274,12 +295,14 @@ func (w *lineCapture) line(line []byte) {
 	}
 	if json.Unmarshal(line[len(w.prefix):], &event) != nil || event.Data == nil {
 		w.warn("Invalid runner event")
+		w.plain(line)
 		return
 	}
 	switch event.Type {
 	case "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
+		w.plain(line)
 		return
 	}
 	for key, value := range event.Data {
@@ -289,6 +312,9 @@ func (w *lineCapture) line(line []byte) {
 				limit = 16 << 10
 			}
 			if len(s) > limit {
+				for limit > 0 && !utf8.RuneStart(s[limit]) {
+					limit--
+				}
 				s = s[:limit]
 				event.Data["truncated"] = true
 			}

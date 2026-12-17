@@ -53,7 +53,8 @@ func TestExecutionEventCapture(t *testing.T) {
 	_, _ = out.Write([]byte("ignored\nlast"))
 	out.close()
 	c.finish()
-	if logs.String() != "stderr\nlast" || len(f.events) != 5 || f.events[0].Seq != 4 || f.events[1].Type != "message" || f.events[2].Type != "warning" || f.events[4].Type != "status" {
+	wantLogs := "stderr\n" + strings.Repeat("x", (512<<10)+1) + "ignored\nlast"
+	if logs.String() != wantLogs || len(f.events) != 5 || f.events[0].Seq != 4 || f.events[1].Type != "message" || f.events[2].Type != "warning" || f.events[4].Type != "status" {
 		t.Fatalf("logs=%q events=%v", logs.String(), f.events)
 	}
 	h := &TaskHandlers{store: f}

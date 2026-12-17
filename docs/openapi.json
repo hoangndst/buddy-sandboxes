@@ -5335,7 +5335,7 @@
             "in": "query",
             "name": "after",
             "schema": {
-              "format": "int64",
+              "format": "int32",
               "minimum": 0,
               "type": "integer"
             }
@@ -5371,7 +5371,7 @@
               "Content-Type": {
                 "schema": {
                   "examples": [
-                    "text/plain; charset=utf-8"
+                    "text/event-stream; charset=utf-8"
                   ],
                   "type": "string"
                 }

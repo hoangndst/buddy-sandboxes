@@ -315,9 +315,14 @@ type GetExecutionOutput struct {
 
 type GetExecutionEventsInput struct {
 	ID     string `path:"id"`
-	After  int    `query:"after" minimum:"0"`
+	After  int32  `query:"after" minimum:"0"`
 	LastID string `header:"Last-Event-ID"`
 	Follow bool   `query:"follow" default:"true"`
+}
+
+type GetExecutionEventsOutput struct {
+	ContentType string `header:"Content-Type" example:"text/event-stream; charset=utf-8"`
+	Body        []byte
 }
 
 type GetExecutionLogsInput struct {
@@ -1210,8 +1215,8 @@ func RegisterOpenAPIOperations(api huma.API) {
 				},
 			},
 		},
-	}, func(ctx context.Context, input *GetExecutionEventsInput) (*GetExecutionLogsOutput, error) {
-		return &GetExecutionLogsOutput{ContentType: "text/event-stream; charset=utf-8"}, nil
+	}, func(ctx context.Context, input *GetExecutionEventsInput) (*GetExecutionEventsOutput, error) {
+		return &GetExecutionEventsOutput{ContentType: "text/event-stream; charset=utf-8"}, nil
 	})
 
 	huma.Register(api, huma.Operation{
