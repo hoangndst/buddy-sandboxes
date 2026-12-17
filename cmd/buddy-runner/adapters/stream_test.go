@@ -160,7 +160,8 @@ func TestEmitTruncatesAtUTF8Boundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !utf8.ValidString(event.Data.Text) || len(event.Data.Text) != (64<<10)-1 || !event.Data.Truncated {
-		t.Fatalf("truncated text = %d bytes valid=%v truncated=%v", len(event.Data.Text), utf8.ValidString(event.Data.Text), event.Data.Truncated)
+		t.Fatalf("truncated text = %d bytes valid=%v truncated=%v",
+			len(event.Data.Text), utf8.ValidString(event.Data.Text), event.Data.Truncated)
 	}
 }
 
@@ -215,10 +216,14 @@ func TestCodexFileChangeAndTodoListEvents(t *testing.T) {
 	_, _ = s.Write([]byte(`{"type":"item.completed","item":{"id":"plan",` +
 		`"type":"todo_list","items":[{"text":"Run tests","completed":true}]}}` + "\n"))
 	got := output.String()
-	if !strings.Contains(got, `"type":"file_change"`) || !strings.Contains(got, `"path":"new.go"`) || !strings.Contains(got, `"op":"create"`) {
+	fileEventFound := strings.Contains(got, `"type":"file_change"`) &&
+		strings.Contains(got, `"path":"new.go"`) && strings.Contains(got, `"op":"create"`)
+	if !fileEventFound {
 		t.Fatalf("file change was not parsed: %s", got)
 	}
-	if !strings.Contains(got, `"type":"plan"`) || !strings.Contains(got, `"entries":[{"content":"Run tests","status":"completed"}]`) {
+	planEventFound := strings.Contains(got, `"type":"plan"`) &&
+		strings.Contains(got, `"entries":[{"content":"Run tests","status":"completed"}]`)
+	if !planEventFound {
 		t.Fatalf("todo list was not parsed: %s", got)
 	}
 }
