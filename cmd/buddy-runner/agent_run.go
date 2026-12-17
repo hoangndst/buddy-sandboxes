@@ -106,6 +106,18 @@ func runAgentRun(args []string) error {
 		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
 		_ = os.Setenv("BUDDY_JSONL", "1")
 	}
+	resume := false
+	if taskSpec.ThreadID != "" {
+		if stream != nil && adapters.SessionExists(stream.Harness, taskSpec.HarnessSessionID) {
+			resume = true
+			stream.Session = taskSpec.HarnessSessionID
+			_ = os.Setenv("BUDDY_RESUME", stream.Session)
+		} else if history := filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt"); len(taskSpec.HarnessID) > 0 {
+			if _, e := os.Stat(history); e == nil {
+				_ = os.Setenv("BUDDY_PROMPT_FILE", history)
+			}
+		}
+	}
 	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh, stream)
 	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
 		if readResponseFile(responseFile) == "" {
@@ -139,6 +151,10 @@ func runAgentRun(args []string) error {
 		ProposedMemories: proposedMemories,
 	}
 
+	if stream != nil {
+		resultSpec.HarnessSessionID = stream.Session
+		resultSpec.ResumeUsed = resume
+	}
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
 }
 

@@ -27,13 +27,17 @@ CODEX_ARGS=(--no-daemon --dangerously-bypass-approvals-and-sandbox)
 if [ -n "$MODEL" ]; then
     CODEX_ARGS+=(--model "$MODEL")
 fi
-CODEX_ARGS+=(exec --skip-git-repo-check)
+CODEX_ARGS+=(exec)
+if [ -n "${BUDDY_RESUME:-}" ]; then
+    CODEX_ARGS+=(resume "$BUDDY_RESUME")
+fi
+CODEX_ARGS+=(--skip-git-repo-check)
 if [ "${BUDDY_JSONL:-}" = 1 ]; then
     CODEX_ARGS+=(--json)
 fi
 CODEX_ARGS+=(-)
 
-if [ -n "$SYSTEM_PROMPT" ]; then
+if [ -n "$SYSTEM_PROMPT" ] && [ -z "${BUDDY_RESUME:-}" ]; then
     printf "%s\n\n%s" "$SYSTEM_PROMPT" "$PROMPT" | exec /usr/local/bin/codex "${CODEX_ARGS[@]}"
 elif [ -f "$PROMPT_FILE" ]; then
     exec /usr/local/bin/codex "${CODEX_ARGS[@]}" < "$PROMPT_FILE"

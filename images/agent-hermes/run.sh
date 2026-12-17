@@ -54,6 +54,9 @@ fi
 export HERMES_PROVIDER
 
 HERMES_ARGS=(chat --yolo --quiet --source tool)
+if [ -n "${BUDDY_RESUME:-}" ]; then
+    HERMES_ARGS+=(--resume "$BUDDY_RESUME")
+fi
 if [ -n "$HERMES_PROVIDER" ]; then
     HERMES_ARGS+=(--provider "$HERMES_PROVIDER")
 fi

@@ -24,20 +24,21 @@ const (
 
 // Thread groups sequential tasks into a multi-turn agent conversation.
 type Thread struct {
-	ID              string     `json:"id"`
-	Namespace       string     `json:"namespace"`
-	UserID          *string    `json:"userId,omitempty"`
-	AgentID         *string    `json:"agentId,omitempty"`
-	AgentName       *string    `json:"agentName,omitempty"`
-	WorkspaceName   string     `json:"workspaceName"`
-	Title           string     `json:"title"`
-	Status          string     `json:"status"`
-	WarmSandboxName string     `json:"warmSandboxName,omitempty"`
-	WarmState       string     `json:"warmState,omitempty"`
-	IdleExpiresAt   *time.Time `json:"idleExpiresAt,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
-	LastTaskAt      *time.Time `json:"lastTaskAt,omitempty"`
+	HarnessSessionID, SessionFingerprint string     `json:"-"`
+	ID                                   string     `json:"id"`
+	Namespace                            string     `json:"namespace"`
+	UserID                               *string    `json:"userId,omitempty"`
+	AgentID                              *string    `json:"agentId,omitempty"`
+	AgentName                            *string    `json:"agentName,omitempty"`
+	WorkspaceName                        string     `json:"workspaceName"`
+	Title                                string     `json:"title"`
+	Status                               string     `json:"status"`
+	WarmSandboxName                      string     `json:"warmSandboxName,omitempty"`
+	WarmState                            string     `json:"warmState,omitempty"`
+	IdleExpiresAt                        *time.Time `json:"idleExpiresAt,omitempty"`
+	CreatedAt                            time.Time  `json:"createdAt"`
+	UpdatedAt                            time.Time  `json:"updatedAt"`
+	LastTaskAt                           *time.Time `json:"lastTaskAt,omitempty"`
 }
 
 // ThreadFilter scopes thread listing queries.
@@ -66,7 +67,7 @@ const threadSelectColumns = `
 	th.id, th.namespace, th.user_id, th.agent_id, a.name,
 	th.workspace_name, th.title, th.status,
 	th.warm_sandbox_name, th.warm_state, th.idle_expires_at,
-	th.created_at, th.updated_at, th.last_task_at
+	th.created_at, th.updated_at, th.last_task_at, th.harness_session_id, th.session_fingerprint
 `
 
 func scanThread(row pgx.Row) (Thread, error) {
@@ -75,7 +76,7 @@ func scanThread(row pgx.Row) (Thread, error) {
 		&th.ID, &th.Namespace, &th.UserID, &th.AgentID, &th.AgentName,
 		&th.WorkspaceName, &th.Title, &th.Status,
 		&th.WarmSandboxName, &th.WarmState, &th.IdleExpiresAt,
-		&th.CreatedAt, &th.UpdatedAt, &th.LastTaskAt,
+		&th.CreatedAt, &th.UpdatedAt, &th.LastTaskAt, &th.HarnessSessionID, &th.SessionFingerprint,
 	)
 	return th, err
 }
@@ -316,7 +317,7 @@ func (p *Postgres) ClaimExpiredWarmThreads(ctx context.Context, limit int) ([]Th
 		RETURNING th.id, th.namespace, th.user_id, th.agent_id, NULL::text,
 		          th.workspace_name, th.title, th.status,
 		          th.warm_sandbox_name, th.warm_state, th.idle_expires_at,
-		          th.created_at, th.updated_at, th.last_task_at
+		          th.created_at, th.updated_at, th.last_task_at, th.harness_session_id, th.session_fingerprint
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim expired warm threads: %w", err)
@@ -377,7 +378,7 @@ func (p *Postgres) RecoverStuckSuspendingThreads(ctx context.Context, staleAfter
 		RETURNING th.id, th.namespace, th.user_id, th.agent_id, NULL::text,
 		          th.workspace_name, th.title, th.status,
 		          th.warm_sandbox_name, th.warm_state, th.idle_expires_at,
-		          th.created_at, th.updated_at, th.last_task_at
+		          th.created_at, th.updated_at, th.last_task_at, th.harness_session_id, th.session_fingerprint
 	`, ms)
 	if err != nil {
 		return nil, fmt.Errorf("claim stuck suspending threads: %w", err)
@@ -418,7 +419,7 @@ func (p *Postgres) ClaimIdleWarmThreadsOnWorkspace(ctx context.Context, namespac
 		RETURNING th.id, th.namespace, th.user_id, th.agent_id, NULL::text,
 		          th.workspace_name, th.title, th.status,
 		          th.warm_sandbox_name, th.warm_state, th.idle_expires_at,
-		          th.created_at, th.updated_at, th.last_task_at
+		          th.created_at, th.updated_at, th.last_task_at, th.harness_session_id, th.session_fingerprint
 	`, namespace, workspaceName, excludeThreadID)
 	if err != nil {
 		return nil, fmt.Errorf("claim idle warm threads on workspace: %w", err)

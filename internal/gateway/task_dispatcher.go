@@ -1008,6 +1008,11 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	d.loadThreadHistoryForPlan(ctx, agent, task)
+	if ws, ok := d.store.(warmThreadStore); ok && task.ThreadID != nil {
+		if th, e := ws.GetThread(ctx, *task.ThreadID); e == nil && th != nil {
+			agent.HarnessSessionID, agent.SessionFingerprint = th.HarnessSessionID, th.SessionFingerprint
+		}
+	}
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -1166,6 +1171,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
+	result.SessionFingerprint = plan.SessionFingerprint
 	if !ok || err != nil {
 		return result, err
 	}
@@ -1226,6 +1232,7 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 	}
 
 	result.Response = resSpec.Summary
+	result.HarnessSessionID = resSpec.HarnessSessionID
 
 	if resSpec.Verification != nil {
 		result.VerificationPassed = &resSpec.Verification.Passed
@@ -1333,7 +1340,8 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 	}{
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
 		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
-		{path: agents.DefaultSystemPromptFile, data: plan.SystemPromptText, label: "system prompt file"},
+		{path: "/run/buddy/prompt-with-history.txt", data: plan.HistoryPrompt, label: "history prompt"},
+		{path: agents.DefaultSystemPromptFile, require: plan.HistoryPrompt != nil, data: plan.SystemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
 	}
 

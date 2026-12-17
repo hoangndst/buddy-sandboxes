@@ -110,6 +110,9 @@ if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROP
 fi
 
 OPENCODE_ARGS=(run --auto)
+if [ -n "${BUDDY_RESUME:-}" ]; then
+    OPENCODE_ARGS+=(--session "$BUDDY_RESUME")
+fi
 if [ "${BUDDY_JSONL:-}" = 1 ]; then
     OPENCODE_ARGS+=(--format json)
 fi
