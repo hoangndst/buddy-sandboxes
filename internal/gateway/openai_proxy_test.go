@@ -80,7 +80,7 @@ func TestOpenAIProxyProviderConnectionProbe(t *testing.T) {
 				status = http.StatusOK
 			}
 			if request.URL.Path == "/v3/responses" {
-				status = http.StatusNotFound
+				status = http.StatusForbidden
 			}
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
 		}),
@@ -97,7 +97,7 @@ func TestOpenAIProxyProviderConnectionProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Connection != "reachable" || got.Authentication != "accepted" || got.ChatCompletions != "supported" || got.ResponsesAPI != "unsupported" {
+	if got.Connection != "reachable" || got.Authentication != "accepted" || got.ChatCompletions != "supported" || got.ResponsesAPI != providerStatusUnknown {
 		t.Fatalf("unexpected provider check: %+v", got)
 	}
 	wantPaths := []string{"GET /v3/models", "POST /v3/chat/completions", "POST /v3/responses"}

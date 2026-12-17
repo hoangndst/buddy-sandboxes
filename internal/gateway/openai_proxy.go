@@ -34,6 +34,7 @@ const (
 	mediaImageRefTokenEstimate  = int64(16_384)
 	mediaFileRefTokenEstimate   = int64(65_536)
 	providerRequestTimeout      = 15 * time.Minute
+	providerProbeTimeout        = 4 * time.Second
 	providerResponseHeaderLimit = 60 * time.Second
 	buddyAPISubject             = "buddy-api"
 	providerAuthTypeBearer      = "bearer"
@@ -146,9 +147,6 @@ func (p *openAIProxy) TestProviderConnection(ctx context.Context, cred credentia
 		ChatCompletions: providerStatusUnknown,
 		ResponsesAPI:    providerStatusUnknown,
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-
 	probes := []struct {
 		method string
 		path   string
@@ -165,7 +163,9 @@ func (p *openAIProxy) TestProviderConnection(ctx context.Context, cred credentia
 		}},
 	}
 	for _, probe := range probes {
-		status, err := p.probeProviderEndpoint(ctx, probe.method, probe.path, cred)
+		probeCtx, cancel := context.WithTimeout(ctx, providerProbeTimeout)
+		status, err := p.probeProviderEndpoint(probeCtx, probe.method, probe.path, cred)
+		cancel()
 		if err != nil {
 			continue
 		}
@@ -176,6 +176,9 @@ func (p *openAIProxy) TestProviderConnection(ctx context.Context, cred credentia
 }
 
 func updateProviderAuthentication(result *ProviderConnectionResult, status int) {
+	if result.Authentication == "accepted" {
+		return
+	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		result.Authentication = "rejected"

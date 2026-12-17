@@ -44,6 +44,7 @@ func TestValidateBaseURL(t *testing.T) {
 		{"https://secret.local", "not permitted"},
 		{"https://api.edenai.run/v3/chat/completions", "use https://api.edenai.run/v3 instead"},
 		{"https://api.openai.com/v1/models/", "use https://api.openai.com/v1 instead"},
+		{"https://api.openai.com/v1/models///", "use https://api.openai.com/v1 instead"},
 	}
 	for _, tc := range invalid {
 		err := ValidateBaseURL(tc.url)

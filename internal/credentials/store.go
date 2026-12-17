@@ -682,11 +682,12 @@ func ValidateBaseURL(rawURL string) error {
 	if err != nil {
 		return fmt.Errorf("invalid provider URL: %w", err)
 	}
-	providerPath := strings.TrimRight(strings.ToLower(u.Path), "/")
+	trimmedPath := strings.TrimRight(u.Path, "/")
+	providerPath := strings.ToLower(trimmedPath)
 	for _, endpoint := range []string{"/chat/completions", "/responses", "/embeddings", "/completions", "/models"} {
 		if strings.HasSuffix(providerPath, endpoint) {
 			baseURL := *u
-			baseURL.Path = strings.TrimRight(u.Path[:len(u.Path)-len(endpoint)], "/")
+			baseURL.Path = strings.TrimRight(trimmedPath[:len(trimmedPath)-len(endpoint)], "/")
 			baseURL.RawPath = ""
 			return fmt.Errorf("provider URL must be a base URL; use %s instead", baseURL.String())
 		}
