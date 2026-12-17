@@ -108,8 +108,10 @@ func runAgentRun(args []string) error {
 	}
 	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh, stream)
 	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
-		if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
-			fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+		if readResponseFile(responseFile) == "" {
+			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
+				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+			}
 		}
 	}
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
@@ -137,9 +139,20 @@ func runAgentRun(args []string) error {
 		ProposedMemories: proposedMemories,
 	}
 
+	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
+}
+
+func finalizeAgentRun(
+	resultFile string,
+	resultSpec agents.ResultSpec,
+	taskSpec *agents.TaskSpec,
+	harnessExitCode int,
+	workDir, pristineDir string,
+	sigCh <-chan os.Signal,
+) error {
 	// Supervisor Verification Gate & Oracle Integrity Checks
 	if len(taskSpec.TestOracle) > 0 {
-		if tamperMsg, tampered := checkOracleTampering(*workDir, *pristineDir); tampered {
+		if tamperMsg, tampered := checkOracleTampering(workDir, pristineDir); tampered {
 			resultSpec.Status = statusFailed
 			resultSpec.ExitCode = exitTamperDetected
 			resultSpec.Verification = &agents.VerificationData{
@@ -147,13 +160,13 @@ func runAgentRun(args []string) error {
 				ExitCode: exitTamperDetected,
 				Output:   tamperMsg,
 			}
-			writeResultFile(*resultFile, resultSpec)
+			writeResultFile(resultFile, resultSpec)
 			return sessionExitError(exitTamperDetected)
 		}
 	}
 
 	if harnessExitCode == 0 && taskSpec.Verify != nil && strings.TrimSpace(taskSpec.Verify.Command) != "" {
-		vData := runVerificationGate(taskSpec.Verify, *workDir, sigCh)
+		vData := runVerificationGate(taskSpec.Verify, workDir, sigCh)
 		resultSpec.Verification = vData
 		if vData.Passed {
 			resultSpec.Status = statusSucceeded
@@ -168,7 +181,7 @@ func runAgentRun(args []string) error {
 	}
 
 	if len(taskSpec.TestOracle) > 0 {
-		if tamperMsg, tampered := checkOracleTampering(*workDir, *pristineDir); tampered {
+		if tamperMsg, tampered := checkOracleTampering(workDir, pristineDir); tampered {
 			resultSpec.Status = statusFailed
 			resultSpec.ExitCode = exitTamperDetected
 			resultSpec.Verification = &agents.VerificationData{
@@ -179,7 +192,7 @@ func runAgentRun(args []string) error {
 		}
 	}
 
-	writeResultFile(*resultFile, resultSpec)
+	writeResultFile(resultFile, resultSpec)
 
 	if resultSpec.ExitCode != 0 {
 		return sessionExitError(resultSpec.ExitCode)
@@ -336,7 +349,6 @@ func executeHarnessSubprocess(
 	harnessCmd.Stdin = os.Stdin
 	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
 	if stream != nil {
-		stream.Response = &stdoutCapture
 		harnessCmd.Stdout = stream
 	}
 	harnessCmd.Stderr = os.Stderr
@@ -380,6 +392,9 @@ func executeHarnessSubprocess(
 		if harnessErr != nil {
 			if errors.Is(harnessErr, exec.ErrWaitDelay) && harnessCmd.ProcessState != nil {
 				if code := harnessCmd.ProcessState.ExitCode(); code == 0 {
+					if stream != nil {
+						return 0, stream.ResponseText(), nil
+					}
 					return 0, stdoutCapture.String(), nil
 				} else if code > 0 {
 					return code, "", nil
@@ -392,6 +407,9 @@ func executeHarnessSubprocess(
 				return exitConfig, "", nil
 			}
 			return 1, "", nil
+		}
+		if stream != nil {
+			return 0, stream.ResponseText(), nil
 		}
 		return 0, stdoutCapture.String(), nil
 	}

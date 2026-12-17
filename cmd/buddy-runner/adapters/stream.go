@@ -7,11 +7,19 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 type object = map[string]any
+
+const (
+	messageType    = "message"
+	textType       = "text"
+	completedState = "completed"
+	failedState    = "failed"
+)
 
 func obj(v any) object { m, _ := v.(object); return m }
 func str(v any) string { s, _ := v.(string); return s }
@@ -21,11 +29,19 @@ var validID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
 
 type Stream struct {
 	Harness, Nonce, Session string
-	Out, Response           io.Writer
+	Out                     io.Writer
 	buf                     []byte
 	dropping                bool
 	index                   int
+	response                string
+	hermesReasoning         bool
+	opencodeInputTokens     int64
+	opencodeOutputTokens    int64
+	opencodeCachedTokens    int64
 }
+
+// ResponseText returns the final assistant response after the last tool call.
+func (s *Stream) ResponseText() string { return s.response }
 
 func (s *Stream) Write(p []byte) (int, error) {
 	n := len(p)
@@ -86,28 +102,32 @@ func (s *Stream) text(kind, id, t string) {
 		s.index++
 		id = fmt.Sprintf("part-%d", s.index)
 	}
-	if kind == "message" {
-		_, _ = fmt.Fprintln(s.Response, t)
+	if kind == "message" && s.Harness != "hermes" {
+		s.response = t
 	}
 	s.emit(kind, object{"id": id, "text": t, "done": true})
 }
 func (s *Stream) tool(id, name, status string, input, output any) {
-	kind := "other"
-	switch strings.ToLower(name) {
-	case "bash", "shell", "command_execution":
-		kind = "execute"
-	case "read":
-		kind = "read"
-	case "edit", "write", "apply_patch":
-		kind = "edit"
-	case "grep", "glob", "web_search":
-		kind = "search"
-	case "webfetch":
-		kind = "fetch"
+	if status == "running" {
+		s.response = ""
 	}
-	d := object{"id": id, "kind": kind, "status": status}
+	d := object{"id": id, "status": status}
 	if name != "" {
 		d["name"] = name
+		kind := "other"
+		switch strings.ToLower(name) {
+		case "bash", "shell", "command_execution":
+			kind = "execute"
+		case "read":
+			kind = "read"
+		case "edit", "write", "apply_patch":
+			kind = "edit"
+		case "grep", "glob", "web_search":
+			kind = "search"
+		case "webfetch":
+			kind = "fetch"
+		}
+		d["kind"] = kind
 	}
 	if input != nil {
 		d["input"] = input
@@ -119,17 +139,7 @@ func (s *Stream) tool(id, name, status string, input, output any) {
 }
 func (s *Stream) parse(line []byte) {
 	if s.Harness == "hermes" {
-		t := strings.TrimSpace(string(line))
-		if id, ok := strings.CutPrefix(t, "session_id:"); ok {
-			if validID.MatchString(strings.TrimSpace(id)) {
-				s.Session = strings.TrimSpace(id)
-			}
-			return
-		}
-		if strings.HasPrefix(t, "Security scanner:") || strings.HasPrefix(t, "╭─ Reasoning") || strings.HasPrefix(t, "╰──") {
-			return
-		}
-		s.text("message", "", string(line))
+		s.parseHermes(line)
 		return
 	}
 	var e object
@@ -145,115 +155,190 @@ func (s *Stream) parse(line []byte) {
 	var usage object
 	switch s.Harness {
 	case "codex":
-		if typ == "thread.started" {
-			s.Session = str(e["thread_id"])
-		}
-		usage = obj(e["usage"])
-		item := obj(e["item"])
-		id := str(item["id"])
-		kind := str(item["type"])
-		done := typ == "item.completed"
-		switch kind {
-		case "agent_message", "reasoning":
-			if done {
-				if kind == "agent_message" {
-					kind = "message"
-				}
-				s.text(kind, id, str(item["text"]))
-			}
-		case "todo_list":
-			var entries []object
-			for _, v := range list(item["items"]) {
-				i := obj(v)
-				state := "pending"
-				if i["completed"] == true {
-					state = "completed"
-				}
-				entries = append(entries, object{"content": i["text"], "status": state})
-			}
-			s.emit("plan", object{"entries": entries})
-		case "file_change":
-			if done {
-				for _, v := range list(item["changes"]) {
-					c := obj(v)
-					op := map[string]string{"add": "create", "update": "edit", "delete": "delete"}[str(c["kind"])]
-					if op != "" {
-						s.emit("file_change", object{"path": c["path"], "op": op})
-					}
-				}
-			}
-		case "command_execution", "mcp_tool_call", "web_search":
-			status := "running"
-			input := item["command"]
-			if input == nil {
-				input = item["arguments"]
-			}
-			if done {
-				status = "completed"
-				input = nil
-				if item["status"] == "failed" {
-					status = "failed"
-				}
-			}
-			s.tool(id, kind, status, input, item["aggregated_output"])
-		}
+		usage = s.parseCodex(e, typ)
 	case "claude", "claude-code":
-		if typ == "system" && e["subtype"] == "init" {
-			s.Session = str(e["session_id"])
-		}
-		usage = obj(e["usage"])
-		for _, block := range list(obj(e["message"])["content"]) {
-			b := obj(block)
-			switch str(b["type"]) {
-			case "text":
-				if typ == "assistant" {
-					s.text("message", "", str(b["text"]))
-				}
-			case "thinking":
-				s.text("reasoning", "", str(b["thinking"]))
-			case "tool_use":
-				s.tool(str(b["id"]), str(b["name"]), "running", b["input"], nil)
-			case "tool_result":
-				status := "completed"
-				if b["is_error"] == true {
-					status = "failed"
-				}
-				out := str(b["content"])
-				if out == "" {
-					raw, _ := json.Marshal(b["content"])
-					out = string(raw)
-				}
-				s.tool(str(b["tool_use_id"]), "", status, nil, out)
-			}
-		}
+		usage = s.parseClaude(e, typ)
 	case "opencode":
-		if id := str(e["sessionID"]); id != "" {
-			s.Session = id
-		}
-		p := obj(e["part"])
-		id := str(p["id"])
-		switch typ {
-		case "text", "reasoning":
-			if typ == "text" {
-				typ = "message"
-			}
-			s.text(typ, id, str(p["text"]))
-		case "tool_use":
-			state := obj(p["state"])
-			status := str(state["status"])
-			if status == "error" {
-				status = "failed"
-			}
-			s.tool(str(p["callID"]), str(p["tool"]), status, state["input"], state["output"])
-		case "step_finish":
-			u := obj(p["tokens"])
-			usage = object{"input_tokens": u["input"], "output_tokens": u["output"], "cached_input_tokens": obj(u["cache"])["read"]}
-		}
+		usage = s.parseOpenCode(e, typ)
 	}
 	if !validID.MatchString(s.Session) {
 		s.Session = ""
 	}
 	if usage != nil {
-		s.emit("usage", object{"inputTokens": usage["input_tokens"], "outputTokens": usage["output_tokens"], "cachedTokens": usage["cached_input_tokens"]})
+		s.emit("usage", object{
+			"inputTokens":  usage["input_tokens"],
+			"outputTokens": usage["output_tokens"],
+			"cachedTokens": usage["cached_input_tokens"],
+		})
+	}
+}
+
+func (s *Stream) parseHermes(line []byte) {
+	t := strings.TrimSpace(string(line))
+	if id, ok := strings.CutPrefix(t, "session_id:"); ok {
+		if validID.MatchString(strings.TrimSpace(id)) {
+			s.Session = strings.TrimSpace(id)
+		}
+		return
+	}
+	if s.hermesReasoning {
+		if strings.Contains(t, "└") || strings.Contains(t, "╰") {
+			s.hermesReasoning = false
+		}
+		return
+	}
+	if strings.HasPrefix(t, "┌─ Reasoning") || strings.HasPrefix(t, "╭─ Reasoning") {
+		s.hermesReasoning = true
+		return
+	}
+	if strings.HasPrefix(t, "Security scanner:") || strings.HasPrefix(t, "⚠ tirith security scanner") {
+		return
+	}
+	if t != "" {
+		if s.response != "" {
+			s.response += "\n"
+		}
+		s.response += t
+	}
+	s.text(messageType, "", string(line))
+}
+
+func (s *Stream) parseCodex(e object, typ string) object {
+	if typ == "thread.started" {
+		s.Session = str(e["thread_id"])
+	}
+	item := obj(e["item"])
+	id, kind := str(item["id"]), str(item["type"])
+	done := typ == "item.completed"
+	switch kind {
+	case "agent_message", "reasoning":
+		if done {
+			if kind == "agent_message" {
+				kind = messageType
+			}
+			s.text(kind, id, str(item["text"]))
+		}
+	case "todo_list":
+		var entries []object
+		for _, value := range list(item["items"]) {
+			entry := obj(value)
+			state := "pending"
+			if entry["completed"] == true {
+				state = completedState
+			}
+			entries = append(entries, object{"content": entry["text"], "status": state})
+		}
+		s.emit("plan", object{"entries": entries})
+	case "file_change":
+		if done {
+			for _, value := range list(item["changes"]) {
+				change := obj(value)
+				op := map[string]string{"add": "create", "update": "edit", "delete": "delete"}[str(change["kind"])]
+				if op != "" {
+					s.emit("file_change", object{"path": change["path"], "op": op})
+				}
+			}
+		}
+	case "command_execution", "mcp_tool_call", "web_search":
+		status := "running"
+		input := item["command"]
+		if input == nil {
+			input = item["arguments"]
+		}
+		if done {
+			status = completedState
+			input = nil
+			if item["status"] == failedState {
+				status = failedState
+			}
+		}
+		s.tool(id, kind, status, input, item["aggregated_output"])
+	}
+	return obj(e["usage"])
+}
+
+func (s *Stream) parseClaude(e object, typ string) object {
+	if typ == "result" && str(e["result"]) != "" {
+		s.response = str(e["result"])
+	}
+	if typ == "system" && e["subtype"] == "init" {
+		s.Session = str(e["session_id"])
+	}
+	for _, block := range list(obj(e["message"])["content"]) {
+		content := obj(block)
+		switch str(content["type"]) {
+		case textType:
+			if typ == "assistant" {
+				s.text(messageType, "", str(content["text"]))
+			}
+		case "thinking":
+			s.text("reasoning", "", str(content["thinking"]))
+		case "tool_use":
+			s.tool(str(content["id"]), str(content["name"]), "running", content["input"], nil)
+		case "tool_result":
+			status := completedState
+			if content["is_error"] == true {
+				status = failedState
+			}
+			out := str(content["content"])
+			if out == "" {
+				raw, _ := json.Marshal(content["content"])
+				out = string(raw)
+			}
+			s.tool(str(content["tool_use_id"]), "", status, nil, out)
+		}
+	}
+	return obj(e["usage"])
+}
+
+func (s *Stream) parseOpenCode(e object, typ string) object {
+	if id := str(e["sessionID"]); id != "" {
+		s.Session = id
+	}
+	part := obj(e["part"])
+	id := str(part["id"])
+	switch typ {
+	case textType, "reasoning":
+		if typ == textType {
+			typ = messageType
+		}
+		s.text(typ, id, str(part["text"]))
+	case "tool_use":
+		state := obj(part["state"])
+		status := str(state["status"])
+		if status == "error" {
+			status = failedState
+		}
+		s.tool(str(part["callID"]), str(part["tool"]), status, state["input"], state["output"])
+	case "step_finish":
+		tokens := obj(part["tokens"])
+		s.opencodeInputTokens += tokenCount(tokens["input"])
+		s.opencodeOutputTokens += tokenCount(tokens["output"])
+		s.opencodeCachedTokens += tokenCount(obj(tokens["cache"])["read"])
+		return object{
+			"input_tokens":        s.opencodeInputTokens,
+			"output_tokens":       s.opencodeOutputTokens,
+			"cached_input_tokens": s.opencodeCachedTokens,
+		}
+	}
+	return nil
+}
+
+func tokenCount(value any) int64 {
+	switch n := value.(type) {
+	case float64:
+		return int64(n)
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case json.Number:
+		count, _ := n.Int64()
+		return count
+	case string:
+		count, _ := strconv.ParseInt(n, 10, 64)
+		return count
+	default:
+		return 0
 	}
 }
