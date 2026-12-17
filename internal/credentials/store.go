@@ -685,7 +685,10 @@ func ValidateBaseURL(rawURL string) error {
 	providerPath := strings.TrimRight(strings.ToLower(u.Path), "/")
 	for _, endpoint := range []string{"/chat/completions", "/responses", "/embeddings", "/completions", "/models"} {
 		if strings.HasSuffix(providerPath, endpoint) {
-			return fmt.Errorf("provider URL must be a base URL without an endpoint path such as %s", endpoint)
+			baseURL := *u
+			baseURL.Path = strings.TrimRight(u.Path[:len(u.Path)-len(endpoint)], "/")
+			baseURL.RawPath = ""
+			return fmt.Errorf("provider URL must be a base URL; use %s instead", baseURL.String())
 		}
 	}
 	if u.Scheme != "https" {

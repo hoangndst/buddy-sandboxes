@@ -38,6 +38,7 @@ func TestBuildOpenAIUpstreamURL(t *testing.T) {
 	tests := []struct {
 		name    string
 		baseURL string
+		path    string
 		want    string
 	}{
 		{name: "default", want: "https://api.openai.com/v1/chat/completions"},
@@ -46,10 +47,16 @@ func TestBuildOpenAIUpstreamURL(t *testing.T) {
 		{name: "Azure", baseURL: "https://get-spektro-rs.services.ai.azure.com/openai/v1", want: "https://get-spektro-rs.services.ai.azure.com/openai/v1/chat/completions"},
 		{name: "EdenAI", baseURL: "https://api.edenai.run/v3", want: "https://api.edenai.run/v3/chat/completions"},
 		{name: "custom path", baseURL: "https://proxy.example.com/custom/path/", want: "https://proxy.example.com/custom/path/chat/completions"},
+		{name: "EdenAI responses", baseURL: "https://api.edenai.run/v3", path: "/responses", want: "https://api.edenai.run/v3/responses"},
+		{name: "EdenAI models", baseURL: "https://api.edenai.run/v3", path: "/models", want: "https://api.edenai.run/v3/models"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _, err := buildOpenAIUpstreamURL(tt.baseURL, nil, "/chat/completions")
+			requestPath := tt.path
+			if requestPath == "" {
+				requestPath = "/chat/completions"
+			}
+			got, _, err := buildOpenAIUpstreamURL(tt.baseURL, nil, requestPath)
 			if err != nil {
 				t.Fatal(err)
 			}
