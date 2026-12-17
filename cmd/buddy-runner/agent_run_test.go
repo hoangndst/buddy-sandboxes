@@ -626,6 +626,43 @@ func TestStructuredStreamDoesNotSavePartialResponseOnFailure(t *testing.T) {
 	}
 }
 
+func TestAgentRunClearsStalePromptFileEnvironment(t *testing.T) {
+	t.Setenv("BUDDY_PROMPT_FILE", "/stale/prompt-with-history.txt")
+
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	taskData, err := json.Marshal(agents.TaskSpec{
+		SpecVersion: agents.SpecVersion,
+		TaskID:      "task-stale-prompt-env",
+		ExecutionID: "exec-stale-prompt-env",
+		Prompt:      "current prompt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taskFile, taskData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\n[ -z \"${BUDDY_PROMPT_FILE:-}\" ]\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harness,
+		"--workdir", workDir,
+		"--pristine-dir", filepath.Join(dir, "pristine"),
+	}); err != nil {
+		t.Fatalf("runAgentRun inherited stale prompt file: %v", err)
+	}
+}
+
 func TestReadResponseFilePreservesNormalAndBoundsHugeInput(t *testing.T) {
 	dir := t.TempDir()
 

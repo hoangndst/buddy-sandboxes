@@ -96,6 +96,7 @@ func runAgentRun(args []string) error {
 	var stream *adapters.Stream
 	_ = os.Unsetenv("BUDDY_JSONL")
 	_ = os.Unsetenv("BUDDY_RESUME")
+	_ = os.Unsetenv("BUDDY_PROMPT_FILE")
 	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
 		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
 		_ = os.Setenv("BUDDY_JSONL", "1")

@@ -1008,7 +1008,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	d.loadThreadHistoryForPlan(ctx, agent, task)
-	if ws, ok := d.store.(warmThreadStore); ok && task.ThreadID != nil {
+	if ws, ok := d.store.(warmThreadStore); ok && task.ThreadID != nil && *task.ThreadID != "" {
 		if th, e := ws.GetThread(ctx, *task.ThreadID); e == nil && th != nil {
 			agent.HarnessSessionID, agent.SessionFingerprint = th.HarnessSessionID, th.SessionFingerprint
 		}
@@ -1349,7 +1349,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
 		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
 		{path: "/run/buddy/prompt-with-history.txt", data: plan.HistoryPrompt, label: "history prompt"},
-		{path: agents.DefaultSystemPromptFile, require: plan.HistoryPrompt != nil, data: plan.SystemPromptText, label: "system prompt file"},
+		{path: agents.DefaultSystemPromptFile, require: len(plan.SystemPromptText) > 0, data: plan.SystemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
 	}
 
