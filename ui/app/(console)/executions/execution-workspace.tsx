@@ -12,12 +12,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "cn";
 
 type Detail = { label: string; value: ReactNode; wide?: boolean };
-type ExecutionTab = "response" | "logs" | "verification";
+type ExecutionTab = "activity" | "response" | "logs" | "verification";
 
 export function ExecutionWorkspace({
   details,
   defaultTab,
   hasVerificationOutput,
+  activity,
   response,
   logs,
   verification,
@@ -25,6 +26,7 @@ export function ExecutionWorkspace({
   details: Detail[];
   defaultTab: ExecutionTab;
   hasVerificationOutput: boolean;
+  activity: ReactNode;
   response: ReactNode;
   logs: ReactNode;
   verification?: ReactNode;
@@ -33,8 +35,8 @@ export function ExecutionWorkspace({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const availableTabs: ExecutionTab[] = hasVerificationOutput
-    ? ["response", "logs", "verification"]
-    : ["response", "logs"];
+    ? ["activity", "response", "logs", "verification"]
+    : ["activity", "response", "logs"];
   const selectedTab = availableTabs.find((tab) => tab === searchParams.get("tab")) ?? defaultTab;
 
   function changeTab(value: string) {
@@ -58,6 +60,7 @@ export function ExecutionWorkspace({
       <Tabs value={selectedTab} onValueChange={changeTab} className="contents">
         <div className="col-span-full flex min-w-0 items-center justify-between gap-2">
           <TabsList className="min-w-0 max-w-full shrink overflow-x-auto">
+            <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="response">Response</TabsTrigger>
             <TabsTrigger value="logs">Logs</TabsTrigger>
             {hasVerificationOutput && <TabsTrigger value="verification">Verification</TabsTrigger>}
@@ -86,6 +89,7 @@ export function ExecutionWorkspace({
             )}
           </div>
         </div>
+        <TabsContent value="activity" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">{activity}</TabsContent>
         <TabsContent value="response" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">{response}</TabsContent>
         <TabsContent value="logs" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">{logs}</TabsContent>
         {hasVerificationOutput && (

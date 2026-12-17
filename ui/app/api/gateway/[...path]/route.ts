@@ -18,7 +18,7 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
   }
   const target = buddyApiUrl(`/api/v1/${path.map(encodeURIComponent).join("/")}${new URL(request.url).search}`);
   const headers = new Headers();
-  for (const name of ["accept", "content-type", "content-disposition", "range", "idempotency-key"]) {
+  for (const name of ["accept", "content-type", "content-disposition", "range", "idempotency-key", "last-event-id"]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
@@ -38,7 +38,7 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
       signal: request.signal,
     });
     const outgoing = new Headers();
-    for (const name of ["content-type", "content-disposition", "content-length", "cache-control", "accept-ranges", "retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"]) {
+    for (const name of ["content-type", "content-disposition", "content-length", "cache-control", "accept-ranges", "retry-after", "x-accel-buffering", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"]) {
       const value = response.headers.get(name);
       if (value) outgoing.set(name, value);
     }

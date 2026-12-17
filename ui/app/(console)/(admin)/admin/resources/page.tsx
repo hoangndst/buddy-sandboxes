@@ -10,31 +10,15 @@ export const metadata = { title: "Platform resources" };
 export default async function ResourcesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; namespace?: string }>;
+  searchParams: Promise<{ tab?: string; namespace?: string | string[] }>;
 }) {
   await connection();
-  const { active, options, sandboxUsers, unavailable } = await adminNamespaces();
+  const { active, options, unavailable } = await adminNamespaces();
   const query = await searchParams;
   const tab = query.tab === "agents" || query.tab === "tasks" ? query.tab : "sandboxes";
-  const requested = query.namespace?.trim() ?? "";
-  if (requested && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(requested)) {
-    const { redirect } = await import("next/navigation");
-    redirect("/admin/resources");
-  }
-  if (requested && !options.some((item) => item.value === requested)) {
-    options.push({ value: requested, label: requested });
-  }
-  const choices =
-    tab === "sandboxes"
-      ? options.filter((item) => sandboxUsers.has(item.value) || item.value === active)
-      : options;
-  const namespace =
-    choices.find((item) => item.value === requested)?.value ||
-    (tab === "sandboxes" ? active || choices[0]?.value : "") ||
-    "";
-  const user = sandboxUsers.get(namespace);
-  const path =
-    namespace === active ? "sandboxes" : user ? `admin/users/${encodeURIComponent(user)}/sandboxes` : null;
+  const requested = typeof query.namespace === "string" ? query.namespace.trim() : "";
+  const namespace = requested || (tab === "sandboxes" ? active || options[0]?.value : "") || "";
+  const path = namespace ? `admin/sandboxes?namespace=${encodeURIComponent(namespace)}` : null;
   const sandboxes =
     tab === "sandboxes" && path
       ? await gatewayGet<{ items?: Sandbox[] }>(path)
@@ -46,8 +30,9 @@ export default async function ResourcesPage({
     <ConsoleLayout>
       <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
         <h1 className="text-3xl font-medium tracking-tight">Platform resources</h1>
-        {unavailable && <p role="status">Could not load namespaces from user accounts.</p>}
-        <Resources tab={tab} namespace={namespace} choices={choices} sandboxes={sandboxes} />
+        {unavailable ? <p role="status">Could not load namespaces.</p> :
+          requested && !options.some(item => item.value === requested) ? <p role="status">Namespace unavailable.</p> :
+        <Resources tab={tab} namespace={namespace} choices={options} sandboxes={sandboxes} />}
       </div>
     </ConsoleLayout>
   );

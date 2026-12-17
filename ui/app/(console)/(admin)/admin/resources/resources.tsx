@@ -123,11 +123,11 @@ export function Resources({
         )}
       </TabsContent>
       <TabsContent value="agents" className="min-w-0">
-        {tab === "agents" && <AgentsConsole namespace={namespace} platform />}
+        {tab === "agents" && <AgentsConsole key={namespace} namespace={namespace} platform />}
       </TabsContent>
       <TabsContent value="tasks" className="min-w-0">
         {tab === "tasks" && (
-          <TasksConsole key={namespace} namespace={namespace} platform canManageNamespace />
+          <TasksConsole key={namespace} namespace={namespace} platform />
         )}
       </TabsContent>
     </Tabs>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
+import { ExecutionActivity } from "../execution-activity";
 import { ExecutionLogs } from "@/app/(console)/executions/execution-logs";
 import { ExecutionWorkspace } from "@/app/(console)/executions/execution-workspace";
 import { CopyResponseButton } from "@/components/copy-response-button";
@@ -55,7 +56,8 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
     <ExecutionWorkspace
       details={details}
-      defaultTab={hasResponse ? "response" : "logs"}
+      activity={<ExecutionActivity id={execution.id} live={isActive} />}
+      defaultTab={isActive ? "activity" : hasResponse ? "response" : "logs"}
       hasVerificationOutput={hasVerificationOutput}
       response={
         <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">

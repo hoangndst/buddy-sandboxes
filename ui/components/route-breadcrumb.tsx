@@ -13,6 +13,7 @@ const labels: Record<string, string> = {
   resources: "Platform resources",
   runtimes: "Runtimes",
   "audit-log": "Audit log",
+  threads: "Threads",
   agents: "Agents",
   credentials: "Credentials",
   edit: "Edit",
@@ -27,7 +28,7 @@ const labels: Record<string, string> = {
   users: "Users",
 };
 
-const linkableRoutes = new Set(["/agents", "/credentials", "/sandboxes", "/tasks", "/tokens", "/admin/resources", "/admin/settings"]);
+const linkableRoutes = new Set(["/threads", "/agents", "/credentials", "/sandboxes", "/tasks", "/tokens", "/admin/resources", "/admin/settings"]);
 
 export function RouteBreadcrumb() {
   const pathname = usePathname();
