@@ -1340,6 +1340,14 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer writeCancel()
 
+	if _, err := d.executor.StreamExec(writeCtx, runner.Namespace(), runner.PodName(),
+		[]string{"/bin/sh", "-c", "rm -rf /run/buddy/skills && mkdir -p /run/buddy/skills"},
+		false, nil, nil, nil, nil); err != nil {
+		exitCode := 1
+		return store.ExecutionResult{Status: statusFailed, ExitCode: &exitCode,
+			ErrorMessage: fmt.Sprintf("reset skills staging: %v", err)}, err
+	}
+
 	inputs := []struct {
 		path    string
 		data    []byte
@@ -1349,7 +1357,8 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
 		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
 		{path: "/run/buddy/prompt-with-history.txt", data: plan.HistoryPrompt, label: "history prompt"},
-		{path: agents.DefaultSystemPromptFile, require: len(plan.SystemPromptText) > 0, data: plan.SystemPromptText, label: "system prompt file"},
+		{path: "/run/buddy/skills/manifest.json", data: []byte("[]"), label: "skills manifest", require: true},
+		{path: agents.DefaultSystemPromptFile, require: true, data: plan.SystemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
 	}
 

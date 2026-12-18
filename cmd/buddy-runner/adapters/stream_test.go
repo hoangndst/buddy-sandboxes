@@ -248,3 +248,24 @@ func TestHermesResumesAfterUnclosedReasoningBox(t *testing.T) {
 		t.Fatalf("ResponseText() = %q, want final answer", got)
 	}
 }
+
+func TestBuddyEventsWithUnknownHarness(t *testing.T) {
+	var out bytes.Buffer
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &out}
+	records := `{"buddy_event":1,"type":"status","data":{"session_id":"session-1"}}
+{"buddy_event":1,"type":"message","data":{"text":"hello "}}
+{"buddy_event":1,"type":"message","data":{"text":"world"}}
+{"buddy_event":1,"type":"tool_call","data":{"id":"call-1","input":{"command":"ls"}}}
+{"buddy_event":1,"type":"unknown","data":{}}
+`
+	if _, err := s.Write([]byte(records)); err != nil {
+		t.Fatal(err)
+	}
+	if s.Session != "session-1" || s.ResponseText() != "hello world" {
+		t.Fatalf("session=%q response=%q", s.Session, s.ResponseText())
+	}
+	if !strings.Contains(out.String(), `"command":"ls"`) ||
+		!strings.Contains(out.String(), "Skipped invalid Buddy event") {
+		t.Fatalf("events=%s", &out)
+	}
+}

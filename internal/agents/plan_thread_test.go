@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestPlanWithExecutionInjectsBoundedThreadHistory(t *testing.T) {
 	if !strings.Contains(sys, "Be concise.") {
 		t.Fatalf("expected base system prompt")
 	}
-	if !strings.HasPrefix(sys, "Be concise.") || !strings.Contains(sys, "write your final user-facing response") {
+	if sys != "Be concise." {
 		t.Fatalf("unexpected persona %q", sys)
 	}
 	sys = string(plan.HistoryPrompt)
@@ -55,5 +56,37 @@ func TestPlanWithExecutionInjectsBoundedThreadHistory(t *testing.T) {
 	}
 	if !strings.Contains(string(plan.TaskJSON), `"thread_id": "thr_123"`) {
 		t.Fatalf("expected thread_id in TaskJSON, got %s", string(plan.TaskJSON))
+	}
+}
+
+func TestPlanSessionAliases(t *testing.T) {
+	thread := "thread"
+	task := &store.Task{ID: "task", Prompt: "hello", ThreadID: &thread}
+	agent := &Agent{ID: "agent", HarnessType: "codex"}
+	initial, err := Plan(task, agent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.SessionFingerprint = initial.SessionFingerprint
+	agent.HarnessSessionID = "session-123"
+	for _, match := range []bool{true, false} {
+		if !match {
+			agent.SessionFingerprint = "changed"
+		}
+		plan, err := Plan(task, agent, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var spec TaskSpec
+		if err := json.Unmarshal(plan.TaskJSON, &spec); err != nil {
+			t.Fatal(err)
+		}
+		expected := ""
+		if match {
+			expected = "session-123"
+		}
+		if spec.SessionID != expected || spec.HarnessSessionID != expected {
+			t.Fatalf("aliases: %+v", spec)
+		}
 	}
 }

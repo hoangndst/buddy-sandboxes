@@ -66,6 +66,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "sync-skills":
+		if err := runSyncSkills(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "install":
 		if err := runInstall(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Install error: %v\n", err)

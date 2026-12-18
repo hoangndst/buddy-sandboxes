@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	statusSucceeded            = "succeeded"
-	statusFailed               = "failed"
-	exitConfig                 = 78
-	hermesResumeFailedExitCode = 3
+	statusSucceeded = "succeeded"
+	statusFailed    = "failed"
+	exitConfig      = 78
 )
 
 type harnessRunState struct {
@@ -95,6 +94,10 @@ func runAgentRun(args []string) error {
 		}
 	}
 
+	if err := syncConfiguredSkills(); err != nil {
+		return err
+	}
+
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
 	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)
 
@@ -125,16 +128,9 @@ func runAgentRun(args []string) error {
 	}
 	run := harnessRunState{stream: stream, resume: resume}
 	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
-	run = retryHermesWithHistory(taskSpec, *taskFile, responseFile, *resultFile, epBinary, epArgs, *workDir, sigCh, run)
 	stream, resume = run.stream, run.resume
 	harnessExitCode, stdoutFallback, err := run.exitCode, run.stdoutFallback, run.err
-	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
-		if readResponseFile(responseFile) == "" {
-			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
-				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
-			}
-		}
-	}
+	saveStreamResponse(stream, stdoutFallback, responseFile, harnessExitCode, err)
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -167,45 +163,16 @@ func runAgentRun(args []string) error {
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
 }
 
-func removeTaskRunArtifact(path string) error {
-	err := os.Remove(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+func saveStreamResponse(
+	stream *adapters.Stream, stdoutFallback, responseFile string, harnessExitCode int, runErr error,
+) {
+	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && runErr == nil {
+		if readResponseFile(responseFile) == "" {
+			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
+				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+			}
+		}
 	}
-	return err
-}
-
-func retryHermesWithHistory(
-	taskSpec agents.TaskSpec,
-	taskFile, responseFile, resultFile, epBinary string,
-	epArgs []string,
-	workDir string,
-	sigCh <-chan os.Signal,
-	run harnessRunState,
-) harnessRunState {
-	if !run.resume || taskSpec.HarnessID != "hermes" || run.err != nil || run.exitCode != hermesResumeFailedExitCode {
-		return run
-	}
-
-	history := filepath.Join(filepath.Dir(taskFile), "prompt-with-history.txt")
-	info, err := os.Stat(history)
-	if err != nil || !info.Mode().IsRegular() {
-		return run
-	}
-	if err = removeTaskRunArtifact(responseFile); err != nil {
-		return run
-	}
-	if err = removeTaskRunArtifact(resultFile); err != nil {
-		return run
-	}
-
-	fmt.Fprintln(os.Stderr, "Hermes session resume failed; retrying with thread history")
-	_ = os.Unsetenv("BUDDY_RESUME")
-	_ = os.Setenv("BUDDY_PROMPT_FILE", history)
-	run.stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
-	run.resume = false
-	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, workDir, sigCh, run.stream)
-	return run
 }
 
 func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
@@ -600,4 +567,13 @@ func writeResultFile(path string, resultSpec agents.ResultSpec) {
 			_ = os.Rename(tmpPath, path)
 		}
 	}
+}
+
+func syncConfiguredSkills() error {
+	if target := os.Getenv("BUDDY_SKILLS_TARGET_DIR"); target != "" {
+		if err := syncSkills("/run/buddy/skills", target); err != nil {
+			return fmt.Errorf("sync skills: %w", err)
+		}
+	}
+	return nil
 }

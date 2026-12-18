@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -661,106 +660,6 @@ func TestAgentRunClearsStalePromptFileEnvironment(t *testing.T) {
 		"--pristine-dir", filepath.Join(dir, "pristine"),
 	}); err != nil {
 		t.Fatalf("runAgentRun inherited stale prompt file: %v", err)
-	}
-}
-
-func TestAgentRunFallsBackWhenHermesResumeFails(t *testing.T) {
-	dir := t.TempDir()
-	workDir := filepath.Join(dir, "work")
-	hermesHome := filepath.Join(dir, "hermes")
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(hermesHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HERMES_HOME", hermesHome)
-	t.Setenv("BUDDY_PROMPT_FILE", "/stale/prompt.txt")
-	callsFile := filepath.Join(dir, "calls.txt")
-	t.Setenv("FALLBACK_CALLS", callsFile)
-
-	db, err := sql.Open("sqlite", filepath.Join(hermesHome, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec(`CREATE TABLE sessions (session_id TEXT PRIMARY KEY)`)
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	if _, err = db.Exec(`INSERT INTO sessions(session_id) VALUES ('old-session')`); err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	taskFile := filepath.Join(dir, "task.json")
-	resultFile := filepath.Join(dir, "result.json")
-	responseFile := filepath.Join(dir, "response.md")
-	historyFile := filepath.Join(dir, "prompt-with-history.txt")
-	if err := os.WriteFile(historyFile, []byte("prior conversation\n\ncurrent request"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	taskData, err := json.Marshal(agents.TaskSpec{
-		SpecVersion:      agents.SpecVersion,
-		TaskID:           "task-hermes-resume-fallback",
-		ExecutionID:      "exec-hermes-resume-fallback",
-		ThreadID:         "thread-1",
-		HarnessID:        "hermes",
-		HarnessSessionID: "old-session",
-		EventFormat:      "jsonl",
-		EventNonce:       "test-nonce",
-		ResponseFile:     responseFile,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(taskFile, taskData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	harness := filepath.Join(dir, "run.sh")
-	script := `#!/bin/sh
-if [ -n "${BUDDY_RESUME:-}" ]; then
-  printf 'resume:%s:%s\n' "$BUDDY_RESUME" "${BUDDY_PROMPT_FILE:-}" >> "$FALLBACK_CALLS"
-  exit 3
-fi
-printf 'cold:%s:%s\n' "${BUDDY_RESUME:-}" "${BUDDY_PROMPT_FILE:-}" >> "$FALLBACK_CALLS"
-printf 'session_id:new-session\n'
-printf 'completed from history\n'
-`
-	if err := os.WriteFile(harness, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := runAgentRun([]string{
-		"--task-file", taskFile,
-		"--result-file", resultFile,
-		"--entrypoint", harness,
-		"--workdir", workDir,
-		"--pristine-dir", filepath.Join(dir, "pristine"),
-	}); err != nil {
-		t.Fatalf("runAgentRun: %v", err)
-	}
-
-	calls, err := os.ReadFile(callsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantCalls := "resume:old-session:\ncold::" + historyFile + "\n"
-	if string(calls) != wantCalls {
-		t.Fatalf("harness calls = %q, want %q", calls, wantCalls)
-	}
-	resultData, err := os.ReadFile(resultFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result agents.ResultSpec
-	if err := json.Unmarshal(resultData, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Status != statusSucceeded || result.ResumeUsed || result.HarnessSessionID != "new-session" {
-		t.Fatalf("fallback result = %+v, want succeeded cold start with new session", result)
 	}
 }
 

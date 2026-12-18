@@ -1,0 +1,35 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+class StreamAdapterTest(unittest.TestCase):
+    def test_stream_preserves_final_response_and_session(self):
+        events = [
+            {'type': 'system', 'session_id': 's1'},
+            {'type': 'text', 'text': 'partial'},
+            {'type': 'tool_use', 'name': 'terminal', 'tool_call_id': 't1', 'input': {'command': 'pwd'}},
+            {'type': 'tool_result', 'name': 'terminal', 'tool_call_id': 't1', 'output': '/workspace'},
+            {'type': 'result', 'text': 'final', 'session_id': 's1', 'tokens': {'input': 2, 'output': 3}},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            response = Path(directory) / 'response.txt'
+            result = subprocess.run(
+                ['python3', str(Path(__file__).with_name('stream_adapter.py'))],
+                input='\n'.join(json.dumps(event) for event in events), text=True,
+                capture_output=True, check=True,
+                env=dict(os.environ, BUDDY_RESPONSE_FILE=str(response)),
+            )
+            output = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual(response.read_text(), 'final')
+            self.assertEqual(output[0]['data']['sessionId'], 's1')
+            self.assertEqual(output[-1]['data']['phase'], 'completed')
+            self.assertEqual(output[-2]['data']['outputTokens'], 3)
+            self.assertEqual(output[3]['data']['id'], 't1')
+
+
+if __name__ == '__main__':
+    unittest.main()

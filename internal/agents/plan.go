@@ -2,7 +2,6 @@ package agents
 
 import (
 	"crypto/sha256"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +11,6 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
-
-//go:embed prompts/response_instruction.md
-var responseInstruction string
 
 const (
 	SpecVersion = "buddy.agent/v1"
@@ -33,28 +29,33 @@ type TaskSpec struct {
 	EventFormat      string `json:"event_format,omitempty"`
 	EventNonce       string `json:"event_nonce,omitempty"`
 	HarnessID        string `json:"harness_id,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
 	HarnessSessionID string `json:"harness_session_id,omitempty"`
 
-	SpecVersion      string            `json:"spec_version"`
-	TaskID           string            `json:"task_id"`
-	ExecutionID      string            `json:"execution_id,omitempty"`
-	ThreadID         string            `json:"thread_id,omitempty"`
-	Attempt          int               `json:"attempt,omitempty"`
-	TargetBranch     string            `json:"target_branch,omitempty"`
-	Prompt           string            `json:"prompt"`
-	SystemPrompt     string            `json:"system_prompt,omitempty"`
-	PromptFile       string            `json:"prompt_file,omitempty"`
-	SystemPromptFile string            `json:"system_prompt_file,omitempty"`
-	MemoryFile       string            `json:"memory_file,omitempty"`
-	ResponseFile     string            `json:"response_file,omitempty"`
-	MaxSteps         int               `json:"max_steps,omitempty"`
-	Model            string            `json:"model,omitempty"`
-	Provider         string            `json:"provider,omitempty"`
-	Verify           *VerifySpec       `json:"verify,omitempty"`
-	TestOracle       []string          `json:"test_oracle,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	ProviderEnv      map[string]string `json:"provider_env,omitempty"`
-	Context          map[string]string `json:"context,omitempty"`
+	SpecVersion        string            `json:"spec_version"`
+	TaskID             string            `json:"task_id"`
+	ExecutionID        string            `json:"execution_id,omitempty"`
+	ThreadID           string            `json:"thread_id,omitempty"`
+	Attempt            int               `json:"attempt,omitempty"`
+	TargetBranch       string            `json:"target_branch,omitempty"`
+	Prompt             string            `json:"prompt"`
+	SystemPrompt       string            `json:"system_prompt,omitempty"`
+	HistoryPromptFile  string            `json:"history_prompt_file,omitempty"`
+	SkillsDir          string            `json:"skills_dir,omitempty"`
+	SessionFingerprint string            `json:"session_fingerprint,omitempty"`
+	SkillsManifestHash string            `json:"skills_manifest_hash,omitempty"`
+	PromptFile         string            `json:"prompt_file,omitempty"`
+	SystemPromptFile   string            `json:"system_prompt_file,omitempty"`
+	MemoryFile         string            `json:"memory_file,omitempty"`
+	ResponseFile       string            `json:"response_file,omitempty"`
+	MaxSteps           int               `json:"max_steps,omitempty"`
+	Model              string            `json:"model,omitempty"`
+	Provider           string            `json:"provider,omitempty"`
+	Verify             *VerifySpec       `json:"verify,omitempty"`
+	TestOracle         []string          `json:"test_oracle,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	ProviderEnv        map[string]string `json:"provider_env,omitempty"`
+	Context            map[string]string `json:"context,omitempty"`
 }
 
 // VerifySpec specifies the deterministic verification gate executed after harness exit.
@@ -512,9 +513,11 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		taskSpec.ExecutionID = exec.ID
 		taskSpec.Attempt = exec.AttemptNumber
 	}
-	effectiveSystemPrompt := appendPromptSection(agent.SystemPrompt, strings.TrimSpace(responseInstruction))
+	effectiveSystemPrompt := strings.TrimSpace(agent.SystemPrompt)
 	taskSpec.HarnessID = CanonicalHarnessID(spec.ID)
-	var historyPrompt []byte
+	taskSpec.HistoryPromptFile = "/run/buddy/prompt-with-history.txt"
+	taskSpec.SkillsDir = "/run/buddy/skills"
+	historyPrompt := []byte(task.Prompt)
 	if taskSpec.ThreadID != "" {
 		historyPrompt = []byte(appendPromptSection(formatThreadHistoryMarkdown(agent.ThreadTurns), task.Prompt))
 	}
@@ -524,9 +527,11 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, string(memoryBytes))
 	}
 	taskSpec.ResponseFile = DefaultResponseFile
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{effectiveSystemPrompt, agent.Model, image, taskSpec.HarnessID}, "\x00"))))
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{effectiveSystemPrompt, agent.Model, image, taskSpec.HarnessID, taskSpec.SkillsManifestHash}, "\x00"))))
+	taskSpec.SessionFingerprint = fingerprint
 	if taskSpec.ThreadID != "" && agent.SessionFingerprint == fingerprint {
 		taskSpec.HarnessSessionID = agent.HarnessSessionID
+		taskSpec.SessionID = agent.HarnessSessionID
 	}
 	if strings.TrimSpace(effectiveSystemPrompt) != "" {
 		taskSpec.SystemPrompt = effectiveSystemPrompt

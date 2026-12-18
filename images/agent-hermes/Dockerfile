@@ -1,7 +1,7 @@
 ARG BASE_IMAGE=buddy-sandboxes-base:local
 FROM ${BASE_IMAGE}
 
-ARG HERMES_VERSION=0.19.0
+ARG HERMES_VERSION=0.23.6
 
 USER root
 RUN mkdir -p /opt/hermes \
@@ -19,3 +19,5 @@ ENV HERMES_DISABLE_LAZY_INSTALLS=1
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "-s", "--", "/usr/local/bin/hermes"]
 CMD ["--yolo"]
+
+COPY --chmod=0755 images/agent-hermes/stream_adapter.py /etc/buddy/agent/stream_adapter.py
