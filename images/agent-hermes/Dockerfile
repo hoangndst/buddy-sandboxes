@@ -13,7 +13,7 @@ RUN mkdir -p /opt/hermes \
     && /opt/hermes/bootstrap/bin/uv python install 3.14.11 \
     && /opt/hermes/bootstrap/bin/uv venv --python 3.14.11 /opt/hermes/venv \
     && curl -fsSL --retry 5 --retry-max-time 180 --connect-timeout 15 \
-       -o /tmp/hermes-agent.tar.gz "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${HERMES_REVISION}" \
+       -o /tmp/hermes-agent.tar.gz "https://github.com/NousResearch/hermes-agent/archive/${HERMES_REVISION}.tar.gz" \
     && tar -xzf /tmp/hermes-agent.tar.gz --strip-components=1 -C /opt/hermes \
     && rm /tmp/hermes-agent.tar.gz \
     && printf 'pillow==13.0.0\n' > /opt/hermes/dependency-overrides.txt \
