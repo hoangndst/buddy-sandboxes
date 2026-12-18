@@ -7,6 +7,26 @@ import unittest
 
 
 class StreamAdapterTest(unittest.TestCase):
+    def test_result_is_emitted_after_tool_even_when_commentary_was_streamed(self):
+        events = [
+            {'type': 'text', 'text': 'partial'},
+            {'type': 'tool_use', 'name': 'terminal', 'tool_call_id': 't1'},
+            {'type': 'tool_result', 'name': 'terminal', 'tool_call_id': 't1'},
+            {'type': 'result', 'text': 'final'},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            response = Path(directory) / 'response.txt'
+            result = subprocess.run(
+                ['python3', str(Path(__file__).with_name('stream_adapter.py'))],
+                input='\n'.join(json.dumps(event) for event in events), text=True,
+                capture_output=True, check=True,
+                env=dict(os.environ, BUDDY_RESPONSE_FILE=str(response)),
+            )
+            messages = [json.loads(line)['data']['text'] for line in result.stdout.splitlines()
+                        if json.loads(line)['type'] == 'message']
+            self.assertEqual(messages, ['partial', 'final'])
+            self.assertEqual(response.read_text(), 'final')
+
     def test_stream_preserves_final_response_and_session(self):
         events = [
             {'type': 'system', 'session_id': 's1'},

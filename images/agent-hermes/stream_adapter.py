@@ -12,6 +12,7 @@ def emit(event_type, **data):
 def main():
     response = os.environ.get('BUDDY_RESPONSE_FILE', '/run/buddy/response.txt')
     chunks = []
+    streamed_since_tool = False
     for line in sys.stdin:
         try:
             event = json.loads(line)
@@ -25,6 +26,9 @@ def main():
         if kind == 'system':
             emit('status', phase='running', sessionId=event.get('session_id', ''))
         elif kind in ('tool_use', 'tool_result'):
+            if kind == 'tool_use':
+                chunks.clear()
+                streamed_since_tool = False
             data = dict(id=event.get('tool_call_id') or event.get('name', 'unknown'), name=event.get('name', 'unknown'))
             if kind == 'tool_use':
                 data.update(kind='command' if data['name'] == 'terminal' else 'tool', status='running', input=event.get('input', {}))
@@ -35,13 +39,16 @@ def main():
         elif kind == 'text':
             text = event.get('text', '')
             chunks.append(text)
+            streamed_since_tool = True
             emit('message', text=text, role='assistant')
         elif kind == 'result':
             text = event.get('text') or ''.join(chunks)
             with open(response, 'w', encoding='utf-8') as out:
                 out.write(text)
-            if not chunks and text:
+            if text and (not streamed_since_tool or ''.join(chunks) != text):
                 emit('message', text=text, role='assistant')
+                chunks[:] = [text]
+                streamed_since_tool = True
             tokens = event.get('tokens', {})
             if tokens:
                 emit('usage', inputTokens=tokens.get('input', 0), outputTokens=tokens.get('output', 0))
