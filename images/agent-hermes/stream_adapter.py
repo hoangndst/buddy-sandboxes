@@ -9,6 +9,14 @@ def emit(event_type, **data):
     print(json.dumps(dict(buddy_event=1, type=event_type, data=data)), flush=True)
 
 
+def text_value(value):
+    if value is None:
+        return ''
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
 def main():
     response = os.environ.get('BUDDY_RESPONSE_FILE', '/run/buddy/response.txt')
     chunks = []
@@ -33,16 +41,16 @@ def main():
             if kind == 'tool_use':
                 data.update(kind='command' if data['name'] == 'terminal' else 'tool', status='running', input=event.get('input', {}))
             else:
-                output = event.get('output', '')
+                output = text_value(event.get('output'))
                 data.update(status='failed' if event.get('is_error') else 'completed', output=output, truncated=len(output) >= 5003 and output.endswith('...'))
             emit('tool_call', **data)
         elif kind == 'text':
-            text = event.get('text', '')
+            text = text_value(event.get('text'))
             chunks.append(text)
             streamed_since_tool = True
             emit('message', text=text, role='assistant')
         elif kind == 'result':
-            text = event.get('text') or ''.join(chunks)
+            text = text_value(event.get('text')) or ''.join(chunks)
             with open(response, 'w', encoding='utf-8') as out:
                 out.write(text)
             if text and (not streamed_since_tool or ''.join(chunks) != text):
