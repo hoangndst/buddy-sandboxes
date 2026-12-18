@@ -22,6 +22,10 @@ const (
 	completedState          = "completed"
 	failedState             = "failed"
 	runningStatus           = "running"
+	claudeCodeHarnessID     = "claude-code"
+	claudeHarnessID         = "claude"
+	codexHarnessID          = "codex"
+	openCodeHarnessID       = "opencode"
 	maxHermesReasoningBytes = 64 << 10
 )
 
@@ -38,6 +42,9 @@ type Stream struct {
 	dropping                bool
 	index                   int
 	response                string
+	portableMessageSeen     bool
+	plainFallback           strings.Builder
+	plainFallbackTruncated  bool
 	hermesReasoning         bool
 	hermesReasoningBytes    int
 	opencodeInputTokens     int64
@@ -46,7 +53,12 @@ type Stream struct {
 }
 
 // ResponseText returns the final assistant response after the last tool call.
-func (s *Stream) ResponseText() string { return s.response }
+func (s *Stream) ResponseText() string {
+	if s.portableMessageSeen || s.response != "" {
+		return s.response
+	}
+	return s.plainFallback.String()
+}
 
 func (s *Stream) Write(p []byte) (int, error) {
 	n := len(p)
@@ -153,6 +165,9 @@ func (s *Stream) parse(line []byte) {
 		s.parseHermes(line)
 		return
 	}
+	if !s.knownHarness() {
+		s.capturePlainFallback(string(line))
+	}
 	if decodeErr != nil {
 		s.emit("warning", object{"message": "Skipped malformed harness record"})
 		s.emit("log", object{"text": string(line)})
@@ -182,6 +197,43 @@ func (s *Stream) parse(line []byte) {
 			"cachedTokens": usage["cached_input_tokens"],
 		})
 	}
+}
+
+func (s *Stream) knownHarness() bool {
+	switch s.Harness {
+	case claudeCodeHarnessID, claudeHarnessID, codexHarnessID, openCodeHarnessID, hermesHarnessID:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Stream) capturePlainFallback(line string) {
+	const limit = 64 << 10
+	if s.plainFallbackTruncated || line == "" {
+		return
+	}
+	remaining := limit - s.plainFallback.Len()
+	if remaining <= 0 {
+		s.plainFallbackTruncated = true
+		return
+	}
+	if s.plainFallback.Len() > 0 {
+		if remaining == 1 {
+			s.plainFallbackTruncated = true
+			return
+		}
+		s.plainFallback.WriteByte('\n')
+		remaining--
+	}
+	if len(line) > remaining {
+		line = line[:remaining]
+		for len(line) > 0 && !utf8.ValidString(line) {
+			line = line[:len(line)-1]
+		}
+		s.plainFallbackTruncated = true
+	}
+	s.plainFallback.WriteString(line)
 }
 
 func (s *Stream) parseHermes(line []byte) {
@@ -401,6 +453,7 @@ func (s *Stream) parseBuddy(e object) {
 		s.response = ""
 	}
 	if kind == messageType && (str(data["role"]) == "" || str(data["role"]) == "assistant") {
+		s.portableMessageSeen = true
 		s.response += str(data["text"])
 	}
 	s.emit(kind, data)

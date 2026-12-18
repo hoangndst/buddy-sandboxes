@@ -285,3 +285,47 @@ func TestBuddyRunningToolResetsResponseFallback(t *testing.T) {
 		t.Fatalf("ResponseText() = %q, want %q", got, want)
 	}
 }
+
+func TestCustomHarnessPlainOutputFallback(t *testing.T) {
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &bytes.Buffer{}}
+	_, _ = s.Write([]byte("plain result line\n"))
+	s.Flush()
+	if got, want := s.ResponseText(), "plain result line"; got != want {
+		t.Fatalf("ResponseText() = %q, want %q", got, want)
+	}
+}
+
+func TestCustomHarnessPortableMessageWinsPlainFallback(t *testing.T) {
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &bytes.Buffer{}}
+	_, _ = s.Write([]byte("plain chatter\n"))
+	_, _ = s.Write([]byte(`{"buddy_event":1,"type":"message","data":{"text":"portable answer"}}` + "\n"))
+	if got, want := s.ResponseText(), "portable answer"; got != want {
+		t.Fatalf("ResponseText() = %q, want %q", got, want)
+	}
+}
+
+func TestCustomHarnessPortableEmptyMessageSuppressesPlainFallback(t *testing.T) {
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &bytes.Buffer{}}
+	_, _ = s.Write([]byte("plain chatter\n"))
+	_, _ = s.Write([]byte(`{"buddy_event":1,"type":"message","data":{"text":"","role":"assistant"}}` + "\n"))
+	if got := s.ResponseText(); got != "" {
+		t.Fatalf("ResponseText() = %q, want explicit empty portable response", got)
+	}
+}
+
+func TestCustomHarnessJSONPlainOutputFallback(t *testing.T) {
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &bytes.Buffer{}}
+	_, _ = s.Write([]byte(`{"answer":"ok"}` + "\n"))
+	if got, want := s.ResponseText(), `{"answer":"ok"}`; got != want {
+		t.Fatalf("ResponseText() = %q, want %q", got, want)
+	}
+}
+
+func TestCustomHarnessPlainOutputFallbackIsBounded(t *testing.T) {
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &bytes.Buffer{}}
+	_, _ = s.Write([]byte(strings.Repeat("x", 80<<10) + "\n"))
+	s.Flush()
+	if got := len(s.ResponseText()); got > 64<<10 {
+		t.Fatalf("fallback length = %d, want at most 64 KiB", got)
+	}
+}

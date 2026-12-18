@@ -784,6 +784,46 @@ func TestAgentRunFallsBackToStdoutWhenResponseFileMissing(t *testing.T) {
 	}
 }
 
+func TestCustomHarnessFallsBackToPlainStdoutWithPortableCaptureEnabled(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	taskBytes, err := json.Marshal(agents.TaskSpec{
+		SpecVersion: agents.SpecVersion, TaskID: "task-custom-stdout", ExecutionID: "exec-custom-stdout",
+		HarnessID: "custom", EventFormat: "jsonl", EventNonce: "nonce", ResponseFile: responseFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taskFile, taskBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nprintf 'custom plain answer\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{"--task-file", taskFile, "--result-file", resultFile,
+		"--entrypoint", harness, "--workdir", workDir, "--pristine-dir", filepath.Join(dir, "pristine")}); err != nil {
+		t.Fatalf("runAgentRun: %v", err)
+	}
+	var result agents.ResultSpec
+	data, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary != "custom plain answer" {
+		t.Fatalf("Summary = %q, want custom plain answer", result.Summary)
+	}
+}
+
 func TestAgentRunDoesNotHangWhenBackgroundChildKeepsStdoutOpen(t *testing.T) {
 	origWaitDelay := harnessStdoutWaitDelay
 	harnessStdoutWaitDelay = 200 * time.Millisecond
