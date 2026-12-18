@@ -21,6 +21,7 @@ const (
 	textType                = "text"
 	completedState          = "completed"
 	failedState             = "failed"
+	runningStatus           = "running"
 	maxHermesReasoningBytes = 64 << 10
 )
 
@@ -395,6 +396,9 @@ func (s *Stream) parseBuddy(e object) {
 		if validID.MatchString(id) {
 			s.Session = id
 		}
+	}
+	if kind == "tool_call" && str(data["status"]) == runningStatus {
+		s.response = ""
 	}
 	if kind == messageType && (str(data["role"]) == "" || str(data["role"]) == "assistant") {
 		s.response += str(data["text"])

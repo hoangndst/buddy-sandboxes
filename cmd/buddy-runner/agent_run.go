@@ -97,6 +97,9 @@ func runAgentRun(args []string) error {
 	if err := syncConfiguredSkills(); err != nil {
 		return err
 	}
+	_ = os.Unsetenv("BUDDY_JSONL")
+	_ = os.Unsetenv("BUDDY_RESUME")
+	_ = os.Unsetenv("BUDDY_PROMPT_FILE")
 
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
 	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)
@@ -106,9 +109,6 @@ func runAgentRun(args []string) error {
 	defer signal.Stop(sigCh)
 
 	var stream *adapters.Stream
-	_ = os.Unsetenv("BUDDY_JSONL")
-	_ = os.Unsetenv("BUDDY_RESUME")
-	_ = os.Unsetenv("BUDDY_PROMPT_FILE")
 	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
 		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
 		_ = os.Setenv("BUDDY_JSONL", "1")

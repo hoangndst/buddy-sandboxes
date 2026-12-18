@@ -649,7 +649,12 @@ func TestAgentRunClearsStalePromptFileEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	harness := filepath.Join(dir, "run.sh")
-	if err := os.WriteFile(harness, []byte("#!/bin/sh\n[ -z \"${BUDDY_PROMPT_FILE:-}\" ]\n"), 0o700); err != nil {
+	adjacentPrompt := filepath.Join(dir, "prompt.txt")
+	if err := os.WriteFile(adjacentPrompt, []byte("current prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n[ \"$BUDDY_PROMPT_FILE\" = \"" + adjacentPrompt + "\" ]\n"
+	if err := os.WriteFile(harness, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := runAgentRun([]string{

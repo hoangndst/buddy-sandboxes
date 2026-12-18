@@ -269,3 +269,19 @@ func TestBuddyEventsWithUnknownHarness(t *testing.T) {
 		t.Fatalf("events=%s", &out)
 	}
 }
+
+func TestBuddyRunningToolResetsResponseFallback(t *testing.T) {
+	var out bytes.Buffer
+	s := &Stream{Harness: "custom", Nonce: "nonce", Out: &out}
+	records := `{"buddy_event":1,"type":"message","data":{"text":"progress"}}
+{"buddy_event":1,"type":"tool_call","data":{"status":"running","id":"call-1"}}
+{"buddy_event":1,"type":"message","data":{"text":"final "}}
+{"buddy_event":1,"type":"message","data":{"text":"answer"}}
+`
+	if _, err := s.Write([]byte(records)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.ResponseText(), "final answer"; got != want {
+		t.Fatalf("ResponseText() = %q, want %q", got, want)
+	}
+}
