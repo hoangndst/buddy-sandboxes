@@ -12,8 +12,10 @@ RUN mkdir -p /opt/hermes \
     && uv pip install --python /opt/hermes/bootstrap/bin/python uv==0.14.0 \
     && /opt/hermes/bootstrap/bin/uv python install 3.14.11 \
     && /opt/hermes/bootstrap/bin/uv venv --python 3.14.11 /opt/hermes/venv \
-    && curl -fsSL "https://github.com/NousResearch/hermes-agent/archive/${HERMES_REVISION}.tar.gz" \
-       | tar -xz --strip-components=1 -C /opt/hermes \
+    && curl -fsSL --retry 5 --retry-max-time 180 --connect-timeout 15 \
+       -o /tmp/hermes-agent.tar.gz "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/${HERMES_REVISION}" \
+    && tar -xzf /tmp/hermes-agent.tar.gz --strip-components=1 -C /opt/hermes \
+    && rm /tmp/hermes-agent.tar.gz \
     && printf 'pillow==13.0.0\n' > /opt/hermes/dependency-overrides.txt \
     && /opt/hermes/bootstrap/bin/uv pip install --python /opt/hermes/venv/bin/python \
        --override /opt/hermes/dependency-overrides.txt -e /opt/hermes \
