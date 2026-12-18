@@ -28,6 +28,14 @@ const (
 	exitConfig      = 78
 )
 
+type harnessRunState struct {
+	exitCode       int
+	stdoutFallback string
+	err            error
+	stream         *adapters.Stream
+	resume         bool
+}
+
 func runAgentRun(args []string) error {
 	fs := flag.NewFlagSet("agent-run", flag.ContinueOnError)
 	taskFile := fs.String("task-file", agents.DefaultTaskFile, "Path to task specification JSON")
@@ -61,21 +69,15 @@ func runAgentRun(args []string) error {
 		return sessionExitError(exitConfig)
 	}
 
-	epFields := strings.Fields(*entrypoint)
-	if len(epFields) == 0 {
-		epFields = []string{agents.DefaultEntrypoint}
-	}
-	epBinary := epFields[0]
-	if _, statErr := os.Stat(epBinary); statErr != nil {
-		if _, lookErr := exec.LookPath(epBinary); lookErr != nil {
-			resultSpec := agents.ResultSpec{
-				SpecVersion: agents.SpecVersion,
-				Status:      statusFailed,
-				ExitCode:    exitConfig,
-			}
-			writeResultFile(*resultFile, resultSpec)
-			return sessionExitError(exitConfig)
+	epBinary, epArgs, validEntrypoint := resolveAgentEntrypoint(*entrypoint)
+	if !validEntrypoint {
+		resultSpec := agents.ResultSpec{
+			SpecVersion: agents.SpecVersion,
+			Status:      statusFailed,
+			ExitCode:    exitConfig,
 		}
+		writeResultFile(*resultFile, resultSpec)
+		return sessionExitError(exitConfig)
 	}
 
 	responseFile := strings.TrimSpace(taskSpec.ResponseFile)
@@ -92,6 +94,13 @@ func runAgentRun(args []string) error {
 		}
 	}
 
+	if err := syncConfiguredSkills(); err != nil {
+		return err
+	}
+	_ = os.Unsetenv("BUDDY_JSONL")
+	_ = os.Unsetenv("BUDDY_RESUME")
+	_ = os.Unsetenv("BUDDY_PROMPT_FILE")
+
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
 	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)
 
@@ -100,20 +109,31 @@ func runAgentRun(args []string) error {
 	defer signal.Stop(sigCh)
 
 	var stream *adapters.Stream
-	_ = os.Unsetenv("BUDDY_JSONL")
-	_ = os.Unsetenv("BUDDY_RESUME")
 	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
 		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
 		_ = os.Setenv("BUDDY_JSONL", "1")
 	}
-	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epFields[1:], *workDir, sigCh, stream)
-	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && err == nil {
-		if readResponseFile(responseFile) == "" {
-			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
-				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+	resume := false
+	if taskSpec.ThreadID != "" {
+		if stream != nil && adapters.SessionExists(stream.Harness, taskSpec.HarnessSessionID) {
+			resume = true
+			stream.Session = taskSpec.HarnessSessionID
+			_ = os.Setenv("BUDDY_RESUME", stream.Session)
+		} else {
+			history := strings.TrimSpace(taskSpec.HistoryPromptFile)
+			if history == "" {
+				history = filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt")
+			}
+			if _, e := os.Stat(history); e == nil {
+				_ = os.Setenv("BUDDY_PROMPT_FILE", history)
 			}
 		}
 	}
+	run := harnessRunState{stream: stream, resume: resume}
+	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
+	stream, resume = run.stream, run.resume
+	harnessExitCode, stdoutFallback, err := run.exitCode, run.stdoutFallback, run.err
+	saveStreamResponse(stream, stdoutFallback, responseFile, harnessExitCode, err)
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -139,7 +159,37 @@ func runAgentRun(args []string) error {
 		ProposedMemories: proposedMemories,
 	}
 
+	if stream != nil {
+		resultSpec.HarnessSessionID = stream.Session
+		resultSpec.ResumeUsed = resume
+	}
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
+}
+
+func saveStreamResponse(
+	stream *adapters.Stream, stdoutFallback, responseFile string, harnessExitCode int, runErr error,
+) {
+	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && runErr == nil {
+		if readResponseFile(responseFile) == "" {
+			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
+				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
+			}
+		}
+	}
+}
+
+func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
+	fields := strings.Fields(entrypoint)
+	if len(fields) == 0 {
+		fields = []string{agents.DefaultEntrypoint}
+	}
+	binary := fields[0]
+	if _, err := os.Stat(binary); err != nil {
+		if _, err := exec.LookPath(binary); err != nil {
+			return "", nil, false
+		}
+	}
+	return binary, fields[1:], true
 }
 
 func finalizeAgentRun(
@@ -520,4 +570,13 @@ func writeResultFile(path string, resultSpec agents.ResultSpec) {
 			_ = os.Rename(tmpPath, path)
 		}
 	}
+}
+
+func syncConfiguredSkills() error {
+	if target := os.Getenv("BUDDY_SKILLS_TARGET_DIR"); target != "" {
+		if err := syncSkills("/run/buddy/skills", target); err != nil {
+			return fmt.Errorf("sync skills: %w", err)
+		}
+	}
+	return nil
 }

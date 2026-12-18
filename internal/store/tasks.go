@@ -746,16 +746,17 @@ func (p *Postgres) TransitionExecutionToVerifying(ctx context.Context, execution
 }
 
 type ExecutionResult struct {
-	Status             string // succeeded, failed, cancelled, TestTamperingDetected
-	ExitCode           *int
-	VerificationPassed *bool
-	VerificationOutput string
-	TamperDetected     bool
-	DiffStat           string
-	Diff               string
-	ErrorMessage       string
-	LogBuffer          string
-	Response           string
+	HarnessSessionID, SessionFingerprint string
+	Status                               string // succeeded, failed, cancelled, TestTamperingDetected
+	ExitCode                             *int
+	VerificationPassed                   *bool
+	VerificationOutput                   string
+	TamperDetected                       bool
+	DiffStat                             string
+	Diff                                 string
+	ErrorMessage                         string
+	LogBuffer                            string
+	Response                             string
 }
 
 // CompleteExecution records terminal results for an execution and evaluates retry budget.
@@ -800,7 +801,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 			committed = true
 		}
 		if threadID != nil && *threadID != "" {
-			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID); err != nil {
+			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID, ExecutionResult{Status: execStatus}); err != nil {
 				return false, err
 			}
 			committed = true
@@ -849,7 +850,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	if err != nil {
 		return false, err
 	}
-	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID); err != nil {
+	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID, res); err != nil {
 		return false, err
 	}
 
@@ -859,13 +860,20 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	return retried, nil
 }
 
-func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID *string, executionID string) error {
+func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID *string, executionID string, res ExecutionResult) error {
 	if threadID == nil || *threadID == "" {
 		return nil
 	}
+	if res.Status != statusSucceeded || len(res.HarnessSessionID) > 128 {
+		res.HarnessSessionID = ""
+		res.SessionFingerprint = ""
+	}
+	invalidateCoverage := res.Status == statusFailed || res.Status == statusBudgetExceeded
 	if _, err := tx.Exec(ctx, `
 		UPDATE threads
-		SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
+		SET harness_session_id=CASE WHEN $3 <> '' THEN $3 ELSE harness_session_id END,
+		    session_fingerprint=CASE WHEN $5 THEN '' WHEN $3 <> '' THEN $4 ELSE session_fingerprint END,
+		    warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
 		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
 		    updated_at = NOW()
 		WHERE id = $1
@@ -878,7 +886,7 @@ func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID
 			    AND e2.id <> $2
 			    AND e2.status IN ('running', 'verifying')
 		  )
-	`, *threadID, executionID); err != nil {
+	`, *threadID, executionID, res.HarnessSessionID, res.SessionFingerprint, invalidateCoverage); err != nil {
 		return fmt.Errorf("transition thread warm_state on completion: %w", err)
 	}
 	return nil

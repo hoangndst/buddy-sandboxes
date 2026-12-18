@@ -626,6 +626,81 @@ func TestStructuredStreamDoesNotSavePartialResponseOnFailure(t *testing.T) {
 	}
 }
 
+func TestAgentRunClearsStalePromptFileEnvironment(t *testing.T) {
+	t.Setenv("BUDDY_PROMPT_FILE", "/stale/prompt-with-history.txt")
+
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	taskData, err := json.Marshal(agents.TaskSpec{
+		SpecVersion: agents.SpecVersion,
+		TaskID:      "task-stale-prompt-env",
+		ExecutionID: "exec-stale-prompt-env",
+		Prompt:      "current prompt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taskFile, taskData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(dir, "run.sh")
+	adjacentPrompt := filepath.Join(dir, "prompt.txt")
+	if err := os.WriteFile(adjacentPrompt, []byte("current prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n[ \"$BUDDY_PROMPT_FILE\" = \"" + adjacentPrompt + "\" ]\n"
+	if err := os.WriteFile(harness, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{
+		"--task-file", taskFile,
+		"--result-file", resultFile,
+		"--entrypoint", harness,
+		"--workdir", workDir,
+		"--pristine-dir", filepath.Join(dir, "pristine"),
+	}); err != nil {
+		t.Fatalf("runAgentRun inherited stale prompt file: %v", err)
+	}
+}
+
+func TestAgentRunUsesConfiguredHistoryPromptOnColdStart(t *testing.T) {
+	t.Setenv("BUDDY_PROMPT_FILE", "/stale/prompt.txt")
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	history := filepath.Join(dir, "custom-history.txt")
+	if err := os.WriteFile(history, []byte("history"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	taskData, err := json.Marshal(agents.TaskSpec{
+		SpecVersion: agents.SpecVersion, TaskID: "task-history-prompt", ExecutionID: "exec-history-prompt",
+		ThreadID: "thread-1", HistoryPromptFile: history,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taskFile, taskData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(dir, "run.sh")
+	script := "#!/bin/sh\n[ \"$BUDDY_PROMPT_FILE\" = \"" + history + "\" ]\n"
+	if err := os.WriteFile(harness, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{"--task-file", taskFile, "--result-file", filepath.Join(dir, "result.json"),
+		"--entrypoint", harness, "--workdir", workDir, "--pristine-dir", filepath.Join(dir, "pristine")}); err != nil {
+		t.Fatalf("runAgentRun did not use configured history prompt: %v", err)
+	}
+}
+
 func TestReadResponseFilePreservesNormalAndBoundsHugeInput(t *testing.T) {
 	dir := t.TempDir()
 
@@ -706,6 +781,46 @@ func TestAgentRunFallsBackToStdoutWhenResponseFileMissing(t *testing.T) {
 	want := "## Review Summary\nAll checks look good."
 	if res.Summary != want {
 		t.Fatalf("Summary = %q, want %q", res.Summary, want)
+	}
+}
+
+func TestCustomHarnessFallsBackToPlainStdoutWithPortableCaptureEnabled(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskFile := filepath.Join(dir, "task.json")
+	resultFile := filepath.Join(dir, "result.json")
+	responseFile := filepath.Join(dir, "response.md")
+	taskBytes, err := json.Marshal(agents.TaskSpec{
+		SpecVersion: agents.SpecVersion, TaskID: "task-custom-stdout", ExecutionID: "exec-custom-stdout",
+		HarnessID: "custom", EventFormat: "jsonl", EventNonce: "nonce", ResponseFile: responseFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taskFile, taskBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nprintf 'custom plain answer\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAgentRun([]string{"--task-file", taskFile, "--result-file", resultFile,
+		"--entrypoint", harness, "--workdir", workDir, "--pristine-dir", filepath.Join(dir, "pristine")}); err != nil {
+		t.Fatalf("runAgentRun: %v", err)
+	}
+	var result agents.ResultSpec
+	data, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary != "custom plain answer" {
+		t.Fatalf("Summary = %q, want custom plain answer", result.Summary)
 	}
 }
 

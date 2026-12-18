@@ -204,13 +204,12 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 }
 
 func enableEvents(plan *agents.RunPlan, harness string) string {
-	if plan.IsCustomHarness {
-		return ""
-	}
-	switch harness {
-	case agents.HarnessClaudeCode, agents.HarnessCodex, agents.HarnessOpenCode, agents.HarnessHermes:
-	default:
-		return ""
+	if !plan.IsCustomHarness {
+		switch harness {
+		case agents.HarnessClaudeCode, agents.HarnessCodex, agents.HarnessOpenCode, agents.HarnessHermes:
+		default:
+			return ""
+		}
 	}
 	var spec agents.TaskSpec
 	if json.Unmarshal(plan.TaskJSON, &spec) != nil {
@@ -306,7 +305,7 @@ func (w *lineCapture) line(line []byte) {
 		return
 	}
 	switch event.Type {
-	case "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", eventTypeLog:
+	case eventTypeStatus, "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
 		w.plain(line[len(w.prefix):])

@@ -72,7 +72,7 @@ func TestPlanPureDeterministic(t *testing.T) {
 	if spec.PromptFile != DefaultPromptFile {
 		t.Fatalf("expected prompt file %q, got %q", DefaultPromptFile, spec.PromptFile)
 	}
-	if !strings.HasPrefix(spec.SystemPrompt, "Follow zero-downtime rules") || !strings.Contains(spec.SystemPrompt, DefaultResponseFile) {
+	if spec.SystemPrompt != "Follow zero-downtime rules" {
 		t.Fatalf("unexpected system prompt: %q", spec.SystemPrompt)
 	}
 	if spec.SystemPromptFile != DefaultSystemPromptFile {
@@ -690,7 +690,7 @@ func TestPlanWithMemories(t *testing.T) {
 	}
 }
 
-func TestPlanSetsResponseFileAndInstruction(t *testing.T) {
+func TestPlanKeepsResponseFileOutOfPersona(t *testing.T) {
 	task := &store.Task{ID: "task-resp-1", Prompt: "summarize repo"}
 	agent := &Agent{
 		ID:          "agent-resp-1",
@@ -709,7 +709,7 @@ func TestPlanSetsResponseFileAndInstruction(t *testing.T) {
 	if spec.ResponseFile != DefaultResponseFile {
 		t.Fatalf("expected ResponseFile %q, got %q", DefaultResponseFile, spec.ResponseFile)
 	}
-	if !strings.Contains(spec.SystemPrompt, DefaultResponseFile) {
-		t.Fatalf("expected SystemPrompt to instruct writing %s, got %q", DefaultResponseFile, spec.SystemPrompt)
+	if spec.SystemPrompt != "" {
+		t.Fatalf("expected empty persona, got %q", spec.SystemPrompt)
 	}
 }

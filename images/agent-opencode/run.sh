@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+/opt/buddy/bin/buddy-runner sync-skills --target "$HOME/.config/opencode/skills"
+
 TASK_FILE="${BUDDY_TASK_FILE:-/run/buddy/task.json}"
 if [ ! -f "$TASK_FILE" ]; then
     echo "Task specification file not found: $TASK_FILE" >&2
@@ -110,6 +112,9 @@ if [ -n "$INSTRUCTION_PATH" ] || [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROP
 fi
 
 OPENCODE_ARGS=(run --auto)
+if [ -n "${BUDDY_RESUME:-}" ]; then
+    OPENCODE_ARGS+=(--session "$BUDDY_RESUME")
+fi
 if [ "${BUDDY_JSONL:-}" = 1 ]; then
     OPENCODE_ARGS+=(--format json)
 fi

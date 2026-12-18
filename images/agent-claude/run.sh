@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+/opt/buddy/bin/buddy-runner sync-skills --target "$HOME/.claude/skills"
+
 TASK_FILE="${BUDDY_TASK_FILE:-/run/buddy/task.json}"
 if [ ! -f "$TASK_FILE" ]; then
     echo "Task specification file not found: $TASK_FILE" >&2
@@ -37,6 +39,9 @@ elif [ -n "$SYSTEM_PROMPT" ]; then
     CLAUDE_ARGS+=(--append-system-prompt "$SYSTEM_PROMPT")
 fi
 CLAUDE_ARGS+=(-p)
+if [ -n "${BUDDY_RESUME:-}" ]; then
+    CLAUDE_ARGS+=(--resume "$BUDDY_RESUME")
+fi
 if [ "${BUDDY_JSONL:-}" = 1 ]; then
     CLAUDE_ARGS+=(--output-format stream-json --verbose)
 fi

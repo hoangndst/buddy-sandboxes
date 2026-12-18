@@ -1008,6 +1008,11 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	d.loadThreadHistoryForPlan(ctx, agent, task)
+	if ws, ok := d.store.(warmThreadStore); ok && task.ThreadID != nil && *task.ThreadID != "" {
+		if th, e := ws.GetThread(ctx, *task.ThreadID); e == nil && th != nil {
+			agent.HarnessSessionID, agent.SessionFingerprint = th.HarnessSessionID, th.SessionFingerprint
+		}
+	}
 	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -1140,12 +1145,28 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	_ = logWriter.Close()
 	fullLog := logWriter.String()
 
+	result, succeeded, err := d.finishHarnessExecution(ctx, task, exec, profile, runner, harnessCtx, exitCode, execErr, fullLog)
+	result.SessionFingerprint = plan.SessionFingerprint
+	finalSuccess = succeeded
+	return result, err
+}
+
+func (d *TaskDispatcher) finishHarnessExecution(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	runner RunnerInstance,
+	harnessCtx context.Context,
+	exitCode int,
+	execErr error,
+	fullLog string,
+) (store.ExecutionResult, bool, error) {
 	if len(task.TestOracle) > 0 {
 		if tamperRes, tamperErr := d.verifyTestOracleFromControlPlane(ctx, runner.Namespace(), runner.PodName(), fullLog); tamperErr != nil {
-			return tamperRes, tamperErr
+			return tamperRes, false, tamperErr
 		}
 	}
-
 	if execErr != nil {
 		if errors.Is(execErr, context.DeadlineExceeded) || errors.Is(harnessCtx.Err(), context.DeadlineExceeded) {
 			exitCode = 124
@@ -1154,7 +1175,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 				ExitCode:     &exitCode,
 				ErrorMessage: "execution total deadline exceeded",
 				LogBuffer:    fullLog,
-			}, execErr
+			}, false, execErr
 		}
 		exitCode = 1
 		return store.ExecutionResult{
@@ -1162,24 +1183,17 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			ExitCode:     &exitCode,
 			ErrorMessage: fmt.Sprintf("stream exec: %v", execErr),
 			LogBuffer:    fullLog,
-		}, execErr
+		}, false, execErr
 	}
-
 	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
 	if !ok || err != nil {
-		return result, err
+		return result, false, err
 	}
-
-	// 6. Extract Git Diff when running against a workspace (skip for scratch runs without a git repo)
 	if strings.TrimSpace(task.WorkspaceName) != "" {
-		diffStat, diffPatch := d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
-		result.DiffStat = diffStat
-		result.Diff = diffPatch
+		result.DiffStat, result.Diff = d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
 	}
-
 	result.Status = statusSucceeded
-	finalSuccess = true
-	return result, nil
+	return result, true, nil
 }
 
 func (d *TaskDispatcher) evaluateInGuestResult(
@@ -1226,6 +1240,7 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 	}
 
 	result.Response = resSpec.Summary
+	result.HarnessSessionID = resSpec.HarnessSessionID
 
 	if resSpec.Verification != nil {
 		result.VerificationPassed = &resSpec.Verification.Passed
@@ -1325,6 +1340,14 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer writeCancel()
 
+	if _, err := d.executor.StreamExec(writeCtx, runner.Namespace(), runner.PodName(),
+		[]string{"/bin/sh", "-c", "rm -rf /run/buddy/skills && mkdir -p /run/buddy/skills"},
+		false, nil, nil, nil, nil); err != nil {
+		exitCode := 1
+		return store.ExecutionResult{Status: statusFailed, ExitCode: &exitCode,
+			ErrorMessage: fmt.Sprintf("reset skills staging: %v", err)}, err
+	}
+
 	inputs := []struct {
 		path    string
 		data    []byte
@@ -1333,7 +1356,9 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 	}{
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
 		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
-		{path: agents.DefaultSystemPromptFile, data: plan.SystemPromptText, label: "system prompt file"},
+		{path: "/run/buddy/prompt-with-history.txt", data: plan.HistoryPrompt, label: "history prompt"},
+		{path: "/run/buddy/skills/manifest.json", data: []byte("[]"), label: "skills manifest", require: true},
+		{path: agents.DefaultSystemPromptFile, require: true, data: plan.SystemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
 	}
 

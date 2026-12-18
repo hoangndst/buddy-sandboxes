@@ -171,3 +171,52 @@ The execution follows a strict lifecycle managed by `buddy-runner agent-run`:
 2. If the agent harness exits 0, but the verification command fails (exit code != 0 or timeout exceeded), `status` is marked `"failed"` and task execution fails with `verification gate failed`.
 3. If the agent harness exits non-zero, the verification command is skipped, and `status` is marked `"failed"` with the harness exit code.
 4. If no verification command is configured in `task.json`, the execution status directly reflects harness exit code 0.
+
+## Native sessions and image adapters
+
+`prompt.txt` contains only the current user turn. `prompt-with-history.txt`
+contains the conversation rendered as User and Assistant messages, followed by
+that turn. Images use the current prompt for native resume and the history
+prompt for cold starts. `system-prompt.txt` contains the persona and Agent Home
+memories. Skills are staged separately, without injecting their full text into
+the persona. The dispatcher clears the system prompt even when it is empty.
+
+Task metadata includes `history_prompt_file`, `skills_dir`, `session_id`,
+`session_fingerprint`, `event_format`, and `event_nonce`. These fields are read
+from `task.json`. They are not task-provided environment variables. Session
+fingerprints include the image, model, harness, effective persona and memories,
+and `skills_manifest_hash` (empty until skills are attached).
+
+`/run/buddy/skills/manifest.json` is an array of objects containing `slug`,
+`name`, `description`, `hash`, and `dir`. Managed directories use the
+`buddy-<slug>` prefix. Images install them with:
+
+```sh
+/opt/buddy/bin/buddy-runner sync-skills --source /run/buddy/skills --target "$HOME/.agents/skills"
+```
+
+The command replaces and prunes only `buddy-*` entries, preserving user skills.
+Targets must be absolute paths. Copies reject unsafe path traversal and links.
+Custom images can set `BUDDY_SKILLS_TARGET_DIR` in their container environment
+to request automatic synchronization before the entrypoint starts.
+
+Images may emit `buddy-jsonl-v1` on stdout. Each line is an object with
+`buddy_event: 1`, `type`, and an object-valued `data`. Supported types are
+`status`, `reasoning`, `message`, `tool_call`, `plan`, `file_change`, `usage`,
+`log`, `warning`, and `error`. Lines are limited to 512 KiB. Status events can
+provide `data.sessionId`; assistant message events provide `data.text`.
+The supervisor frames events with the execution nonce and retains assistant
+text as a response fallback. Existing harness event parsers remain supported.
+
+New adapters can write clean assistant text to `/run/buddy/response.txt`.
+The `response_file` task field and `BUDDY_RESPONSE_FILE` remain authoritative;
+older images using `/run/buddy/response.md` remain compatible. The supervisor
+collects the clean response and `result.json` before verification.
+
+Hermes images perform native resume and an exit-code-3 cold retry locally.
+A retry uses the history prompt and clears the failed attempt's response.
+The generic supervisor does not implement harness-specific retries.
+
+Skill synchronization copies regular files and directories only. Symbolic links
+are skipped, including links within a skill, so linked content must be packaged
+as regular files. Only `buddy-` entries are replaced in native skill directories.

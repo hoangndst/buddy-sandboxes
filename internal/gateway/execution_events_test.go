@@ -3,14 +3,62 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
+
+func TestEnableEventsForCustomHarness(t *testing.T) {
+	plan := &agents.RunPlan{IsCustomHarness: true, TaskJSON: []byte(`{"spec_version":"buddy.agent/v1","task_id":"task","prompt":"run"}`)}
+	prefix := enableEvents(plan, "custom")
+	if !strings.HasPrefix(prefix, "::buddy-event:") {
+		t.Fatalf("event prefix = %q, want portable event prefix", prefix)
+	}
+	var spec agents.TaskSpec
+	if err := json.Unmarshal(plan.TaskJSON, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.EventFormat != "jsonl" || spec.EventNonce == "" {
+		t.Fatalf("task event settings = format %q nonce %q", spec.EventFormat, spec.EventNonce)
+	}
+	var logs bytes.Buffer
+	c := &capture{queue: make(chan store.ExecutionEvent, 2)}
+	w := lineCapture{sink: c, logs: &logs, stream: "stdout", prefix: prefix}
+	_, _ = w.Write([]byte(prefix + `{"type":"message","data":{"text":"portable"}}` + "\n"))
+	if len(c.queue) != 1 || (<-c.queue).Type != "message" {
+		t.Fatalf("portable event was not captured; queued %d events", len(c.queue))
+	}
+}
+
+func TestLineCapturePersistsPortableStatus(t *testing.T) {
+	var logs bytes.Buffer
+	c := &capture{queue: make(chan store.ExecutionEvent, 2)}
+	w := lineCapture{sink: c, logs: &logs, stream: "stdout", prefix: "nonce "}
+	_, _ = w.Write([]byte(`nonce {"type":"status","data":{"phase":"running","sessionId":"session-1"}}` + "\n"))
+	if got := len(c.queue); got != 1 {
+		t.Fatalf("queued %d events, want one status event", got)
+	}
+	event := <-c.queue
+	if event.Type != eventTypeStatus {
+		t.Fatalf("event type = %q, want status", event.Type)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(event.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["phase"] != "running" || data["sessionId"] != "session-1" {
+		t.Fatalf("status data = %#v", data)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("status frame leaked to plain logs: %q", logs.String())
+	}
+}
 
 type eventFixture struct {
 	TaskStore

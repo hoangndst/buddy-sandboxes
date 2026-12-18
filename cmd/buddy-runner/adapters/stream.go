@@ -16,9 +16,16 @@ type object = map[string]any
 
 const (
 	messageType             = "message"
+	reasoningType           = "reasoning"
+	errorType               = "error"
 	textType                = "text"
 	completedState          = "completed"
 	failedState             = "failed"
+	runningStatus           = "running"
+	claudeCodeHarnessID     = "claude-code"
+	claudeHarnessID         = "claude"
+	codexHarnessID          = "codex"
+	openCodeHarnessID       = "opencode"
 	maxHermesReasoningBytes = 64 << 10
 )
 
@@ -35,6 +42,9 @@ type Stream struct {
 	dropping                bool
 	index                   int
 	response                string
+	portableMessageSeen     bool
+	plainFallback           strings.Builder
+	plainFallbackTruncated  bool
 	hermesReasoning         bool
 	hermesReasoningBytes    int
 	opencodeInputTokens     int64
@@ -43,7 +53,12 @@ type Stream struct {
 }
 
 // ResponseText returns the final assistant response after the last tool call.
-func (s *Stream) ResponseText() string { return s.response }
+func (s *Stream) ResponseText() string {
+	if s.portableMessageSeen || s.response != "" {
+		return s.response
+	}
+	return s.plainFallback.String()
+}
 
 func (s *Stream) Write(p []byte) (int, error) {
 	n := len(p)
@@ -104,7 +119,7 @@ func (s *Stream) text(kind, id, t string) {
 		s.index++
 		id = fmt.Sprintf("part-%d", s.index)
 	}
-	if kind == "message" && s.Harness != "hermes" {
+	if kind == messageType && s.Harness != "hermes" {
 		s.response = t
 	}
 	s.emit(kind, object{"id": id, "text": t, "done": true})
@@ -140,18 +155,27 @@ func (s *Stream) tool(id, name, status string, input, output any) {
 	s.emit("tool_call", d)
 }
 func (s *Stream) parse(line []byte) {
+	var e object
+	decodeErr := json.Unmarshal(line, &e)
+	if decodeErr == nil && e["buddy_event"] != nil {
+		s.parseBuddy(e)
+		return
+	}
 	if s.Harness == "hermes" {
 		s.parseHermes(line)
 		return
 	}
-	var e object
-	if json.Unmarshal(line, &e) != nil {
+	if !s.knownHarness() {
+		s.capturePlainFallback(string(line))
+	}
+	if decodeErr != nil {
 		s.emit("warning", object{"message": "Skipped malformed harness record"})
+		s.emit("log", object{"text": string(line)})
 		return
 	}
 	typ := str(e["type"])
-	if typ == "error" || typ == "turn.failed" {
-		s.emit("error", object{"message": str(e["message"]) + str(obj(e["error"])["message"])})
+	if typ == errorType || typ == "turn.failed" {
+		s.emit(errorType, object{"message": str(e["message"]) + str(obj(e[errorType])["message"])})
 		return
 	}
 	var usage object
@@ -173,6 +197,43 @@ func (s *Stream) parse(line []byte) {
 			"cachedTokens": usage["cached_input_tokens"],
 		})
 	}
+}
+
+func (s *Stream) knownHarness() bool {
+	switch s.Harness {
+	case claudeCodeHarnessID, claudeHarnessID, codexHarnessID, openCodeHarnessID, hermesHarnessID:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Stream) capturePlainFallback(line string) {
+	const limit = 64 << 10
+	if s.plainFallbackTruncated || line == "" {
+		return
+	}
+	remaining := limit - s.plainFallback.Len()
+	if remaining <= 0 {
+		s.plainFallbackTruncated = true
+		return
+	}
+	if s.plainFallback.Len() > 0 {
+		if remaining == 1 {
+			s.plainFallbackTruncated = true
+			return
+		}
+		s.plainFallback.WriteByte('\n')
+		remaining--
+	}
+	if len(line) > remaining {
+		line = line[:remaining]
+		for len(line) > 0 && !utf8.ValidString(line) {
+			line = line[:len(line)-1]
+		}
+		s.plainFallbackTruncated = true
+	}
+	s.plainFallback.WriteString(line)
 }
 
 func (s *Stream) parseHermes(line []byte) {
@@ -221,7 +282,7 @@ func (s *Stream) parseCodex(e object, typ string) object {
 	id, kind := str(item["id"]), str(item["type"])
 	done := typ == "item.completed"
 	switch kind {
-	case "agent_message", "reasoning":
+	case "agent_message", reasoningType:
 		if done {
 			if kind == "agent_message" {
 				kind = messageType
@@ -283,7 +344,7 @@ func (s *Stream) parseClaude(e object, typ string) object {
 				s.text(messageType, "", str(content["text"]))
 			}
 		case "thinking":
-			s.text("reasoning", "", str(content["thinking"]))
+			s.text(reasoningType, "", str(content["thinking"]))
 		case "tool_use":
 			s.tool(str(content["id"]), str(content["name"]), "running", content["input"], nil)
 		case "tool_result":
@@ -313,7 +374,7 @@ func (s *Stream) parseOpenCode(e object, typ string) object {
 	part := obj(e["part"])
 	id := str(part["id"])
 	switch typ {
-	case textType, "reasoning":
+	case textType, reasoningType:
 		if typ == textType {
 			typ = messageType
 		}
@@ -321,7 +382,7 @@ func (s *Stream) parseOpenCode(e object, typ string) object {
 	case "tool_use":
 		state := obj(part["state"])
 		status := str(state["status"])
-		if status == "error" {
+		if status == errorType {
 			status = failedState
 		}
 		s.tool(str(part["callID"]), str(part["tool"]), status, state["input"], state["output"])
@@ -356,4 +417,44 @@ func tokenCount(value any) int64 {
 	default:
 		return 0
 	}
+}
+
+// parseBuddy accepts normalized records independently of the harness identifier.
+func (s *Stream) parseBuddy(e object) {
+	kind := str(e["type"])
+	data := obj(e["data"])
+	valid := false
+	switch kind {
+	case "status", reasoningType, messageType, "tool_call", "plan", "file_change", "usage", "log", "warning", errorType:
+		valid = true
+	}
+	if e["buddy_event"] != float64(1) || !valid || data == nil {
+		s.emit("warning", object{"message": "Skipped invalid Buddy event"})
+		return
+	}
+	for snake, camel := range map[string]string{
+		"session_id": "sessionId", "input_tokens": "inputTokens",
+		"output_tokens": "outputTokens", "cached_tokens": "cachedTokens", "tool_call_id": "id",
+	} {
+		if value, ok := data[snake]; ok {
+			if _, exists := data[camel]; !exists {
+				data[camel] = value
+			}
+			delete(data, snake)
+		}
+	}
+	if kind == "status" {
+		id := str(data["sessionId"])
+		if validID.MatchString(id) {
+			s.Session = id
+		}
+	}
+	if kind == "tool_call" && str(data["status"]) == runningStatus {
+		s.response = ""
+	}
+	if kind == messageType && (str(data["role"]) == "" || str(data["role"]) == "assistant") {
+		s.portableMessageSeen = true
+		s.response += str(data["text"])
+	}
+	s.emit(kind, data)
 }

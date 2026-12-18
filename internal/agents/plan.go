@@ -1,7 +1,7 @@
 package agents
 
 import (
-	_ "embed"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,34 +24,38 @@ const (
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
 )
 
-//go:embed prompts/response_instruction.md
-var responseFileInstructionRaw string
-
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
 type TaskSpec struct {
-	HarnessID        string            `json:"harness_id,omitempty"`
-	EventFormat      string            `json:"event_format,omitempty"`
-	EventNonce       string            `json:"event_nonce,omitempty"`
-	SpecVersion      string            `json:"spec_version"`
-	TaskID           string            `json:"task_id"`
-	ExecutionID      string            `json:"execution_id,omitempty"`
-	ThreadID         string            `json:"thread_id,omitempty"`
-	Attempt          int               `json:"attempt,omitempty"`
-	TargetBranch     string            `json:"target_branch,omitempty"`
-	Prompt           string            `json:"prompt"`
-	SystemPrompt     string            `json:"system_prompt,omitempty"`
-	PromptFile       string            `json:"prompt_file,omitempty"`
-	SystemPromptFile string            `json:"system_prompt_file,omitempty"`
-	MemoryFile       string            `json:"memory_file,omitempty"`
-	ResponseFile     string            `json:"response_file,omitempty"`
-	MaxSteps         int               `json:"max_steps,omitempty"`
-	Model            string            `json:"model,omitempty"`
-	Provider         string            `json:"provider,omitempty"`
-	Verify           *VerifySpec       `json:"verify,omitempty"`
-	TestOracle       []string          `json:"test_oracle,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	ProviderEnv      map[string]string `json:"provider_env,omitempty"`
-	Context          map[string]string `json:"context,omitempty"`
+	EventFormat      string `json:"event_format,omitempty"`
+	EventNonce       string `json:"event_nonce,omitempty"`
+	HarnessID        string `json:"harness_id,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	HarnessSessionID string `json:"harness_session_id,omitempty"`
+
+	SpecVersion        string            `json:"spec_version"`
+	TaskID             string            `json:"task_id"`
+	ExecutionID        string            `json:"execution_id,omitempty"`
+	ThreadID           string            `json:"thread_id,omitempty"`
+	Attempt            int               `json:"attempt,omitempty"`
+	TargetBranch       string            `json:"target_branch,omitempty"`
+	Prompt             string            `json:"prompt"`
+	SystemPrompt       string            `json:"system_prompt,omitempty"`
+	HistoryPromptFile  string            `json:"history_prompt_file,omitempty"`
+	SkillsDir          string            `json:"skills_dir,omitempty"`
+	SessionFingerprint string            `json:"session_fingerprint,omitempty"`
+	SkillsManifestHash string            `json:"skills_manifest_hash,omitempty"`
+	PromptFile         string            `json:"prompt_file,omitempty"`
+	SystemPromptFile   string            `json:"system_prompt_file,omitempty"`
+	MemoryFile         string            `json:"memory_file,omitempty"`
+	ResponseFile       string            `json:"response_file,omitempty"`
+	MaxSteps           int               `json:"max_steps,omitempty"`
+	Model              string            `json:"model,omitempty"`
+	Provider           string            `json:"provider,omitempty"`
+	Verify             *VerifySpec       `json:"verify,omitempty"`
+	TestOracle         []string          `json:"test_oracle,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	ProviderEnv        map[string]string `json:"provider_env,omitempty"`
+	Context            map[string]string `json:"context,omitempty"`
 }
 
 // VerifySpec specifies the deterministic verification gate executed after harness exit.
@@ -62,6 +66,9 @@ type VerifySpec struct {
 
 // ResultSpec represents the execution result record written to /run/buddy/result.json.
 type ResultSpec struct {
+	HarnessSessionID string `json:"harness_session_id,omitempty"`
+	ResumeUsed       bool   `json:"resume_used,omitempty"`
+
 	SpecVersion      string            `json:"spec_version"`
 	Status           string            `json:"status"` // succeeded, failed
 	ExitCode         int               `json:"exit_code"`
@@ -92,20 +99,21 @@ type ThreadTurn struct {
 
 // Agent represents the agent execution profile.
 type Agent struct {
-	ID                         string            `json:"id"`
-	Name                       string            `json:"name"`
-	HarnessType                string            `json:"harnessType"`
-	Provider                   string            `json:"provider,omitempty"`
-	Model                      string            `json:"model"`
-	ModelAllowlist             []string          `json:"modelAllowlist,omitempty"`
-	SystemPrompt               string            `json:"systemPrompt,omitempty"`
-	MaxSteps                   int               `json:"maxSteps,omitempty"`
-	VerificationCommand        string            `json:"verificationCommand,omitempty"`
-	VerificationTimeoutSeconds int               `json:"verificationTimeoutSeconds,omitempty"`
-	TimeoutSeconds             int               `json:"timeoutSeconds,omitempty"`
-	Env                        map[string]string `json:"env,omitempty"`
-	Memories                   []ProposedMemory  `json:"memories,omitempty"`
-	ThreadTurns                []ThreadTurn      `json:"threadTurns,omitempty"`
+	HarnessSessionID, SessionFingerprint string            `json:"-"`
+	ID                                   string            `json:"id"`
+	Name                                 string            `json:"name"`
+	HarnessType                          string            `json:"harnessType"`
+	Provider                             string            `json:"provider,omitempty"`
+	Model                                string            `json:"model"`
+	ModelAllowlist                       []string          `json:"modelAllowlist,omitempty"`
+	SystemPrompt                         string            `json:"systemPrompt,omitempty"`
+	MaxSteps                             int               `json:"maxSteps,omitempty"`
+	VerificationCommand                  string            `json:"verificationCommand,omitempty"`
+	VerificationTimeoutSeconds           int               `json:"verificationTimeoutSeconds,omitempty"`
+	TimeoutSeconds                       int               `json:"timeoutSeconds,omitempty"`
+	Env                                  map[string]string `json:"env,omitempty"`
+	Memories                             []ProposedMemory  `json:"memories,omitempty"`
+	ThreadTurns                          []ThreadTurn      `json:"threadTurns,omitempty"`
 }
 
 // AgentFromStore converts a store.Agent into an Agent model.
@@ -132,6 +140,8 @@ func AgentFromStore(p *store.Agent) *Agent {
 
 // RunPlan is the immutable, pure specification describing sandbox execution parameters.
 type RunPlan struct {
+	HistoryPrompt              []byte
+	SessionFingerprint         string
 	Image                      string
 	Provider                   string
 	Command                    []string
@@ -478,7 +488,6 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 	sanitizedEnv := sanitizeAgentEnv(agent.Env)
 
 	taskSpec := TaskSpec{
-		HarnessID:   CanonicalHarnessID(spec.ID),
 		SpecVersion: SpecVersion,
 		TaskID:      task.ID,
 		Prompt:      task.Prompt,
@@ -504,9 +513,13 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		taskSpec.ExecutionID = exec.ID
 		taskSpec.Attempt = exec.AttemptNumber
 	}
-	effectiveSystemPrompt := agent.SystemPrompt
-	if threadHistory := formatThreadHistoryMarkdown(agent.ThreadTurns); threadHistory != "" {
-		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, threadHistory)
+	effectiveSystemPrompt := strings.TrimSpace(agent.SystemPrompt)
+	taskSpec.HarnessID = CanonicalHarnessID(spec.ID)
+	taskSpec.HistoryPromptFile = "/run/buddy/prompt-with-history.txt"
+	taskSpec.SkillsDir = "/run/buddy/skills"
+	historyPrompt := []byte(task.Prompt)
+	if taskSpec.ThreadID != "" {
+		historyPrompt = []byte(appendPromptSection(formatThreadHistoryMarkdown(agent.ThreadTurns), task.Prompt))
 	}
 	memoryBytes := formatAgentMemoriesMarkdown(agent.Memories)
 	if len(memoryBytes) > 0 {
@@ -514,8 +527,11 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, string(memoryBytes))
 	}
 	taskSpec.ResponseFile = DefaultResponseFile
-	if instruction := strings.TrimSpace(responseFileInstructionRaw); instruction != "" {
-		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, instruction)
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{effectiveSystemPrompt, agent.Model, image, taskSpec.HarnessID, taskSpec.SkillsManifestHash}, "\x00"))))
+	taskSpec.SessionFingerprint = fingerprint
+	if taskSpec.ThreadID != "" && agent.SessionFingerprint == fingerprint {
+		taskSpec.HarnessSessionID = agent.HarnessSessionID
+		taskSpec.SessionID = agent.HarnessSessionID
 	}
 	if strings.TrimSpace(effectiveSystemPrompt) != "" {
 		taskSpec.SystemPrompt = effectiveSystemPrompt
@@ -550,11 +566,11 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 	}
 
 	return RunPlan{
-		Image:                      image,
-		Provider:                   provider,
-		Command:                    command,
-		TaskJSON:                   taskJSON,
-		PromptText:                 promptBytes,
+		Image:      image,
+		Provider:   provider,
+		Command:    command,
+		TaskJSON:   taskJSON,
+		PromptText: promptBytes, HistoryPrompt: historyPrompt, SessionFingerprint: fingerprint,
 		SystemPromptText:           sysPromptBytes,
 		MemoryText:                 memoryBytes,
 		RequiresWorkspace:          requiresWorkspace,
@@ -635,23 +651,18 @@ func formatThreadHistoryMarkdown(turns []ThreadTurn) string {
 	}
 	const header = "# Prior Thread Conversation\n\n"
 	entries := make([]string, 0, len(turns))
-	for i, turn := range turns {
+	for _, turn := range turns {
 		prompt := strings.TrimSpace(turn.Prompt)
 		response := strings.TrimSpace(turn.Response)
 		if prompt == "" && response == "" {
 			continue
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "## Turn %d", i+1)
-		if turn.Status != "" {
-			fmt.Fprintf(&b, " (%s)", turn.Status)
-		}
-		b.WriteString("\n")
 		if prompt != "" {
-			fmt.Fprintf(&b, "**User:** %s\n", prompt)
+			fmt.Fprintf(&b, "User: %s\n", prompt)
 		}
 		if response != "" {
-			fmt.Fprintf(&b, "**Assistant:** %s\n", response)
+			fmt.Fprintf(&b, "Assistant: %s\n", response)
 		}
 		b.WriteString("\n")
 		entries = append(entries, b.String())

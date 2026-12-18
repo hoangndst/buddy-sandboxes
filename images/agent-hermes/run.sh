@@ -32,6 +32,7 @@ MAX_STEPS="${BUDDY_MAX_STEPS:-$(jq -r '.max_steps // empty' "$TASK_FILE")}"
 
 HERMES_DIR="${HERMES_HOME:-$HOME/.hermes}"
 mkdir -p "$HERMES_DIR"
+/opt/buddy/bin/buddy-runner sync-skills --target "$HERMES_DIR/skills"
 
 if [ -f "$SYS_PROMPT_FILE" ]; then
     cp "$SYS_PROMPT_FILE" "$HERMES_DIR/SOUL.md"
@@ -53,7 +54,15 @@ elif [ -n "${OPENAI_BASE_URL:-}" ]; then
 fi
 export HERMES_PROVIDER
 
-HERMES_ARGS=(chat --yolo --quiet --source tool)
+HERMES_ARGS=(chat --yolo --source tool)
+EVENT_FORMAT=$(jq -r '.event_format // empty' "$TASK_FILE")
+if [ "$EVENT_FORMAT" = jsonl ]; then
+    HERMES_ARGS+=(--format stream-json)
+else
+    HERMES_ARGS+=(--quiet)
+fi
+SESSION_ID=$(jq -r '.session_id // empty' "$TASK_FILE")
+SESSION_ID="${SESSION_ID:-${BUDDY_RESUME:-}}"
 if [ -n "$HERMES_PROVIDER" ]; then
     HERMES_ARGS+=(--provider "$HERMES_PROVIDER")
 fi
@@ -63,6 +72,23 @@ fi
 if [ -n "$MAX_STEPS" ] && [ "$MAX_STEPS" -gt 0 ] 2>/dev/null; then
     HERMES_ARGS+=(--max-turns "$MAX_STEPS")
 fi
-HERMES_ARGS+=(-q "$PROMPT")
-
-exec /usr/local/bin/hermes "${HERMES_ARGS[@]}"
+run_hermes() {
+    if [ "$EVENT_FORMAT" = jsonl ]; then
+        /usr/local/bin/hermes "${HERMES_ARGS[@]}" "$@" | /opt/hermes/venv/bin/python /etc/buddy/agent/stream_adapter.py
+        local statuses=("${PIPESTATUS[@]}")
+        if [ "${statuses[0]}" -ne 0 ]; then return "${statuses[0]}"; fi
+        return "${statuses[1]}"
+    fi
+    /usr/local/bin/hermes "${HERMES_ARGS[@]}" "$@"
+}
+if [ -n "$SESSION_ID" ] && [ -f "$HERMES_DIR/state.db" ]; then
+    set +e
+    run_hermes --resume "$SESSION_ID" -q "$PROMPT"
+    code=$?
+    set -e
+    if [ "$code" -ne 3 ]; then exit "$code"; fi
+    rm -f "${BUDDY_RESPONSE_FILE:-/run/buddy/response.txt}"
+fi
+HISTORY_FILE=$(jq -r '.history_prompt_file // "/run/buddy/prompt-with-history.txt"' "$TASK_FILE")
+if [ -f "$HISTORY_FILE" ]; then PROMPT=$(cat "$HISTORY_FILE"); fi
+run_hermes -q "$PROMPT"
