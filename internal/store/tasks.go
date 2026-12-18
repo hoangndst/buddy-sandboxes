@@ -801,7 +801,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 			committed = true
 		}
 		if threadID != nil && *threadID != "" {
-			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID, ExecutionResult{}); err != nil {
+			if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, executionID, ExecutionResult{Status: execStatus}); err != nil {
 				return false, err
 			}
 			committed = true
@@ -868,10 +868,11 @@ func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID
 		res.HarnessSessionID = ""
 		res.SessionFingerprint = ""
 	}
+	invalidateCoverage := res.Status == statusFailed || res.Status == statusBudgetExceeded
 	if _, err := tx.Exec(ctx, `
 		UPDATE threads
 		SET harness_session_id=CASE WHEN $3 <> '' THEN $3 ELSE harness_session_id END,
-		    session_fingerprint=CASE WHEN $3 <> '' THEN $4 ELSE session_fingerprint END,
+		    session_fingerprint=CASE WHEN $5 THEN '' WHEN $3 <> '' THEN $4 ELSE session_fingerprint END,
 		    warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
 		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
 		    updated_at = NOW()
@@ -885,7 +886,7 @@ func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID
 			    AND e2.id <> $2
 			    AND e2.status IN ('running', 'verifying')
 		  )
-	`, *threadID, executionID, res.HarnessSessionID, res.SessionFingerprint); err != nil {
+	`, *threadID, executionID, res.HarnessSessionID, res.SessionFingerprint, invalidateCoverage); err != nil {
 		return fmt.Errorf("transition thread warm_state on completion: %w", err)
 	}
 	return nil

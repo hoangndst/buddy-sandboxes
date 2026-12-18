@@ -454,6 +454,61 @@ func TestCompleteExecutionResetsThreadWarmStateOnCancelledAndBudgetExceeded(t *t
 	}
 }
 
+func TestFailedThreadTurnInvalidatesSessionCoverage(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+	ns := fmt.Sprintf("ns-thread-gap-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name, display_name) VALUES($1, $2)`, ns, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+	agentID := fmt.Sprintf("agent-thread-gap-%d", time.Now().UnixNano())
+	harness := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{ID: agentID, Name: "Gap Agent", HarnessID: &harness,
+		OwnerKind: "namespace", OwnerNamespace: ns, Enabled: true}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	thread, err := db.CreateThread(ctx, &Thread{ID: fmt.Sprintf("thr-gap-%d", time.Now().UnixNano()),
+		Namespace: ns, UserID: &userID, AgentID: &agentID, WorkspaceName: "ws-gap", Status: ThreadStatusActive})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	_ = mustCreateThreadTask(t, db, userID, ns, thread.ID, agentID, "first turn", 1)
+	firstClaim := mustClaimExecution(t, db, "worker-gap")
+	if _, err := db.CompleteExecution(ctx, firstClaim.ID, ExecutionResult{Status: "succeeded", Response: "first answer",
+		HarnessSessionID: "native-session", SessionFingerprint: "coverage-1"}, ""); err != nil {
+		t.Fatalf("complete first turn: %v", err)
+	}
+	failed := mustCreateThreadTask(t, db, userID, ns, thread.ID, agentID, "turn missed before harness", 1)
+	failedClaim := mustClaimExecution(t, db, "worker-gap")
+	if failedClaim.TaskID != failed.ID {
+		t.Fatalf("claimed task %s, want failed turn %s", failedClaim.TaskID, failed.ID)
+	}
+	if err := db.SetThreadRunningTurn(ctx, thread.ID, "sbx-gap"); err != nil {
+		t.Fatalf("set running turn: %v", err)
+	}
+	if _, err := db.CompleteExecution(ctx, failedClaim.ID, ExecutionResult{Status: "failed", ErrorMessage: "credential unavailable"}, ""); err != nil {
+		t.Fatalf("complete failed turn: %v", err)
+	}
+	got, err := db.GetThread(ctx, thread.ID)
+	if err != nil {
+		t.Fatalf("get thread: %v", err)
+	}
+	if got.HarnessSessionID != "native-session" || got.SessionFingerprint != "" {
+		t.Fatalf("session coverage after failed turn = (%q, %q), want retained ID and cleared fingerprint", got.HarnessSessionID, got.SessionFingerprint)
+	}
+	turns, err := db.ListRecentCompletedThreadTurns(ctx, thread.ID, "", 10)
+	if err != nil {
+		t.Fatalf("list reconstructed turns: %v", err)
+	}
+	if len(turns) != 2 || turns[1].Prompt != "turn missed before harness" || turns[1].Status != statusFailed {
+		t.Fatalf("reconstructed turns = %+v, want failed turn in history", turns)
+	}
+	_ = mustCreateThreadTask(t, db, userID, ns, thread.ID, agentID, "next turn", 1)
+}
+
 func TestCompleteExecutionTerminalDoesNotReleaseActiveRetryTurn(t *testing.T) {
 	db, userID := newTasksTestDatabase(t)
 	ctx := t.Context()
