@@ -1,5 +1,7 @@
 export type EventData = Record<string, unknown> & {
   id?: string;
+  key?: string;
+  command?: string;
   text?: string;
   done?: boolean;
   final?: boolean;
@@ -143,20 +145,24 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
           )
       : undefined;
   const key =
-    tool && data.id
-      ? "tool:" + data.id
-      : finalSnapshot
-        ? finalSnapshot[0]
-        : textPart && data.id
-          ? type + ":" + data.id
-          : textPart &&
-              last?.[1].type === type &&
-              !last[1].data.id &&
-              !last[1].data.final
-            ? last[0]
-            : ["plan", "usage", "status"].includes(type)
-              ? type
-              : String(seq);
+    typeof data.key === "string" && data.key
+      ? data.key
+      : tool && data.id
+        ? "tool:" + data.id
+        : type === "file_change" && (data.path || data.id)
+          ? "file:" + (data.path || data.id)
+          : finalSnapshot
+            ? finalSnapshot[0]
+            : textPart && data.id
+              ? type + ":" + data.id
+              : textPart &&
+                  last?.[1].type === type &&
+                  !last[1].data.id &&
+                  !last[1].data.final
+                ? last[0]
+                : ["plan", "usage", "status"].includes(type)
+                  ? type
+                  : String(seq);
   const previous = rows.get(key)?.data;
   if (previous && tool) {
     const merged = { ...previous };

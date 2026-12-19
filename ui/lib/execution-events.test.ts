@@ -211,3 +211,38 @@ test("folds all AI element event types (subagent, file_change, plan, reasoning, 
   const errEvent = [...rows.values()].find((f) => f.type === "error");
   assert.equal(errEvent?.data.message, "rate limited");
 });
+
+test("replaces plan and file_change entries in place by canonical key", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, {
+    seq: 1,
+    type: "plan",
+    data: { key: "plan", entries: [{ content: "A", status: "pending" }] },
+  });
+  foldEvent(rows, {
+    seq: 2,
+    type: "plan",
+    data: { key: "plan", entries: [{ content: "A", status: "in_progress" }] },
+  });
+  foldEvent(rows, {
+    seq: 3,
+    type: "plan",
+    data: { key: "plan", entries: [{ content: "A", status: "completed" }] },
+  });
+  assert.equal(rows.size, 1);
+  assert.equal(rows.get("plan")?.data.entries?.[0].status, "completed");
+
+  foldEvent(rows, {
+    seq: 4,
+    type: "file_change",
+    data: { path: "calc.py", op: "create", diff: "+add" },
+  });
+  foldEvent(rows, {
+    seq: 5,
+    type: "file_change",
+    data: { path: "calc.py", op: "edit", diff: "+add\n+mul" },
+  });
+  assert.equal(rows.size, 2);
+  assert.equal(rows.get("file:calc.py")?.data.op, "edit");
+  assert.equal(rows.get("file:calc.py")?.data.diff, "+add\n+mul");
+});

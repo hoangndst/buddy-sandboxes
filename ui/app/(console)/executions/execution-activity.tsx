@@ -334,11 +334,13 @@ export function ExecutionActivity({
                 ? (d.input as Record<string, unknown>)
                 : {};
             const command =
-              typeof d.input === "string"
-                ? d.input
-                : typeof input.command === "string"
-                  ? input.command
-                  : undefined;
+              typeof d.command === "string"
+                ? d.command
+                : typeof d.input === "string"
+                  ? d.input
+                  : typeof input.command === "string"
+                    ? input.command
+                    : undefined;
             const rawToolStatus =
               d.is_error || d.error ? "failed" : d.status || "running";
             const toolStatus =
@@ -349,31 +351,12 @@ export function ExecutionActivity({
               )
                 ? "completed"
                 : rawToolStatus;
-            if (Array.isArray(input.todos)) {
-              const entries = input.todos
-                .filter(
-                  (t): t is Record<string, unknown> =>
-                    Boolean(t) && typeof t === "object",
-                )
-                .map((t) => {
-                  const raw = String(t.status ?? "pending");
-                  const status =
-                    !live &&
-                    !resuming &&
-                    ["in_progress", "inProgress", "running"].includes(raw)
-                      ? initialStatus === "cancelled" ||
-                        initialStatus === "failed"
-                        ? initialStatus
-                        : "pending"
-                      : raw;
-                  return {
-                    content: String(t.content ?? t.title ?? t.step ?? "Step"),
-                    status,
-                  };
-                });
-              if (entries.length > 0) return <Plan key={key} entries={entries} />;
-            }
-            if (typeof input.subagent_type === "string" || (typeof input.prompt === "string" && typeof input.description === "string")) {
+            const isSubagent =
+              d.kind === "subagent" ||
+              typeof input.subagent_type === "string" ||
+              (typeof input.prompt === "string" &&
+                typeof input.description === "string");
+            if (isSubagent) {
               const out = [d.output, d.error]
                 .filter((v) => v != null && eventText(v).trim() !== "")
                 .map(eventText)
@@ -396,11 +379,11 @@ export function ExecutionActivity({
                 />
               );
             }
-            if (command)
+            if (d.kind === "execute" || (!d.kind && command))
               return (
                 <Terminal
                   key={key}
-                  command={command}
+                  command={command ?? d.name ?? "command"}
                   status={toolStatus}
                   output={
                     [d.output, d.error]
@@ -486,8 +469,20 @@ export function ExecutionActivity({
               />
             );
           }
-          case "plan":
-            return <Plan key={key} entries={d.entries ?? []} />;
+          case "plan": {
+            const entries = (d.entries ?? []).map((entry) => {
+              const status =
+                !live &&
+                !resuming &&
+                ["in_progress", "inProgress", "running"].includes(entry.status)
+                  ? initialStatus === "cancelled" || initialStatus === "failed"
+                    ? initialStatus
+                    : "pending"
+                  : entry.status;
+              return { ...entry, status };
+            });
+            return <Plan key={key} entries={entries} />;
+          }
           case "file_change":
             return (
               <FileTree
