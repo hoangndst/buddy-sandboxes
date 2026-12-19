@@ -20,6 +20,7 @@ RUN set -eu \
     && mv "$AGY_BIN" /opt/antigravity/bin/agy \
     && test -x /opt/antigravity/bin/agy
 
+USER root
 COPY images/agent-antigravity/agy-wrapper.sh /usr/local/bin/agy
 RUN chmod 0755 /usr/local/bin/agy
 

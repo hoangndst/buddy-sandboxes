@@ -21,22 +21,23 @@ type rpcResult struct {
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
 // for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
 type Driver struct {
-	starter     drivers.ProcessStarter
-	proc        drivers.Process
-	stdin       io.WriteCloser
-	events      chan drivers.Event
-	nextID      atomic.Int64
-	writeMu     sync.Mutex
-	mu          sync.Mutex
-	pending     map[int64]chan rpcResult
-	permOptions map[string][]map[string]any
-	promptID    int64
-	sessionID   string
-	started     bool
-	closed      bool
-	eventsOnce  sync.Once
-	cancelFn    context.CancelFunc
-	wg          sync.WaitGroup
+	starter      drivers.ProcessStarter
+	proc         drivers.Process
+	stdin        io.WriteCloser
+	events       chan drivers.Event
+	nextID       atomic.Int64
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	pending      map[int64]chan rpcResult
+	permOptions  map[string][]map[string]any
+	promptID     int64
+	sessionID    string
+	started      bool
+	closed       bool
+	eventsClosed bool
+	eventsOnce   sync.Once
+	cancelFn     context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // New constructs an ACP stdio driver.
@@ -226,7 +227,7 @@ func (d *Driver) Close() error {
 func (d *Driver) closeEvents() {
 	d.eventsOnce.Do(func() {
 		d.mu.Lock()
-		d.closed = true
+		d.eventsClosed = true
 		d.mu.Unlock()
 		close(d.events)
 	})
@@ -418,7 +419,7 @@ func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
 
 func (d *Driver) emit(kind string, data map[string]any) {
 	d.mu.Lock()
-	closed := d.closed
+	closed := d.eventsClosed
 	d.mu.Unlock()
 	if closed {
 		return

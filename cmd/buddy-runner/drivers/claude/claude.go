@@ -19,18 +19,19 @@ const (
 
 // Driver speaks Claude Code's bidirectional stream-json protocol over stdio.
 type Driver struct {
-	starter    drivers.ProcessStarter
-	proc       drivers.Process
-	stdin      io.WriteCloser
-	events     chan drivers.Event
-	writeMu    sync.Mutex
-	mu         sync.Mutex
-	sessionID  string
-	started    bool
-	closed     bool
-	eventsOnce sync.Once
-	cancelFn   context.CancelFunc
-	wg         sync.WaitGroup
+	starter      drivers.ProcessStarter
+	proc         drivers.Process
+	stdin        io.WriteCloser
+	events       chan drivers.Event
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	sessionID    string
+	started      bool
+	closed       bool
+	eventsClosed bool
+	eventsOnce   sync.Once
+	cancelFn     context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // New constructs a Claude driver. If starter is nil, os/exec is used.
@@ -180,7 +181,7 @@ func (d *Driver) Close() error {
 func (d *Driver) closeEvents() {
 	d.eventsOnce.Do(func() {
 		d.mu.Lock()
-		d.closed = true
+		d.eventsClosed = true
 		d.mu.Unlock()
 		close(d.events)
 	})
@@ -287,7 +288,7 @@ func (d *Driver) emitUsageAndResult(msg map[string]any) {
 
 func (d *Driver) emit(kind string, data map[string]any) {
 	d.mu.Lock()
-	closed := d.closed
+	closed := d.eventsClosed
 	d.mu.Unlock()
 	if closed {
 		return
