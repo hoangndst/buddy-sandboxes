@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
 
 type fakeDriver struct {
@@ -16,6 +20,8 @@ type fakeDriver struct {
 	inputs []drivers.InputResponse
 	steers []string
 	cancel int
+	closed bool
+	sid    string
 }
 
 func (f *fakeDriver) Start(context.Context, drivers.RunConfig) error { return nil }
@@ -38,8 +44,21 @@ func (f *fakeDriver) Cancel(context.Context) error {
 	return nil
 }
 func (f *fakeDriver) Events() <-chan drivers.Event { return f.events }
-func (f *fakeDriver) SessionID() string            { return "sess-1" }
-func (f *fakeDriver) Close() error                 { close(f.events); return nil }
+func (f *fakeDriver) SessionID() string {
+	if f.sid != "" {
+		return f.sid
+	}
+	return "sess-1"
+}
+func (f *fakeDriver) Close() error {
+	f.mu.Lock()
+	if !f.closed {
+		f.closed = true
+		close(f.events)
+	}
+	f.mu.Unlock()
+	return nil
+}
 
 func TestSelectDriverForHarness(t *testing.T) {
 	cases := map[string]string{
@@ -81,8 +100,53 @@ func TestControlLoopAndEventWriter(t *testing.T) {
 	fd.events <- drivers.Event{Type: drivers.EventMessage, Data: map[string]any{"text": "final"}}
 	close(fd.events)
 	var out bytes.Buffer
-	last := writeDriverEvents(&out, fd)
+	last := writeDriverEvents(context.Background(), &out, fd)
 	if last != "final" || !strings.Contains(out.String(), `"type":"message"`) {
 		t.Fatalf("unexpected output: last=%q out=%q", last, out.String())
+	}
+}
+
+func TestExecuteDriverRunCompletesWithoutDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	promptFile := filepath.Join(dir, "prompt.txt")
+	responseFile := filepath.Join(dir, "response.md")
+	if err := os.WriteFile(promptFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Channel intentionally stays open until Close() is called.
+	fd := &fakeDriver{events: make(chan drivers.Event, 4), sid: "sess-resumed"}
+	fd.events <- drivers.Event{Type: drivers.EventMessage, Data: map[string]any{"text": "all done"}}
+	fd.events <- drivers.Event{Type: drivers.EventStatus, Data: map[string]any{"phase": "completed"}}
+
+	orig := driverSelector
+	driverSelector = func(string) (drivers.Driver, string) { return fd, "/fake/bin" }
+	defer func() { driverSelector = orig }()
+
+	done := make(chan struct{})
+	var code int
+	var last, sid string
+	var resumed bool
+	var runErr error
+	go func() {
+		defer close(done)
+		spec := &agents.TaskSpec{
+			HarnessID:        "claude-code",
+			HarnessSessionID: "sess-resumed",
+			PromptFile:       promptFile,
+		}
+		code, last, sid, resumed, runErr = executeDriverRun(spec, dir, responseFile, make(chan os.Signal, 1))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeDriverRun deadlocked waiting for d.Events() to close")
+	}
+	if runErr != nil || code != 0 {
+		t.Fatalf("unexpected result: code=%d err=%v", code, runErr)
+	}
+	if last != "all done" || sid != "sess-resumed" || !resumed || !fd.closed {
+		t.Fatalf("unexpected state: last=%q sid=%q resumed=%v closed=%v", last, sid, resumed, fd.closed)
 	}
 }

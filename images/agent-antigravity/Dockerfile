@@ -6,6 +6,7 @@ FROM ${BASE_IMAGE}
 # Skills sync into /home/sandbox/.agents/skills/.
 # Move the installed binary into /opt/antigravity/bin so mounting a persistent
 # PVC at /home/sandbox never shadows the binary.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 USER root
 RUN mkdir -p /opt/antigravity/bin /home/sandbox/.local/bin /home/sandbox/.agents/skills \
     && chown -R sandbox:sandbox /opt/antigravity /home/sandbox
@@ -19,7 +20,6 @@ RUN set -eu \
     && mv "$AGY_BIN" /opt/antigravity/bin/agy \
     && test -x /opt/antigravity/bin/agy
 
-USER root
 COPY images/agent-antigravity/agy-wrapper.sh /usr/local/bin/agy
 RUN chmod 0755 /usr/local/bin/agy
 

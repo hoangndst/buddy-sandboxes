@@ -66,18 +66,30 @@ func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
 	}
 }
 
-func writeDriverEvents(out io.Writer, d drivers.Driver) string {
+func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) string {
 	enc := json.NewEncoder(out)
 	var lastText string
-	for ev := range d.Events() {
-		if ev.Type == drivers.EventMessage {
-			if txt, ok := ev.Data["text"].(string); ok && txt != "" {
-				lastText = txt
+	for {
+		select {
+		case <-ctx.Done():
+			return lastText
+		case ev, ok := <-d.Events():
+			if !ok {
+				return lastText
+			}
+			if ev.Type == drivers.EventMessage {
+				if txt, ok := ev.Data["text"].(string); ok && txt != "" {
+					lastText = txt
+				}
+			}
+			if err := enc.Encode(ev); err != nil {
+				fmt.Fprintf(os.Stderr, "encode event: %v\n", err)
+			}
+			if ev.Type == drivers.EventStatus {
+				if phase, ok := ev.Data["phase"].(string); ok && phase == "completed" {
+					return lastText
+				}
 			}
 		}
-		if err := enc.Encode(ev); err != nil {
-			fmt.Fprintf(os.Stderr, "encode event: %v\n", err)
-		}
 	}
-	return lastText
 }

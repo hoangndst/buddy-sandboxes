@@ -30,9 +30,11 @@ type Driver struct {
 	mu          sync.Mutex
 	pending     map[int64]chan rpcResult
 	permOptions map[string][]map[string]any
+	promptID    int64
 	sessionID   string
 	started     bool
 	closed      bool
+	eventsOnce  sync.Once
 	cancelFn    context.CancelFunc
 	wg          sync.WaitGroup
 }
@@ -105,9 +107,18 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 }
 
 func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
-	return d.sendRPC("session/prompt", map[string]any{
-		"sessionId": d.SessionID(),
-		"prompt":    []map[string]any{{"type": "text", "text": prompt}},
+	id := d.nextID.Add(1)
+	d.mu.Lock()
+	d.promptID = id
+	d.mu.Unlock()
+	return d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "session/prompt",
+		"params": map[string]any{
+			"sessionId": d.SessionID(),
+			"prompt":    []map[string]any{{"type": "text", "text": prompt}},
+		},
 	})
 }
 
@@ -208,8 +219,17 @@ func (d *Driver) Close() error {
 		err = proc.Wait()
 	}
 	d.wg.Wait()
-	close(d.events)
+	d.closeEvents()
 	return err
+}
+
+func (d *Driver) closeEvents() {
+	d.eventsOnce.Do(func() {
+		d.mu.Lock()
+		d.closed = true
+		d.mu.Unlock()
+		close(d.events)
+	})
 }
 
 func (d *Driver) callRPC(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
@@ -267,6 +287,7 @@ func (d *Driver) writeJSON(payload any) error {
 
 func (d *Driver) readLoop(r io.Reader) {
 	defer d.wg.Done()
+	defer d.closeEvents()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -325,6 +346,13 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		d.captureSessionID(res)
 		if ok {
 			d.resolvePending(int64(idFloat), rpcResult{result: res})
+		}
+		d.mu.Lock()
+		isPrompt := ok && d.promptID > 0 && int64(idFloat) == d.promptID
+		d.mu.Unlock()
+		_, hasStopReason := res["stopReason"]
+		if isPrompt || hasStopReason {
+			d.emit(drivers.EventStatus, map[string]any{"phase": "completed"})
 		}
 		return
 	}
@@ -389,6 +417,12 @@ func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
 }
 
 func (d *Driver) emit(kind string, data map[string]any) {
+	d.mu.Lock()
+	closed := d.closed
+	d.mu.Unlock()
+	if closed {
+		return
+	}
 	d.events <- drivers.Event{Type: kind, Data: data}
 }
 

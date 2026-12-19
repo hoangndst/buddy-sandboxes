@@ -150,12 +150,14 @@ func runAgentRun(args []string) error {
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
 }
 
+var driverSelector = selectDriverForHarness
+
 func executeDriverRun(
 	taskSpec *agents.TaskSpec,
 	workDir, responseFile string,
 	sigCh <-chan os.Signal,
 ) (int, string, string, bool, error) {
-	drv, bin := selectDriverForHarness(taskSpec.HarnessID)
+	drv, bin := driverSelector(taskSpec.HarnessID)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -183,14 +185,17 @@ func executeDriverRun(
 	if promptPath == "" {
 		promptPath = agents.DefaultPromptFile
 	}
-	if data, err := os.ReadFile(promptPath); err == nil {
-		if err := drv.SendPrompt(ctx, string(data)); err != nil {
-			_ = drv.Close()
-			return 1, "", drv.SessionID(), false, err
-		}
+	data, err := os.ReadFile(promptPath)
+	if err != nil {
+		_ = drv.Close()
+		return 1, "", drv.SessionID(), false, fmt.Errorf("read prompt file %q: %w", promptPath, err)
+	}
+	if err := drv.SendPrompt(ctx, string(data)); err != nil {
+		_ = drv.Close()
+		return 1, "", drv.SessionID(), false, err
 	}
 
-	lastText := writeDriverEvents(os.Stdout, drv)
+	lastText := writeDriverEvents(ctx, os.Stdout, drv)
 	closeErr := drv.Close()
 	sessionID := drv.SessionID()
 	resumeUsed := cfg.SessionID != "" && sessionID == cfg.SessionID
