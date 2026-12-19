@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
-import { CaretRight, Cube, Gear, House, Key, ListChecks, Robot, Scroll, ShieldCheck } from "@phosphor-icons/react";
+import { CaretRight, Chats, Cube, Gear, House, Key, ListChecks, Robot, Scroll, ShieldCheck } from "@phosphor-icons/react";
 import { ConsoleUserMenu } from "@/app/console-nav";
 import { NamespaceSwitcher } from "@/components/namespace-switcher";
 import { NavMain } from "@/components/nav-main";
@@ -60,6 +60,8 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
     { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
     { title: "Tasks", url: "/tasks", icon: <ListChecks weight="regular" aria-hidden="true"/> },
     { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
+    { title: "Threads", url: "/threads", icon: <Chats aria-hidden="true"/> },
+    { title: "Skills", url: "/skills", icon: <Scroll aria-hidden="true"/> },
     { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
   ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
   const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin";

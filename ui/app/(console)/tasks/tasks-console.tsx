@@ -50,13 +50,16 @@ type Agent = CredentialBinding & { id: string; name: string; harnessId?: string;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 const batchSize = 100;
 
-async function fetchTasks(offset: number, namespace: string) {
-  const query = new URLSearchParams({ limit: String(batchSize), offset: String(offset) });
+async function fetchTasks(offset: number, namespace: string, platform: boolean, cursor = "", userFilter = "", limit = "50") {
+  const query = new URLSearchParams({ limit: platform ? limit : String(batchSize) });
+  if (!platform) query.set("offset", String(offset));
+  if (cursor) query.set("cursor", cursor);
+  if (platform && userFilter) query.set("user", userFilter);
   if (namespace) query.set("namespace", namespace);
-  const response = await gatewayClientFetch(`/api/gateway/tasks?${query}`, { cache: "no-store" });
+  const response = await gatewayClientFetch(`/api/gateway/${platform ? "admin/" : ""}tasks?${query}`, { cache: "no-store" });
   if (!response.ok) throw new Error(await readGatewayError(response));
-  const data = await response.json() as { tasks?: Task[] };
-  return data.tasks ?? [];
+  const data = await response.json() as { tasks?: Task[]; nextCursor?: string };
+  return { rows: data.tasks ?? [], cursor: data.nextCursor ?? "" };
 }
 
 const activeStatuses = new Set(["pending", "running", "queued"]);
@@ -74,7 +77,7 @@ function formatTaskCost(task: Task): string {
   return task.maxCostCents ? `${usedStr} / $${(task.maxCostCents / 100).toFixed(2)}` : usedStr;
 }
 
-export function TasksConsole({ namespace, platform = false, userId = "", canManageNamespace = false }: { namespace: string; platform?: boolean; userId?: string; canManageNamespace?: boolean }) {
+export function TasksConsole({ namespace, platform = false, userId = "", canManageNamespace = false, userFilter = "", limit = "50" }: { namespace: string; platform?: boolean; userId?: string; canManageNamespace?: boolean; userFilter?: string; limit?: string }) {
   const [tasks, setTasks] = useState<Task[] | null>();
   const [agents, setAgents] = useState<Agent[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
@@ -101,15 +104,17 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [paging, setPaging] = useState(false);
   const { pageIndex, pageSize } = pagination;
 
-  const resetTasks = useCallback((rows: Task[]) => {
+  const [nextCursor, setNextCursor] = useState("");
+  const resetTasks = useCallback(({ rows, cursor }: Awaited<ReturnType<typeof fetchTasks>>) => {
+    setNextCursor(cursor);
     setTasks(rows);
-    setHasMore(rows.length === batchSize);
+    setHasMore(platform ? Boolean(cursor) : rows.length === batchSize);
     setPagination(current => ({ ...current, pageIndex: 0 }));
-  }, []);
+  }, [platform]);
 
   useEffect(() => {
     let current = true;
-    fetchTasks(0, namespace).then(rows => {
+    fetchTasks(0, namespace, platform, "", userFilter, limit).then(rows => {
       if (current) resetTasks(rows);
     }).catch((cause: unknown) => {
       if (!current) return;
@@ -117,7 +122,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
     return () => { current = false; };
-  }, [resetTasks, namespace]);
+  }, [resetTasks, namespace, platform, userFilter, limit]);
   useEffect(() => {
     if (!createOpen) return;
     let current = true;
@@ -180,7 +185,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
       if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      resetTasks(await fetchTasks(0, namespace)); toast.add({ title: "Task cancellation requested", type: "success" });
+      resetTasks(await fetchTasks(0, namespace, platform, "", userFilter, limit)); toast.add({ title: "Task cancellation requested", type: "success" });
     } catch (cause) { toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -265,7 +270,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const active = useReactTable({
     data: activeTasks,
     autoResetPageIndex: false,
-    columns: [...columns,
+    columns: platform ? columns : [...columns,
     {
       id: "action",
       header: "Action",
@@ -295,11 +300,13 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         const rows = new Map(tasks.map(task => [task.id, task]));
         let count = finishedTasks.length;
         let offset = tasks.length;
+        let cursor = nextCursor;
         let more = true;
         while (more && count <= end) {
-          const batch = await fetchTasks(offset, namespace);
+          const {rows: batch, cursor: next} = await fetchTasks(offset, namespace, platform, cursor, userFilter, limit);
+          cursor = next;
           offset += batch.length;
-          more = batch.length === batchSize;
+          more = platform ? Boolean(cursor) : batch.length === batchSize;
           const before = rows.size;
           for (const task of batch) {
             if (rows.has(task.id)) continue;
@@ -309,6 +316,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           if (rows.size === before) more = false;
         }
         setTasks([...rows.values()]);
+        setNextCursor(cursor);
         setHasMore(more);
         index = Math.min(index, Math.max(0, Math.ceil(count / size) - 1));
       } catch (cause) {

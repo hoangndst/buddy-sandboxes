@@ -18,7 +18,7 @@ export async function gatewayGet<T>(path: string, options?: { namespace?: string
   const activeNamespace = options?.namespace === undefined
     ? (session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace)
     : options.namespace;
-  const response = await gatewayFetch(buddyApiUrl(`/api/v1/${path}`), { headers: { Authorization: `Bearer ${session.buddyToken}`, Accept: "application/json", ...(activeNamespace ? { "X-Buddy-Namespace": activeNamespace } : {}) }, cache: "no-store" });
+  const response = await gatewayFetch(buddyApiUrl(`/api/v1/${path}`), { headers: { Authorization: `Bearer ${session.buddyToken}`, Accept: "application/json", ...(activeNamespace && !path.startsWith("admin/") ? { "X-Buddy-Namespace": activeNamespace } : {}) }, cache: "no-store" });
   if (response.status === 401) return null;
   if (response.status === 404) notFound();
   if (!response.ok) throw new GatewayError(response.status);
