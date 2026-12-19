@@ -84,6 +84,12 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 		flagMaxTurns     int
 		flagCredentialID string
 		flagTestOracle   []string
+		flagWait         bool
+		flagAutoApprove  bool
+		flagAutoDeny     bool
+		flagApproveDelay string
+		flagTimeout      string
+		flagOutput       string
 	)
 
 	cmd := &cobra.Command{
@@ -151,6 +157,39 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if flagWait {
+				if flagAutoApprove && flagAutoDeny {
+					return fmt.Errorf("cannot specify both --auto-approve and --auto-deny")
+				}
+				var approveDelay time.Duration
+				if strings.TrimSpace(flagApproveDelay) != "" {
+					approveDelay, err = time.ParseDuration(flagApproveDelay)
+					if err != nil {
+						return fmt.Errorf("invalid --approve-delay: %w", err)
+					}
+				}
+				timeout := 5 * time.Minute
+				if strings.TrimSpace(flagTimeout) != "" {
+					timeout, err = time.ParseDuration(flagTimeout)
+					if err != nil {
+						return fmt.Errorf("invalid --timeout: %w", err)
+					}
+				}
+				code, waitErr := waitForTaskExecution(cmd.Context(), c, task, taskWaitOptions{
+					autoApprove:  flagAutoApprove,
+					autoDeny:     flagAutoDeny,
+					approveDelay: approveDelay,
+					timeout:      timeout,
+					outputJSON:   flagOutput == outputJSON,
+				}, cmd.OutOrStdout(), cmd.ErrOrStderr())
+				if waitErr != nil {
+					return waitErr
+				}
+				if code != 0 {
+					return ExitCodeError{Code: code}
+				}
+				return nil
+			}
 			wsDisplay := task.WorkspaceName
 			if wsDisplay == "" {
 				wsDisplay = "scratch"
@@ -173,6 +212,13 @@ func newCreateTaskCmd(opts ...*RootOptions) *cobra.Command {
 	cmd.Flags().IntVar(&flagMaxTurns, "max-turns", 0, "Maximum agent turns budget")
 	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "", "Provider credential ID override")
 	cmd.Flags().StringArrayVar(&flagTestOracle, "test-oracle", nil, "Protected test paths or globs (repeatable)")
+	cmd.Flags().BoolVar(&flagWait, "wait", false, "Stream SSE events until the execution reaches a terminal state")
+	cmd.Flags().BoolVarP(&flagWait, "follow", "f", false, "Alias for --wait")
+	cmd.Flags().BoolVar(&flagAutoApprove, "auto-approve", false, "Automatically approve input_required permission prompts")
+	cmd.Flags().BoolVar(&flagAutoDeny, "auto-deny", false, "Automatically deny input_required permission prompts")
+	cmd.Flags().StringVar(&flagApproveDelay, "approve-delay", "", "Delay before auto-approve/auto-deny (e.g. 3m10s)")
+	cmd.Flags().StringVar(&flagTimeout, "timeout", "5m", "Maximum wait duration when --wait is enabled")
+	cmd.Flags().StringVarP(&flagOutput, "output", "o", "", "Output format when --wait is enabled (json)")
 
 	return cmd
 }

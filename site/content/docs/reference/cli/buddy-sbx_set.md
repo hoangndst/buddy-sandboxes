@@ -57,6 +57,7 @@ Supported subcommands:
 
 * [buddy-sbx](../)	 - buddy-sbx is a developer CLI for managing isolated AI coding-agent sandboxes
 * [buddy-sbx set agent-memory](../buddy-sbx_set_agent-memory/)	 - Upsert a persistent Agent Home memory entry
+* [buddy-sbx set execution](../buddy-sbx_set_execution/)	 - Submit an input response for a waiting execution
 * [buddy-sbx set member-role](../buddy-sbx_set_member-role/)	 - Update a namespace member role or transfer ownership
 * [buddy-sbx set namespace](../buddy-sbx_set_namespace/)	 - Update a namespace display name
 * [buddy-sbx set role](../buddy-sbx_set_role/)	 - Update a user's role

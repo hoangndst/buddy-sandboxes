@@ -49,6 +49,14 @@ Press 'Ctrl+]' at any time to detach without terminating the remote command.`,
 				return err
 			}
 
+			if len(args) == 2 && args[0] == "thread" {
+				return runAttachThread(cmd.Context(), c, args[1], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
+			if len(args) == 1 && strings.HasPrefix(args[0], "thread/") {
+				threadID := strings.TrimPrefix(args[0], "thread/")
+				return runAttachThread(cmd.Context(), c, threadID, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
+
 			var sandboxID, sessionID string
 
 			if len(args) == 2 {
