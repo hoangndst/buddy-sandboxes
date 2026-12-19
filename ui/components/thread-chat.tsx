@@ -423,7 +423,7 @@ export function ThreadChat({
                             <BubbleContent>
                               <MarkdownContent
                                 content={turn.prompt}
-                                className="mx-0 max-w-none"
+                                className="mx-0 max-w-none text-sm leading-relaxed"
                               />
                             </BubbleContent>
                           </Bubble>
