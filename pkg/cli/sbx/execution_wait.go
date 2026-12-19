@@ -342,23 +342,51 @@ func waitForTaskExecution(
 }
 
 func (w *waitTracker) streamUntilTerminal(ctx context.Context, c *client.Client, execID string) error {
+	const (
+		minBackoff    = 250 * time.Millisecond
+		maxBackoff    = 2 * time.Second
+		maxRetryCount = 10
+	)
+	backoff := minBackoff
+	consecutiveErrs := 0
 	for {
+		sawEvent := false
 		streamErr := c.StreamExecutionEvents(ctx, execID, w.lastSeq, func(ev client.ExecutionEvent) error {
+			sawEvent = true
 			return w.handleEvent(ctx, ev)
 		})
-		if streamErr != nil {
-			return streamErr
+		if sawEvent {
+			backoff = minBackoff
+			consecutiveErrs = 0
 		}
-		if exec, err := c.GetExecution(ctx, execID); err == nil && exec != nil {
-			switch exec.Status {
-			case apiv1.ExecutionStateSucceeded, apiv1.ExecutionStateFailed, apiv1.ExecutionStateCancelled:
-				return nil
+		if streamErr != nil {
+			if errors.Is(streamErr, errStreamTerminal) || ctx.Err() != nil {
+				return streamErr
+			}
+			consecutiveErrs++
+			if consecutiveErrs > maxRetryCount {
+				return streamErr
+			}
+		} else {
+			backoff = minBackoff
+			consecutiveErrs = 0
+			if exec, err := c.GetExecution(ctx, execID); err == nil && exec != nil {
+				switch exec.Status {
+				case apiv1.ExecutionStateSucceeded, apiv1.ExecutionStateFailed, apiv1.ExecutionStateCancelled:
+					return nil
+				}
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(backoff):
+		}
+		if streamErr != nil && backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
 		}
 	}
 }
