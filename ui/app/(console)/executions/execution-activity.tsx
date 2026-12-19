@@ -21,6 +21,7 @@ import {
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Collapsible,
   CollapsibleContent,
@@ -219,6 +220,29 @@ export function ExecutionActivity({
         f.type === "status" &&
         !["waking", "waiting_for_input_detached"].includes(f.data.phase ?? ""),
     );
+  const hasVisibleContent = rows.some(([, f]) =>
+    [
+      "message",
+      "reasoning",
+      "tool_call",
+      "input_required",
+      "plan",
+      "subagent",
+      "error",
+      "warning",
+    ].includes(f.type),
+  );
+  const latestPhase = [...rows]
+    .reverse()
+    .find(([, f]) => f.type === "status")?.[1].data.phase;
+  const workingLabel =
+    latestPhase === "waking"
+      ? "Waking sandbox…"
+      : latestPhase === "starting"
+        ? "Starting session…"
+        : latestPhase === "verifying"
+          ? "Verifying…"
+          : "Thinking…";
   const content = (
     <Trace>
       {waking && (
@@ -226,6 +250,12 @@ export function ExecutionActivity({
           status="waking"
           label="Waking sandbox & resuming session..."
         />
+      )}
+      {inline && (live || resuming) && !hasVisibleContent && !waking && (
+        <p className="inline-flex items-center gap-2 text-xs text-muted-foreground animate-pulse">
+          <Spinner />
+          {workingLabel}
+        </p>
       )}
       {!rows.length && initialStatus && !inline && (
         <StatusBadge status={initialStatus} />
