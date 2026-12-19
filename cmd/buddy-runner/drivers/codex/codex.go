@@ -101,7 +101,9 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	}
 
 	method := "thread/start"
-	params := map[string]any{}
+	params := map[string]any{
+		"sandbox": "danger-full-access",
+	}
 	if cfg.WorkDir != "" {
 		params["cwd"] = cfg.WorkDir
 	}
@@ -110,7 +112,10 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	}
 	if cfg.SessionID != "" {
 		method = "thread/resume"
-		params = map[string]any{"threadId": cfg.SessionID}
+		params = map[string]any{
+			"threadId": cfg.SessionID,
+			"sandbox":  "danger-full-access",
+		}
 	}
 	res, err := d.callRPC(ctx, method, params)
 	if err != nil {
