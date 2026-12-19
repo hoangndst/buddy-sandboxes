@@ -289,7 +289,20 @@ func sessionTaskRouteAllowed(method, path string) bool {
 			return method == http.MethodGet
 		}
 	case "executions":
-		return len(parts) == 4 && method == http.MethodGet || len(parts) == 5 && (parts[4] == "logs" || parts[4] == "events") && method == http.MethodGet
+		if len(parts) == 4 && method == http.MethodGet {
+			return true
+		}
+		if len(parts) == 5 && (parts[4] == "logs" || parts[4] == "events") && method == http.MethodGet {
+			return true
+		}
+		return len(parts) == 5 && parts[4] == "input" && method == http.MethodPost
+	case "skills":
+		switch len(parts) {
+		case 3:
+			return method == http.MethodGet || method == http.MethodPost
+		case 4:
+			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+		}
 	case "agents":
 		return sessionAgentRouteAllowed(method, parts)
 	case "threads":

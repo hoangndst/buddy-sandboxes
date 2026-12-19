@@ -1233,7 +1233,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopCancel()
 	stopCmd := []string{"/opt/buddy/bin/buddy-runner", "stop", fmt.Sprintf("harness-%s", cleanExecID)}
-	_, _ = d.executor.StreamExec(stopCtx, runner.Namespace(), runner.PodName(), stopCmd, false, nil, nil, nil, nil)
+	_, _ = d.executor.StreamExec(stopCtx, runner.Namespace(), runner.PodName(), stopCmd, false, nil, nil, io.Discard, nil)
 
 	_ = logWriter.Close()
 	fullLog := logWriter.String()
@@ -1552,10 +1552,15 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer writeCancel()
 
+	var resetErrBuf bytes.Buffer
 	if _, err := d.executor.StreamExec(writeCtx, runner.Namespace(), runner.PodName(),
 		[]string{"/bin/sh", "-c", "rm -rf /run/buddy/skills && mkdir -p /run/buddy/skills"},
-		false, nil, nil, nil, nil); err != nil {
+		false, nil, nil, &resetErrBuf, nil); err != nil {
 		exitCode := 1
+		detail := strings.TrimSpace(resetErrBuf.String())
+		if detail != "" {
+			err = fmt.Errorf("%w: %s", err, detail)
+		}
 		return store.ExecutionResult{Status: statusFailed, ExitCode: &exitCode,
 			ErrorMessage: fmt.Sprintf("reset skills staging: %v", err)}, err
 	}
@@ -1741,12 +1746,12 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 
 	// Check if HEAD exists
 	headCmd := []string{"git", "-C", "/workspace", "rev-parse", "--verify", "HEAD"}
-	hCode, _ := d.executor.StreamExec(diffCtx, namespace, podName, headCmd, false, nil, nil, nil, nil)
+	hCode, _ := d.executor.StreamExec(diffCtx, namespace, podName, headCmd, false, nil, nil, io.Discard, nil)
 	hasHEAD := (hCode == 0)
 
 	// Stage intent-to-add
 	addCmd := []string{"git", "-C", "/workspace", "add", "-A", "-N", "--", ".", ":(exclude).buddy"}
-	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, addCmd, false, nil, nil, nil, nil)
+	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, addCmd, false, nil, nil, io.Discard, nil)
 
 	diffRef := "HEAD"
 	if !hasHEAD {
