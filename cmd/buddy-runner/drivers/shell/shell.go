@@ -12,18 +12,19 @@ import (
 
 // Driver streams plain stdout/stderr log lines for non-agent shell tasks.
 type Driver struct {
-	starter    drivers.ProcessStarter
-	proc       drivers.Process
-	stdin      io.WriteCloser
-	events     chan drivers.Event
-	done       chan struct{}
-	doneOnce   sync.Once
-	eventsOnce sync.Once
-	mu         sync.Mutex
-	started    bool
-	closed     bool
-	cancelFn   context.CancelFunc
-	wg         sync.WaitGroup
+	starter      drivers.ProcessStarter
+	proc         drivers.Process
+	stdin        io.WriteCloser
+	events       chan drivers.Event
+	done         chan struct{}
+	doneOnce     sync.Once
+	eventsOnce   sync.Once
+	mu           sync.Mutex
+	started      bool
+	closed       bool
+	eventsClosed bool
+	cancelFn     context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // New constructs a plain shell fallback driver.
@@ -63,12 +64,13 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.cancelFn = cancel
 	d.mu.Unlock()
 
-	d.wg.Add(2)
+	d.wg.Add(3)
 	streamWG := &sync.WaitGroup{}
 	streamWG.Add(2)
 	go d.streamLines("stdout", proc.Stdout(), streamWG)
 	go d.streamLines("stderr", proc.Stderr(), streamWG)
 	go func() {
+		defer d.wg.Done()
 		streamWG.Wait()
 		d.emit(drivers.Event{
 			Type: drivers.EventStatus,
@@ -112,10 +114,21 @@ func (d *Driver) closeDone() {
 }
 
 func (d *Driver) closeEvents() {
-	d.eventsOnce.Do(func() { close(d.events) })
+	d.eventsOnce.Do(func() {
+		d.mu.Lock()
+		d.eventsClosed = true
+		d.mu.Unlock()
+		close(d.events)
+	})
 }
 
 func (d *Driver) emit(ev drivers.Event) {
+	d.mu.Lock()
+	closed := d.eventsClosed
+	d.mu.Unlock()
+	if closed {
+		return
+	}
 	select {
 	case d.events <- ev:
 	case <-d.done:

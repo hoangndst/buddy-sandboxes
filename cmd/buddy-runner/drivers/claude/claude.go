@@ -144,7 +144,10 @@ func (d *Driver) Cancel(_ context.Context) error {
 		"request_id": reqID,
 		"request":    map[string]any{"subtype": "interrupt"},
 	})
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-d.done:
+	case <-time.After(50 * time.Millisecond):
+	}
 	d.mu.Lock()
 	proc := d.proc
 	d.mu.Unlock()
