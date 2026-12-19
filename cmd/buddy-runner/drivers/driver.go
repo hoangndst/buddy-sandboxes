@@ -1,8 +1,11 @@
 package drivers
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 )
 
@@ -28,6 +31,7 @@ const (
 	ControlInputResponse = "input_response"
 	ControlSteer         = "steer"
 	ControlCancel        = "cancel"
+	PhaseFailed          = "failed"
 )
 
 // Event is a normalized event produced by any driver.
@@ -71,6 +75,27 @@ func ParseControlFrame(line []byte) (ControlFrame, error) {
 		return ControlFrame{}, err
 	}
 	return f, nil
+}
+
+// ForEachLine reads newline-delimited records of arbitrary length without bufio.Scanner's 1 MiB limit.
+func ForEachLine(r io.Reader, fn func([]byte)) error {
+	if r == nil {
+		return nil
+	}
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			line = bytes.TrimRight(line, "\r\n")
+			fn(line)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 // Driver defines the bidirectional contract implemented by every harness driver.

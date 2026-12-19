@@ -100,9 +100,9 @@ func TestControlLoopAndEventWriter(t *testing.T) {
 	fd.events <- drivers.Event{Type: drivers.EventMessage, Data: map[string]any{"text": "final"}}
 	close(fd.events)
 	var out bytes.Buffer
-	last, completed := writeDriverEvents(context.Background(), &out, fd)
-	if last != "final" || completed || !strings.Contains(out.String(), `"type":"message"`) {
-		t.Fatalf("unexpected output: last=%q completed=%v out=%q", last, completed, out.String())
+	last, completed, runErr := writeDriverEvents(context.Background(), &out, fd)
+	if runErr != nil || last != "final" || completed || !strings.Contains(out.String(), `"type":"message"`) {
+		t.Fatalf("unexpected output: last=%q completed=%v err=%v out=%q", last, completed, runErr, out.String())
 	}
 }
 
@@ -195,4 +195,18 @@ type killErrDriver struct{ *fakeDriver }
 func (k *killErrDriver) Close() error {
 	_ = k.fakeDriver.Close()
 	return os.ErrProcessDone
+}
+
+func TestExecuteDriverRunShellCompletesCleanly(t *testing.T) {
+	dir := t.TempDir()
+	promptFile := filepath.Join(dir, "prompt.txt")
+	responseFile := filepath.Join(dir, "response.md")
+	if err := os.WriteFile(promptFile, []byte("echo hi\nexit 0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := &agents.TaskSpec{HarnessID: "shell", PromptFile: promptFile}
+	code, _, _, _, err := executeDriverRun(spec, dir, responseFile, make(chan os.Signal, 1))
+	if err != nil || code != 0 {
+		t.Fatalf("expected shell executeDriverRun exit 0, got code=%d err=%v", code, err)
+	}
 }

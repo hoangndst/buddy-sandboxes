@@ -61,6 +61,8 @@ func (s *syncWriteCloser) Write(p []byte) (int, error) {
 
 func (s *syncWriteCloser) Close() error { return nil }
 
+const testMethodInitialize = "initialize"
+
 func TestACPDriverContractAndHandshake(t *testing.T) {
 	var proc *mockProc
 	var rpcOrder []string
@@ -78,7 +80,7 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 			orderMu.Unlock()
 			id := req["id"]
 			switch method {
-			case "initialize":
+			case testMethodInitialize:
 				go func() {
 					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":1}}`+"\n", id)
 				}()
@@ -205,7 +207,7 @@ func TestACPDriverSessionLoadFallbackAndNumericID(t *testing.T) {
 			}
 			id := req["id"]
 			switch method {
-			case "initialize":
+			case testMethodInitialize:
 				go func() {
 					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":1}}`+"\n", id)
 				}()
@@ -263,4 +265,91 @@ func TestACPDriverSessionLoadFallbackAndNumericID(t *testing.T) {
 	}
 	_ = proc.outW.Close()
 	_ = d.Close()
+}
+
+func TestACPDriverCloseWithFloodedEventsAndPromptErrorAndLargeID(t *testing.T) {
+	var proc *mockProc
+	var promptRPCID any
+	d := New(func(_ context.Context, _ string, _ []string, _ string, _ []string) (drivers.Process, error) {
+		proc = newMockProc(func(line string) {
+			var req map[string]any
+			if json.Unmarshal([]byte(line), &req) != nil {
+				return
+			}
+			method, _ := req["method"].(string)
+			switch method {
+			case testMethodInitialize:
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":1}}`+"\n", req["id"])
+				}()
+			case "session/new":
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"sessionId":"ses-big"}}`+"\n", req["id"])
+				}()
+			case "session/prompt":
+				promptRPCID = req["id"]
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW,
+						`{"jsonrpc":"2.0","id":%v,"error":{"code":-32000,"message":"bad api key"}}`+"\n", promptRPCID)
+				}()
+			}
+		})
+		return proc, nil
+	})
+	ctx := context.Background()
+	if err := d.Start(ctx, drivers.RunConfig{Binary: "/usr/local/bin/opencode", WorkDir: "/workspace"}); err != nil {
+		t.Fatal(err)
+	}
+	// Large integer ID >= 1_000_000 must match permOptions and RespondInput.
+	go func() {
+		_, _ = io.WriteString(proc.outW,
+			`{"jsonrpc":"2.0","id":1000000,"method":"session/request_permission",`+
+				`"params":{"options":[{"optionId":"allow-big","kind":"allow_once"}]}}`+"\n")
+	}()
+	ev := <-d.Events()
+	if ev.Data["request_id"] != "1000000" {
+		t.Fatalf("expected request_id 1000000, got %v", ev.Data["request_id"])
+	}
+	if err := d.RespondInput(ctx, drivers.InputResponse{RequestID: "1000000", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(proc.stdinString(), `"optionId":"allow-big"`) ||
+		!strings.Contains(proc.stdinString(), `"id":1000000`) {
+		t.Fatalf("expected allow-big and numeric id:1000000, got %s", proc.stdinString())
+	}
+
+	// Prompt RPC error must emit EventError + failed status instead of hanging.
+	if err := d.SendPrompt(ctx, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	evErr := <-d.Events()
+	evStat := <-d.Events()
+	if evErr.Type != drivers.EventError || evStat.Type != drivers.EventStatus || evStat.Data["phase"] != "failed" {
+		t.Fatalf("expected EventError then failed status, got %+v and %+v", evErr, evStat)
+	}
+
+	// Flood >100 trailing events (exceeding 64-slot buffer) and confirm Close() does not deadlock.
+	go func() {
+		for i := 0; i < 100; i++ {
+			_, _ = io.WriteString(proc.outW,
+				`{"jsonrpc":"2.0","method":"session/update",`+
+					`"params":{"update":{"sessionUpdate":"agent_message_chunk","text":"x"}}}`+"\n")
+		}
+		// 1.5 MiB single line must not truncate or crash scanner.
+		big := strings.Repeat("a", 1500*1024)
+		_, _ = fmt.Fprintf(proc.outW,
+			`{"jsonrpc":"2.0","method":"session/update",`+
+				`"params":{"update":{"sessionUpdate":"agent_message_chunk","text":"%s"}}}`+"\n", big)
+		_ = proc.outW.Close()
+	}()
+	done := make(chan struct{})
+	go func() {
+		_ = d.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("context cancelled")
+	}
 }

@@ -1,7 +1,6 @@
 package acp
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,6 +62,8 @@ type Driver struct {
 	proc         drivers.Process
 	stdin        io.WriteCloser
 	events       chan drivers.Event
+	done         chan struct{}
+	doneOnce     sync.Once
 	nextID       atomic.Int64
 	writeMu      sync.Mutex
 	mu           sync.Mutex
@@ -87,6 +88,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 	return &Driver{
 		starter:     starter,
 		events:      make(chan drivers.Event, 64),
+		done:        make(chan struct{}),
 		pending:     make(map[int64]chan rpcResult),
 		permOptions: make(map[string][]map[string]any),
 		rawIDs:      make(map[string]any),
@@ -157,6 +159,13 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.captureSessionID(res)
 	if d.SessionID() == "" {
 		return fmt.Errorf("acp %s returned empty sessionId", method)
+	}
+	if cfg.Model != "" {
+		_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
+			"sessionId": d.SessionID(),
+			"configId":  "model",
+			"value":     cfg.Model,
+		})
 	}
 	return nil
 }
@@ -252,7 +261,23 @@ func (d *Driver) dropPermOptions(reqID string) {
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
-	return d.sendRPC("session/cancel", map[string]any{"sessionId": d.SessionID()})
+	d.clearPendingInputs()
+	return d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "session/cancel",
+		"params":  map[string]any{"sessionId": d.SessionID()},
+	})
+}
+
+func (d *Driver) clearPendingInputs() {
+	d.mu.Lock()
+	clear(d.rawIDs)
+	clear(d.permOptions)
+	d.mu.Unlock()
+}
+
+func (d *Driver) closeDone() {
+	d.doneOnce.Do(func() { close(d.done) })
 }
 
 func (d *Driver) Events() <-chan drivers.Event { return d.events }
@@ -276,6 +301,7 @@ func (d *Driver) Close() error {
 	d.failPendingLocked(fmt.Errorf("acp driver closed"))
 	d.mu.Unlock()
 
+	d.closeDone()
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -330,15 +356,6 @@ func (d *Driver) callRPC(ctx context.Context, method string, params map[string]a
 	}
 }
 
-func (d *Driver) sendRPC(method string, params map[string]any) error {
-	return d.writeJSON(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      d.nextID.Add(1),
-		"method":  method,
-		"params":  params,
-	})
-}
-
 func (d *Driver) writeJSON(payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -356,10 +373,8 @@ func (d *Driver) writeJSON(payload any) error {
 func (d *Driver) readLoop(r io.Reader) {
 	defer d.wg.Done()
 	defer d.closeEvents()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		d.handleLine(sc.Bytes())
+	if err := drivers.ForEachLine(r, d.handleLine); err != nil {
+		d.emit(drivers.EventError, map[string]any{"message": fmt.Sprintf("acp read error: %v", err)})
 	}
 	d.mu.Lock()
 	d.failPendingLocked(fmt.Errorf("acp stdout closed"))
@@ -388,7 +403,7 @@ func (d *Driver) handleLine(line []byte) {
 	case "session/update":
 		d.handleUpdate(params)
 	case "session/request_permission":
-		reqID := fmt.Sprint(msg["id"])
+		reqID := fmt.Sprint(normalizeRPCID(msg["id"]))
 		if rawOpts, ok := params["options"].([]any); ok {
 			opts := make([]map[string]any, 0, len(rawOpts))
 			for _, item := range rawOpts {
@@ -420,7 +435,17 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		d.mu.Unlock()
 		_, hasStopReason := res["stopReason"]
 		if isPrompt || hasStopReason {
-			d.emit(drivers.EventStatus, map[string]any{"phase": "completed"})
+			d.clearPendingInputs()
+			phase := "completed"
+			sr, _ := res["stopReason"].(string)
+			if sr == "error" || sr == drivers.PhaseFailed || sr == "refusal" {
+				phase = drivers.PhaseFailed
+			}
+			statusData := map[string]any{"phase": phase}
+			if sr != "" {
+				statusData["stop_reason"] = sr
+			}
+			d.emit(drivers.EventStatus, statusData)
 		}
 		return
 	}
@@ -429,7 +454,17 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		if c, ok := errObj["code"].(float64); ok {
 			code = int(c)
 		}
-		d.resolvePending(int64(idFloat), rpcResult{err: &rpcError{code: code, message: fmt.Sprint(errObj["message"])}})
+		rpcErr := &rpcError{code: code, message: fmt.Sprint(errObj["message"])}
+		d.mu.Lock()
+		isPrompt := d.promptID > 0 && int64(idFloat) == d.promptID
+		d.mu.Unlock()
+		if isPrompt {
+			d.clearPendingInputs()
+			d.emit(drivers.EventError, map[string]any{"code": code, "message": rpcErr.message})
+			d.emit(drivers.EventStatus, map[string]any{"phase": drivers.PhaseFailed, "error": rpcErr.Error()})
+			return
+		}
+		d.resolvePending(int64(idFloat), rpcResult{err: rpcErr})
 	}
 }
 
@@ -499,7 +534,10 @@ func (d *Driver) emit(kind string, data map[string]any) {
 	if closed {
 		return
 	}
-	d.events <- drivers.Event{Type: kind, Data: data}
+	select {
+	case d.events <- drivers.Event{Type: kind, Data: data}:
+	case <-d.done:
+	}
 }
 
 type osProcess struct {
