@@ -190,6 +190,22 @@ export function ExecutionActivity({
       .filter(([, f]) => f.type === "input_response")
       .map(([, f]) => f.data.request_id),
   );
+  const inputLabels = new Map<string, string>();
+  for (const [, f] of rows) {
+    if (f.type !== "input_required" || f.data.request_id == null) continue;
+    const raw = f.data as Record<string, unknown>;
+    const toolCall =
+      raw.toolCall && typeof raw.toolCall === "object"
+        ? (raw.toolCall as Record<string, unknown>)
+        : undefined;
+    const label =
+      (typeof raw.command === "string" && raw.command) ||
+      (typeof toolCall?.title === "string" && toolCall.title) ||
+      (typeof raw.reason === "string" && raw.reason) ||
+      (typeof raw.prompt === "string" && raw.prompt) ||
+      "";
+    if (label) inputLabels.set(String(f.data.request_id), label);
+  }
 
   const onResolved = (mode: string) => {
     setResume({ mode, after: Math.max(0, ...rows.map(([, f]) => f.seq)) });
@@ -249,8 +265,11 @@ export function ExecutionActivity({
             (f.data.final || f.data.done),
         );
         switch (type) {
-          case "status":
-            return <StatusBadge key={key} status={d.phase ?? d.status} />;
+          case "status": {
+            const phase = d.phase ?? d.status;
+            if (inline && phase === "finished") return null;
+            return <StatusBadge key={key} status={phase} />;
+          }
           case "message":
             return (
               <Message key={key} from="assistant">
@@ -347,14 +366,20 @@ export function ExecutionActivity({
                 onResolved={onResolved}
               />
             );
-          case "input_response":
+          case "input_response": {
+            const target =
+              d.request_id != null
+                ? inputLabels.get(String(d.request_id))
+                : undefined;
+            const decision = inputDecisionLabel(d.decision);
             return (
               <StatusBadge
                 key={key}
                 status={d.decision || "submitted"}
-                label={`${inputDecisionLabel(d.decision)} · ${d.request_id ?? ""}`}
+                label={target ? `${decision} · ${target}` : decision}
               />
             );
+          }
           case "plan":
             return <Plan key={key} entries={d.entries ?? []} />;
           case "file_change":

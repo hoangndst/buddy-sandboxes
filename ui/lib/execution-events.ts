@@ -138,7 +138,6 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
           .find(
             ([, f]) =>
               f.type === type &&
-              !f.data.id &&
               !f.data.final &&
               f.seq > lastInputResponse,
           )
