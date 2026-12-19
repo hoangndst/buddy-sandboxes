@@ -316,10 +316,22 @@ export function ExecutionActivity({
                   (t): t is Record<string, unknown> =>
                     Boolean(t) && typeof t === "object",
                 )
-                .map((t) => ({
-                  content: String(t.content ?? t.title ?? t.step ?? "Step"),
-                  status: String(t.status ?? "pending"),
-                }));
+                .map((t) => {
+                  const raw = String(t.status ?? "pending");
+                  const status =
+                    !live &&
+                    !resuming &&
+                    ["in_progress", "inProgress", "running"].includes(raw)
+                      ? initialStatus === "cancelled" ||
+                        initialStatus === "failed"
+                        ? initialStatus
+                        : "pending"
+                      : raw;
+                  return {
+                    content: String(t.content ?? t.title ?? t.step ?? "Step"),
+                    status,
+                  };
+                });
               if (entries.length > 0) return <Plan key={key} entries={entries} />;
             }
             if (typeof input.subagent_type === "string" || (typeof input.prompt === "string" && typeof input.description === "string")) {
