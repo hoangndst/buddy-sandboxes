@@ -9,8 +9,7 @@ RUN mkdir -p /opt/opencode \
     && chown -R sandbox:sandbox /opt/opencode /home/sandbox
 
 COPY images/agent-opencode/opencode-wrapper.sh /usr/local/bin/opencode
-COPY images/agent-opencode/run.sh /etc/buddy/agent/run.sh
-RUN chmod 0755 /usr/local/bin/opencode /etc/buddy/agent/run.sh
+RUN chmod 0755 /usr/local/bin/opencode
 
 USER sandbox
 WORKDIR /workspace

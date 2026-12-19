@@ -162,6 +162,16 @@ func CanonicalHarnessID(harnessType string) string {
 	return norm
 }
 
+// IsSupportedAgentHarness reports whether harnessType is one of the curated interactive agent harnesses.
+func IsSupportedAgentHarness(harnessType string) bool {
+	switch CanonicalHarnessID(harnessType) {
+	case HarnessCodex, HarnessClaudeCode, HarnessOpenCode, HarnessHermes, HarnessAntigravity:
+		return true
+	default:
+		return false
+	}
+}
+
 // BuiltinHarness returns a copy of the built-in HarnessSpec for the given ID or alias.
 func BuiltinHarness(harnessType string) (*HarnessSpec, bool) {
 	entry, ok := lookupBuiltinEntry(harnessType)

@@ -22,19 +22,21 @@ type rpcResult struct {
 
 // Driver speaks Codex app-server JSON-RPC 2.0 over stdio.
 type Driver struct {
-	starter   drivers.ProcessStarter
-	proc      drivers.Process
-	stdin     io.WriteCloser
-	events    chan drivers.Event
-	nextID    atomic.Int64
-	writeMu   sync.Mutex
-	mu        sync.Mutex
-	pending   map[int64]chan rpcResult
-	sessionID string
-	started   bool
-	closed    bool
-	cancelFn  context.CancelFunc
-	wg        sync.WaitGroup
+	starter      drivers.ProcessStarter
+	proc         drivers.Process
+	stdin        io.WriteCloser
+	events       chan drivers.Event
+	nextID       atomic.Int64
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	pending      map[int64]chan rpcResult
+	sessionID    string
+	started      bool
+	closed       bool
+	eventsClosed bool
+	eventsOnce   sync.Once
+	cancelFn     context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // New constructs a Codex app-server driver.
@@ -169,8 +171,17 @@ func (d *Driver) Close() error {
 		err = proc.Wait()
 	}
 	d.wg.Wait()
-	close(d.events)
+	d.closeEvents()
 	return err
+}
+
+func (d *Driver) closeEvents() {
+	d.eventsOnce.Do(func() {
+		d.mu.Lock()
+		d.eventsClosed = true
+		d.mu.Unlock()
+		close(d.events)
+	})
 }
 
 func (d *Driver) callRPC(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
@@ -228,6 +239,7 @@ func (d *Driver) writeJSON(payload any) error {
 
 func (d *Driver) readLoop(r io.Reader) {
 	defer d.wg.Done()
+	defer d.closeEvents()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -329,6 +341,12 @@ func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
 }
 
 func (d *Driver) emit(kind string, data map[string]any) {
+	d.mu.Lock()
+	closed := d.eventsClosed
+	d.mu.Unlock()
+	if closed {
+		return
+	}
 	d.events <- drivers.Event{Type: kind, Data: data}
 }
 

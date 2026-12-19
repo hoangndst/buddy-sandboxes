@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/adapters"
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
 
@@ -27,14 +27,6 @@ const (
 	statusFailed    = "failed"
 	exitConfig      = 78
 )
-
-type harnessRunState struct {
-	exitCode       int
-	stdoutFallback string
-	err            error
-	stream         *adapters.Stream
-	resume         bool
-}
 
 func runAgentRun(args []string) error {
 	fs := flag.NewFlagSet("agent-run", flag.ContinueOnError)
@@ -69,15 +61,21 @@ func runAgentRun(args []string) error {
 		return sessionExitError(exitConfig)
 	}
 
-	epBinary, epArgs, validEntrypoint := resolveAgentEntrypoint(*entrypoint)
-	if !validEntrypoint {
-		resultSpec := agents.ResultSpec{
-			SpecVersion: agents.SpecVersion,
-			Status:      statusFailed,
-			ExitCode:    exitConfig,
+	useDriver := agents.IsSupportedAgentHarness(taskSpec.HarnessID)
+	var epBinary string
+	var epArgs []string
+	if !useDriver {
+		var validEntrypoint bool
+		epBinary, epArgs, validEntrypoint = resolveAgentEntrypoint(*entrypoint)
+		if !validEntrypoint {
+			resultSpec := agents.ResultSpec{
+				SpecVersion: agents.SpecVersion,
+				Status:      statusFailed,
+				ExitCode:    exitConfig,
+			}
+			writeResultFile(*resultFile, resultSpec)
+			return sessionExitError(exitConfig)
 		}
-		writeResultFile(*resultFile, resultSpec)
-		return sessionExitError(exitConfig)
 	}
 
 	responseFile := strings.TrimSpace(taskSpec.ResponseFile)
@@ -108,32 +106,19 @@ func runAgentRun(args []string) error {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
 
-	var stream *adapters.Stream
-	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
-		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
-		_ = os.Setenv("BUDDY_JSONL", "1")
+	var (
+		harnessExitCode int
+		stdoutFallback  string
+		sessionID       string
+		resumeUsed      bool
+	)
+	if useDriver {
+		harnessExitCode, stdoutFallback, sessionID, resumeUsed, err = executeDriverRun(
+			&taskSpec, *workDir, responseFile, sigCh,
+		)
+	} else {
+		harnessExitCode, stdoutFallback, err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh)
 	}
-	resume := false
-	if taskSpec.ThreadID != "" {
-		if stream != nil && adapters.SessionExists(stream.Harness, taskSpec.HarnessSessionID) {
-			resume = true
-			stream.Session = taskSpec.HarnessSessionID
-			_ = os.Setenv("BUDDY_RESUME", stream.Session)
-		} else {
-			history := strings.TrimSpace(taskSpec.HistoryPromptFile)
-			if history == "" {
-				history = filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt")
-			}
-			if _, e := os.Stat(history); e == nil {
-				_ = os.Setenv("BUDDY_PROMPT_FILE", history)
-			}
-		}
-	}
-	run := harnessRunState{stream: stream, resume: resume}
-	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
-	stream, resume = run.stream, run.resume
-	harnessExitCode, stdoutFallback, err := run.exitCode, run.stdoutFallback, run.err
-	saveStreamResponse(stream, stdoutFallback, responseFile, harnessExitCode, err)
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -147,6 +132,8 @@ func runAgentRun(args []string) error {
 			ExitCode:         harnessExitCode,
 			Summary:          summary,
 			ProposedMemories: proposedMemories,
+			HarnessSessionID: sessionID,
+			ResumeUsed:       resumeUsed,
 		}
 		writeResultFile(*resultFile, resultSpec)
 		return sessionExitError(harnessExitCode)
@@ -157,25 +144,68 @@ func runAgentRun(args []string) error {
 		ExitCode:         harnessExitCode,
 		Summary:          summary,
 		ProposedMemories: proposedMemories,
-	}
-
-	if stream != nil {
-		resultSpec.HarnessSessionID = stream.Session
-		resultSpec.ResumeUsed = resume
+		HarnessSessionID: sessionID,
+		ResumeUsed:       resumeUsed,
 	}
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
 }
 
-func saveStreamResponse(
-	stream *adapters.Stream, stdoutFallback, responseFile string, harnessExitCode int, runErr error,
-) {
-	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && runErr == nil {
-		if readResponseFile(responseFile) == "" {
-			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
-				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
-			}
-		}
+var driverSelector = selectDriverForHarness
+
+func executeDriverRun(
+	taskSpec *agents.TaskSpec,
+	workDir, responseFile string,
+	sigCh <-chan os.Signal,
+) (int, string, string, bool, error) {
+	drv, bin := driverSelector(taskSpec.HarnessID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := drivers.RunConfig{
+		Binary:    bin,
+		WorkDir:   workDir,
+		Env:       os.Environ(),
+		SessionID: strings.TrimSpace(taskSpec.HarnessSessionID),
 	}
+	if err := drv.Start(ctx, cfg); err != nil {
+		return 1, "", "", false, err
+	}
+
+	go func() {
+		select {
+		case <-sigCh:
+			_ = drv.Cancel(ctx)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	go runControlLoop(ctx, os.Stdin, drv)
+
+	promptPath := strings.TrimSpace(taskSpec.PromptFile)
+	if promptPath == "" {
+		promptPath = agents.DefaultPromptFile
+	}
+	data, err := os.ReadFile(promptPath)
+	if err != nil {
+		_ = drv.Close()
+		return 1, "", drv.SessionID(), false, fmt.Errorf("read prompt file %q: %w", promptPath, err)
+	}
+	if err := drv.SendPrompt(ctx, string(data)); err != nil {
+		_ = drv.Close()
+		return 1, "", drv.SessionID(), false, err
+	}
+
+	lastText := writeDriverEvents(ctx, os.Stdout, drv)
+	closeErr := drv.Close()
+	sessionID := drv.SessionID()
+	resumeUsed := cfg.SessionID != "" && sessionID == cfg.SessionID
+	if lastText != "" && closeErr == nil && readResponseFile(responseFile) == "" {
+		_ = os.WriteFile(responseFile, []byte(lastText), 0600)
+	}
+	if closeErr != nil {
+		return 1, lastText, sessionID, resumeUsed, closeErr
+	}
+	return 0, lastText, sessionID, resumeUsed, nil
 }
 
 func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
@@ -389,7 +419,7 @@ func executeHarnessSubprocess(
 	epBinary string,
 	epArgs []string,
 	workDir string,
-	sigCh <-chan os.Signal, stream *adapters.Stream,
+	sigCh <-chan os.Signal,
 ) (int, string, error) {
 	var stdoutCapture boundedResponseWriter
 	stdoutCapture.limit = maxResponseBytes
@@ -398,9 +428,6 @@ func executeHarnessSubprocess(
 	harnessCmd.Dir = workDir
 	harnessCmd.Stdin = os.Stdin
 	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
-	if stream != nil {
-		harnessCmd.Stdout = stream
-	}
 	harnessCmd.Stderr = os.Stderr
 	harnessCmd.WaitDelay = harnessStdoutWaitDelay
 	harnessCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -433,18 +460,12 @@ func executeHarnessSubprocess(
 		}
 		return termCode, "", fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
-		if stream != nil {
-			stream.Flush()
-		}
 		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
 			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
 		}
 		if harnessErr != nil {
 			if errors.Is(harnessErr, exec.ErrWaitDelay) && harnessCmd.ProcessState != nil {
 				if code := harnessCmd.ProcessState.ExitCode(); code == 0 {
-					if stream != nil {
-						return 0, stream.ResponseText(), nil
-					}
 					return 0, stdoutCapture.String(), nil
 				} else if code > 0 {
 					return code, "", nil
@@ -457,9 +478,6 @@ func executeHarnessSubprocess(
 				return exitConfig, "", nil
 			}
 			return 1, "", nil
-		}
-		if stream != nil {
-			return 0, stream.ResponseText(), nil
 		}
 		return 0, stdoutCapture.String(), nil
 	}

@@ -22,8 +22,7 @@ RUN mkdir -p /opt/hermes \
     && chown -R sandbox:sandbox /opt/hermes /home/sandbox
 
 COPY images/agent-hermes/hermes-wrapper.sh /usr/local/bin/hermes
-COPY images/agent-hermes/run.sh /etc/buddy/agent/run.sh
-RUN chmod 0755 /usr/local/bin/hermes /etc/buddy/agent/run.sh
+RUN chmod 0755 /usr/local/bin/hermes
 
 USER sandbox
 WORKDIR /workspace
@@ -32,4 +31,3 @@ ENV HERMES_DISABLE_LAZY_INSTALLS=1
 ENTRYPOINT ["/usr/bin/tini", "-g", "-s", "--", "/usr/local/bin/hermes"]
 CMD ["--yolo"]
 
-COPY --chmod=0755 images/agent-hermes/stream_adapter.py /etc/buddy/agent/stream_adapter.py

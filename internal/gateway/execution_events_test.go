@@ -17,20 +17,13 @@ import (
 func TestEnableEventsForCustomHarness(t *testing.T) {
 	plan := &agents.RunPlan{IsCustomHarness: true, TaskJSON: []byte(`{"spec_version":"buddy.agent/v1","task_id":"task","prompt":"run"}`)}
 	prefix := enableEvents(plan, "custom")
-	if !strings.HasPrefix(prefix, "::buddy-event:") {
-		t.Fatalf("event prefix = %q, want portable event prefix", prefix)
-	}
-	var spec agents.TaskSpec
-	if err := json.Unmarshal(plan.TaskJSON, &spec); err != nil {
-		t.Fatal(err)
-	}
-	if spec.EventFormat != "jsonl" || spec.EventNonce == "" {
-		t.Fatalf("task event settings = format %q nonce %q", spec.EventFormat, spec.EventNonce)
+	if prefix != "" {
+		t.Fatalf("event prefix = %q, want empty prefix for raw JSONL events", prefix)
 	}
 	var logs bytes.Buffer
 	c := &capture{queue: make(chan store.ExecutionEvent, 2)}
 	w := lineCapture{sink: c, logs: &logs, stream: "stdout", prefix: prefix}
-	_, _ = w.Write([]byte(prefix + `{"type":"message","data":{"text":"portable"}}` + "\n"))
+	_, _ = w.Write([]byte(`{"type":"message","data":{"text":"portable"}}` + "\n"))
 	if len(c.queue) != 1 || (<-c.queue).Type != "message" {
 		t.Fatalf("portable event was not captured; queued %d events", len(c.queue))
 	}
