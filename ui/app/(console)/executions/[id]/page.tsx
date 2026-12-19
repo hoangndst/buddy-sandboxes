@@ -56,7 +56,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
     <ExecutionWorkspace
       details={details}
-      activity={<ExecutionActivity id={execution.id} live={isActive} initialStatus={execution.status} />}
+      activity={<ExecutionActivity id={execution.id} live={isActive} initialStatus={execution.status} debugDetails />}
       defaultTab={isActive ? "activity" : hasResponse ? "response" : "logs"}
       hasVerificationOutput={hasVerificationOutput}
       response={

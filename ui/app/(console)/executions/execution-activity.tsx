@@ -21,6 +21,11 @@ import {
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 
 import { foldEvent, eventText, type Frame } from "@/lib/execution-events";
 import {
@@ -110,6 +115,7 @@ function useExecutionEvents(id: string, live: boolean) {
               return;
             cursor = frame.seq;
             failures = 0;
+            setStatus("");
             foldEvent(entries, frame);
             if (paint === undefined)
               paint = requestAnimationFrame(() => {
@@ -132,7 +138,7 @@ function useExecutionEvents(id: string, live: boolean) {
         }
         if (signal.aborted) return;
         if (ended || !live) {
-          if (!entries.size) setStatus("No recorded activity");
+          setStatus(entries.size ? "" : "No recorded activity");
           if (live) router.refresh();
           return;
         }
@@ -166,6 +172,7 @@ export function ExecutionActivity({
   initialStatus,
   fallbackResponse,
   onSuggestion,
+  debugDetails = false,
 }: {
   id: string;
   live: boolean;
@@ -173,6 +180,7 @@ export function ExecutionActivity({
   initialStatus?: string;
   fallbackResponse?: string;
   onSuggestion?: (text: string) => void;
+  debugDetails?: boolean;
 }) {
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
@@ -204,6 +212,35 @@ export function ExecutionActivity({
         />
       )}
       {!rows.length && initialStatus && <StatusBadge status={initialStatus} />}
+      {debugDetails && rows.length > 0 && (
+        <Collapsible className="my-2">
+          <CollapsibleTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground"
+              />
+            }
+          >
+            Structured event data ({rows.length})
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-2 space-y-2">
+            {rows.map(([key, frame]) => (
+              <div key={key} className="space-y-1">
+                <p className="text-xs text-muted-foreground">
+                  Event #{frame.seq} · {frame.type}
+                </p>
+                <CodeBlock size="sm">
+                  <CodeBlockContent wrap className="max-h-48">
+                    {JSON.stringify(frame.data, null, 2)}
+                  </CodeBlockContent>
+                </CodeBlock>
+              </div>
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
+      )}
       {rows.map(([key, { data: d, type, seq }]) => {
         const finalMessage = rows.some(
           ([, f]) =>
