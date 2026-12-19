@@ -27,7 +27,7 @@ type streamLimits struct {
 func (l *streamLimits) acquire(user string) bool {
 	l.Lock()
 	defer l.Unlock()
-	if l.total >= 128 || l.users[user] >= 5 {
+	if l.total >= 128 || l.users[user] >= 20 {
 		return false
 	}
 	if l.users == nil {
@@ -153,6 +153,7 @@ func (h *TaskHandlers) streamExecutionEvents(ctx context.Context, w http.Respons
 		}
 		if terminal {
 			_, _ = fmt.Fprint(w, "event: end\ndata: {}\n\n")
+			_ = controller.Flush()
 			return
 		}
 		if !follow {

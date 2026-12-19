@@ -481,6 +481,12 @@ func (d *Driver) resolvePending(id int64, res rpcResult) {
 }
 
 func (d *Driver) handleUpdate(params map[string]any) {
+	d.mu.Lock()
+	promptSent := d.promptID > 0
+	d.mu.Unlock()
+	if !promptSent {
+		return
+	}
 	update, _ := params["update"].(map[string]any)
 	if update == nil {
 		return
