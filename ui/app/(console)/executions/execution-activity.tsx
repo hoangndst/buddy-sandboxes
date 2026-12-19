@@ -20,7 +20,6 @@ import {
 } from "@/components/ai-elements/reasoning";
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { Alert, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 import { foldEvent, eventText, type Frame } from "@/lib/execution-events";
@@ -29,12 +28,28 @@ import {
   inputDecisionLabel,
 } from "@/components/ai-elements/approval-card";
 import { Plan } from "@/components/ai-elements/plan";
+import { StatusBadge } from "@/components/status-badge";
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
+import { Trace } from "@/components/ui/trace";
+import { Context } from "@/components/ai-elements/context";
+import { FileTree } from "@/components/ai-elements/file-tree";
+import { Terminal } from "@/components/ai-elements/terminal";
+import { StackTrace } from "@/components/ai-elements/stack-trace";
+import { TestResults } from "@/components/ai-elements/test-results";
+import { Sources } from "@/components/ai-elements/sources";
+import { InlineCitation } from "@/components/ai-elements/inline-citation";
+import { Subagent } from "@/components/ai-elements/subagent";
+import { Queue } from "@/components/ai-elements/queue";
+import { Task } from "@/components/ai-elements/task";
+import { ChainOfThought } from "@/components/ai-elements/chain-of-thought";
+import { Checkpoint } from "@/components/ai-elements/checkpoint";
+import { Suggestion } from "@/components/ai-elements/suggestion";
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+  activitySteps,
+  eventSources,
+  eventSuites,
+  records,
+} from "@/lib/ai-elements";
 
 function useExecutionEvents(id: string, live: boolean) {
   const router = useRouter();
@@ -150,12 +165,14 @@ export function ExecutionActivity({
   inline = false,
   initialStatus,
   fallbackResponse,
+  onSuggestion,
 }: {
   id: string;
   live: boolean;
   inline?: boolean;
   initialStatus?: string;
   fallbackResponse?: string;
+  onSuggestion?: (text: string) => void;
 }) {
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
@@ -179,13 +196,14 @@ export function ExecutionActivity({
         !["waking", "waiting_for_input_detached"].includes(f.data.phase ?? ""),
     );
   const content = (
-    <>
+    <Trace>
       {waking && (
-        <Badge variant="secondary">Waking sandbox & resuming session...</Badge>
+        <StatusBadge
+          status="waking"
+          label="Waking sandbox & resuming session..."
+        />
       )}
-      {!rows.length && initialStatus && (
-        <Badge variant="secondary">{initialStatus.replaceAll("_", " ")}</Badge>
-      )}
+      {!rows.length && initialStatus && <StatusBadge status={initialStatus} />}
       {rows.map(([key, { data: d, type, seq }]) => {
         const finalMessage = rows.some(
           ([, f]) =>
@@ -195,15 +213,7 @@ export function ExecutionActivity({
         );
         switch (type) {
           case "status":
-            return (
-              <Badge key={key} variant="secondary" className="capitalize">
-                {d.phase === "waiting_for_input_detached"
-                  ? "Parked ($0) · wakes on reply"
-                  : d.phase === "waking"
-                    ? "Waking sandbox..."
-                    : (d.phase ?? d.status)?.replaceAll("_", " ")}
-              </Badge>
-            );
+            return <StatusBadge key={key} status={d.phase ?? d.status} />;
           case "message":
             return (
               <Message key={key} from="assistant">
@@ -223,42 +233,72 @@ export function ExecutionActivity({
                 <ReasoningContent>{d.text ?? ""}</ReasoningContent>
               </Reasoning>
             );
-          case "tool_call":
+          case "tool_call": {
+            const input =
+              d.input && typeof d.input === "object"
+                ? (d.input as Record<string, unknown>)
+                : {};
+            const command =
+              typeof d.input === "string"
+                ? d.input
+                : typeof input.command === "string"
+                  ? input.command
+                  : undefined;
+            const toolStatus =
+              d.is_error || d.error ? "failed" : d.status || "running";
+            if (command)
+              return (
+                <Terminal
+                  key={key}
+                  command={command}
+                  status={toolStatus}
+                  output={
+                    [d.output, d.error]
+                      .filter((v) => v != null)
+                      .map(eventText)
+                      .join("\n") || undefined
+                  }
+                />
+              );
             return (
               <Tool key={key}>
                 <ToolHeader
                   title={d.name}
                   type="tool-command"
                   state={
-                    d.status === "failed" || d.is_error
+                    toolStatus === "failed"
                       ? "output-error"
-                      : d.status === "completed"
+                      : toolStatus === "completed"
                         ? "output-available"
-                        : d.status === "pending"
+                        : toolStatus === "pending"
                           ? "input-streaming"
-                          : d.status === "awaiting_approval"
+                          : toolStatus === "awaiting_approval"
                             ? "approval-requested"
                             : "input-available"
                   }
                 />
-                <ToolContent className="grid gap-2 p-3">
+                <ToolContent className="flex flex-col gap-2">
                   {[d.input, d.output, d.error].map(
                     (v, i) =>
                       v != null && (
-                        <pre
-                          className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs"
+                        <CodeBlock
                           key={i}
+                          size="sm"
+                          variant={i === 2 ? "destructive" : "default"}
                         >
-                          {i === 0 && typeof v !== "string"
-                            ? JSON.stringify(v, null, 2)
-                            : eventText(v)}
-                        </pre>
+                          <CodeBlockContent wrap className="max-h-64">
+                            {i === 0 && typeof v !== "string"
+                              ? JSON.stringify(v, null, 2)
+                              : eventText(v)}
+                          </CodeBlockContent>
+                        </CodeBlock>
                       ),
                   )}
                   {d.truncated && "Output truncated"}
                 </ToolContent>
               </Tool>
             );
+          }
           case "input_required":
             if (answered.has(d.request_id)) return null;
             return (
@@ -272,49 +312,116 @@ export function ExecutionActivity({
             );
           case "input_response":
             return (
-              <Badge key={key} variant="secondary">
-                {inputDecisionLabel(d.decision)} · {d.request_id}
-              </Badge>
+              <StatusBadge
+                key={key}
+                status={d.decision || "submitted"}
+                label={`${inputDecisionLabel(d.decision)} · ${d.request_id ?? ""}`}
+              />
             );
           case "plan":
             return <Plan key={key} entries={d.entries ?? []} />;
           case "file_change":
             return (
-              <Card key={key} size="sm">
-                <CardHeader>
-                  <CardTitle>
-                    <Badge variant="outline">{d.op ?? "Modified"}</Badge>{" "}
-                    {d.path}
-                  </CardTitle>
-                </CardHeader>
-                {d.diff && (
-                  <CardContent>
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">
-                      {d.diff}
-                    </pre>
-                  </CardContent>
-                )}
-              </Card>
+              <FileTree
+                key={key}
+                files={[
+                  {
+                    path: d.path || "Changed file",
+                    operation: d.op,
+                    diff: d.diff,
+                  },
+                ]}
+              />
+            );
+          case "file_tree":
+            return (
+              <FileTree
+                key={key}
+                files={records(d.files)
+                  .filter((v) => typeof v.path === "string")
+                  .map((v) => ({
+                    path: String(v.path),
+                    diff: typeof v.diff === "string" ? v.diff : undefined,
+                  }))}
+              />
             );
           case "usage":
+          case "context":
+            return <Context key={key} {...d} />;
+          case "checkpoint":
             return (
-              <Badge key={key} variant="outline">
-                {d.inputTokens ?? 0} input · {d.outputTokens ?? 0} output ·{" "}
-                {d.cachedTokens ?? 0} cached tokens{" "}
-                {d.contextWindow ? (
-                  <meter
-                    aria-label="Context used"
-                    max={d.contextWindow}
-                    value={d.contextUsed ?? 0}
-                  />
-                ) : null}{" "}
-                {d.costMicrocents != null &&
-                  new Intl.NumberFormat("en-US", {
-                    style: "currency",
-                    currency: "USD",
-                    maximumFractionDigits: 5,
-                  }).format(d.costMicrocents / 1e8)}
-              </Badge>
+              <Checkpoint
+                key={key}
+                label={d.text ?? d.message ?? String(d.label ?? "Checkpoint")}
+              />
+            );
+          case "chain_of_thought":
+            return (
+              <ChainOfThought
+                key={key}
+                title={String(d.title ?? "Activity")}
+                status={d.status}
+              >
+                {activitySteps(d.steps).map((step, i) => (
+                  <Task key={i} {...step} />
+                ))}
+              </ChainOfThought>
+            );
+          case "queue":
+            return <Queue key={key} items={activitySteps(d.items)} />;
+          case "task":
+            return (
+              <Task
+                key={key}
+                title={String(d.title ?? d.name ?? "Task")}
+                status={d.status}
+                steps={activitySteps(d.steps)}
+              />
+            );
+          case "subagent":
+            return (
+              <Subagent
+                key={key}
+                name={d.name ?? "Agent"}
+                status={d.status}
+                task={typeof d.task === "string" ? d.task : undefined}
+                response={typeof d.response === "string" ? d.response : d.text}
+                steps={activitySteps(d.steps)}
+              />
+            );
+          case "sources":
+            return <Sources key={key} sources={eventSources(d.sources)} />;
+          case "inline_citation": {
+            const source = eventSources([d])[0];
+            return source ? <InlineCitation key={key} source={source} /> : null;
+          }
+          case "stack_trace":
+            return (
+              <StackTrace
+                key={key}
+                stack={d.text ?? String(d.stack ?? d.error ?? "")}
+              />
+            );
+          case "test_results":
+            return <TestResults key={key} suites={eventSuites(d.suites)} />;
+          case "terminal":
+            return (
+              <Terminal
+                key={key}
+                command={String(d.command ?? "Terminal")}
+                status={d.status}
+                output={d.text ?? eventText(d.output)}
+              />
+            );
+          case "suggestion":
+            return (
+              <Suggestion
+                key={key}
+                disabled={!onSuggestion}
+                onClick={() => onSuggestion?.(d.text ?? "")}
+              >
+                {d.text}
+              </Suggestion>
             );
           case "warning":
           case "error":
@@ -331,18 +438,11 @@ export function ExecutionActivity({
           case "log":
           default:
             return (
-              <Collapsible key={key}>
-                <CollapsibleTrigger
-                  render={<Button variant="ghost" size="sm" />}
-                >
-                  Show {type === "log" ? "raw log" : type}
-                </CollapsibleTrigger>
-                <CollapsibleContent>
-                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">
-                    {d.text ?? eventText(d)}
-                  </pre>
-                </CollapsibleContent>
-              </Collapsible>
+              <Terminal
+                key={key}
+                command={type === "log" ? "Raw log" : type.replaceAll("_", " ")}
+                output={d.text ?? eventText(d)}
+              />
             );
         }
       })}
@@ -368,7 +468,7 @@ export function ExecutionActivity({
           )}
         </div>
       )}
-    </>
+    </Trace>
   );
   return inline ? (
     <div className="grid min-w-0 gap-2 wrap-anywhere">{content}</div>

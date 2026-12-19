@@ -1,84 +1,64 @@
 "use client";
-
-import { Badge } from "@/components/ui/badge";
+import Link from "next/link";
+import type { ComponentProps } from "react";
 import {
   CheckCircleIcon,
   ClockIcon,
   SpinnerIcon,
   XCircleIcon,
+  PauseCircleIcon,
 } from "@phosphor-icons/react";
-
-const statusIcon = (status: string) => {
-  const props = { "data-icon": "inline-start" as const, "aria-hidden": true };
-  switch (status.trim().toLowerCase()) {
-    case "succeeded":
-    case "success":
-    case "completed":
-    case "connected":
-    case "ready":
-    case "enabled":
-      return <CheckCircleIcon {...props} />;
-    case "failed":
-    case "error":
-    case "canceled":
-    case "cancelled":
-    case "terminated":
-    case "disconnected":
-    case "budgetexceeded":
-    case "testtamperingdetected":
-      return <XCircleIcon {...props} />;
-    case "waking":
-    case "resuming":
-    case "running":
-    case "verifying":
-      return <SpinnerIcon {...props} className="animate-spin" />;
-    case "pending":
-    case "queued":
-    case "starting":
-    case "scheduled":
-    case "creating":
-    case "connecting":
-      return <ClockIcon {...props} />;
-    default:
-      return null;
-  }
-};
-
+import { Badge } from "@/components/ui/badge";
+import { statusPresentation } from "@/lib/status";
+export function StatusIcon({
+  status,
+  ...props
+}: { status?: string | null } & ComponentProps<typeof CheckCircleIcon>) {
+  const kind = statusPresentation(status).kind;
+  const Icon =
+    kind === "running"
+      ? SpinnerIcon
+      : kind === "success"
+        ? CheckCircleIcon
+        : kind === "waiting"
+          ? ClockIcon
+          : kind === "error"
+            ? XCircleIcon
+            : kind === "paused"
+              ? PauseCircleIcon
+              : null;
+  return Icon ? (
+    <Icon
+      aria-hidden="true"
+      {...props}
+      className={
+        kind === "running"
+          ? "animate-spin motion-reduce:animate-none"
+          : undefined
+      }
+    />
+  ) : null;
+}
 export function StatusBadge({
   status,
   label,
+  href,
+  title,
 }: {
   status?: string | null;
   label?: string;
+  href?: string;
+  title?: string;
 }) {
-  const value = status?.trim() || "Unknown";
-  const formatted = value
-    .replace(/[_-]+/g, " ")
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
-  const display = label?.toLowerCase().startsWith(value.toLowerCase())
-    ? formatted + label.slice(value.length)
-    : (label ?? formatted);
+  const presentation = statusPresentation(status);
   return (
     <Badge
-      variant={
-        ["failed", "error", "budgetexceeded", "testtamperingdetected"].includes(
-          value.toLowerCase(),
-        )
-          ? "destructive"
-          : [
-                "running",
-                "waking",
-                "suspended",
-                "completed",
-                "ready",
-                "enabled",
-              ].includes(value.toLowerCase())
-            ? "secondary"
-            : "outline"
-      }
+      variant={presentation.tone}
+      title={title}
+      render={href ? <Link href={href} /> : undefined}
     >
-      {statusIcon(value)}
-      {display}
+      <StatusIcon status={status} data-icon="inline-start" />
+      {label ?? presentation.label}
     </Badge>
   );
 }

@@ -1,29 +1,29 @@
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-export function Plan({
-  entries,
-}: {
-  entries: { content?: string; step?: string; status: string }[];
-}) {
+"use client";
+import { statusPresentation } from "@/lib/status";
+import { Trace } from "@/components/ui/trace";
+import { Task } from "./task";
+export type PlanEntry = { content?: string; step?: string; status: string };
+export function Plan({ entries }: { entries: PlanEntry[] }) {
+  const completed = entries.filter(
+    (e) => statusPresentation(e.status).kind === "success",
+  ).length;
   return (
-    <Card size="sm">
-      <CardHeader>
-        <CardTitle>Plan</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <ol className="flex flex-col gap-2">
-          {entries.map((step, i) => (
-            <li key={i} className="flex items-start gap-2">
-              <Badge
-                variant={step.status === "completed" ? "secondary" : "outline"}
-              >
-                {step.status.replaceAll("_", " ")}
-              </Badge>
-              <span>{step.content ?? step.step}</span>
-            </li>
-          ))}
-        </ol>
-      </CardContent>
-    </Card>
+    <Trace>
+      <Task
+        title="Plan"
+        status={
+          entries.some((e) => statusPresentation(e.status).kind === "running")
+            ? "running"
+            : completed === entries.length
+              ? "completed"
+              : "pending"
+        }
+        description={`${completed}/${entries.length} completed`}
+        steps={entries.map((e) => ({
+          title: e.content ?? e.step ?? "Step",
+          status: e.status,
+        }))}
+      />
+    </Trace>
   );
 }

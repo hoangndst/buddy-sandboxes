@@ -1,14 +1,10 @@
 "use client";
 import { useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Confirmation } from "./confirmation";
+import { StatusBadge } from "@/components/status-badge";
+import { statusPresentation } from "@/lib/status";
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -25,11 +21,7 @@ import { type EventData } from "@/lib/execution-events";
 import { readGatewayError } from "@/lib/gateway-error";
 
 export function inputDecisionLabel(decision?: string) {
-  return decision === "approve"
-    ? "Approved"
-    : decision === "deny"
-      ? "Denied"
-      : "Submitted";
+  return statusPresentation(decision || "submitted").label;
 }
 export function ApprovalCard({
   executionId,
@@ -123,107 +115,118 @@ export function ApprovalCard({
     }
   }
   if (resolved || result)
-    return <Badge variant="secondary">{result || "Resolved"}</Badge>;
+    return (
+      <StatusBadge
+        status={result || "completed"}
+        label={result || "Resolved"}
+      />
+    );
   return (
-    <Card size="sm">
-      <CardHeader>
-        <CardTitle>
+    <Confirmation
+      title={
+        <>
           {approval ? "Permission required" : "Question"}
           {request.tool ? `: ${request.tool}` : ""}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {request.prompt && (
-          <p className="whitespace-pre-wrap wrap-anywhere">{request.prompt}</p>
-        )}
-        {request.input != null && (
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">
+        </>
+      }
+      actions={
+        <>
+          {" "}
+          {approval ? (
+            <>
+              <Button disabled={busy} onClick={() => void submit("approve")}>
+                Approve
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void submit("deny")}
+              >
+                Deny
+              </Button>
+            </>
+          ) : (
+            <Button
+              disabled={
+                busy ||
+                fields.some((f) => f.required && !answers[f.key]?.trim())
+              }
+              onClick={() => void submit()}
+            >
+              Submit
+            </Button>
+          )}
+        </>
+      }
+    >
+      {" "}
+      {request.prompt && (
+        <p className="whitespace-pre-wrap wrap-anywhere">{request.prompt}</p>
+      )}
+      {request.input != null && (
+        <CodeBlock size="sm">
+          <CodeBlockContent wrap className="max-h-64">
             {typeof request.input === "string"
               ? request.input
               : JSON.stringify(request.input, null, 2)}
-          </pre>
-        )}
-        <FieldGroup>
-          {!approval &&
-            fields.map((field) => {
-              const options = choices(field.options);
-              return (
-                <Field key={field.key}>
-                  <FieldLabel>{field.label}</FieldLabel>
-                  {options.length ? (
-                    <Select
-                      value={answers[field.key] ?? ""}
-                      onValueChange={(v) =>
-                        setAnswers({ ...answers, [field.key]: v ?? "" })
-                      }
-                      items={options}
-                    >
-                      <SelectTrigger aria-label={field.label}>
-                        <SelectValue placeholder="Choose an answer" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {options.map((o) => (
-                            <SelectItem key={o.value} value={o.value}>
-                              {o.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <Textarea
-                      aria-label={field.label}
-                      value={answers[field.key] ?? ""}
-                      onChange={(e) =>
-                        setAnswers({ ...answers, [field.key]: e.target.value })
-                      }
-                    />
-                  )}
-                </Field>
-              );
-            })}
-          <Field>
-            <FieldLabel>Note (optional)</FieldLabel>
-            <Input
-              aria-label="Note (optional)"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              maxLength={1000}
-            />
-          </Field>
-        </FieldGroup>
-        {error && (
-          <Alert variant="destructive">
-            <AlertTitle>{error}</AlertTitle>
-          </Alert>
-        )}
-      </CardContent>
-      <CardFooter className="flex flex-wrap gap-2">
-        {approval ? (
-          <>
-            <Button disabled={busy} onClick={() => void submit("approve")}>
-              Approve
-            </Button>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => void submit("deny")}
-            >
-              Deny
-            </Button>
-          </>
-        ) : (
-          <Button
-            disabled={
-              busy || fields.some((f) => f.required && !answers[f.key]?.trim())
-            }
-            onClick={() => void submit()}
-          >
-            Submit
-          </Button>
-        )}
-      </CardFooter>
-    </Card>
+          </CodeBlockContent>
+        </CodeBlock>
+      )}
+      <FieldGroup>
+        {!approval &&
+          fields.map((field) => {
+            const options = choices(field.options);
+            return (
+              <Field key={field.key}>
+                <FieldLabel>{field.label}</FieldLabel>
+                {options.length ? (
+                  <Select
+                    value={answers[field.key] ?? ""}
+                    onValueChange={(v) =>
+                      setAnswers({ ...answers, [field.key]: v ?? "" })
+                    }
+                    items={options}
+                  >
+                    <SelectTrigger aria-label={field.label}>
+                      <SelectValue placeholder="Choose an answer" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {options.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>
+                            {o.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Textarea
+                    aria-label={field.label}
+                    value={answers[field.key] ?? ""}
+                    onChange={(e) =>
+                      setAnswers({ ...answers, [field.key]: e.target.value })
+                    }
+                  />
+                )}
+              </Field>
+            );
+          })}
+        <Field>
+          <FieldLabel>Note (optional)</FieldLabel>
+          <Input
+            aria-label="Note (optional)"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            maxLength={1000}
+          />
+        </Field>
+      </FieldGroup>
+      {error && (
+        <Alert variant="destructive">
+          <AlertTitle>{error}</AlertTitle>
+        </Alert>
+      )}
+    </Confirmation>
   );
 }

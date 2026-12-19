@@ -20,6 +20,8 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-destructive: var(--destructive);
@@ -52,6 +54,8 @@
 }
 
 :root {
+  --success: oklch(0.60 0.14 163);
+  --success-foreground: oklch(0.40 0.09 163);
   --warning: oklch(0.72 0.16 75);
   --warning-foreground: oklch(0.45 0.12 65);
   --background: oklch(0.975 0.008 76);
@@ -89,6 +93,8 @@
 }
 
 .dark {
+  --success: oklch(0.60 0.14 163);
+  --success-foreground: oklch(0.76 0.16 163);
   --warning: oklch(0.72 0.16 75);
   --warning-foreground: oklch(0.82 0.12 80);
   --background: oklch(0.22 0.012 61);
