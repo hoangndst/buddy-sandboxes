@@ -401,12 +401,12 @@ export function ExecutionActivity({
                   (typeof v !== "string" || v.trim() !== "") &&
                   eventText(v).trim() !== "",
               );
+            const lowerName = (d.name ?? "").trim().toLowerCase();
             if (
               inline &&
               toolBlocks.length === 0 &&
-              ["todowrite", "todoread", "apply_patch"].includes(
-                (d.name ?? "").toLowerCase(),
-              )
+              (["todowrite", "todoread", "apply_patch"].includes(lowerName) ||
+                /^\d+\s+todos?$/.test(lowerName))
             )
               return null;
             return (
