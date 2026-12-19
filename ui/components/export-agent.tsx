@@ -17,17 +17,30 @@ import { toast } from "@/components/ui/toast";
 export function ExportAgent({
   agent,
   size = "default",
+  open,
+  onOpenChange,
 }: {
   agent: Agent;
   size?: ComponentProps<typeof Button>["size"];
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const yaml = agentYaml(agent);
+  const controlled = open !== undefined;
   return (
-    <Dialog onOpenChange={() => setCopied(false)}>
-      <DialogTrigger render={<Button variant="outline" size={size} />}>
-        Export YAML
-      </DialogTrigger>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setCopied(false);
+        onOpenChange?.(next);
+      }}
+    >
+      {!controlled && (
+        <DialogTrigger render={<Button variant="outline" size={size} />}>
+          Export YAML
+        </DialogTrigger>
+      )}
       <DialogContent className="max-h-[calc(100dvh-2rem)] min-w-0 overflow-hidden sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Export {agent.name}</DialogTitle>

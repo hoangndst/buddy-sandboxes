@@ -1,5 +1,4 @@
-import { sandboxDisplayStatus, sandboxIsSleeping } from "@/lib/sandbox-status";
-import { WakeSandbox } from "@/components/wake-sandbox";
+import { sandboxDisplayStatus } from "@/lib/sandbox-status";
 import { StatusBadge } from "@/components/status-badge";
 export const instant = false;
 
@@ -107,9 +106,6 @@ export default async function SandboxesPage() {
                       </TableCell>
                       <TableCell>
                         <StatusBadge status={sandboxDisplayStatus(item)} />
-                        {sandboxIsSleeping(item) && (
-                          <WakeSandbox name={item.name} />
-                        )}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
                         {item.namespace || "-"}
