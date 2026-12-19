@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 
@@ -48,6 +49,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 // BuildArgs constructs CLI flags for bidirectional stream-json mode and optional session resume.
 func BuildArgs(cfg drivers.RunConfig) []string {
 	args := []string{
+		"-p",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
@@ -339,5 +341,6 @@ func startOSProcess(
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	go func() { _, _ = io.Copy(os.Stderr, stderr) }()
 	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
 }

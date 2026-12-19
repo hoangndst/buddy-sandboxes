@@ -6,12 +6,50 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 )
+
+const (
+	methodSessionNew  = "session/new"
+	methodSessionLoad = "session/load"
+)
+
+type rpcError struct {
+	code    int
+	message string
+}
+
+func (e *rpcError) Error() string {
+	return fmt.Sprintf("rpc error (%d): %s", e.code, e.message)
+}
+
+func isSessionLoadFallbackErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if re, ok := err.(*rpcError); ok {
+		if re.code == -32601 || re.code == -32002 {
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "method not found") ||
+		strings.Contains(msg, "session not found") ||
+		strings.Contains(msg, "unknown session")
+}
+
+func normalizeRPCID(raw any) any {
+	if f, ok := raw.(float64); ok && f == float64(int64(f)) {
+		return int64(f)
+	}
+	return raw
+}
 
 type rpcResult struct {
 	result map[string]any
@@ -30,6 +68,7 @@ type Driver struct {
 	mu           sync.Mutex
 	pending      map[int64]chan rpcResult
 	permOptions  map[string][]map[string]any
+	rawIDs       map[string]any
 	promptID     int64
 	sessionID    string
 	started      bool
@@ -50,6 +89,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 		events:      make(chan drivers.Event, 64),
 		pending:     make(map[int64]chan rpcResult),
 		permOptions: make(map[string][]map[string]any),
+		rawIDs:      make(map[string]any),
 	}
 }
 
@@ -90,13 +130,27 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("acp initialize: %w", err)
 	}
 
-	method := "session/new"
-	params := map[string]any{"cwd": cfg.WorkDir}
+	method := methodSessionNew
+	params := map[string]any{
+		"cwd":        cfg.WorkDir,
+		"mcpServers": []any{},
+	}
 	if cfg.SessionID != "" {
-		method = "session/resume"
+		method = methodSessionLoad
 		params["sessionId"] = cfg.SessionID
 	}
 	res, err := d.callRPC(ctx, method, params)
+	if err != nil && method == methodSessionLoad && isSessionLoadFallbackErr(err) {
+		d.mu.Lock()
+		d.sessionID = ""
+		d.mu.Unlock()
+		method = methodSessionNew
+		params = map[string]any{
+			"cwd":        cfg.WorkDir,
+			"mcpServers": []any{},
+		}
+		res, err = d.callRPC(ctx, method, params)
+	}
 	if err != nil {
 		return fmt.Errorf("acp %s: %w", method, err)
 	}
@@ -148,9 +202,22 @@ func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) err
 	}
 	return d.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      resp.RequestID,
+		"id":      d.takeRawID(resp.RequestID),
 		"result":  result,
 	})
+}
+
+func (d *Driver) takeRawID(reqID string) any {
+	d.mu.Lock()
+	raw, ok := d.rawIDs[reqID]
+	if ok {
+		delete(d.rawIDs, reqID)
+	}
+	d.mu.Unlock()
+	if ok && raw != nil {
+		return raw
+	}
+	return reqID
 }
 
 func (d *Driver) pickAllowOption(reqID string) string {
@@ -358,7 +425,11 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		return
 	}
 	if errObj, hasErr := msg["error"].(map[string]any); hasErr && ok {
-		d.resolvePending(int64(idFloat), rpcResult{err: fmt.Errorf("rpc error: %v", errObj["message"])})
+		code := 0
+		if c, ok := errObj["code"].(float64); ok {
+			code = int(c)
+		}
+		d.resolvePending(int64(idFloat), rpcResult{err: &rpcError{code: code, message: fmt.Sprint(errObj["message"])}})
 	}
 }
 
@@ -407,8 +478,12 @@ func (d *Driver) captureSessionID(res map[string]any) {
 }
 
 func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
+	reqID := fmt.Sprint(normalizeRPCID(id))
+	d.mu.Lock()
+	d.rawIDs[reqID] = normalizeRPCID(id)
+	d.mu.Unlock()
 	data := map[string]any{
-		"request_id": fmt.Sprint(id),
+		"request_id": reqID,
 		"kind":       kind,
 	}
 	for k, v := range params {
@@ -470,5 +545,6 @@ func startOSProcess(
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	go func() { _, _ = io.Copy(os.Stderr, stderr) }()
 	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
 }

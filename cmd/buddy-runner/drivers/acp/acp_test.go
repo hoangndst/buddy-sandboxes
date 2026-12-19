@@ -82,7 +82,11 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 				go func() {
 					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":1}}`+"\n", id)
 				}()
-			case "session/resume":
+			case "session/load":
+				params, _ := req["params"].(map[string]any)
+				if _, ok := params["mcpServers"].([]any); !ok {
+					t.Errorf("session/load missing mcpServers array: %+v", params)
+				}
 				go func() {
 					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"sessionId":"acp-42"}}`+"\n", id)
 				}()
@@ -101,8 +105,8 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 	orderMu.Lock()
 	gotOrder := strings.Join(rpcOrder, ",")
 	orderMu.Unlock()
-	if gotOrder != "initialize,session/resume" {
-		t.Fatalf("expected handshake order initialize,session/resume, got %s", gotOrder)
+	if gotOrder != "initialize,session/load" {
+		t.Fatalf("expected handshake order initialize,session/load, got %s", gotOrder)
 	}
 
 	if err := d.SendPrompt(ctx, "inspect repo"); err != nil {
@@ -168,7 +172,7 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 	in := proc.stdinString()
 	wants := []string{
 		`"initialize"`,
-		`"session/resume"`,
+		`"session/load"`,
 		`"session/prompt"`,
 		`"outcome":"selected"`,
 		`"optionId":"allow-1"`,
@@ -180,4 +184,83 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 			t.Fatalf("expected %s in stdin, got %s", want, in)
 		}
 	}
+}
+
+func TestACPDriverSessionLoadFallbackAndNumericID(t *testing.T) {
+	var proc *mockProc
+	var rpcOrder []string
+	var orderMu sync.Mutex
+
+	d := New(func(_ context.Context, _ string, _ []string, _ string, _ []string) (drivers.Process, error) {
+		proc = newMockProc(func(line string) {
+			var req map[string]any
+			if json.Unmarshal([]byte(line), &req) != nil {
+				return
+			}
+			method, _ := req["method"].(string)
+			if method != "" {
+				orderMu.Lock()
+				rpcOrder = append(rpcOrder, method)
+				orderMu.Unlock()
+			}
+			id := req["id"]
+			switch method {
+			case "initialize":
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":1}}`+"\n", id)
+				}()
+			case "session/load":
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW,
+						`{"jsonrpc":"2.0","id":%v,"error":{"code":-32002,"message":"session not found"}}`+"\n", id)
+				}()
+			case "session/new":
+				params, _ := req["params"].(map[string]any)
+				if _, ok := params["mcpServers"].([]any); !ok {
+					t.Errorf("session/new missing mcpServers array: %+v", params)
+				}
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"sessionId":"new-99"}}`+"\n", id)
+				}()
+			}
+		})
+		return proc, nil
+	})
+
+	ctx := context.Background()
+	if err := d.Start(ctx, drivers.RunConfig{
+		Binary:    "/usr/local/bin/opencode",
+		SessionID: "stale-1",
+		WorkDir:   "/workspace",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d.SessionID() != "new-99" {
+		t.Fatalf("expected fallback sessionId new-99, got %q", d.SessionID())
+	}
+	orderMu.Lock()
+	gotOrder := strings.Join(rpcOrder, ",")
+	orderMu.Unlock()
+	if gotOrder != "initialize,session/load,session/new" {
+		t.Fatalf("expected initialize,session/load,session/new, got %s", gotOrder)
+	}
+
+	// Verify numeric JSON-RPC id (42) is echoed back as integer, not string "42".
+	go func() {
+		_, _ = io.WriteString(proc.outW,
+			`{"jsonrpc":"2.0","id":42,"method":"session/request_permission",`+
+				`"params":{"options":[{"optionId":"ok","kind":"allow_once"}]}}`+"\n")
+	}()
+	ev := <-d.Events()
+	if ev.Data["request_id"] != "42" {
+		t.Fatalf("expected normalized request_id 42, got %v", ev.Data["request_id"])
+	}
+	if err := d.RespondInput(ctx, drivers.InputResponse{RequestID: "42", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(proc.stdinString(), `"id":42`) {
+		t.Fatalf("expected numeric id:42 echoed in RespondInput, got %s", proc.stdinString())
+	}
+	_ = proc.outW.Close()
+	_ = d.Close()
 }

@@ -126,6 +126,7 @@ func runAgentRun(args []string) error {
 		summary = stdoutFallback
 	}
 	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "buddy-runner: %v\n", err)
 		resultSpec := agents.ResultSpec{
 			SpecVersion:      agents.SpecVersion,
 			Status:           statusFailed,
@@ -165,6 +166,7 @@ func executeDriverRun(
 		Binary:    bin,
 		WorkDir:   workDir,
 		Env:       os.Environ(),
+		Model:     strings.TrimSpace(taskSpec.Model),
 		SessionID: strings.TrimSpace(taskSpec.HarnessSessionID),
 	}
 	if err := drv.Start(ctx, cfg); err != nil {
