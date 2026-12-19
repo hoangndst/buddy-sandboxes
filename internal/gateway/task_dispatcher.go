@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -161,11 +163,18 @@ type TaskDispatcher struct {
 	mu                   sync.Mutex
 	running              bool
 	workerSem            chan struct{}
-	activeCancels        map[string]context.CancelCauseFunc
+	activeCancels        map[string]activeCancelEntry
+	detachDone           map[string]chan struct{}
+	nextCancelToken      uint64
 	activity             *SandboxActivityTracker
 	inputs               *execInputRouter
 	inputWaitWarmTimeout time.Duration
 	baseCtx              context.Context
+}
+
+type activeCancelEntry struct {
+	cancel context.CancelCauseFunc
+	token  uint64
 }
 
 type resumeSpec struct {
@@ -208,27 +217,28 @@ func NewTaskDispatcher(taskStore TaskStore, k8sClient client.Client, executor Re
 		orphanTimeout: 30 * time.Second,
 		stopCh:        make(chan struct{}),
 		workerSem:     make(chan struct{}, 10),
-		activeCancels: make(map[string]context.CancelCauseFunc),
+		activeCancels: make(map[string]activeCancelEntry),
+		detachDone:    make(map[string]chan struct{}),
 	}
 }
 
 // CancelTaskExecution cancels any active execution context for the specified task.
 func (d *TaskDispatcher) CancelTaskExecution(taskID string) {
 	d.mu.Lock()
-	cancel, ok := d.activeCancels[taskID]
+	entry, ok := d.activeCancels[taskID]
 	d.mu.Unlock()
-	if ok && cancel != nil {
-		cancel(errTaskCancelled)
+	if ok && entry.cancel != nil {
+		entry.cancel(errTaskCancelled)
 	}
 }
 
 // BudgetExceedTaskExecution cancels any active execution context for the specified task due to budget exhaustion.
 func (d *TaskDispatcher) BudgetExceedTaskExecution(taskID, reason string) {
 	d.mu.Lock()
-	cancel, ok := d.activeCancels[taskID]
+	entry, ok := d.activeCancels[taskID]
 	d.mu.Unlock()
-	if ok && cancel != nil {
-		cancel(&budgetExceededError{reason: reason})
+	if ok && entry.cancel != nil {
+		entry.cancel(&budgetExceededError{reason: reason})
 	}
 }
 
@@ -440,10 +450,36 @@ func (d *TaskDispatcher) ResumeDetachedExecution(
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
+		// Wait for any unwinding detached goroutine for this execution to release its runner first.
+		d.mu.Lock()
+		waitCh := d.detachDone[execCopy.ID]
+		d.mu.Unlock()
+		if waitCh != nil {
+			select {
+			case <-waitCh:
+			case <-baseCtx.Done():
+			}
+		}
+		if is, ok := d.store.(executionInputStore); ok {
+			raw, _ := json.Marshal(map[string]string{"phase": "waking", "message": "Waking sandbox..."})
+			_, _ = is.AppendExecutionEvent(context.Background(), execCopy.ID, store.ExecutionEvent{
+				Type: eventTypeStatus,
+				Data: raw,
+				TS:   time.Now().UTC(),
+			})
+		}
 		select {
 		case d.workerSem <- struct{}{}:
 			defer func() { <-d.workerSem }()
 		case <-baseCtx.Done():
+			exitCode := 1
+			saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer saveCancel()
+			_, _ = d.store.CompleteExecution(saveCtx, execCopy.ID, store.ExecutionResult{
+				Status:       statusFailed,
+				ExitCode:     &exitCode,
+				ErrorMessage: "dispatcher shutting down before resume could start",
+			}, "")
 			return
 		}
 		if d.client != nil && execCopy.SandboxName != nil && *execCopy.SandboxName != "" {
@@ -470,13 +506,29 @@ func (d *TaskDispatcher) runExecutionWithResume(ctx context.Context, exec *store
 	execCtx, cancelExec := context.WithCancelCause(ctx)
 	defer cancelExec(nil)
 
+	detachCh := make(chan struct{})
 	d.mu.Lock()
-	d.activeCancels[exec.TaskID] = cancelExec
+	d.nextCancelToken++
+	myToken := d.nextCancelToken
+	if d.activeCancels == nil {
+		d.activeCancels = make(map[string]activeCancelEntry)
+	}
+	if d.detachDone == nil {
+		d.detachDone = make(map[string]chan struct{})
+	}
+	d.activeCancels[exec.TaskID] = activeCancelEntry{cancel: cancelExec, token: myToken}
+	d.detachDone[exec.ID] = detachCh
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
-		delete(d.activeCancels, exec.TaskID)
+		if cur, ok := d.activeCancels[exec.TaskID]; ok && cur.token == myToken {
+			delete(d.activeCancels, exec.TaskID)
+		}
+		if d.detachDone[exec.ID] == detachCh {
+			delete(d.detachDone, exec.ID)
+		}
 		d.mu.Unlock()
+		close(detachCh)
 	}()
 
 	heartbeatStop := make(chan struct{})
@@ -1192,8 +1244,8 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 
 	events.phase("starting")
 	prefix := enableEvents(&plan, resolveTaskHarnessID(profile, harness))
-	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md)
-	if res, err := d.deliverTaskInputs(ctx, runner, plan); err != nil {
+	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md, skills)
+	if res, err := d.deliverTaskInputs(ctx, task.Namespace, runner, plan); err != nil {
 		return res, err
 	}
 
@@ -1307,7 +1359,19 @@ func (d *TaskDispatcher) streamHarnessExec(
 			return
 		}
 		if is, ok := d.store.(executionInputStore); ok {
-			_ = is.SetExecutionWaitingForInput(ctx, execID, reqID)
+			var setErr error
+			for attempt := 0; attempt < 3; attempt++ {
+				if setErr = is.SetExecutionWaitingForInput(ctx, execID, reqID); setErr == nil {
+					break
+				}
+				time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+			}
+			if setErr != nil {
+				log.Printf("execution %s: failed to set waiting_for_input for %s: %v", execID, reqID, setErr)
+				events.emit("error", map[string]string{
+					"message": fmt.Sprintf("failed to persist waiting_for_input state: %v", setErr),
+				})
+			}
 		}
 		if d.activity != nil {
 			d.activity.BeginInputWait(runner.Namespace(), runner.SandboxName())
@@ -1548,7 +1612,15 @@ func (d *TaskDispatcher) loadThreadHistoryForPlan(ctx context.Context, agent *ag
 	}
 }
 
-func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerInstance, plan agents.RunPlan) (store.ExecutionResult, error) {
+func sanitizeSkillDirName(name string) string {
+	clean := filepath.Base(strings.TrimSpace(name))
+	if clean == "" || clean == "." || clean == ".." || strings.ContainsAny(clean, `/\`) {
+		return ""
+	}
+	return clean
+}
+
+func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string, runner RunnerInstance, plan agents.RunPlan) (store.ExecutionResult, error) {
 	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer writeCancel()
 
@@ -1565,6 +1637,52 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 			ErrorMessage: fmt.Sprintf("reset skills staging: %v", err)}, err
 	}
 
+	type skillManifestEntry struct {
+		Name        string `json:"name"`
+		Description string `json:"description,omitempty"`
+		Path        string `json:"path"`
+	}
+	manifestEntries := make([]skillManifestEntry, 0)
+	var skillFiles []struct {
+		path  string
+		data  []byte
+		label string
+	}
+	if ss, ok := d.store.(skillStore); ok && strings.TrimSpace(namespace) != "" {
+		if skills, err := ss.ListSkills(writeCtx, namespace); err != nil {
+			log.Printf("list skills for namespace %s: %v", namespace, err)
+		} else {
+			for _, sk := range skills {
+				if !sk.Enabled {
+					continue
+				}
+				safeName := sanitizeSkillDirName(sk.Name)
+				if safeName == "" {
+					continue
+				}
+				skillPath := "/run/buddy/skills/" + safeName + "/SKILL.md"
+				manifestEntries = append(manifestEntries, skillManifestEntry{
+					Name:        safeName,
+					Description: sk.Description,
+					Path:        skillPath,
+				})
+				skillFiles = append(skillFiles, struct {
+					path  string
+					data  []byte
+					label string
+				}{
+					path:  skillPath,
+					data:  []byte(sk.Content),
+					label: "skill " + safeName,
+				})
+			}
+		}
+	}
+	manifestJSON, err := json.Marshal(manifestEntries)
+	if err != nil {
+		manifestJSON = []byte("[]")
+	}
+
 	inputs := []struct {
 		path    string
 		data    []byte
@@ -1574,9 +1692,17 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, runner RunnerIns
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
 		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
 		{path: "/run/buddy/prompt-with-history.txt", data: plan.HistoryPrompt, label: "history prompt"},
-		{path: "/run/buddy/skills/manifest.json", data: []byte("[]"), label: "skills manifest", require: true},
+		{path: "/run/buddy/skills/manifest.json", data: manifestJSON, label: "skills manifest", require: true},
 		{path: agents.DefaultSystemPromptFile, require: true, data: plan.SystemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
+	}
+	for _, sf := range skillFiles {
+		inputs = append(inputs, struct {
+			path    string
+			data    []byte
+			label   string
+			require bool
+		}{path: sf.path, data: sf.data, label: sf.label, require: true})
 	}
 
 	for _, in := range inputs {

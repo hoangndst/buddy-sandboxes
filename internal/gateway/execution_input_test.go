@@ -529,3 +529,54 @@ func TestServerWiresColdResumeToTaskDispatcher(t *testing.T) {
 		t.Fatal("expected server to wire taskHandlers.coldResume to TaskDispatcher.ResumeDetachedExecution")
 	}
 }
+
+func TestDetachCaptureOmitsFinishedEvent(t *testing.T) {
+	fs := &fakeInputStore{memTaskStore: newMemTaskStore()}
+	c := startCapture(context.Background(), fs, "exec-detach-nofinish")
+	c.phase("running")
+	finishExecutionEvents(c, statusWaitingForInput, nil)
+
+	for _, ev := range fs.appendedEvents {
+		if ev.Type == eventTypeStatus && strings.Contains(string(ev.Data), `"finished"`) {
+			t.Fatalf("expected no finished event when detaching into waiting_for_input, got %+v", fs.appendedEvents)
+		}
+	}
+}
+
+func TestActiveCancelTokenProtectsResumedRun(t *testing.T) {
+	d := NewTaskDispatcher(newMemTaskStore(), nil, nil, "worker-tok")
+	_, cancel1 := context.WithCancelCause(context.Background())
+	ctx2, cancel2 := context.WithCancelCause(context.Background())
+	defer cancel2(nil)
+
+	d.mu.Lock()
+	d.activeCancels["task-1"] = activeCancelEntry{cancel: cancel1, token: 1}
+	// Simulate resumed run overwriting the entry with token 2 before run 1's defer runs.
+	d.activeCancels["task-1"] = activeCancelEntry{cancel: cancel2, token: 2}
+	// Run 1's defer checks token == 1 before deleting.
+	if cur, ok := d.activeCancels["task-1"]; ok && cur.token == 1 {
+		delete(d.activeCancels, "task-1")
+	}
+	d.mu.Unlock()
+
+	d.CancelTaskExecution("task-1")
+	if ctx2.Err() == nil {
+		t.Fatal("expected CancelTaskExecution to cancel resumed run (token 2)")
+	}
+}
+
+func TestSanitizeSkillDirName(t *testing.T) {
+	cases := map[string]string{
+		"lint-rules":  "lint-rules",
+		"  my_skill ": "my_skill",
+		"../etc":      "etc",
+		"..":          "",
+		".":           "",
+		"":            "",
+	}
+	for in, want := range cases {
+		if got := sanitizeSkillDirName(in); got != want {
+			t.Fatalf("sanitizeSkillDirName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
