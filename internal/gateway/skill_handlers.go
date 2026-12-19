@@ -127,7 +127,11 @@ func (h *TaskHandlers) CreateSkillHandler(w http.ResponseWriter, r *http.Request
 		CreatedBy:   principal.ID,
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		if errors.Is(err, store.ErrConflict) {
+			writeJSONError(w, http.StatusConflict, "Skill already exists")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusCreated, skillToResponse(created))

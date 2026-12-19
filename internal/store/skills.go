@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Skill represents a namespace-scoped reusable skill stored in PostgreSQL.
@@ -86,6 +87,10 @@ func (p *Postgres) CreateSkill(ctx context.Context, s Skill) (*Skill, error) {
 	)
 	created, err := scanSkill(row)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, fmt.Errorf("%w: skill %q already exists", ErrConflict, s.Name)
+		}
 		return nil, fmt.Errorf("create skill: %w", err)
 	}
 	return &created, nil
