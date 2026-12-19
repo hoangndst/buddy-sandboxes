@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,7 @@ type Driver struct {
 	writeMu      sync.Mutex
 	mu           sync.Mutex
 	pending      map[int64]chan rpcResult
+	rawIDs       map[string]any
 	sessionID    string
 	started      bool
 	closed       bool
@@ -48,6 +50,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 		starter: starter,
 		events:  make(chan drivers.Event, 64),
 		pending: make(map[int64]chan rpcResult),
+		rawIDs:  make(map[string]any),
 	}
 }
 
@@ -94,7 +97,13 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	}
 
 	method := "thread/start"
-	params := map[string]any{"model": cfg.Model}
+	params := map[string]any{}
+	if cfg.WorkDir != "" {
+		params["cwd"] = cfg.WorkDir
+	}
+	if cfg.Model != "" {
+		params["model"] = cfg.Model
+	}
 	if cfg.SessionID != "" {
 		method = "thread/resume"
 		params = map[string]any{"threadId": cfg.SessionID}
@@ -130,9 +139,29 @@ func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) err
 	}
 	return d.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      resp.RequestID,
+		"id":      d.takeRawID(resp.RequestID),
 		"result":  result,
 	})
+}
+
+func (d *Driver) takeRawID(reqID string) any {
+	d.mu.Lock()
+	raw, ok := d.rawIDs[reqID]
+	if ok {
+		delete(d.rawIDs, reqID)
+	}
+	d.mu.Unlock()
+	if ok && raw != nil {
+		return raw
+	}
+	return reqID
+}
+
+func normalizeRPCID(raw any) any {
+	if f, ok := raw.(float64); ok && f == float64(int64(f)) {
+		return int64(f)
+	}
+	return raw
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
@@ -326,12 +355,24 @@ func (d *Driver) captureThreadID(res map[string]any) {
 		d.mu.Lock()
 		d.sessionID = tid
 		d.mu.Unlock()
+		return
+	}
+	if thread, ok := res["thread"].(map[string]any); ok {
+		if tid, ok := thread["id"].(string); ok && tid != "" {
+			d.mu.Lock()
+			d.sessionID = tid
+			d.mu.Unlock()
+		}
 	}
 }
 
 func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
+	reqID := fmt.Sprint(normalizeRPCID(id))
+	d.mu.Lock()
+	d.rawIDs[reqID] = normalizeRPCID(id)
+	d.mu.Unlock()
 	data := map[string]any{
-		"request_id": fmt.Sprint(id),
+		"request_id": reqID,
 		"kind":       kind,
 	}
 	for k, v := range params {
@@ -393,5 +434,6 @@ func startOSProcess(
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	go func() { _, _ = io.Copy(os.Stderr, stderr) }()
 	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
 }
