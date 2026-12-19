@@ -995,8 +995,8 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 	query := `
 		SELECT id, task_id, namespace, thread_id, workspace_name, attempt_number, lease_name, sandbox_name
 		FROM executions
-		WHERE status IN ('running', 'verifying')
-		  AND last_heartbeat_at < NOW() - $1::interval
+		WHERE (status IN ('running', 'verifying') AND last_heartbeat_at < NOW() - $1::interval)
+		   OR (status = 'waiting_for_input' AND COALESCE(last_heartbeat_at, started_at, created_at) < NOW() - INTERVAL '24 hours')
 		FOR UPDATE SKIP LOCKED
 	`
 	intervalStr := fmt.Sprintf("%d seconds", int(orphanTimeout.Seconds()))

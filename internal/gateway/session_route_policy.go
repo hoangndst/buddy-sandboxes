@@ -130,6 +130,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return method == http.MethodGet
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
 		return true
+	case path == "/api/v1/credentials/test-connection" && method == http.MethodPost:
+		return true
 	case strings.HasPrefix(path, "/api/v1/credentials/"):
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		return len(parts) == 4 && (method == http.MethodPut || method == http.MethodDelete)
@@ -246,7 +248,7 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/settings"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true

@@ -2467,11 +2467,16 @@ func (r *SandboxReconciler) buildToolsInitContainer(image string) corev1.Contain
 	boolTrue := true
 	uid := nonRootUID
 
+	pullPolicy := corev1.PullIfNotPresent
+	if strings.HasSuffix(image, ":latest") {
+		pullPolicy = corev1.PullAlways
+	}
+
 	return corev1.Container{
 		Name:            "buddy-tools-init",
 		Image:           image,
 		Command:         []string{"/buddy-runner", "install", "/opt/buddy/bin"},
-		ImagePullPolicy: corev1.PullIfNotPresent,
+		ImagePullPolicy: pullPolicy,
 		VolumeMounts: []corev1.VolumeMount{
 			{
 				Name:      "buddy-tools",

@@ -297,10 +297,16 @@ func TestSessionTaskRouteAllowsExecutionInputAndSkills(t *testing.T) {
 		{http.MethodGet, "/api/v1/skills/lint-rules"},
 		{http.MethodPatch, "/api/v1/skills/lint-rules"},
 		{http.MethodDelete, "/api/v1/skills/lint-rules"},
+		{http.MethodPost, "/api/v1/credentials/test-connection"},
 	}
 	for _, tc := range allowed {
 		if !sessionRouteAllowed(tc.method, tc.path) {
 			t.Fatalf("expected session route allowed for %s %s", tc.method, tc.path)
+		}
+	}
+	for _, p := range []string{"/api/v1/admin/agents", "/api/v1/admin/tasks"} {
+		if !sessionRouteIsClassified(http.MethodGet, p) {
+			t.Fatalf("expected %s to be classified", p)
 		}
 	}
 

@@ -365,7 +365,7 @@ func (p *Postgres) DeleteHarness(ctx context.Context, actorID, id string) error 
 		SELECT EXISTS(
 			SELECT 1 FROM executions
 			WHERE resolved_harness_id = $1
-			  AND status IN ('scheduled', 'running', 'verifying')
+			  AND status IN ('scheduled', 'running', 'verifying', 'waiting_for_input')
 		)
 	`, id).Scan(&inUseByExecution); err != nil {
 		return fmt.Errorf("check active execution references: %w", err)

@@ -32,6 +32,7 @@ type capture struct {
 	done       chan struct{}
 	stop       chan struct{}
 	closed     bool
+	detached   bool
 	dropped    uint64
 	dropWarned bool
 }
@@ -91,7 +92,29 @@ func (c *capture) finish() {
 	<-c.done
 }
 
+// detach flushes queued events without emitting a terminal {"phase":"finished"} event.
+func (c *capture) detach() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		<-c.done
+		return
+	}
+	c.detached = true
+	c.closed = true
+	close(c.stop)
+	c.mu.Unlock()
+	<-c.done
+}
+
 func finishExecutionEvents(c *capture, status string, runErr error) {
+	if status == statusWaitingForInput {
+		c.detach()
+		return
+	}
 	if status == statusFailed || runErr != nil {
 		c.phase("failed")
 	}
@@ -187,8 +210,13 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				case e := <-c.queue:
 					process(e)
 				default:
-					finished, _ := json.Marshal(map[string]string{"phase": "finished"})
-					process(store.ExecutionEvent{Type: eventTypeStatus, Data: finished, TS: time.Now().UTC()})
+					c.mu.Lock()
+					isDetached := c.detached
+					c.mu.Unlock()
+					if !isDetached {
+						finished, _ := json.Marshal(map[string]string{"phase": "finished"})
+						process(store.ExecutionEvent{Type: eventTypeStatus, Data: finished, TS: time.Now().UTC()})
+					}
 					flush()
 					return
 				}

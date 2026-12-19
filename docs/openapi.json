@@ -906,6 +906,9 @@
           "namespace": {
             "type": "string"
           },
+          "pendingInputRequestId": {
+            "type": "string"
+          },
           "resolvedCredentialId": {
             "type": "string"
           },
