@@ -45,7 +45,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 import { cn } from "cn";
-import { ThreadState, type Thread } from "./thread";
+import { ThreadState, type Thread } from "./thread-state";
 
 function relativeTime(iso?: string): string {
   if (!iso) return "";
@@ -75,7 +75,10 @@ function CreateThreadDialog({
     defaultAgentId || agents[0]?.id || "",
   );
   const [title, setTitle] = useState("");
-  const agentItems = agents.map((a) => ({ value: a.id, label: a.name }));
+  const agentItems = useMemo(
+    () => (open ? agents.map((a) => ({ value: a.id, label: a.name })) : []),
+    [open, agents],
+  );
 
   if (!agents.length) {
     return (
@@ -105,7 +108,7 @@ function CreateThreadDialog({
         <DialogHeader>
           <DialogTitle>New thread</DialogTitle>
         </DialogHeader>
-        <form
+        {open && <form
           className="grid gap-4"
           onSubmit={async (e) => {
             e.preventDefault();
@@ -184,7 +187,7 @@ function CreateThreadDialog({
               Create thread
             </Button>
           </DialogFooter>
-        </form>
+        </form>}
       </DialogContent>
     </Dialog>
   );
@@ -264,6 +267,7 @@ export function ThreadsBrowser({
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
           <Link
             href={agentHref("")}
+            prefetch={false}
             className={cn(
               "flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors hover:bg-muted",
               !selectedAgentId
@@ -289,6 +293,7 @@ export function ThreadsBrowser({
               <Link
                 key={agent.id}
                 href={agentHref(agent.id)}
+                prefetch={false}
                 className={cn(
                   "flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors hover:bg-muted",
                   active
@@ -407,6 +412,7 @@ export function ThreadsBrowser({
                 <Link
                   key={t.id}
                   href={"/threads/" + encodeURIComponent(t.id)}
+                  prefetch={false}
                   className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40"
                 >
                   <Avatar className="size-8 shrink-0">

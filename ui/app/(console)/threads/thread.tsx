@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
-import { StatusBadge } from "@/components/status-badge";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,18 +20,9 @@ import { Table, TableBody, TableRow, TableCell } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 import { isActiveStatus } from "@/lib/status";
-export type Thread = {
-  id: string;
-  title: string;
-  agentName?: string;
-  agentId?: string;
-  status: string;
-  warmState?: string;
-  updatedAt: string;
-  namespace?: string;
-  workspaceName?: string;
-  idleExpiresAt?: string;
-};
+import { ThreadState, type Thread } from "./thread-state";
+
+export { ThreadState, type Thread };
 type Turn = {
   taskId: string;
   executionId?: string;
@@ -42,19 +32,6 @@ type Turn = {
   completedAt?: string;
 };
 export type ThreadData = { thread: Thread; turns: Turn[] };
-export function ThreadState({ thread }: { thread: Thread }) {
-  return (
-    <StatusBadge
-      status={
-        thread.status === "archived"
-          ? "archived"
-          : thread.warmState?.trim().toLowerCase() === "none"
-            ? "ready"
-            : thread.warmState || thread.status
-      }
-    />
-  );
-}
 async function request(path: string, method: string, body?: object, idempotencyKey?: string) {
   const res = await fetch("/api/gateway/" + path, {
     method,

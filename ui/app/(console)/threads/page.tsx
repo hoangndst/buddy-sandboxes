@@ -12,7 +12,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { gatewayGet } from "@/lib/gateway";
-import type { Thread } from "./thread";
+import type { Thread } from "./thread-state";
 import { ThreadsBrowser } from "./threads-browser";
 
 export const instant = false;
