@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
@@ -48,10 +49,14 @@ type Turn = {
 };
 export type ThreadData = { thread: Thread; turns: Turn[] };
 export function ThreadState({ thread }: { thread: Thread }) {
+  const warmState = thread.warmState?.trim().toLowerCase();
   const state =
     thread.status === "archived"
       ? "archived"
-      : thread.warmState || thread.status;
+      : warmState && warmState !== "none"
+        ? warmState
+        : thread.status;
+
   return (
     <Badge variant="secondary" className="capitalize">
       {state === "waiting_for_input_detached" ||
@@ -64,14 +69,19 @@ export function ThreadState({ thread }: { thread: Thread }) {
             ? "Warm"
             : state === "running_turn"
               ? "Running"
-              : state.replaceAll("_", " ")}
+              : state === "active"
+                ? "Ready"
+                : state.replaceAll("_", " ")}
     </Badge>
   );
 }
-async function post(path: string, body: object) {
+async function post(path: string, body: object, idempotencyKey?: string) {
   const res = await fetch("/api/gateway/" + path, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
+    },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(await readGatewayError(res));
@@ -128,6 +138,8 @@ export function Transcript({ thread, turns }: ThreadData) {
   const router = useRouter();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const submissionRef = useRef<{ payload: string; key: string } | null>(null);
   const last = turns.at(-1);
   const running =
     !!last &&
@@ -203,6 +215,12 @@ export function Transcript({ thread, turns }: ThreadData) {
         </ConversationContent>
         <ConversationScrollButton />
       </Conversation>
+      {sendError && (
+        <Alert variant="destructive">
+          <AlertTitle>Could not send message</AlertTitle>
+          <AlertDescription>{sendError}</AlertDescription>
+        </Alert>
+      )}
       {thread.status === "active" && (
         <form
           className="flex items-end gap-2"
@@ -210,16 +228,23 @@ export function Transcript({ thread, turns }: ThreadData) {
             e.preventDefault();
             if (!text.trim() || busy || running) return;
             setBusy(true);
+            setSendError("");
             try {
-              await post("tasks", { threadId: thread.id, prompt: text.trim() });
+              const body = { threadId: thread.id, prompt: text.trim() };
+              const payload = JSON.stringify(body);
+              const key =
+                submissionRef.current?.payload === payload
+                  ? submissionRef.current.key
+                  : crypto.randomUUID();
+              submissionRef.current = { payload, key };
+              await post("tasks", body, key);
+              submissionRef.current = null;
               setText("");
               router.refresh();
             } catch (error) {
-              toast.add({
-                title: "Could not send message",
-                description: String(error),
-                type: "error",
-              });
+              setSendError(
+                error instanceof Error ? error.message : "Please try again.",
+              );
             } finally {
               setBusy(false);
             }
