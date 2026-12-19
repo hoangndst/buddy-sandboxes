@@ -50,7 +50,7 @@ export function MessageContent({
 }
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 export const MessageResponse = memo(
-  ({ className, controls, ...props }: MessageResponseProps) => (
+  ({ className, controls, components, ...props }: MessageResponseProps) => (
     <Streamdown
       controls={
         controls ?? {
@@ -58,12 +58,16 @@ export const MessageResponse = memo(
           code: { copy: true, download: false },
         }
       }
+      components={{
+        table: ({ children }) => (
+          <div className="typeset-scroll">
+            <table>{children}</table>
+          </div>
+        ),
+        ...components,
+      }}
       className={cn(
-        "size-full text-sm leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-4 [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mt-2.5 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-medium [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.85em] [&_:not(pre)>code]:font-normal",
-        // Keep Streamdown table and code-block toolbars compact and prevent parent wrap-anywhere from crushing table columns.
-        "[&_[data-streamdown=table-wrapper]]:my-2 [&_[data-streamdown=table-wrapper]]:gap-1 [&_[data-streamdown=table-wrapper]]:overflow-x-auto [&_[data-streamdown=table-wrapper]_button]:size-6 [&_[data-streamdown=table-wrapper]_button]:p-1 [&_[data-streamdown=table-wrapper]_svg]:size-3.5",
-        "[&_table]:w-full [&_table]:text-xs [&_table]:[overflow-wrap:normal] [&_th]:whitespace-nowrap [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_td]:break-normal [&_td]:px-3 [&_td]:py-2 [&_td:first-child]:whitespace-nowrap [&_td_a]:whitespace-nowrap",
-        "[&_[data-streamdown=code-block]]:my-2 [&_[data-streamdown=code-block]]:gap-1 [&_[data-streamdown=code-block]]:p-1.5 [&_[data-streamdown=code-block-header]]:h-6 [&_[data-streamdown=code-block-header]]:px-1.5 [&_[data-streamdown=code-block-actions]]:border-0 [&_[data-streamdown=code-block-actions]]:bg-transparent [&_[data-streamdown=code-block-actions]]:p-0 [&_[data-streamdown=code-block-actions]_button]:size-6 [&_[data-streamdown=code-block-actions]_button]:p-1 [&_[data-streamdown=code-block-actions]_svg]:size-3.5 [&_[data-streamdown=code-block-body]]:p-3 [&_[data-streamdown=code-block-body]]:text-xs",
+        "typeset typeset-markdown size-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         className,
       )}
       {...props}
