@@ -161,13 +161,57 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("acp %s returned empty sessionId", method)
 	}
 	if cfg.Model != "" {
-		_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
-			"sessionId": d.SessionID(),
-			"configId":  "model",
-			"value":     cfg.Model,
-		})
+		if resolved := resolveACPModelOption(res, cfg.Model); resolved != "" {
+			_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
+				"sessionId": d.SessionID(),
+				"configId":  "model",
+				"value":     resolved,
+			})
+		}
 	}
 	return nil
+}
+
+// resolveACPModelOption matches requestedModel against the model values advertised
+// in a session/new or session/load response's configOptions (exact match, then unique
+// "/<model>" suffix match). Returns "" when no advertised match exists so the runner
+// keeps the harness's configured default instead of sending an invalid model ID.
+func resolveACPModelOption(sessionRes map[string]any, requestedModel string) string {
+	opts, _ := sessionRes["configOptions"].([]any)
+	var advertised []string
+	for _, rawOpt := range opts {
+		opt, ok := rawOpt.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := opt["id"].(string); id != "model" {
+			continue
+		}
+		values, _ := opt["options"].([]any)
+		for _, rawVal := range values {
+			valMap, ok := rawVal.(map[string]any)
+			if !ok {
+				continue
+			}
+			if v, _ := valMap["value"].(string); v != "" {
+				if v == requestedModel {
+					return v
+				}
+				advertised = append(advertised, v)
+			}
+		}
+	}
+	suffix := "/" + requestedModel
+	var match string
+	for _, v := range advertised {
+		if strings.HasSuffix(v, suffix) {
+			if match != "" && match != v {
+				return ""
+			}
+			match = v
+		}
+	}
+	return match
 }
 
 func (d *Driver) SendPrompt(_ context.Context, prompt string) error {

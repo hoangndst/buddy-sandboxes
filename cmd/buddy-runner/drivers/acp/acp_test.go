@@ -267,6 +267,41 @@ func TestACPDriverSessionLoadFallbackAndNumericID(t *testing.T) {
 	_ = d.Close()
 }
 
+func TestResolveACPModelOption(t *testing.T) {
+	sessionRes := map[string]any{
+		"configOptions": []any{
+			map[string]any{
+				"id": "model",
+				"options": []any{
+					map[string]any{"value": "buddy-openai/gpt-6-luna"},
+					map[string]any{"value": "anthropic/claude-sonnet-4"},
+					map[string]any{"value": "prov-a/shared-model"},
+					map[string]any{"value": "prov-b/shared-model"},
+				},
+			},
+		},
+	}
+	cases := []struct {
+		name string
+		res  map[string]any
+		want string
+		req  string
+	}{
+		{name: "exact match", res: sessionRes, req: "anthropic/claude-sonnet-4", want: "anthropic/claude-sonnet-4"},
+		{name: "unique suffix match", res: sessionRes, req: "gpt-6-luna", want: "buddy-openai/gpt-6-luna"},
+		{name: "ambiguous suffix skips", res: sessionRes, req: "shared-model", want: ""},
+		{name: "unknown model skips", res: sessionRes, req: "nope", want: ""},
+		{name: "missing configOptions skips", res: map[string]any{}, req: "gpt-6-luna", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveACPModelOption(tc.res, tc.req); got != tc.want {
+				t.Fatalf("resolveACPModelOption(%q) = %q, want %q", tc.req, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestACPDriverCloseWithFloodedEventsAndPromptErrorAndLargeID(t *testing.T) {
 	var proc *mockProc
 	var promptRPCID any
