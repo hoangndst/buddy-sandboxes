@@ -345,8 +345,15 @@ func (d *Driver) handleLine(line []byte) {
 	case "item/commandExecution/begin", "item/toolCall/begin":
 		d.emit(drivers.EventToolCall, params)
 	case "item/commandExecution/outputDelta":
-		params["delta"] = true
-		d.emit(drivers.EventToolResult, params)
+		out := map[string]any{}
+		for k, v := range params {
+			out[k] = v
+		}
+		if delta, ok := params["delta"].(string); ok && delta != "" {
+			out["output"] = delta
+		}
+		out["delta"] = true
+		d.emit(drivers.EventToolResult, out)
 	case "item/commandExecution/end", "item/toolCall/end":
 		d.emit(drivers.EventToolResult, params)
 	case "item/agentMessage/delta":
@@ -360,13 +367,7 @@ func (d *Driver) handleLine(line []byte) {
 		}
 		d.emit(drivers.EventMessage, out)
 	case "item/completed":
-		if item, ok := params["item"].(map[string]any); ok {
-			if typ, _ := item["type"].(string); typ == "agentMessage" {
-				if txt, ok := item["text"].(string); ok && txt != "" {
-					d.emit(drivers.EventMessage, map[string]any{"text": txt, "final": true})
-				}
-			}
-		}
+		d.handleItemCompleted(params)
 	case "turn/started":
 		if turn, ok := params["turn"].(map[string]any); ok {
 			if tid, ok := turn["id"].(string); ok && tid != "" {
@@ -400,6 +401,38 @@ func (d *Driver) handleLine(line []byte) {
 		d.emit(drivers.EventStatus, statusData)
 	case "error":
 		d.emit(drivers.EventError, params)
+	}
+}
+
+func (d *Driver) handleItemCompleted(params map[string]any) {
+	item, ok := params["item"].(map[string]any)
+	if !ok {
+		return
+	}
+	switch typ, _ := item["type"].(string); typ {
+	case "agentMessage":
+		if txt, ok := item["text"].(string); ok && txt != "" {
+			d.emit(drivers.EventMessage, map[string]any{"text": txt, "final": true})
+		}
+	case "commandExecution":
+		res := map[string]any{
+			"itemId": item["id"],
+			"status": "completed",
+		}
+		if cmd, ok := item["command"].(string); ok && cmd != "" {
+			res["command"] = cmd
+		}
+		if out, ok := item["aggregatedOutput"].(string); ok && out != "" {
+			res["output"] = out
+		}
+		if exitCode, ok := item["exitCode"].(float64); ok {
+			res["exitCode"] = int(exitCode)
+			if int(exitCode) != 0 {
+				res["status"] = drivers.PhaseFailed
+				res["is_error"] = true
+			}
+		}
+		d.emit(drivers.EventToolResult, res)
 	}
 }
 
