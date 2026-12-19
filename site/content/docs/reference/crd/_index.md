@@ -390,6 +390,8 @@ _Appears in:_
 | `workspaceRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core)_ | WorkspaceRef references an independent Workspace custom resource.<br />If set, takes precedence over inline Workspace. |  |  |
 | `testOracle` _string array_ | TestOracle lists workspace-relative file paths, directories, or glob patterns<br />snapshotted read-only into /workspace/.buddy/pristine-tests before agent startup. |  | MaxItems: 64<br /> |
 | `suspend` _boolean_ | Suspend requests cold suspension of a writable PVC-backed workspace. | false |  |
+| `suspensionStrategy` _[SuspensionStrategy](#suspensionstrategy)_ | SuspensionStrategy defines how compute suspension is performed.<br />Defaults to Stop (terminates the Pod and preserves PVC storage). | Stop | Enum: [Stop Snapshot]<br /> |
+| `idleSuspendSeconds` _integer_ | IdleSuspendSeconds requests automatic suspension after the sandbox has been idle<br />with no active executions or terminal sessions for this many seconds.<br />Setting 0 disables automatic idle suspension. |  | Maximum: 86400<br />Minimum: 0<br /> |
 | `network` _[NetworkSpec](#networkspec)_ | Network configures egress filtering rules for the sandbox. | \{ allowDNS:true allowInternetWeb:true blockClusterInternal:true blockMetadataService:true \} |  |
 | `networkProfileRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core)_ | NetworkProfileRef references an independent NetworkProfile custom resource.<br />If set, takes precedence over inline Network. |  |  |
 | `shareProcessNamespace` _boolean_ | ShareProcessNamespace enables a shared process namespace within the Pod.<br />Defaults to false to preserve image PID 1 behavior. Immutable after creation. | false |  |
@@ -465,6 +467,24 @@ _Appears in:_
 | `Suspending` | SuspensionPhaseSuspending indicates the sandbox pod is terminating to preserve PVC state.<br /> |
 | `Suspended` | SuspensionPhaseSuspended indicates the sandbox is suspended and consuming zero compute.<br /> |
 | `Resuming` | SuspensionPhaseResuming indicates the sandbox pod is being recreated to resume execution.<br /> |
+
+
+### SuspensionStrategy
+
+_Underlying type:_ _string_
+
+SuspensionStrategy defines how sandbox compute is suspended.
+
+_Validation:_
+- Enum: [Stop Snapshot]
+
+_Appears in:_
+- [SandboxSpec](#sandboxspec)
+
+| Field | Description |
+| :--- | :--- |
+| `Stop` | SuspensionStrategyStop stops the Pod while retaining PVC storage.<br /> |
+| `Snapshot` | SuspensionStrategySnapshot reserves future memory/rootfs snapshot suspension.<br /> |
 
 
 ### Tenant

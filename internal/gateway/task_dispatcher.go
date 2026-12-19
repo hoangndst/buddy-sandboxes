@@ -160,6 +160,7 @@ type TaskDispatcher struct {
 	running              bool
 	workerSem            chan struct{}
 	activeCancels        map[string]context.CancelCauseFunc
+	activity             *SandboxActivityTracker
 }
 
 var (
@@ -350,6 +351,7 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 			for _, orphan := range orphans {
 				d.cleanupOrphanSandbox(ctx, orphan)
 			}
+			d.sweepIdleSandboxes(ctx)
 			d.sweepWarmThreads(ctx)
 		}
 	}
@@ -1088,6 +1090,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	}
 
 	var finalSuccess bool
+	defer d.activity.BeginTurn(runner.Namespace(), runner.SandboxName())()
 	defer func() {
 		forceDelete := finalSuccess || errors.Is(context.Cause(ctx), errBudgetExceeded)
 		_ = runner.Release(context.Background(), exec.AttemptNumber, task.MaxAttempts, forceDelete)

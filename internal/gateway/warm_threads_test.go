@@ -319,7 +319,7 @@ func TestEnsureThreadSandboxInlineWorkspaceUsesRetain(t *testing.T) {
 		}
 	}()
 
-	sbx, err := d.ensureThreadSandbox(ctx, ws, th, &store.Task{ID: "t1", Namespace: "team-a"}, testWarmImgV1)
+	sbx, err := d.ensureThreadSandbox(ctx, ws, th, &store.Task{ID: "t1", Namespace: "team-a"}, "exec-t1", testWarmImgV1)
 	if err != nil {
 		t.Fatalf("ensureThreadSandbox: %v", err)
 	}
@@ -402,7 +402,7 @@ func TestEnsureThreadSandboxWaitsForDeletionBeforeRecreate(t *testing.T) {
 		}
 	}()
 
-	sbx, err := d.ensureThreadSandbox(ctx, ws, th, &store.Task{ID: "t2", Namespace: "team-a"}, testWarmImgV2)
+	sbx, err := d.ensureThreadSandbox(ctx, ws, th, &store.Task{ID: "t2", Namespace: "team-a"}, "exec-t2", testWarmImgV2)
 	if err != nil {
 		t.Fatalf("ensureThreadSandbox replacement: %v", err)
 	}

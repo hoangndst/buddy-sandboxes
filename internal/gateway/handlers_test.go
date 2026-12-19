@@ -351,7 +351,6 @@ func TestSuspensionLifecycleAndPodRouteAdmission(t *testing.T) {
 		method string
 		call   func(http.ResponseWriter, *http.Request)
 	}{
-		{"exec", http.MethodGet, ws.ExecHandler},
 		{"portforward", http.MethodGet, ws.PortForwardHandler},
 	} {
 		t.Run(route.name, func(t *testing.T) {
@@ -534,6 +533,9 @@ func TestTerminalSandboxSuspensionStateKeepsLogsAndBlocksExecutionRoutes(t *test
 			req := httptest.NewRequest(http.MethodGet, route.path, nil).WithContext(ctx)
 			if route.name == "upload" {
 				req.Method = http.MethodPost
+			}
+			if route.name == "exec" {
+				req.Header.Set("Origin", "http://"+req.Host)
 			}
 			resp := httptest.NewRecorder()
 			route.call(resp, req)

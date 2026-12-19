@@ -89,6 +89,24 @@ const (
 	SuspensionPhaseResuming SuspensionPhase = "Resuming"
 )
 
+// SuspensionStrategy defines how sandbox compute is suspended.
+// +kubebuilder:validation:Enum=Stop;Snapshot
+type SuspensionStrategy string
+
+const (
+	// SuspensionStrategyStop stops the Pod while retaining PVC storage.
+	SuspensionStrategyStop SuspensionStrategy = "Stop"
+	// SuspensionStrategySnapshot reserves future memory/rootfs snapshot suspension.
+	SuspensionStrategySnapshot SuspensionStrategy = "Snapshot"
+)
+
+const (
+	// PVCLayoutAnnotation marks PVC directory layout version ("v2" uses workspace and home subPaths).
+	PVCLayoutAnnotation = "sandboxes.buddy.io/pvc-layout"
+	// PVCLayoutV2 indicates workspace data is mounted from subPath "workspace" and home from "home/<id>".
+	PVCLayoutV2 = "v2"
+)
+
 // IsReservedAgentEnvName reports whether a Sandbox env entry collides with a controller-provided value.
 func IsReservedAgentEnvName(name string) bool {
 	if strings.HasPrefix(name, "BUDDY_MCP_") {
@@ -350,6 +368,21 @@ type SandboxSpec struct {
 	// +kubebuilder:default=false
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+
+	// SuspensionStrategy defines how compute suspension is performed.
+	// Defaults to Stop (terminates the Pod and preserves PVC storage).
+	// +kubebuilder:validation:Enum=Stop;Snapshot
+	// +kubebuilder:default=Stop
+	// +optional
+	SuspensionStrategy SuspensionStrategy `json:"suspensionStrategy,omitempty"`
+
+	// IdleSuspendSeconds requests automatic suspension after the sandbox has been idle
+	// with no active executions or terminal sessions for this many seconds.
+	// Setting 0 disables automatic idle suspension.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=86400
+	// +optional
+	IdleSuspendSeconds *int32 `json:"idleSuspendSeconds,omitempty"`
 
 	// Network configures egress filtering rules for the sandbox.
 	// +kubebuilder:default={allowInternetWeb: true, allowDNS: true, blockClusterInternal: true, blockMetadataService: true}

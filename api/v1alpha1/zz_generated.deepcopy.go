@@ -565,6 +565,11 @@ func (in *SandboxSpec) DeepCopyInto(out *SandboxSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.IdleSuspendSeconds != nil {
+		in, out := &in.IdleSuspendSeconds, &out.IdleSuspendSeconds
+		*out = new(int32)
+		**out = **in
+	}
 	in.Network.DeepCopyInto(&out.Network)
 	if in.NetworkProfileRef != nil {
 		in, out := &in.NetworkProfileRef, &out.NetworkProfileRef
