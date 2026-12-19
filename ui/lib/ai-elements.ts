@@ -58,6 +58,22 @@ export function eventSources(value: unknown): Source[] {
         typeof v.description === "string" ? v.description : undefined,
     }));
 }
+export function compactToolTitle(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= 72) return trimmed;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      const u = new URL(trimmed.split(/\s+/)[0]);
+      const parts = u.pathname.split("/").filter(Boolean);
+      const tail =
+        parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : u.pathname;
+      return `${u.host}${tail}`;
+    }
+  } catch {
+    // Fall through to text truncation.
+  }
+  return trimmed.slice(0, 69) + "…";
+}
 export function eventSuites(value: unknown) {
   return records(value).map((s) => ({
     name: String(s.name ?? "Tests"),

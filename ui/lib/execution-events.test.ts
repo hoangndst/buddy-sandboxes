@@ -114,3 +114,100 @@ test("continuation final messages preserve the earlier response", () => {
     ["First answer", "Continued answer"],
   );
 });
+
+test("folds all AI element event types (subagent, file_change, plan, reasoning, input, errors)", () => {
+  const rows = new Map<string, Frame>();
+  const events: Frame[] = [
+    { seq: 1, type: "reasoning", data: { text: "Step 1. " } },
+    { seq: 2, type: "reasoning", data: { text: "Step 2." } },
+    {
+      seq: 3,
+      type: "tool_call",
+      data: {
+        id: "todo-1",
+        name: "todowrite",
+        input: {
+          todos: [{ content: "Inspect diff", status: "in_progress" }],
+        },
+      },
+    },
+    {
+      seq: 4,
+      type: "tool_call",
+      data: {
+        id: "sub-1",
+        name: "task",
+        input: {
+          description: "Review UI diff",
+          subagent_type: "general",
+          prompt: "Check approval-card.tsx",
+        },
+      },
+    },
+    {
+      seq: 5,
+      type: "tool_result",
+      data: { id: "sub-1", output: "No blockers", status: "completed" },
+    },
+    {
+      seq: 6,
+      type: "file_change",
+      data: {
+        path: "ui/components/ai-elements/approval-card.tsx",
+        op: "edit",
+        diff: "@@ -1 +1 @@\n-old\n+new",
+      },
+    },
+    {
+      seq: 7,
+      type: "input_required",
+      data: {
+        request_id: "req-1",
+        kind: "command",
+        command: "go test ./...",
+      },
+    },
+    {
+      seq: 8,
+      type: "input_response",
+      data: { request_id: "req-1", decision: "approve" },
+    },
+    {
+      seq: 9,
+      type: "subagent",
+      data: { name: "Code Reviewer", status: "completed", text: "LGTM" },
+    },
+    {
+      seq: 10,
+      type: "error",
+      data: { message: "rate limited" },
+    },
+  ];
+  events.forEach((e) => foldEvent(rows, e));
+
+  const reasoning = [...rows.values()].find((f) => f.type === "reasoning");
+  assert.equal(reasoning?.data.text, "Step 1. Step 2.");
+
+  const todo = rows.get("tool:todo-1");
+  assert.equal(Array.isArray((todo?.data.input as { todos?: unknown[] })?.todos), true);
+
+  const subTool = rows.get("tool:sub-1");
+  assert.equal(subTool?.data.output, "No blockers");
+  assert.equal(subTool?.data.status, "completed");
+
+  const fileChange = [...rows.values()].find((f) => f.type === "file_change");
+  assert.equal(fileChange?.data.path, "ui/components/ai-elements/approval-card.tsx");
+  assert.equal(fileChange?.data.diff, "@@ -1 +1 @@\n-old\n+new");
+
+  const req = [...rows.values()].find((f) => f.type === "input_required");
+  const res = [...rows.values()].find((f) => f.type === "input_response");
+  assert.equal(req?.data.request_id, "req-1");
+  assert.equal(res?.data.decision, "approve");
+
+  const subEvent = [...rows.values()].find((f) => f.type === "subagent");
+  assert.equal(subEvent?.data.name, "Code Reviewer");
+  assert.equal(subEvent?.data.text, "LGTM");
+
+  const errEvent = [...rows.values()].find((f) => f.type === "error");
+  assert.equal(errEvent?.data.message, "rate limited");
+});

@@ -18,6 +18,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { type EventData } from "@/lib/execution-events";
+import {
+  coerceElicitationAnswers,
+  elicitationFields,
+} from "@/lib/elicitation";
 import { readGatewayError } from "@/lib/gateway-error";
 
 export function inputDecisionLabel(decision?: string) {
@@ -48,44 +52,18 @@ export function ApprovalCard({
     "file",
     "file_change",
   ].includes(request.kind ?? "");
-  const schema = (request.requestedSchema ??
-    request.requested_schema ??
-    {}) as {
-    properties?: Record<
-      string,
-      { title?: string; description?: string; enum?: string[] }
-    >;
-    required?: string[];
-  };
-  const fields = schema.properties
-    ? Object.entries(schema.properties).map(([key, value]) => ({
-        key,
-        label: value.title ?? key,
-        options: value.enum ?? [],
-        required: schema.required?.includes(key) ?? false,
-      }))
-    : [
-        {
-          key: "answer",
-          label: "Answer",
-          options: request.options ?? [],
-          required: true,
-        },
-      ];
-  function choices(values: unknown[]) {
-    return values.map((v, i) => {
-      const o =
-        typeof v === "object" && v ? (v as Record<string, unknown>) : {};
-      return {
-        value: String(
-          o.value ?? o.optionId ?? o.id ?? (typeof v === "string" ? v : i),
-        ),
-        label: String(o.label ?? o.name ?? (typeof v === "string" ? v : i + 1)),
-      };
-    });
-  }
+  const fields = elicitationFields(request);
   async function submit(decision?: string) {
     if (submitting.current || resolved || result || !request.request_id) return;
+    let payloadAnswers: Record<string, unknown> | undefined;
+    if (!decision) {
+      const coerced = coerceElicitationAnswers(fields, answers);
+      if (coerced.error) {
+        setError(coerced.error);
+        return;
+      }
+      payloadAnswers = coerced.answers;
+    }
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -97,7 +75,7 @@ export function ApprovalCard({
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             request_id: request.request_id,
-            ...(decision ? { decision } : { answers }),
+            ...(decision ? { decision } : { answers: payloadAnswers }),
             ...(message ? { message } : {}),
           }),
         },
@@ -213,7 +191,7 @@ export function ApprovalCard({
       {!approval && (
         <FieldGroup>
           {fields.map((field) => {
-            const options = choices(field.options);
+            const options = field.options;
             return (
               <Field key={field.key}>
                 <FieldLabel>{field.label}</FieldLabel>
@@ -238,6 +216,16 @@ export function ApprovalCard({
                       </SelectGroup>
                     </SelectContent>
                   </Select>
+                ) : field.type === "number" || field.type === "integer" ? (
+                  <Input
+                    type="number"
+                    step={field.type === "integer" ? "1" : "any"}
+                    aria-label={field.label}
+                    value={answers[field.key] ?? ""}
+                    onChange={(e) =>
+                      setAnswers({ ...answers, [field.key]: e.target.value })
+                    }
+                  />
                 ) : (
                   <Textarea
                     aria-label={field.label}

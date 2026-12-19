@@ -4,6 +4,7 @@ import type { ToolUIPart } from "ai";
 import { WrenchIcon } from "@phosphor-icons/react";
 import { StatusIcon } from "@/components/status-badge";
 import { statusPresentation, traceStatus } from "@/lib/status";
+import { compactToolTitle } from "@/lib/ai-elements";
 import { cn } from "cn";
 import {
   Trace,
@@ -35,22 +36,6 @@ const inlineStatusTone: Record<string, string> = {
   running: "text-muted-foreground",
   neutral: "text-muted-foreground",
 };
-function compactToolTitle(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length <= 72) return trimmed;
-  try {
-    if (/^https?:\/\//i.test(trimmed)) {
-      const u = new URL(trimmed.split(/\s+/)[0]);
-      const parts = u.pathname.split("/").filter(Boolean);
-      const tail = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : u.pathname;
-      return `${u.host}${tail}`;
-    }
-  } catch {
-    // Fall through to path/text truncation.
-  }
-  return trimmed.slice(0, 69) + "…";
-}
-
 export function ToolHeader({ title, type, state, className }: ToolHeaderProps) {
   const presentation = statusPresentation(state);
   const fullTitle = title ?? type.split("-").slice(1).join("-");
