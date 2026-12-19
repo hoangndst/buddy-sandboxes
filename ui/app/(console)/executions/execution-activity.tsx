@@ -435,15 +435,10 @@ export function ExecutionActivity({
                 </AlertTitle>
               </Alert>
             );
-          case "log":
           default:
-            return (
-              <Terminal
-                key={key}
-                command={type === "log" ? "Raw log" : type.replaceAll("_", " ")}
-                output={d.text ?? eventText(d)}
-              />
-            );
+            // Plain stdout/stderr and unknown event payloads remain available
+            // from the task detail page, keeping the chat timeline focused.
+            return null;
         }
       })}
       {!live &&
