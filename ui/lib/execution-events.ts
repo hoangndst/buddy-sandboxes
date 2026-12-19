@@ -125,11 +125,23 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
   const tool = type === "tool_call" || type === "tool_result";
   const last = [...rows.entries()].at(-1);
   const textPart = ["message", "reasoning"].includes(type);
+  const lastInputResponse = Math.max(
+    0,
+    ...[...rows.values()]
+      .filter((f) => f.type === "input_response")
+      .map((f) => f.seq),
+  );
   const finalSnapshot =
     textPart && data.final && !data.id
       ? [...rows.entries()]
           .reverse()
-          .find(([, f]) => f.type === type && !f.data.id)
+          .find(
+            ([, f]) =>
+              f.type === type &&
+              !f.data.id &&
+              !f.data.final &&
+              f.seq > lastInputResponse,
+          )
       : undefined;
   const key =
     tool && data.id

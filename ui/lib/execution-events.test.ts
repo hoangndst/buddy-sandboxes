@@ -89,3 +89,28 @@ test("normalizes Claude results, Codex deltas and usage, and plan steps", () => 
     [{ content: "Read", status: "pending" }],
   );
 });
+
+test("continuation final messages preserve the earlier response", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, {
+    seq: 1,
+    type: "message",
+    data: { text: "First answer", final: true },
+  });
+  foldEvent(rows, {
+    seq: 2,
+    type: "input_response",
+    data: { request_id: "req", decision: "approve" },
+  });
+  foldEvent(rows, {
+    seq: 3,
+    type: "message",
+    data: { text: "Continued answer", final: true },
+  });
+  assert.deepEqual(
+    [...rows.values()]
+      .filter((f) => f.type === "message")
+      .map((f) => f.data.text),
+    ["First answer", "Continued answer"],
+  );
+});
