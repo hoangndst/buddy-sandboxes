@@ -162,12 +162,24 @@ func executeDriverRun(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	sysPrompt := strings.TrimSpace(taskSpec.SystemPrompt)
+	if sysPrompt == "" {
+		sysPath := strings.TrimSpace(taskSpec.SystemPromptFile)
+		if sysPath == "" {
+			sysPath = agents.DefaultSystemPromptFile
+		}
+		if raw, err := os.ReadFile(sysPath); err == nil {
+			sysPrompt = strings.TrimSpace(string(raw))
+		}
+	}
+
 	cfg := drivers.RunConfig{
-		Binary:    bin,
-		WorkDir:   workDir,
-		Env:       os.Environ(),
-		Model:     strings.TrimSpace(taskSpec.Model),
-		SessionID: strings.TrimSpace(taskSpec.HarnessSessionID),
+		Binary:       bin,
+		WorkDir:      workDir,
+		Env:          os.Environ(),
+		Model:        strings.TrimSpace(taskSpec.Model),
+		SessionID:    strings.TrimSpace(taskSpec.HarnessSessionID),
+		SystemPrompt: sysPrompt,
 	}
 	if err := drv.Start(ctx, cfg); err != nil {
 		return 1, "", "", false, err

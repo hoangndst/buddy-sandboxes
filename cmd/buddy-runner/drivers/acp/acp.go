@@ -58,26 +58,28 @@ type rpcResult struct {
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
 // for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
 type Driver struct {
-	starter      drivers.ProcessStarter
-	proc         drivers.Process
-	stdin        io.WriteCloser
-	events       chan drivers.Event
-	done         chan struct{}
-	doneOnce     sync.Once
-	nextID       atomic.Int64
-	writeMu      sync.Mutex
-	mu           sync.Mutex
-	pending      map[int64]chan rpcResult
-	permOptions  map[string][]map[string]any
-	rawIDs       map[string]any
-	promptID     int64
-	sessionID    string
-	started      bool
-	closed       bool
-	eventsClosed bool
-	eventsOnce   sync.Once
-	cancelFn     context.CancelFunc
-	wg           sync.WaitGroup
+	starter           drivers.ProcessStarter
+	proc              drivers.Process
+	stdin             io.WriteCloser
+	events            chan drivers.Event
+	done              chan struct{}
+	doneOnce          sync.Once
+	nextID            atomic.Int64
+	writeMu           sync.Mutex
+	mu                sync.Mutex
+	pending           map[int64]chan rpcResult
+	permOptions       map[string][]map[string]any
+	rawIDs            map[string]any
+	promptID          int64
+	sessionID         string
+	systemPrompt      string
+	needsSystemPrompt bool
+	started           bool
+	closed            bool
+	eventsClosed      bool
+	eventsOnce        sync.Once
+	cancelFn          context.CancelFunc
+	wg                sync.WaitGroup
 }
 
 // New constructs an ACP stdio driver.
@@ -160,6 +162,10 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	if d.SessionID() == "" {
 		return fmt.Errorf("acp %s returned empty sessionId", method)
 	}
+	d.mu.Lock()
+	d.systemPrompt = strings.TrimSpace(cfg.SystemPrompt)
+	d.needsSystemPrompt = method == methodSessionNew && d.systemPrompt != ""
+	d.mu.Unlock()
 	if cfg.Model != "" {
 		if resolved := resolveACPModelOption(res, cfg.Model); resolved != "" {
 			_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
@@ -218,7 +224,15 @@ func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
 	id := d.nextID.Add(1)
 	d.mu.Lock()
 	d.promptID = id
+	sysPrompt := ""
+	if d.needsSystemPrompt && d.systemPrompt != "" {
+		sysPrompt = d.systemPrompt
+		d.needsSystemPrompt = false
+	}
 	d.mu.Unlock()
+	if sysPrompt != "" {
+		prompt = "<system_instructions>\n" + sysPrompt + "\n</system_instructions>\n\n" + prompt
+	}
 	return d.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,

@@ -66,6 +66,9 @@ func BuildArgs(cfg drivers.RunConfig) []string {
 	if cfg.Model != "" {
 		args = append(args, "--model", cfg.Model)
 	}
+	if cfg.SystemPrompt != "" {
+		args = append(args, "--append-system-prompt", cfg.SystemPrompt)
+	}
 	return append(args, cfg.Args...)
 }
 

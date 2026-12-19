@@ -117,6 +117,9 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 			"sandbox":  "danger-full-access",
 		}
 	}
+	if cfg.SystemPrompt != "" {
+		params["developerInstructions"] = cfg.SystemPrompt
+	}
 	res, err := d.callRPC(ctx, method, params)
 	if err != nil {
 		return fmt.Errorf("codex %s: %w", method, err)

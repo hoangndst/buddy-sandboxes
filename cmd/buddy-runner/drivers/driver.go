@@ -64,12 +64,13 @@ type Event struct {
 
 // RunConfig configures a driver session.
 type RunConfig struct {
-	Binary    string
-	Args      []string
-	WorkDir   string
-	Env       []string
-	SessionID string
-	Model     string
+	Binary       string
+	Args         []string
+	WorkDir      string
+	Env          []string
+	SessionID    string
+	Model        string
+	SystemPrompt string
 }
 
 // InputResponse carries a user decision or elicitation answer back to the driver.
