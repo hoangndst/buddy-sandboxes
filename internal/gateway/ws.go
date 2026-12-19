@@ -238,6 +238,7 @@ func (h *WSHandler) validateRunningSandbox(w http.ResponseWriter, r *http.Reques
 			return "", nil, false
 		}
 		sbx = *woken
+		h.server.activityTracker.Touch(ns, sbx.Name)
 	}
 
 	if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {

@@ -109,18 +109,30 @@ func TestBuildSandboxPodWithV2LayoutDualMounts(t *testing.T) {
 	for _, m := range mounts {
 		if m.MountPath == "/workspace" {
 			foundWS = true
-			if m.Name != "workspace-volume" || m.SubPath != "workspace" || !m.ReadOnly {
+			if m.Name != testWorkspaceVolume || m.SubPath != "workspace" || !m.ReadOnly {
 				t.Fatalf("unexpected /workspace mount: %+v", m)
 			}
 		}
 		if m.MountPath == defaultHomeDir {
 			foundHome = true
-			if m.Name != "workspace-volume" || m.SubPath != "home/thr-1" || m.ReadOnly {
+			if m.Name != testWorkspaceVolume || m.SubPath != "home/thr-1" || m.ReadOnly {
 				t.Fatalf("unexpected /home/sandbox mount: %+v", m)
 			}
 		}
 	}
 	if !foundWS || !foundHome {
 		t.Fatalf("missing expected mounts (ws=%v home=%v)", foundWS, foundHome)
+	}
+	var foundVol bool
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == testWorkspaceVolume && v.PersistentVolumeClaim != nil {
+			foundVol = true
+			if v.PersistentVolumeClaim.ReadOnly {
+				t.Fatalf("expected workspace-volume VolumeSource ReadOnly=false for v2 layout so /home/sandbox stays writable")
+			}
+		}
+	}
+	if !foundVol {
+		t.Fatal("missing workspace-volume PersistentVolumeClaim volume source")
 	}
 }

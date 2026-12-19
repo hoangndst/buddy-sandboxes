@@ -84,6 +84,7 @@ func (h *SessionHandlers) validateRunningSandbox(w http.ResponseWriter, r *http.
 			return "", nil, false
 		}
 		sbx = woken
+		h.server.activityTracker.Touch(ns, sbx.Name)
 	}
 
 	if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {

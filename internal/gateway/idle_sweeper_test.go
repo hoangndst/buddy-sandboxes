@@ -74,11 +74,24 @@ func TestSweepIdleSandboxes(t *testing.T) {
 		Spec:       sandboxesv1alpha1.SandboxSpec{Image: "alpine", IdleSuspendSeconds: &disabledSec},
 		Status:     sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseRunning, StartTime: &oldTime},
 	}
+	threadSbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "thread-sbx",
+			Namespace:         "ns-1",
+			CreationTimestamp: oldTime,
+			Labels:            map[string]string{labelThreadID: "thr-123"},
+		},
+		Spec:   sandboxesv1alpha1.SandboxSpec{Image: "alpine", IdleSuspendSeconds: &idleSec},
+		Status: sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseRunning, StartTime: &oldTime},
+	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(unknownSbx, idleSbx, activeSbx, disabledSbx).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(unknownSbx, idleSbx, activeSbx, disabledSbx, threadSbx).Build()
 	d := NewTaskDispatcher(newMemTaskStore(), c, nil, "worker-idle")
 	d.activity = NewSandboxActivityTracker()
 	d.activity.entries[sandboxActivityKey("ns-1", "idle-sbx")] = &sandboxActivityEntry{
+		lastActivity: time.Now().Add(-15 * time.Minute),
+	}
+	d.activity.entries[sandboxActivityKey("ns-1", "thread-sbx")] = &sandboxActivityEntry{
 		lastActivity: time.Now().Add(-15 * time.Minute),
 	}
 	endExec := d.activity.BeginExec("ns-1", "active-sbx")
@@ -86,7 +99,7 @@ func TestSweepIdleSandboxes(t *testing.T) {
 
 	d.sweepIdleSandboxes(context.Background())
 
-	var gotUnknown, gotIdle, gotActive, gotDisabled sandboxesv1alpha1.Sandbox
+	var gotUnknown, gotIdle, gotActive, gotDisabled, gotThread sandboxesv1alpha1.Sandbox
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "ns-1", Name: "unknown-sbx"}, &gotUnknown); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +110,9 @@ func TestSweepIdleSandboxes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "ns-1", Name: "disabled-sbx"}, &gotDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "ns-1", Name: "thread-sbx"}, &gotThread); err != nil {
 		t.Fatal(err)
 	}
 	if gotUnknown.Spec.Suspend {
@@ -110,6 +126,9 @@ func TestSweepIdleSandboxes(t *testing.T) {
 	}
 	if gotDisabled.Spec.Suspend {
 		t.Fatal("expected disabled-sbx to remain running")
+	}
+	if gotThread.Spec.Suspend {
+		t.Fatal("thread-sbx must be skipped by sweepIdleSandboxes so sweepWarmThreads owns its state transitions")
 	}
 }
 
@@ -132,5 +151,55 @@ func TestPreWakeSandboxClearsSuspend(t *testing.T) {
 	}
 	if got.Spec.Suspend {
 		t.Fatal("expected Suspend=false after preWakeSandbox")
+	}
+}
+
+func TestWakeSandboxAndWaitTransitionsAndFailsFast(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := sandboxesv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fails fast on SandboxPhaseSucceeded without waiting for timeout.
+	doneSbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "done-sbx", Namespace: "ns-1"},
+		Spec:       sandboxesv1alpha1.SandboxSpec{Image: "alpine"},
+		Status:     sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseSucceeded},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(doneSbx).Build()
+	start := time.Now()
+	if _, err := wakeSandboxAndWait(context.Background(), c, "ns-1", "done-sbx", 5*time.Second); err == nil {
+		t.Fatal("expected error for Succeeded sandbox")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("expected immediate failure on Succeeded sandbox")
+	}
+
+	// Does not return while SuspensionPhase is still Suspending.
+	suspendingSbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "suspending-sbx", Namespace: "ns-1"},
+		Spec:       sandboxesv1alpha1.SandboxSpec{Image: "alpine", Suspend: true},
+		Status: sandboxesv1alpha1.SandboxStatus{
+			Phase:           sandboxesv1alpha1.SandboxPhaseRunning,
+			PodName:         "old-dying-pod",
+			SuspensionPhase: sandboxesv1alpha1.SuspensionPhaseSuspending,
+		},
+	}
+	c2 := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(suspendingSbx).WithObjects(suspendingSbx).Build()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		var cur sandboxesv1alpha1.Sandbox
+		if err := c2.Get(context.Background(), client.ObjectKey{Namespace: "ns-1", Name: "suspending-sbx"}, &cur); err == nil {
+			cur.Status.PodName = "new-ready-pod"
+			cur.Status.SuspensionPhase = sandboxesv1alpha1.SuspensionPhaseNone
+			_ = c2.Status().Update(context.Background(), &cur)
+		}
+	}()
+	woken, err := wakeSandboxAndWait(context.Background(), c2, "ns-1", "suspending-sbx", 3*time.Second)
+	if err != nil {
+		t.Fatalf("wakeSandboxAndWait: %v", err)
+	}
+	if woken.Status.PodName != "new-ready-pod" {
+		t.Fatalf("expected new-ready-pod after Suspending cleared, got %q", woken.Status.PodName)
 	}
 }

@@ -1784,7 +1784,7 @@ func (r *SandboxReconciler) resolveWorkspaceDetails(sandbox *sandboxesv1alpha1.S
 	return mountPath, gitSpec, workspaceReadOnly
 }
 
-func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.Sandbox, gitSpec *sandboxesv1alpha1.GitRepositorySpec, workspaceReadOnly bool) []corev1.Volume {
+func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.Sandbox, gitSpec *sandboxesv1alpha1.GitRepositorySpec, workspaceReadOnly, isV2Layout bool) []corev1.Volume {
 	volumes := []corev1.Volume{
 		{
 			Name: "tmp-volume",
@@ -1853,7 +1853,7 @@ func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: pvcName,
-					ReadOnly:  workspaceReadOnly,
+					ReadOnly:  workspaceReadOnly && !isV2Layout,
 				},
 			},
 		})
@@ -1863,7 +1863,7 @@ func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: sandbox.Spec.Workspace.PersistentVolumeClaim.ClaimName,
-					ReadOnly:  sandbox.Spec.Workspace.PersistentVolumeClaim.ReadOnly,
+					ReadOnly:  sandbox.Spec.Workspace.PersistentVolumeClaim.ReadOnly && !isV2Layout,
 				},
 			},
 		})
@@ -2013,7 +2013,7 @@ func (r *SandboxReconciler) buildSandboxPodWithLayout(sandbox *sandboxesv1alpha1
 		workingDir = defaultWorkingDir
 	}
 
-	volumes := r.buildPodWorkspaceVolumes(sandbox, gitSpec, workspaceReadOnly)
+	volumes := r.buildPodWorkspaceVolumes(sandbox, gitSpec, workspaceReadOnly, isV2Layout)
 	volumeMounts := []corev1.VolumeMount{
 		workspaceVolumeMount(mountPath, workspaceReadOnly, isV2Layout),
 		{Name: "tmp-volume", MountPath: "/tmp"},

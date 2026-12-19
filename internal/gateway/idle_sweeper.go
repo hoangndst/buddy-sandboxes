@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -170,8 +171,8 @@ func wakeSandboxAndWait(
 	if sbx.DeletionTimestamp != nil {
 		return nil, fmt.Errorf("sandbox %s is deleting", name)
 	}
-	if sbx.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed {
-		return nil, fmt.Errorf("sandbox %s entered Failed phase", name)
+	if sbx.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed || sbx.Status.Phase == sandboxesv1alpha1.SandboxPhaseSucceeded {
+		return nil, fmt.Errorf("sandbox %s entered terminal phase %s", name, sbx.Status.Phase)
 	}
 	if sbx.Spec.Suspend {
 		patch := client.MergeFrom(sbx.DeepCopy())
@@ -207,10 +208,13 @@ func wakeSandboxAndWait(
 			if cur.DeletionTimestamp != nil {
 				return nil, fmt.Errorf("sandbox %s is deleting", name)
 			}
-			if cur.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed {
-				return nil, fmt.Errorf("sandbox %s entered Failed phase", name)
+			if cur.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed || cur.Status.Phase == sandboxesv1alpha1.SandboxPhaseSucceeded {
+				return nil, fmt.Errorf("sandbox %s entered terminal phase %s", name, cur.Status.Phase)
 			}
-			if cur.Status.Phase == sandboxesv1alpha1.SandboxPhaseRunning && cur.Status.PodName != "" && !cur.Spec.Suspend {
+			if cur.Status.Phase == sandboxesv1alpha1.SandboxPhaseRunning &&
+				cur.Status.PodName != "" &&
+				!cur.Spec.Suspend &&
+				(cur.Status.SuspensionPhase == "" || cur.Status.SuspensionPhase == sandboxesv1alpha1.SuspensionPhaseNone) {
 				return cur, nil
 			}
 		}
@@ -247,6 +251,10 @@ func (d *TaskDispatcher) sweepIdleSandboxes(ctx context.Context) {
 	for i := range list.Items {
 		sbx := &list.Items[i]
 		if sbx.DeletionTimestamp != nil || sbx.Spec.Suspend {
+			continue
+		}
+		// Warm-thread sandboxes are owned by sweepWarmThreads so Postgres thread state transitions stay in sync.
+		if sbx.Labels != nil && strings.TrimSpace(sbx.Labels[labelThreadID]) != "" {
 			continue
 		}
 		if sbx.Spec.IdleSuspendSeconds == nil || *sbx.Spec.IdleSuspendSeconds <= 0 {

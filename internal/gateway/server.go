@@ -267,6 +267,8 @@ func NewServer(cfg Config) *Server {
 			s.taskDispatcher = cfg.TaskDispatcher
 		} else {
 			s.taskDispatcher = NewTaskDispatcher(s.taskStore, s.client, cfg.RemoteExecutor, "")
+		}
+		if s.taskDispatcher.activity == nil {
 			s.taskDispatcher.activity = s.activityTracker
 		}
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
