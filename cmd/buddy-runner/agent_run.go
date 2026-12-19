@@ -427,8 +427,14 @@ func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, ta
 	if _, err := os.Stat(sysPromptPath); err == nil {
 		_ = os.Setenv("BUDDY_SYSTEM_PROMPT_FILE", sysPromptPath)
 	}
-	if taskSpec.Model != "" {
-		_ = os.Setenv("BUDDY_MODEL", taskSpec.Model)
+	if model := strings.TrimSpace(taskSpec.Model); model != "" {
+		_ = os.Setenv("BUDDY_MODEL", model)
+		if os.Getenv("OPENAI_BASE_URL") != "" {
+			_ = os.Setenv("OPENAI_MODEL", model)
+		}
+		if os.Getenv("ANTHROPIC_BASE_URL") != "" {
+			_ = os.Setenv("ANTHROPIC_MODEL", model)
+		}
 	}
 	if taskSpec.MaxSteps > 0 {
 		_ = os.Setenv("BUDDY_MAX_STEPS", fmt.Sprintf("%d", taskSpec.MaxSteps))
