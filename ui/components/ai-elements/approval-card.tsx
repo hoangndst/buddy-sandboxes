@@ -40,7 +40,14 @@ export function ApprovalCard({
   const [message, setMessage] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
-  const approval = ["approval", "permission"].includes(request.kind ?? "");
+  const approval = [
+    "approval",
+    "permission",
+    "command",
+    "command_execution",
+    "file",
+    "file_change",
+  ].includes(request.kind ?? "");
   const schema = (request.requestedSchema ??
     request.requested_schema ??
     {}) as {
