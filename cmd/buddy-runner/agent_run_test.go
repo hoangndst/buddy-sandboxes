@@ -668,39 +668,6 @@ func TestAgentRunClearsStalePromptFileEnvironment(t *testing.T) {
 	}
 }
 
-func TestAgentRunUsesConfiguredHistoryPromptOnColdStart(t *testing.T) {
-	t.Setenv("BUDDY_PROMPT_FILE", "/stale/prompt.txt")
-	dir := t.TempDir()
-	workDir := filepath.Join(dir, "work")
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	history := filepath.Join(dir, "custom-history.txt")
-	if err := os.WriteFile(history, []byte("history"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	taskFile := filepath.Join(dir, "task.json")
-	taskData, err := json.Marshal(agents.TaskSpec{
-		SpecVersion: agents.SpecVersion, TaskID: "task-history-prompt", ExecutionID: "exec-history-prompt",
-		ThreadID: "thread-1", HistoryPromptFile: history,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(taskFile, taskData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	harness := filepath.Join(dir, "run.sh")
-	script := "#!/bin/sh\n[ \"$BUDDY_PROMPT_FILE\" = \"" + history + "\" ]\n"
-	if err := os.WriteFile(harness, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := runAgentRun([]string{"--task-file", taskFile, "--result-file", filepath.Join(dir, "result.json"),
-		"--entrypoint", harness, "--workdir", workDir, "--pristine-dir", filepath.Join(dir, "pristine")}); err != nil {
-		t.Fatalf("runAgentRun did not use configured history prompt: %v", err)
-	}
-}
-
 func TestReadResponseFilePreservesNormalAndBoundsHugeInput(t *testing.T) {
 	dir := t.TempDir()
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -1125,17 +1126,7 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	stdout := &lineCapture{sink: events, logs: logWriter, stream: "stdout", prefix: prefix}
 	stderr := &lineCapture{sink: events, logs: logWriter, stream: "stderr"}
 	events.phase("running")
-	exitCode, execErr := d.executor.StreamExec(
-		harnessCtx,
-		runner.Namespace(),
-		runner.PodName(),
-		harnessCmd,
-		false,
-		nil,
-		stdout,
-		stderr,
-		nil,
-	)
+	exitCode, execErr := d.streamHarnessExec(ctx, harnessCtx, exec.ID, runner, harnessCmd, events, logWriter, stdout, stderr, prefix)
 	stdout.close()
 	stderr.close()
 	events.phase("verifying")
@@ -1153,6 +1144,39 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	result.SessionFingerprint = plan.SessionFingerprint
 	finalSuccess = succeeded
 	return result, err
+}
+
+func (d *TaskDispatcher) streamHarnessExec(
+	ctx, harnessCtx context.Context,
+	execID string,
+	runner RunnerInstance,
+	cmd []string,
+	events *capture,
+	logWriter *liveLogWriter,
+	stdout, stderr *lineCapture,
+	prefix string,
+) (int, error) {
+	if d.inputs == nil {
+		return d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
+	}
+	stdinR, stdinW := io.Pipe()
+	defer func() { _ = stdinR.Close() }()
+	unreg := d.inputs.register(execID, stdinW)
+	defer unreg()
+	defer func() { _ = stdinW.Close() }()
+	stdout.sink = events
+	stdout.logs = logWriter
+	stdout.stream = "stdout"
+	stdout.prefix = prefix
+	stdout.onInputRequired = func(reqID string) {
+		if is, ok := d.store.(executionInputStore); ok && reqID != "" {
+			_ = is.SetExecutionWaitingForInput(ctx, execID, reqID)
+		}
+		if d.activity != nil {
+			d.activity.BeginInputWait(runner.Namespace(), runner.SandboxName())
+		}
+	}
+	return d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
 }
 
 func (d *TaskDispatcher) finishHarnessExecution(

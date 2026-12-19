@@ -2,7 +2,7 @@
 set -eu
 
 # Headless Linux containers have no desktop OS keyring; rely on persisted $HOME
-# on the v2 workspace PVC or supported API key / headless environment auth.
+# on the v2 workspace PVC or Google Cloud ADC (AGY_ADC_AUTH=true).
 if [ -x /opt/buddy/bin/buddy-runner ] && [ -d /run/buddy/skills ]; then
     /opt/buddy/bin/buddy-runner sync-skills \
         --source /run/buddy/skills \
@@ -13,9 +13,9 @@ if [ -x /opt/antigravity/bin/agy ]; then
     exec /opt/antigravity/bin/agy "$@"
 fi
 
-if command -v agy-real >/dev/null 2>&1; then
-    exec agy-real "$@"
+if [ -x "${HOME:-/home/sandbox}/.local/bin/agy" ]; then
+    exec "${HOME:-/home/sandbox}/.local/bin/agy" "$@"
 fi
 
-echo "antigravity CLI binary not installed in image (/opt/antigravity/bin/agy)" >&2
+echo "antigravity CLI binary not installed (/opt/antigravity/bin/agy)" >&2
 exit 127

@@ -230,11 +230,12 @@ func enableEvents(plan *agents.RunPlan, harness string) string {
 }
 
 type lineCapture struct {
-	sink           *capture
-	logs           io.Writer
-	stream, prefix string
-	buf            []byte
-	discard        bool
+	sink            *capture
+	logs            io.Writer
+	stream, prefix  string
+	buf             []byte
+	discard         bool
+	onInputRequired func(requestID string)
 }
 
 func (w *lineCapture) Write(p []byte) (int, error) {
@@ -291,7 +292,10 @@ func (w *lineCapture) plain(line []byte) {
 	}
 }
 func (w *lineCapture) line(line []byte) {
-	if w.prefix == "" || !bytes.HasPrefix(line, []byte(w.prefix)) {
+	payload := line
+	if w.prefix != "" && bytes.HasPrefix(line, []byte(w.prefix)) {
+		payload = line[len(w.prefix):]
+	} else if w.prefix != "" || !bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")) {
 		w.plain(line)
 		return
 	}
@@ -299,9 +303,11 @@ func (w *lineCapture) line(line []byte) {
 		Type string
 		Data map[string]any
 	}
-	if json.Unmarshal(line[len(w.prefix):], &event) != nil || event.Data == nil {
-		w.warn("Invalid runner event")
-		w.plain(line[len(w.prefix):])
+	if json.Unmarshal(payload, &event) != nil || event.Data == nil {
+		if w.prefix != "" {
+			w.warn("Invalid runner event")
+		}
+		w.plain(payload)
 		return
 	}
 	switch event.Type {
@@ -309,7 +315,7 @@ func (w *lineCapture) line(line []byte) {
 		"input_required", "input_response", "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
-		w.plain(line[len(w.prefix):])
+		w.plain(payload)
 		return
 	}
 	for key, value := range event.Data {
@@ -329,4 +335,9 @@ func (w *lineCapture) line(line []byte) {
 		}
 	}
 	w.sink.emit(event.Type, event.Data)
+	if event.Type == "input_required" && w.onInputRequired != nil {
+		if reqID, ok := event.Data["request_id"].(string); ok && reqID != "" {
+			w.onInputRequired(reqID)
+		}
+	}
 }

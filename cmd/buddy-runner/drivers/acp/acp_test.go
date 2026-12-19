@@ -120,7 +120,9 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 				`"params":{"update":{"sessionUpdate":"tool_call_update","output":"chunk1"}}}`,
 			`{"jsonrpc":"2.0","method":"session/update",` +
 				`"params":{"update":{"sessionUpdate":"tool_call_update","status":"completed"}}}`,
-			`{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"title":"run shell"}}`,
+			`{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission",` +
+				`"params":{"title":"run shell","options":[{"optionId":"allow-1","kind":"allow_once"},` +
+				`{"optionId":"reject-1","kind":"reject_once"}]}}`,
 			`{"jsonrpc":"2.0","id":"eli-2","method":"elicitation/create","params":{"prompt":"env?"}}`,
 			`{"jsonrpc":"2.0","method":"session/update",` +
 				`"params":{"update":{"sessionUpdate":"agent_message_chunk","text":"done"}}}`,
@@ -168,7 +170,8 @@ func TestACPDriverContractAndHandshake(t *testing.T) {
 		`"initialize"`,
 		`"session/resume"`,
 		`"session/prompt"`,
-		`"outcome":"approve"`,
+		`"outcome":"selected"`,
+		`"optionId":"allow-1"`,
 		`"env":"dev"`,
 		`"session/cancel"`,
 	}

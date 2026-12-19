@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/adapters"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
 
@@ -27,14 +26,6 @@ const (
 	statusFailed    = "failed"
 	exitConfig      = 78
 )
-
-type harnessRunState struct {
-	exitCode       int
-	stdoutFallback string
-	err            error
-	stream         *adapters.Stream
-	resume         bool
-}
 
 func runAgentRun(args []string) error {
 	fs := flag.NewFlagSet("agent-run", flag.ContinueOnError)
@@ -108,32 +99,7 @@ func runAgentRun(args []string) error {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
 
-	var stream *adapters.Stream
-	if taskSpec.EventFormat == "jsonl" && taskSpec.EventNonce != "" {
-		stream = &adapters.Stream{Harness: taskSpec.HarnessID, Nonce: taskSpec.EventNonce, Out: os.Stdout}
-		_ = os.Setenv("BUDDY_JSONL", "1")
-	}
-	resume := false
-	if taskSpec.ThreadID != "" {
-		if stream != nil && adapters.SessionExists(stream.Harness, taskSpec.HarnessSessionID) {
-			resume = true
-			stream.Session = taskSpec.HarnessSessionID
-			_ = os.Setenv("BUDDY_RESUME", stream.Session)
-		} else {
-			history := strings.TrimSpace(taskSpec.HistoryPromptFile)
-			if history == "" {
-				history = filepath.Join(filepath.Dir(*taskFile), "prompt-with-history.txt")
-			}
-			if _, e := os.Stat(history); e == nil {
-				_ = os.Setenv("BUDDY_PROMPT_FILE", history)
-			}
-		}
-	}
-	run := harnessRunState{stream: stream, resume: resume}
-	run.exitCode, run.stdoutFallback, run.err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh, stream)
-	stream, resume = run.stream, run.resume
-	harnessExitCode, stdoutFallback, err := run.exitCode, run.stdoutFallback, run.err
-	saveStreamResponse(stream, stdoutFallback, responseFile, harnessExitCode, err)
+	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh)
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -158,24 +124,7 @@ func runAgentRun(args []string) error {
 		Summary:          summary,
 		ProposedMemories: proposedMemories,
 	}
-
-	if stream != nil {
-		resultSpec.HarnessSessionID = stream.Session
-		resultSpec.ResumeUsed = resume
-	}
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
-}
-
-func saveStreamResponse(
-	stream *adapters.Stream, stdoutFallback, responseFile string, harnessExitCode int, runErr error,
-) {
-	if stream != nil && stdoutFallback != "" && harnessExitCode == 0 && runErr == nil {
-		if readResponseFile(responseFile) == "" {
-			if e := os.WriteFile(responseFile, []byte(stdoutFallback), 0600); e != nil {
-				fmt.Fprintln(os.Stderr, "Could not save assistant response:", e)
-			}
-		}
-	}
 }
 
 func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
@@ -389,7 +338,7 @@ func executeHarnessSubprocess(
 	epBinary string,
 	epArgs []string,
 	workDir string,
-	sigCh <-chan os.Signal, stream *adapters.Stream,
+	sigCh <-chan os.Signal,
 ) (int, string, error) {
 	var stdoutCapture boundedResponseWriter
 	stdoutCapture.limit = maxResponseBytes
@@ -398,9 +347,6 @@ func executeHarnessSubprocess(
 	harnessCmd.Dir = workDir
 	harnessCmd.Stdin = os.Stdin
 	harnessCmd.Stdout = io.MultiWriter(os.Stdout, &stdoutCapture)
-	if stream != nil {
-		harnessCmd.Stdout = stream
-	}
 	harnessCmd.Stderr = os.Stderr
 	harnessCmd.WaitDelay = harnessStdoutWaitDelay
 	harnessCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -433,18 +379,12 @@ func executeHarnessSubprocess(
 		}
 		return termCode, "", fmt.Errorf("interrupted by signal %v", sig)
 	case harnessErr := <-harnessDone:
-		if stream != nil {
-			stream.Flush()
-		}
 		if harnessCmd.Process != nil && harnessCmd.Process.Pid > 0 {
 			_ = syscall.Kill(-harnessCmd.Process.Pid, syscall.SIGKILL)
 		}
 		if harnessErr != nil {
 			if errors.Is(harnessErr, exec.ErrWaitDelay) && harnessCmd.ProcessState != nil {
 				if code := harnessCmd.ProcessState.ExitCode(); code == 0 {
-					if stream != nil {
-						return 0, stream.ResponseText(), nil
-					}
 					return 0, stdoutCapture.String(), nil
 				} else if code > 0 {
 					return code, "", nil
@@ -457,9 +397,6 @@ func executeHarnessSubprocess(
 				return exitConfig, "", nil
 			}
 			return 1, "", nil
-		}
-		if stream != nil {
-			return 0, stream.ResponseText(), nil
 		}
 		return 0, stdoutCapture.String(), nil
 	}

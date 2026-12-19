@@ -21,19 +21,20 @@ type rpcResult struct {
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
 // for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
 type Driver struct {
-	starter   drivers.ProcessStarter
-	proc      drivers.Process
-	stdin     io.WriteCloser
-	events    chan drivers.Event
-	nextID    atomic.Int64
-	writeMu   sync.Mutex
-	mu        sync.Mutex
-	pending   map[int64]chan rpcResult
-	sessionID string
-	started   bool
-	closed    bool
-	cancelFn  context.CancelFunc
-	wg        sync.WaitGroup
+	starter     drivers.ProcessStarter
+	proc        drivers.Process
+	stdin       io.WriteCloser
+	events      chan drivers.Event
+	nextID      atomic.Int64
+	writeMu     sync.Mutex
+	mu          sync.Mutex
+	pending     map[int64]chan rpcResult
+	permOptions map[string][]map[string]any
+	sessionID   string
+	started     bool
+	closed      bool
+	cancelFn    context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 // New constructs an ACP stdio driver.
@@ -42,9 +43,10 @@ func New(starter drivers.ProcessStarter) *Driver {
 		starter = startOSProcess
 	}
 	return &Driver{
-		starter: starter,
-		events:  make(chan drivers.Event, 64),
-		pending: make(map[int64]chan rpcResult),
+		starter:     starter,
+		events:      make(chan drivers.Event, 64),
+		pending:     make(map[int64]chan rpcResult),
+		permOptions: make(map[string][]map[string]any),
 	}
 }
 
@@ -113,15 +115,61 @@ func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) err
 	if resp.RequestID == "" {
 		return fmt.Errorf("request_id is required")
 	}
-	result := map[string]any{"outcome": map[string]any{"outcome": resp.Decision}}
+	var result map[string]any
 	if len(resp.Answers) > 0 {
 		result = map[string]any{"answers": resp.Answers}
+	} else if resp.Decision == "approve" {
+		optionID := d.pickAllowOption(resp.RequestID)
+		result = map[string]any{
+			"outcome": map[string]any{
+				"outcome":  "selected",
+				"optionId": optionID,
+			},
+		}
+	} else {
+		d.dropPermOptions(resp.RequestID)
+		result = map[string]any{
+			"outcome": map[string]any{
+				"outcome": "cancelled",
+			},
+		}
 	}
 	return d.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      resp.RequestID,
 		"result":  result,
 	})
+}
+
+func (d *Driver) pickAllowOption(reqID string) string {
+	d.mu.Lock()
+	opts := d.permOptions[reqID]
+	delete(d.permOptions, reqID)
+	d.mu.Unlock()
+	var fallback string
+	for _, opt := range opts {
+		id, _ := opt["optionId"].(string)
+		kind, _ := opt["kind"].(string)
+		if id == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = id
+		}
+		if kind == "allow_once" || kind == "allow_always" {
+			return id
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "allow-once"
+}
+
+func (d *Driver) dropPermOptions(reqID string) {
+	d.mu.Lock()
+	delete(d.permOptions, reqID)
+	d.mu.Unlock()
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
@@ -251,6 +299,18 @@ func (d *Driver) handleLine(line []byte) {
 	case "session/update":
 		d.handleUpdate(params)
 	case "session/request_permission":
+		reqID := fmt.Sprint(msg["id"])
+		if rawOpts, ok := params["options"].([]any); ok {
+			opts := make([]map[string]any, 0, len(rawOpts))
+			for _, item := range rawOpts {
+				if m, ok := item.(map[string]any); ok {
+					opts = append(opts, m)
+				}
+			}
+			d.mu.Lock()
+			d.permOptions[reqID] = opts
+			d.mu.Unlock()
+		}
 		d.emitInputRequired(msg["id"], "permission", params)
 	case "elicitation/create", "session/elicitation":
 		d.emitInputRequired(msg["id"], "elicitation", params)
