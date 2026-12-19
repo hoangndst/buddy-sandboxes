@@ -36,6 +36,27 @@ export default async function ThreadPage({
                 Threads
               </BreadcrumbLink>
             </BreadcrumbItem>
+            {data.thread.agentName && (
+              <>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem className="min-w-0">
+                  <BreadcrumbLink
+                    className="truncate"
+                    render={
+                      <Link
+                        href={
+                          data.thread.agentId
+                            ? `/threads?agent=${encodeURIComponent(data.thread.agentId)}`
+                            : "/threads"
+                        }
+                      />
+                    }
+                  >
+                    {data.thread.agentName}
+                  </BreadcrumbLink>
+                </BreadcrumbItem>
+              </>
+            )}
             <BreadcrumbSeparator />
             <BreadcrumbItem className="min-w-0">
               <BreadcrumbPage className="truncate">

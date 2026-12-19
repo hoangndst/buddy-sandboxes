@@ -58,12 +58,30 @@ export const MessageResponse = memo(
           code: { copy: true, download: false },
         }
       }
+      linkSafety={{ enabled: false }}
       components={{
         table: ({ children }) => (
           <div className="typeset-scroll">
             <table>{children}</table>
           </div>
         ),
+        a: ({ href, children, ...linkProps }) => {
+          const isWeb =
+            typeof href === "string" && /^https?:\/\//i.test(href);
+          if (!isWeb) {
+            return <code className="font-mono text-[0.85em]">{children}</code>;
+          }
+          return (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              {...linkProps}
+            >
+              {children}
+            </a>
+          );
+        },
         ...components,
       }}
       className={cn(
