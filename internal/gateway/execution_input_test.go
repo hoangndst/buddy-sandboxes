@@ -17,6 +17,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 type fakeInputStore struct {
@@ -33,6 +34,9 @@ func (f *fakeInputStore) SetExecutionWaitingForInput(_ context.Context, id, requ
 	defer f.mu.Unlock()
 	f.waitingExecID = id
 	f.pendingReqID = requestID
+	if ex, ok := f.executions[id]; ok {
+		ex.Status = "waiting_for_input"
+	}
 	return nil
 }
 
@@ -44,6 +48,9 @@ func (f *fakeInputStore) ConsumeExecutionInput(_ context.Context, id, requestID 
 	}
 	f.waitingExecID = ""
 	f.pendingReqID = ""
+	if ex, ok := f.executions[id]; ok {
+		ex.Status = "running"
+	}
 	f.order = append(f.order, "consume")
 	return nil
 }
@@ -55,6 +62,31 @@ func (f *fakeInputStore) AppendExecutionEvent(_ context.Context, _ string, event
 	f.appendedEvents = append(f.appendedEvents, event)
 	f.order = append(f.order, "persist_event")
 	return event, nil
+}
+
+func (f *fakeInputStore) ExecutionEventTotals(_ context.Context, _ string) (store.EventTotals, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return store.EventTotals{Last: len(f.appendedEvents), Count: len(f.appendedEvents)}, nil
+}
+
+func (f *fakeInputStore) AppendExecutionEvents(_ context.Context, _ string, evs []store.ExecutionEvent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.appendedEvents = append(f.appendedEvents, evs...)
+	return nil
+}
+
+func (f *fakeInputStore) ExecutionEvents(_ context.Context, _ string, after int) ([]store.ExecutionEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.ExecutionEvent
+	for _, ev := range f.appendedEvents {
+		if ev.Seq > after {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
 }
 
 type recordingWriteCloser struct {
@@ -70,7 +102,7 @@ func (r *recordingWriteCloser) Write(p []byte) (int, error) {
 }
 func (r *recordingWriteCloser) Close() error { return nil }
 
-func TestExecutionInputLifecycleAndOrdering(t *testing.T) {
+func TestExecutionInputWarmPathAndOrdering(t *testing.T) {
 	mem := newMemTaskStore()
 	sbxName := "sbx-1"
 	mem.tasks["task-1"] = &store.Task{ID: "task-1", Namespace: "team-a", UserID: "user-1"}
@@ -124,20 +156,20 @@ func TestExecutionInputLifecycleAndOrdering(t *testing.T) {
 		t.Fatalf("expected 409 for mismatched request_id, got %d", rr.Code)
 	}
 
-	// 3. Valid request persists event BEFORE forwarding to exec stdin.
+	// 3. Warm fast path persists event BEFORE forwarding and returns 202 (mode: "warm").
 	rr = httptest.NewRecorder()
 	req = withAuth(httptest.NewRequest(http.MethodPost, "/executions/exec-1/input", strings.NewReader(`{"request_id":"req-1","decision":"approve"}`)), "user-1", "team-a")
 	mux.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", rr.Code, rr.Body.String())
 	}
 
 	var resp map[string]any
 	if err := json.NewDecoder(bytes.NewReader(rr.Body.Bytes())).Decode(&resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["delivered"] != true {
-		t.Fatalf("expected delivered=true, got %+v", resp)
+	if resp["mode"] != "warm" || resp["status"] != providerStatusAccepted {
+		t.Fatalf("expected status=accepted mode=warm, got %+v", resp)
 	}
 	wantOrder := "consume,persist_event,forward_stdin"
 	if gotOrder := strings.Join(fs.order, ","); gotOrder != wantOrder {
@@ -158,27 +190,144 @@ func TestExecutionInputLifecycleAndOrdering(t *testing.T) {
 		t.Fatalf("expected 409 for already answered request, got %d", rr.Code)
 	}
 
-	// 5. Disconnected exec stdin returns 409 without consuming pending_input_request_id.
-	unreg()
-	fs.mu.Lock()
-	fs.waitingExecID = "exec-1"
-	fs.pendingReqID = "req-2"
-	fs.mu.Unlock()
-	rr = httptest.NewRecorder()
-	req = withAuth(httptest.NewRequest(http.MethodPost, "/executions/exec-1/input", strings.NewReader(`{"request_id":"req-2","decision":"approve"}`)), "user-1", "team-a")
-	mux.ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("expected 409 when exec stdin is disconnected, got %d", rr.Code)
+	var _ io.WriteCloser = recorder
+}
+
+func TestExecutionInputColdResumePath(t *testing.T) {
+	mem := newMemTaskStore()
+	sbxName := "sbx-cold"
+	thrID := "thr-cold"
+	mem.tasks["task-cold"] = &store.Task{ID: "task-cold", Namespace: "team-a", UserID: "user-1", ThreadID: &thrID}
+	mem.executions["exec-cold"] = &store.Execution{
+		ID:          "exec-cold",
+		TaskID:      "task-cold",
+		Namespace:   "team-a",
+		ThreadID:    &thrID,
+		SandboxName: &sbxName,
+		Status:      "waiting_for_input",
 	}
-	fs.mu.Lock()
-	stillPending := fs.pendingReqID
-	fs.mu.Unlock()
-	if stillPending != "req-2" {
-		t.Fatalf("expected pending_input_request_id to remain req-2 when disconnected, got %q", stillPending)
+	fs := &fakeInputStore{
+		memTaskStore:  mem,
+		waitingExecID: "exec-cold",
+		pendingReqID:  "req-cold",
+		appendedEvents: []store.ExecutionEvent{{
+			Seq:  1,
+			Type: drivers.EventInputRequired,
+			Data: json.RawMessage(`{"request_id":"req-cold","tool":"Bash","prompt":"allow deploy?"}`),
+			TS:   time.Now().UTC(),
+		}},
 	}
 
-	// Ensure stdin writer satisfies io.WriteCloser.
-	var _ io.WriteCloser = recorder
+	var resumedPrompt string
+	h := NewTaskHandlers(&Server{}, fs, nil)
+	h.inputs = &execInputRouter{} // No live pipe attached.
+	h.activity = NewSandboxActivityTracker()
+	h.coldResume = func(_ context.Context, _ *store.Execution, _ *store.Task, _, prompt string) error {
+		resumedPrompt = prompt
+		return nil
+	}
+
+	mux := chi.NewRouter()
+	mux.Mount("/executions", h.ExecutionRouter())
+	withAuth := func(req *http.Request) *http.Request {
+		ctx := WithPrincipal(req.Context(), identity.Principal{ID: "user-1", Role: identity.RoleUser})
+		ctx = WithTenantNamespace(ctx, "team-a")
+		return req.WithContext(ctx)
+	}
+
+	rr := httptest.NewRecorder()
+	req := withAuth(httptest.NewRequest(http.MethodPost, "/executions/exec-cold/input", strings.NewReader(`{"request_id":"req-cold","decision":"approve","message":"go ahead"}`)))
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for cold resume, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(bytes.NewReader(rr.Body.Bytes())).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["mode"] != "cold_resume" || resp["status"] != providerStatusAccepted {
+		t.Fatalf("expected mode=cold_resume status=accepted, got %+v", resp)
+	}
+	for _, want := range []string{"req-cold", "Bash", "allow deploy?", "approve", "go ahead"} {
+		if !strings.Contains(resumedPrompt, want) {
+			t.Fatalf("expected %q in continuation prompt, got %q", want, resumedPrompt)
+		}
+	}
+
+	// Second POST returns 409 Conflict.
+	rr = httptest.NewRecorder()
+	req = withAuth(httptest.NewRequest(http.MethodPost, "/executions/exec-cold/input", strings.NewReader(`{"request_id":"req-cold","decision":"approve"}`)))
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate cold resume, got %d", rr.Code)
+	}
+}
+
+type detachMockExecutor struct{}
+
+func (detachMockExecutor) StreamExec(
+	ctx context.Context,
+	_, _ string,
+	_ []string,
+	_ bool,
+	_ io.Reader,
+	stdout, _ io.Writer,
+	_ <-chan apiv1.ResizeMessage,
+) (int, error) {
+	_, _ = io.WriteString(stdout, `{"type":"input_required","data":{"request_id":"req-det","prompt":"approve?"}}`+"\n")
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+type stubRunner struct{ ns, name, pod string }
+
+func (s stubRunner) PodName() string                               { return s.pod }
+func (s stubRunner) SandboxName() string                           { return s.name }
+func (s stubRunner) Namespace() string                             { return s.ns }
+func (s stubRunner) Release(context.Context, int, int, bool) error { return nil }
+
+func TestWarmToColdDetachOnInputWaitTimeout(t *testing.T) {
+	mem := newMemTaskStore()
+	mem.executions["exec-det"] = &store.Execution{ID: "exec-det", Status: "running"}
+	fs := &fakeInputStore{memTaskStore: mem}
+
+	d := NewTaskDispatcher(fs, nil, detachMockExecutor{}, "worker-det")
+	d.inputs = &execInputRouter{}
+	d.activity = NewSandboxActivityTracker()
+	d.inputWaitWarmTimeout = 80 * time.Millisecond
+
+	c := startCapture(context.Background(), fs, "exec-det")
+	var logs bytes.Buffer
+	stdout := &lineCapture{}
+	stderr := &lineCapture{sink: c, logs: &logs, stream: "stderr"}
+	lw := newLiveLogWriter(context.Background(), fs, "exec-det")
+	runner := stubRunner{ns: "team-a", name: "sbx-det", pod: "pod-det"}
+
+	_, err, detached := d.streamHarnessExec(context.Background(), context.Background(), "exec-det", runner, []string{"runner"}, c, lw, stdout, stderr, "")
+	c.finish()
+	_ = lw.Close()
+
+	if err != nil || !detached {
+		t.Fatalf("expected detached=true err=nil, got detached=%v err=%v", detached, err)
+	}
+	if fs.executions["exec-det"].Status != "waiting_for_input" {
+		t.Fatalf("expected status waiting_for_input, got %q", fs.executions["exec-det"].Status)
+	}
+	if d.inputs.has("exec-det") {
+		t.Fatal("expected exec-det to be unregistered from execInputRouter after detach")
+	}
+	if !d.activity.IsIdle("team-a", "sbx-det", 5*time.Minute, time.Now().Add(6*time.Minute)) {
+		t.Fatal("expected sandbox to be eligible for suspend after detach")
+	}
+	var sawDetached bool
+	for _, ev := range fs.appendedEvents {
+		if ev.Type == eventTypeStatus && strings.Contains(string(ev.Data), "waiting_for_input_detached") {
+			sawDetached = true
+		}
+	}
+	if !sawDetached {
+		t.Fatalf("expected waiting_for_input_detached status event, got %+v", fs.appendedEvents)
+	}
 }
 
 func TestSandboxActivityTrackerWaitingForInputProtection(t *testing.T) {
@@ -188,11 +337,11 @@ func TestSandboxActivityTrackerWaitingForInputProtection(t *testing.T) {
 	defer endTurn()
 	tr.BeginInputWait("ns", "sbx")
 
-	if tr.IsIdle("ns", "sbx", 5*time.Minute, now.Add(10*time.Minute)) {
-		t.Fatal("sandbox waiting for input must not be suspended by 5m short idle sweeper")
+	if tr.IsIdle("ns", "sbx", 5*time.Minute, now.Add(2*time.Minute)) {
+		t.Fatal("sandbox waiting for input must not be suspended before 3m warm hold")
 	}
-	if !tr.IsIdle("ns", "sbx", 5*time.Minute, now.Add(35*time.Minute)) {
-		t.Fatal("sandbox waiting for input should suspend after abandoned prompt timeout (30m) even while turn is held")
+	if !tr.IsIdle("ns", "sbx", 1*time.Minute, now.Add(4*time.Minute)) {
+		t.Fatal("sandbox waiting for input should suspend after 3m warm hold even while turn is held")
 	}
 	tr.EndInputWait("ns", "sbx")
 	if tr.IsIdle("ns", "sbx", 5*time.Minute, time.Now().Add(6*time.Minute)) {
@@ -200,25 +349,8 @@ func TestSandboxActivityTrackerWaitingForInputProtection(t *testing.T) {
 	}
 }
 
-type eventCollector struct {
-	*memTaskStore
-	mu     sync.Mutex
-	events []store.ExecutionEvent
-}
-
-func (e *eventCollector) ExecutionEventTotals(_ context.Context, _ string) (store.EventTotals, error) {
-	return store.EventTotals{}, nil
-}
-
-func (e *eventCollector) AppendExecutionEvents(_ context.Context, _ string, evs []store.ExecutionEvent) error {
-	e.mu.Lock()
-	e.events = append(e.events, evs...)
-	e.mu.Unlock()
-	return nil
-}
-
 func TestRawDriverJSONLEventAndInputRequired(t *testing.T) {
-	f := &eventCollector{memTaskStore: newMemTaskStore()}
+	f := &fakeInputStore{memTaskStore: newMemTaskStore()}
 	c := startCapture(context.Background(), f, "exec-raw")
 	if c == nil {
 		t.Fatal("startCapture returned nil")
@@ -244,7 +376,7 @@ func TestRawDriverJSONLEventAndInputRequired(t *testing.T) {
 	if gotReqID != "req-99" {
 		t.Fatalf("expected onInputRequired(req-99), got %q", gotReqID)
 	}
-	if len(f.events) == 0 || f.events[0].Type != drivers.EventInputRequired {
-		t.Fatalf("expected input_required as first event, got %+v", f.events)
+	if len(f.appendedEvents) == 0 || f.appendedEvents[0].Type != drivers.EventInputRequired {
+		t.Fatalf("expected input_required as first event, got %+v", f.appendedEvents)
 	}
 }

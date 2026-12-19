@@ -45,7 +45,7 @@ func TestLineCapturePersistsPortableStatus(t *testing.T) {
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		t.Fatal(err)
 	}
-	if data["phase"] != "running" || data["sessionId"] != "session-1" {
+	if data["phase"] != testStatusRunning || data["sessionId"] != "session-1" {
 		t.Fatalf("status data = %#v", data)
 	}
 	if logs.Len() != 0 {

@@ -163,6 +163,7 @@ type TaskDispatcher struct {
 	activeCancels        map[string]context.CancelCauseFunc
 	activity             *SandboxActivityTracker
 	inputs               *execInputRouter
+	inputWaitWarmTimeout time.Duration
 }
 
 var (
@@ -1126,7 +1127,15 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	stdout := &lineCapture{sink: events, logs: logWriter, stream: "stdout", prefix: prefix}
 	stderr := &lineCapture{sink: events, logs: logWriter, stream: "stderr"}
 	events.phase("running")
-	exitCode, execErr := d.streamHarnessExec(ctx, harnessCtx, exec.ID, runner, harnessCmd, events, logWriter, stdout, stderr, prefix)
+	exitCode, execErr, detached := d.streamHarnessExec(ctx, harnessCtx, exec.ID, runner, harnessCmd, events, logWriter, stdout, stderr, prefix)
+	if detached {
+		stdout.close()
+		stderr.close()
+		_ = logWriter.Close()
+		return store.ExecutionResult{
+			Status: statusWaitingForInput,
+		}, nil
+	}
 	stdout.close()
 	stderr.close()
 	events.phase("verifying")
@@ -1155,28 +1164,88 @@ func (d *TaskDispatcher) streamHarnessExec(
 	logWriter *liveLogWriter,
 	stdout, stderr *lineCapture,
 	prefix string,
-) (int, error) {
+) (int, error, bool) {
 	if d.inputs == nil {
-		return d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
+		code, err := d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
+		return code, err, false
 	}
+	streamCtx, cancelStream := context.WithCancel(harnessCtx)
+	defer cancelStream()
+
 	stdinR, stdinW := io.Pipe()
 	defer func() { _ = stdinR.Close() }()
 	unreg := d.inputs.register(execID, stdinW)
 	defer unreg()
 	defer func() { _ = stdinW.Close() }()
+
+	warmTimeout := d.inputWaitWarmTimeout
+	if warmTimeout <= 0 {
+		warmTimeout = defaultInputWaitSuspendThreshold
+	}
+
+	var waitMu sync.Mutex
+	var waitingReqID string
+	var detached bool
+	var waitTimer *time.Timer
+	defer func() {
+		waitMu.Lock()
+		if waitTimer != nil {
+			waitTimer.Stop()
+		}
+		waitMu.Unlock()
+	}()
+
 	stdout.sink = events
 	stdout.logs = logWriter
 	stdout.stream = "stdout"
 	stdout.prefix = prefix
 	stdout.onInputRequired = func(reqID string) {
-		if is, ok := d.store.(executionInputStore); ok && reqID != "" {
+		if reqID == "" {
+			return
+		}
+		if is, ok := d.store.(executionInputStore); ok {
 			_ = is.SetExecutionWaitingForInput(ctx, execID, reqID)
 		}
 		if d.activity != nil {
 			d.activity.BeginInputWait(runner.Namespace(), runner.SandboxName())
 		}
+		waitMu.Lock()
+		waitingReqID = reqID
+		if waitTimer != nil {
+			waitTimer.Stop()
+		}
+		waitTimer = time.AfterFunc(warmTimeout, func() {
+			waitMu.Lock()
+			if waitingReqID == reqID {
+				detached = true
+			}
+			waitMu.Unlock()
+			cancelStream()
+		})
+		waitMu.Unlock()
 	}
-	return d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
+
+	code, err := d.executor.StreamExec(streamCtx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
+	waitMu.Lock()
+	reqID := waitingReqID
+	isDetached := detached
+	waitMu.Unlock()
+	if reqID != "" && !isDetached {
+		if cur, getErr := d.store.GetExecution(context.Background(), execID); getErr == nil && cur != nil && cur.Status == statusWaitingForInput {
+			isDetached = true
+		}
+	}
+	if isDetached {
+		if d.activity != nil {
+			d.activity.EndInputWait(runner.Namespace(), runner.SandboxName())
+		}
+		events.emit(eventTypeStatus, map[string]string{
+			"phase":      "waiting_for_input_detached",
+			"request_id": reqID,
+		})
+		return 0, nil, true
+	}
+	return code, err, false
 }
 
 func (d *TaskDispatcher) finishHarnessExecution(
