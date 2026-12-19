@@ -1,0 +1,351 @@
+package drivers
+
+import (
+	"fmt"
+	"maps"
+	"strings"
+)
+
+const (
+	statusCompleted  = "completed"
+	statusInProgress = "in_progress"
+)
+
+// NewPlanEvent returns a canonical plan replacement event keyed to "plan".
+func NewPlanEvent(entries []map[string]any) Event {
+	return Event{
+		Type: EventPlan,
+		Data: map[string]any{
+			"key":     EventPlan,
+			"entries": entries,
+		},
+	}
+}
+
+// NewFileChangeEvent returns a canonical file_change event keyed by file path (or call id).
+func NewFileChangeEvent(id, path, op, diff, status string) Event {
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" {
+		cleanPath = id
+	}
+	if op == "" {
+		op = ToolKindEdit
+	}
+	if status == "" {
+		status = statusCompleted
+	}
+	data := map[string]any{
+		"key":    "file:" + cleanPath,
+		"path":   cleanPath,
+		"op":     op,
+		"diff":   diff,
+		"status": status,
+	}
+	if id != "" {
+		data["id"] = id
+	}
+	return Event{
+		Type: EventFileChange,
+		Data: data,
+	}
+}
+
+// ExtractToolID resolves a stable tool invocation identifier from harness payloads.
+func ExtractToolID(data map[string]any) string {
+	for _, key := range []string{"id", "toolCallId", "tool_call_id", "tool_use_id", "itemId", "call_id"} {
+		if v, ok := data[key]; ok && v != nil {
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s != "" && s != "<nil>" {
+				return s
+			}
+		}
+	}
+	if item, ok := data["item"].(map[string]any); ok {
+		if v, ok := item["id"]; ok && v != nil {
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s != "" && s != "<nil>" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// ExtractToolInput returns the map input payload from common harness field names.
+func ExtractToolInput(data map[string]any) map[string]any {
+	for _, key := range []string{"input", "rawInput", "args", "arguments"} {
+		if m, ok := data[key].(map[string]any); ok {
+			return m
+		}
+	}
+	return nil
+}
+
+// ExtractCommand returns the shell command string if present in data or its input map.
+func ExtractCommand(data map[string]any) string {
+	if cmd, ok := data["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+		return cmd
+	}
+	if input := ExtractToolInput(data); input != nil {
+		if cmd, ok := input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+			return cmd
+		}
+	}
+	if raw, ok := data["input"].(string); ok && strings.TrimSpace(raw) != "" {
+		return raw
+	}
+	return ""
+}
+
+// NormalizeToolKind maps ACP kinds, tool names, and structural input shapes to a canonical ToolKind.
+func NormalizeToolKind(rawKind, name string, input map[string]any) string {
+	switch strings.ToLower(strings.TrimSpace(rawKind)) {
+	case ToolKindRead, ToolKindEdit, ToolKindDelete, ToolKindMove,
+		ToolKindSearch, ToolKindExecute, ToolKindThink, ToolKindFetch,
+		ToolKindSubagent, ToolKindOther:
+		return strings.ToLower(strings.TrimSpace(rawKind))
+	}
+	if input != nil {
+		if _, ok := input["subagent_type"].(string); ok {
+			return ToolKindSubagent
+		}
+		_, hasPrompt := input["prompt"].(string)
+		_, hasDesc := input["description"].(string)
+		if hasPrompt && hasDesc {
+			return ToolKindSubagent
+		}
+		if cmd, ok := input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+			return ToolKindExecute
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "bash", "shell", "exec", "sh", "terminal", "command", "commandexecution", "command_execution":
+		return ToolKindExecute
+	case "task", "subagent", "agent", "spawn_agent":
+		return ToolKindSubagent
+	case "read", "read_file", "view", "cat":
+		return ToolKindRead
+	case "edit", "write", "write_file", "apply_patch", "patch", "multiedit", "multi_edit", "filechange", "file_change":
+		return ToolKindEdit
+	case "delete", "remove", "rm", "delete_file":
+		return ToolKindDelete
+	case "move", "rename", "mv":
+		return ToolKindMove
+	case "glob", "grep", "search", "find", "ripgrep":
+		return ToolKindSearch
+	case "fetch", "webfetch", "web_fetch", "http", "curl":
+		return ToolKindFetch
+	case "think", "reasoning":
+		return ToolKindThink
+	default:
+		return ToolKindOther
+	}
+}
+
+// NormalizeToolData clones a tool event map and populates canonical id, name, kind, and command fields.
+func NormalizeToolData(data map[string]any) map[string]any {
+	out := make(map[string]any, len(data)+4)
+	maps.Copy(out, data)
+	if id := ExtractToolID(data); id != "" {
+		out["id"] = id
+	}
+	name, _ := out["name"].(string)
+	if name == "" {
+		if title, ok := out["title"].(string); ok && title != "" {
+			name = title
+			out["name"] = title
+		}
+	}
+	input := ExtractToolInput(data)
+	if input != nil && out["input"] == nil {
+		out["input"] = input
+	}
+	if cmd := ExtractCommand(data); cmd != "" {
+		out["command"] = cmd
+	}
+	rawKind, _ := data["kind"].(string)
+	out["kind"] = NormalizeToolKind(rawKind, name, input)
+	return out
+}
+
+// ExtractPlanEntries converts ACP plan, Codex turn/plan/updated, and todowrite/TodoWrite
+// inputs into canonical plan entries. Returns ok=false when no entry list is present.
+func ExtractPlanEntries(data map[string]any) ([]map[string]any, bool) {
+	if data == nil {
+		return nil, false
+	}
+	var rawList []any
+	for _, key := range []string{"entries", "todos", "steps", "plan"} {
+		if list, ok := data[key].([]any); ok {
+			rawList = list
+			break
+		}
+	}
+	if rawList == nil {
+		return nil, false
+	}
+	entries := make([]map[string]any, 0, len(rawList))
+	for _, item := range rawList {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := firstNonEmptyString(m, "content", "step", "title", "text")
+		if content == "" {
+			continue
+		}
+		status := firstNonEmptyString(m, "status")
+		if status == "" {
+			status = "pending"
+		}
+		entry := map[string]any{
+			"content": content,
+			"status":  normalizePlanStatus(status),
+		}
+		if priority := firstNonEmptyString(m, "priority"); priority != "" {
+			entry["priority"] = priority
+		}
+		entries = append(entries, entry)
+	}
+	return entries, true
+}
+
+func normalizePlanStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "inprogress", statusInProgress, "running", "active":
+		return statusInProgress
+	case "done", statusCompleted, "complete", "succeeded":
+		return statusCompleted
+	case "failed", "error":
+		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
+	default:
+		return "pending"
+	}
+}
+
+// ParseApplyPatch extracts per-file changes from Codex/OpenCode "*** Begin Patch" blocks.
+func ParseApplyPatch(patch string) []Event {
+	if !strings.Contains(patch, "*** Begin Patch") && !strings.Contains(patch, "*** Add File:") &&
+		!strings.Contains(patch, "*** Update File:") && !strings.Contains(patch, "*** Delete File:") {
+		return nil
+	}
+	var events []Event
+	var curPath, curOp string
+	var buf strings.Builder
+	flush := func() {
+		if curPath == "" {
+			return
+		}
+		events = append(events, NewFileChangeEvent("", curPath, curOp, strings.TrimSpace(buf.String()), statusCompleted))
+		curPath = ""
+		curOp = ""
+		buf.Reset()
+	}
+	for line := range strings.SplitSeq(patch, "\n") {
+		switch {
+		case strings.HasPrefix(line, "*** Add File:"):
+			flush()
+			curPath = strings.TrimSpace(strings.TrimPrefix(line, "*** Add File:"))
+			curOp = "create"
+		case strings.HasPrefix(line, "*** Update File:"):
+			flush()
+			curPath = strings.TrimSpace(strings.TrimPrefix(line, "*** Update File:"))
+			curOp = ToolKindEdit
+		case strings.HasPrefix(line, "*** Delete File:"):
+			flush()
+			curPath = strings.TrimSpace(strings.TrimPrefix(line, "*** Delete File:"))
+			curOp = "delete"
+		case strings.HasPrefix(line, "*** Move to:"):
+			if curPath != "" {
+				curOp = "move"
+				buf.WriteString(line)
+				buf.WriteByte('\n')
+			}
+		case strings.HasPrefix(line, "*** End Patch"), strings.HasPrefix(line, "*** Begin Patch"):
+			if strings.HasPrefix(line, "*** End Patch") {
+				flush()
+			}
+		default:
+			if curPath != "" {
+				buf.WriteString(line)
+				buf.WriteByte('\n')
+			}
+		}
+	}
+	flush()
+	return events
+}
+
+// ExtractFileChanges builds canonical file_change events from ACP diff content blocks,
+// apply_patch inputs, or Edit/Write/MultiEdit tool payloads.
+func ExtractFileChanges(id string, data map[string]any) []Event {
+	var events []Event
+	input := ExtractToolInput(data)
+	if input != nil {
+		if patchText, ok := input["patchText"].(string); ok && patchText != "" {
+			events = append(events, ParseApplyPatch(patchText)...)
+		}
+		if patch, ok := input["patch"].(string); ok && patch != "" {
+			events = append(events, ParseApplyPatch(patch)...)
+		}
+	}
+	if len(events) > 0 {
+		if id != "" {
+			for i := range events {
+				events[i].Data["id"] = id
+			}
+		}
+		return events
+	}
+	if content, ok := data["content"].([]any); ok {
+		for _, item := range content {
+			m, ok := item.(map[string]any)
+			if !ok || m["type"] != "diff" {
+				continue
+			}
+			path := firstNonEmptyString(m, "path")
+			diff := firstNonEmptyString(m, "diff")
+			if diff == "" {
+				oldText, _ := m["oldText"].(string)
+				newText, _ := m["newText"].(string)
+				diff = formatSimpleDiff(oldText, newText)
+			}
+			op := firstNonEmptyString(m, "op")
+			if op == "" {
+				op = ToolKindEdit
+			}
+			events = append(events, NewFileChangeEvent(id, path, op, diff, statusCompleted))
+		}
+	}
+	return events
+}
+
+func formatSimpleDiff(oldText, newText string) string {
+	var b strings.Builder
+	if oldText != "" {
+		for line := range strings.SplitSeq(oldText, "\n") {
+			b.WriteString("- ")
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	if newText != "" {
+		for line := range strings.SplitSeq(newText, "\n") {
+			b.WriteString("+ ")
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func firstNonEmptyString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}

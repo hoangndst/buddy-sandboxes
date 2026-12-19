@@ -1,0 +1,161 @@
+package drivers
+
+import (
+	"testing"
+)
+
+func TestNormalizeToolKind(t *testing.T) {
+	cases := []struct {
+		name  string
+		raw   string
+		tool  string
+		input map[string]any
+		want  string
+	}{
+		{name: "explicit ACP kind wins", raw: "edit", tool: "bash", want: ToolKindEdit},
+		{
+			name:  "subagent_type structural",
+			tool:  "custom",
+			input: map[string]any{"subagent_type": "general"},
+			want:  ToolKindSubagent,
+		},
+		{
+			name:  "prompt+description structural",
+			tool:  "task",
+			input: map[string]any{"prompt": "hi", "description": "review"},
+			want:  ToolKindSubagent,
+		},
+		{name: "command structural", tool: "exec_tool", input: map[string]any{"command": "ls"}, want: ToolKindExecute},
+		{name: "bash by name", tool: "bash", want: ToolKindExecute},
+		{name: "apply_patch by name", tool: "apply_patch", want: ToolKindEdit},
+		{name: "glob by name", tool: "glob", want: ToolKindSearch},
+		{name: "unknown fallback", tool: "mystery", want: ToolKindOther},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeToolKind(tc.raw, tc.tool, tc.input); got != tc.want {
+				t.Fatalf("NormalizeToolKind(%q, %q) = %q, want %q", tc.raw, tc.tool, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExtractPlanEntriesAndNewPlanEvent(t *testing.T) {
+	inputs := []struct {
+		name string
+		data map[string]any
+	}{
+		{
+			name: "opencode/claude todos",
+			data: map[string]any{
+				"todos": []any{
+					map[string]any{"content": "Step 1", "status": "completed"},
+					map[string]any{"content": "Step 2", "status": "inProgress"},
+				},
+			},
+		},
+		{
+			name: "codex plan steps",
+			data: map[string]any{
+				"plan": []any{
+					map[string]any{"step": "Step 1", "status": "done"},
+					map[string]any{"title": "Step 2", "status": "running"},
+				},
+			},
+		},
+		{
+			name: "acp entries",
+			data: map[string]any{
+				"entries": []any{
+					map[string]any{"content": "Step 1", "status": "completed"},
+					map[string]any{"content": "Step 2", "status": "in_progress"},
+				},
+			},
+		},
+	}
+	for _, tc := range inputs {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, ok := ExtractPlanEntries(tc.data)
+			if !ok || len(entries) != 2 {
+				t.Fatalf("expected 2 entries, got ok=%v entries=%v", ok, entries)
+			}
+			ev := NewPlanEvent(entries)
+			if ev.Type != EventPlan || ev.Data["key"] != EventPlan {
+				t.Fatalf("unexpected plan event: %+v", ev)
+			}
+			if entries[0]["status"] != "completed" || entries[1]["status"] != "in_progress" {
+				t.Fatalf("unexpected normalized statuses: %+v", entries)
+			}
+		})
+	}
+}
+
+func TestParseApplyPatchAndExtractFileChanges(t *testing.T) {
+	patch := `*** Begin Patch
+*** Add File: /workspace/calc.py
++def add(a, b):
++    return a + b
+*** Update File: /workspace/test_calc.py
+@@
+-old
++new
+*** Delete File: /workspace/tmp.txt
+*** End Patch`
+
+	events := ExtractFileChanges("call-1", map[string]any{
+		"input": map[string]any{"patchText": patch},
+	})
+	if len(events) != 3 {
+		t.Fatalf("expected 3 file_change events, got %d", len(events))
+	}
+	want := []struct {
+		path string
+		op   string
+	}{
+		{"/workspace/calc.py", "create"},
+		{"/workspace/test_calc.py", "edit"},
+		{"/workspace/tmp.txt", "delete"},
+	}
+	for i, w := range want {
+		if events[i].Type != EventFileChange {
+			t.Fatalf("event %d type = %q, want file_change", i, events[i].Type)
+		}
+		if events[i].Data["path"] != w.path || events[i].Data["op"] != w.op {
+			t.Fatalf("event %d got path=%v op=%v, want %+v", i, events[i].Data["path"], events[i].Data["op"], w)
+		}
+		if events[i].Data["key"] != "file:"+w.path {
+			t.Fatalf("event %d key = %v, want file:%s", i, events[i].Data["key"], w.path)
+		}
+		if events[i].Data["id"] != "call-1" {
+			t.Fatalf("event %d id = %v, want call-1", i, events[i].Data["id"])
+		}
+	}
+
+	diffEvents := ExtractFileChanges("call-2", map[string]any{
+		"content": []any{
+			map[string]any{
+				"type":    "diff",
+				"path":    "src/main.go",
+				"oldText": "old()",
+				"newText": "new()",
+			},
+		},
+	})
+	if len(diffEvents) != 1 || diffEvents[0].Data["diff"] != "- old()\n+ new()" {
+		t.Fatalf("unexpected ACP diff event: %+v", diffEvents)
+	}
+}
+
+func TestNormalizeToolData(t *testing.T) {
+	got := NormalizeToolData(map[string]any{
+		"toolCallId": "tc-9",
+		"title":      "bash",
+		"rawInput":   map[string]any{"command": "python3 -m unittest -v"},
+	})
+	if got["id"] != "tc-9" || got["name"] != "bash" || got["kind"] != ToolKindExecute {
+		t.Fatalf("unexpected normalized tool data: %+v", got)
+	}
+	if got["command"] != "python3 -m unittest -v" {
+		t.Fatalf("command = %v, want python3 -m unittest -v", got["command"])
+	}
+}

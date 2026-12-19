@@ -541,17 +541,41 @@ func (d *Driver) handleUpdate(params map[string]any) {
 	case "agent_message_chunk":
 		d.emit(drivers.EventMessage, update)
 	case "plan":
-		d.emit(drivers.EventPlan, update)
-	case "tool_call":
-		d.emit(drivers.EventToolCall, update)
-	case "tool_call_update":
-		if _, hasStatus := update["status"]; !hasStatus {
-			update["delta"] = true
+		if entries, ok := drivers.ExtractPlanEntries(update); ok && len(entries) > 0 {
+			ev := drivers.NewPlanEvent(entries)
+			d.emit(ev.Type, ev.Data)
 		}
-		d.emit(drivers.EventToolResult, update)
+	case "tool_call":
+		d.emitNormalizedTool(drivers.EventToolCall, update, false)
+	case "tool_call_update":
+		_, hasStatus := update["status"]
+		d.emitNormalizedTool(drivers.EventToolResult, update, !hasStatus)
 	case "usage":
 		d.emit(drivers.EventUsage, update)
 	}
+}
+
+func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isDelta bool) {
+	input := drivers.ExtractToolInput(update)
+	if entries, ok := drivers.ExtractPlanEntries(input); ok {
+		if len(entries) > 0 {
+			ev := drivers.NewPlanEvent(entries)
+			d.emit(ev.Type, ev.Data)
+		}
+		return
+	}
+	id := drivers.ExtractToolID(update)
+	if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
+		for _, ch := range changes {
+			d.emit(ch.Type, ch.Data)
+		}
+		return
+	}
+	norm := drivers.NormalizeToolData(update)
+	if isDelta {
+		norm["delta"] = true
+	}
+	d.emit(eventType, norm)
 }
 
 func (d *Driver) captureSessionID(res map[string]any) {

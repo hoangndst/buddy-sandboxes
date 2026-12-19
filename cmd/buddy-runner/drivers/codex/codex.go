@@ -343,19 +343,25 @@ func (d *Driver) handleLine(line []byte) {
 	params, _ := msg["params"].(map[string]any)
 	switch method {
 	case "item/commandExecution/begin", "item/toolCall/begin":
-		d.emit(drivers.EventToolCall, params)
+		norm := drivers.NormalizeToolData(params)
+		if method == "item/commandExecution/begin" {
+			norm["kind"] = drivers.ToolKindExecute
+		}
+		d.emit(drivers.EventToolCall, norm)
 	case "item/commandExecution/outputDelta":
-		out := map[string]any{}
-		for k, v := range params {
-			out[k] = v
-		}
+		norm := drivers.NormalizeToolData(params)
+		norm["kind"] = drivers.ToolKindExecute
 		if delta, ok := params["delta"].(string); ok && delta != "" {
-			out["output"] = delta
+			norm["output"] = delta
 		}
-		out["delta"] = true
-		d.emit(drivers.EventToolResult, out)
+		norm["delta"] = true
+		d.emit(drivers.EventToolResult, norm)
 	case "item/commandExecution/end", "item/toolCall/end":
-		d.emit(drivers.EventToolResult, params)
+		norm := drivers.NormalizeToolData(params)
+		if method == "item/commandExecution/end" {
+			norm["kind"] = drivers.ToolKindExecute
+		}
+		d.emit(drivers.EventToolResult, norm)
 	case "item/agentMessage/delta":
 		out := map[string]any{}
 		for k, v := range params {
@@ -379,7 +385,7 @@ func (d *Driver) handleLine(line []byte) {
 	case "item/reasoning/delta":
 		d.emit(drivers.EventReasoning, params)
 	case "turn/plan/updated":
-		d.emit(drivers.EventPlan, params)
+		d.handlePlanUpdate(params)
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		d.emitInputRequired(msg["id"], "permission", params)
 	case "elicitation/create":
@@ -404,6 +410,15 @@ func (d *Driver) handleLine(line []byte) {
 	}
 }
 
+func (d *Driver) handlePlanUpdate(params map[string]any) {
+	if entries, ok := drivers.ExtractPlanEntries(params); ok && len(entries) > 0 {
+		ev := drivers.NewPlanEvent(entries)
+		d.emit(ev.Type, ev.Data)
+		return
+	}
+	d.emit(drivers.EventPlan, params)
+}
+
 func (d *Driver) handleItemCompleted(params map[string]any) {
 	item, ok := params["item"].(map[string]any)
 	if !ok {
@@ -416,11 +431,14 @@ func (d *Driver) handleItemCompleted(params map[string]any) {
 		}
 	case "commandExecution":
 		res := map[string]any{
+			"id":     item["id"],
 			"itemId": item["id"],
+			"kind":   drivers.ToolKindExecute,
 			"status": "completed",
 		}
 		if cmd, ok := item["command"].(string); ok && cmd != "" {
 			res["command"] = cmd
+			res["name"] = cmd
 		}
 		if out, ok := item["aggregatedOutput"].(string); ok && out != "" {
 			res["output"] = out
@@ -433,6 +451,24 @@ func (d *Driver) handleItemCompleted(params map[string]any) {
 			}
 		}
 		d.emit(drivers.EventToolResult, res)
+	case "fileChange":
+		id := drivers.ExtractToolID(item)
+		if changes, ok := item["changes"].([]any); ok {
+			for _, raw := range changes {
+				ch, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				path, _ := ch["path"].(string)
+				diff, _ := ch["diff"].(string)
+				op, _ := ch["kind"].(string)
+				if op == "" {
+					op = "edit"
+				}
+				ev := drivers.NewFileChangeEvent(id, path, op, diff, "completed")
+				d.emit(ev.Type, ev.Data)
+			}
+		}
 	}
 }
 

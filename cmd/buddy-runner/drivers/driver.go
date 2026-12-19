@@ -34,6 +34,27 @@ const (
 	PhaseFailed          = "failed"
 )
 
+// Canonical ACP-aligned tool kinds emitted on tool_call and tool_result events.
+const (
+	ToolKindRead     = "read"
+	ToolKindEdit     = "edit"
+	ToolKindDelete   = "delete"
+	ToolKindMove     = "move"
+	ToolKindSearch   = "search"
+	ToolKindExecute  = "execute"
+	ToolKindThink    = "think"
+	ToolKindFetch    = "fetch"
+	ToolKindSubagent = "subagent"
+	ToolKindOther    = "other"
+)
+
+// PlanEntry represents one step inside a canonical plan snapshot event.
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status"`
+	Priority string `json:"priority,omitempty"`
+}
+
 // Event is a normalized event produced by any driver.
 // Incremental output chunks (for example long-running tool commands) carry data["delta"] = true.
 type Event struct {

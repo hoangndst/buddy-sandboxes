@@ -244,7 +244,7 @@ func (d *Driver) handleLine(line []byte) {
 	case "user":
 		d.handleUser(msg)
 	case "tool_result":
-		d.emit(drivers.EventToolResult, msg)
+		d.emit(drivers.EventToolResult, drivers.NormalizeToolData(msg))
 	case "control_request":
 		d.handleControlRequest(msg)
 	case "result":
@@ -277,7 +277,7 @@ func (d *Driver) handleUser(msg map[string]any) {
 	for _, b := range blocks {
 		block, _ := b.(map[string]any)
 		if block["type"] == "tool_result" {
-			d.emit(drivers.EventToolResult, block)
+			d.emit(drivers.EventToolResult, drivers.NormalizeToolData(block))
 		}
 	}
 }
@@ -297,11 +297,21 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 				d.emit(drivers.EventMessage, map[string]any{"text": txt})
 			}
 		case "tool_use":
-			d.emit(drivers.EventToolCall, map[string]any{
+			name, _ := block["name"].(string)
+			input, _ := block["input"].(map[string]any)
+			if name == "TodoWrite" {
+				if entries, ok := drivers.ExtractPlanEntries(input); ok && len(entries) > 0 {
+					ev := drivers.NewPlanEvent(entries)
+					d.emit(ev.Type, ev.Data)
+					continue
+				}
+			}
+			payload := drivers.NormalizeToolData(map[string]any{
 				"id":    block["id"],
-				"name":  block["name"],
+				"name":  name,
 				"input": block["input"],
 			})
+			d.emit(drivers.EventToolCall, payload)
 		}
 	}
 }
