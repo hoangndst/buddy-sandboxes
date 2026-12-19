@@ -285,3 +285,38 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 		}
 	}
 }
+
+func TestSessionTaskRouteAllowsExecutionInputAndSkills(t *testing.T) {
+	allowed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/executions/exec-123/input"},
+		{http.MethodGet, "/api/v1/skills"},
+		{http.MethodPost, "/api/v1/skills"},
+		{http.MethodGet, "/api/v1/skills/lint-rules"},
+		{http.MethodPatch, "/api/v1/skills/lint-rules"},
+		{http.MethodDelete, "/api/v1/skills/lint-rules"},
+	}
+	for _, tc := range allowed {
+		if !sessionRouteAllowed(tc.method, tc.path) {
+			t.Fatalf("expected session route allowed for %s %s", tc.method, tc.path)
+		}
+	}
+
+	denied := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/executions/exec-123/input"},
+		{http.MethodDelete, "/api/v1/executions/exec-123/input"},
+		{http.MethodDelete, "/api/v1/skills"},
+		{http.MethodPost, "/api/v1/skills/lint-rules"},
+		{http.MethodGet, "/api/v1/skills/lint-rules/extra"},
+	}
+	for _, tc := range denied {
+		if sessionRouteAllowed(tc.method, tc.path) {
+			t.Fatalf("expected session route denied for %s %s", tc.method, tc.path)
+		}
+	}
+}

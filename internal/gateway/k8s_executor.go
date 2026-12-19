@@ -34,6 +34,13 @@ func NewKubeRemoteExecutor(cfg *rest.Config) (*KubeRemoteExecutor, error) {
 	}, nil
 }
 
+func normalizeExecStreams(stdin io.Reader, stdout, stderr io.Writer) (io.Reader, io.Writer, io.Writer) {
+	if stdin == nil && stdout == nil && stderr == nil {
+		stderr = io.Discard
+	}
+	return stdin, stdout, stderr
+}
+
 // StreamExec executes a command inside the target pod container.
 func (e *KubeRemoteExecutor) StreamExec(
 	ctx context.Context,
@@ -44,6 +51,7 @@ func (e *KubeRemoteExecutor) StreamExec(
 	stdout, stderr io.Writer,
 	resizeChan <-chan apiv1.ResizeMessage,
 ) (int, error) {
+	stdin, stdout, stderr = normalizeExecStreams(stdin, stdout, stderr)
 	req := e.kubeClient.CoreV1().RESTClient().Post().
 		Resource("pods").
 		Name(podName).
