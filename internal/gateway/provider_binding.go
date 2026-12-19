@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
@@ -123,6 +124,12 @@ func BuildProviderBinding(
 		sbx.Spec.Env = append(sbx.Spec.Env, corev1.EnvVar{
 			Name:  providerService.BaseURLEnvironment,
 			Value: providerService.ClientBaseURL,
+		})
+	}
+	if apiMode := resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL); apiMode != "" {
+		sbx.Spec.Env = append(sbx.Spec.Env, corev1.EnvVar{
+			Name:  openAIAPIModeEnv,
+			Value: apiMode,
 		})
 	}
 
@@ -325,7 +332,29 @@ func BuildTurnProviderEnv(
 
 	env[providerService.ValueEnvironment] = token
 	env["BUDDY_PROVIDER_MODE"] = providerModeBroker
+	if apiMode := resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL); apiMode != "" {
+		env[openAIAPIModeEnv] = apiMode
+	}
 	return env, hash, nil
+}
+
+const openAIAPIModeEnv = "BUDDY_OPENAI_API_MODE"
+
+func resolveOpenAIAPIMode(serviceID, apiMode, baseURL string) string {
+	if serviceID != credentials.ServiceOpenAI {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(apiMode)) {
+	case credentials.APIModeResponses:
+		return credentials.APIModeResponses
+	case credentials.APIModeChatCompletions:
+		return credentials.APIModeChatCompletions
+	}
+	trimmedBase := strings.ToLower(strings.TrimSpace(baseURL))
+	if trimmedBase == "" || strings.Contains(trimmedBase, "api.openai.com") {
+		return credentials.APIModeResponses
+	}
+	return ""
 }
 
 func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) (credentials.Metadata, bool, error) {

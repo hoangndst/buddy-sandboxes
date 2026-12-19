@@ -38,6 +38,7 @@ type Metadata struct {
 	BaseURL              string    `json:"baseUrl,omitempty"`
 	DefaultModel         string    `json:"defaultModel,omitempty"`
 	AuthType             string    `json:"authType,omitempty"`
+	APIMode              string    `json:"apiMode,omitempty"`
 	RequestsPerMinute    int       `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent        int       `json:"maxConcurrent,omitempty"`
 	TokensPerMinute      int64     `json:"tokensPerMinute,omitempty"`
@@ -53,6 +54,7 @@ type Options struct {
 	BaseURL           string
 	DefaultModel      string
 	AuthType          string
+	APIMode           string
 	RequestsPerMinute int
 	MaxConcurrent     int
 	TokensPerMinute   int64
@@ -65,6 +67,7 @@ type UpdatePatch struct {
 	BaseURL           *string
 	DefaultModel      *string
 	AuthType          *string
+	APIMode           *string
 	RequestsPerMinute *int
 	MaxConcurrent     *int
 	TokensPerMinute   *int64
@@ -75,6 +78,7 @@ type Record struct {
 	BaseURL           string
 	DefaultModel      string
 	AuthType          string
+	APIMode           string
 	RequestsPerMinute int
 	MaxConcurrent     int
 	TokensPerMinute   int64
@@ -104,19 +108,40 @@ func (s *Store) SetNamespaceAudited(ctx context.Context, actorUserID, namespace,
 	return s.set(ctx, actorUserID, namespace, service, ScopeNamespace, "", value, true, opts...)
 }
 
+// Supported provider API wire modes for OpenAI-compatible credentials.
+const (
+	APIModeAuto            = "auto"
+	APIModeResponses       = "responses"
+	APIModeChatCompletions = "chat_completions"
+)
+
+// ValidateAPIMode accepts empty/"auto", "responses", or "chat_completions".
+func ValidateAPIMode(mode string) error {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", APIModeAuto, APIModeResponses, APIModeChatCompletions:
+		return nil
+	default:
+		return fmt.Errorf("invalid apiMode %q: use auto, responses, or chat_completions", mode)
+	}
+}
+
 func validateProviderOptions(descriptor ServiceDescriptor, opt Options) error {
 	if err := ValidateCredentialName(opt.Name); err != nil {
 		return err
 	}
 	if (!descriptor.SupportsCustomEndpoint && opt.BaseURL != "") ||
 		(!descriptor.SupportsDefaultModel && opt.DefaultModel != "") ||
-		(!descriptor.SupportsAuthType && opt.AuthType != "") {
+		(!descriptor.SupportsAuthType && opt.AuthType != "") ||
+		(!descriptor.SupportsCustomEndpoint && opt.APIMode != "") {
 		return fmt.Errorf("credential options are not supported for %s", descriptor.DisplayName)
 	}
 	if err := ValidateBaseURL(opt.BaseURL); err != nil {
 		return err
 	}
 	if err := ValidateModelName(opt.DefaultModel); err != nil {
+		return err
+	}
+	if err := ValidateAPIMode(opt.APIMode); err != nil {
 		return err
 	}
 	if opt.RequestsPerMinute < 0 || opt.MaxConcurrent < 0 || opt.TokensPerMinute < 0 {
@@ -190,33 +215,34 @@ func upsertServiceCredentialTx(
 	bURL := nullIfEmpty(opt.BaseURL)
 	defModel := nullIfEmpty(opt.DefaultModel)
 	aType := nullIfEmpty(opt.AuthType)
+	apiMode := nullIfEmpty(strings.ToLower(strings.TrimSpace(opt.APIMode)))
 	rpm := nullIfZeroInt(opt.RequestsPerMinute)
 	conc := nullIfZeroInt(opt.MaxConcurrent)
 	tpm := nullIfZeroInt64(opt.TokensPerMinute)
 	actor := nullIfEmpty(actorUserID)
 
 	query := `INSERT INTO service_credentials(id,user_id,namespace,service,scope,sandbox_name,target_key,ciphertext,key_version,options,created_by,updated_by)
-		VALUES($1,NULL,$2,$3,'namespace',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint)),$13,$13)
+		VALUES($1,NULL,$2,$3,'namespace',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint,'apiMode',$14::text)),$13,$13)
 		ON CONFLICT(namespace,service,target_key) WHERE scope='namespace'
 		DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
 			options=service_credentials.options || EXCLUDED.options,
 			created_by=COALESCE(service_credentials.created_by, EXCLUDED.created_by),
 			updated_by=COALESCE(EXCLUDED.updated_by, service_credentials.updated_by),
 			updated_at=now()`
-	_, err := tx.Exec(ctx, query, id, strings.TrimSpace(namespace), service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm, actor)
+	_, err := tx.Exec(ctx, query, id, strings.TrimSpace(namespace), service, targetKey, ciphertext, version, bURL, defModel, aType, rpm, conc, tpm, actor, apiMode)
 	return err
 }
 
 // GetByIDInNamespace looks up provider credential metadata by ID if accessible in namespace.
 func (s *Store) GetByIDInNamespace(ctx context.Context, id, _ /* userID */, namespace, _ /* sandboxName */ string) (Metadata, error) {
 	var item Metadata
-	err := s.pool.QueryRow(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
+	err := s.pool.QueryRow(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
 		FROM service_credentials sc
 		LEFT JOIN users cu ON cu.id = sc.created_by
 		LEFT JOIN users uu ON uu.id = sc.updated_by
 		WHERE sc.id=$1 AND sc.service <> $2 AND $3 <> '' AND sc.scope='namespace' AND sc.namespace=$3`,
 		strings.TrimSpace(id), ServiceGitHub, strings.TrimSpace(namespace)).
-		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName)
+		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Metadata{}, fmt.Errorf("provider credential not found")
 	}
@@ -232,13 +258,13 @@ func (s *Store) GetRecordByIDInNamespace(ctx context.Context, id, _ /* userID */
 	var version int
 	var item Metadata
 	err := s.pool.QueryRow(ctx, `SELECT id,service,target_key,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),ciphertext,key_version,
-		COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),
+		COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),COALESCE(options->>'apiMode',''),
 		COALESCE((options->>'requestsPerMinute')::int,0),COALESCE((options->>'maxConcurrent')::int,0),COALESCE((options->>'tokensPerMinute')::bigint,0),updated_at
 		FROM service_credentials
 		WHERE id=$1 AND service <> $2 AND $3 <> '' AND scope='namespace' AND namespace=$3`,
 		strings.TrimSpace(id), ServiceGitHub, strings.TrimSpace(namespace)).
 		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &ciphertext, &version,
-			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt)
+			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Record{}, Metadata{}, fmt.Errorf("provider credential is not configured")
 	}
@@ -254,6 +280,7 @@ func (s *Store) GetRecordByIDInNamespace(ctx context.Context, id, _ /* userID */
 		BaseURL:           item.BaseURL,
 		DefaultModel:      item.DefaultModel,
 		AuthType:          item.AuthType,
+		APIMode:           item.APIMode,
 		RequestsPerMinute: item.RequestsPerMinute,
 		MaxConcurrent:     item.MaxConcurrent,
 		TokensPerMinute:   item.TokensPerMinute,
@@ -267,13 +294,13 @@ func (s *Store) GetRecordForSandbox(ctx context.Context, userID, service, sandbo
 func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, _ /* userID */, namespace, service, _ /* sandboxName */, targetKey string) (Record, error) {
 	var ciphertext []byte
 	var version int
-	var baseURL, defaultModel, authType *string
+	var baseURL, defaultModel, authType, apiMode *string
 	var rpm, maxConcurrent *int
 	var tpm *int64
-	err := s.pool.QueryRow(ctx, `SELECT ciphertext,key_version,options->>'baseUrl',options->>'defaultModel',options->>'authType',
+	err := s.pool.QueryRow(ctx, `SELECT ciphertext,key_version,options->>'baseUrl',options->>'defaultModel',options->>'authType',options->>'apiMode',
 		(options->>'requestsPerMinute')::int,(options->>'maxConcurrent')::int,(options->>'tokensPerMinute')::bigint FROM service_credentials
 		WHERE service=$1 AND target_key=$2 AND $3 <> '' AND scope='namespace' AND namespace=$3 LIMIT 1`,
-		service, targetKey, strings.TrimSpace(namespace)).Scan(&ciphertext, &version, &baseURL, &defaultModel, &authType, &rpm, &maxConcurrent, &tpm)
+		service, targetKey, strings.TrimSpace(namespace)).Scan(&ciphertext, &version, &baseURL, &defaultModel, &authType, &apiMode, &rpm, &maxConcurrent, &tpm)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return Record{}, fmt.Errorf("provider credential is not configured")
@@ -284,7 +311,7 @@ func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, _ /* userID 
 	if err != nil {
 		return Record{}, fmt.Errorf("decrypt provider credential")
 	}
-	var bURL, defModel, aType string
+	var bURL, defModel, aType, aMode string
 	if baseURL != nil {
 		bURL = *baseURL
 	}
@@ -293,6 +320,9 @@ func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, _ /* userID 
 	}
 	if authType != nil {
 		aType = *authType
+	}
+	if apiMode != nil {
+		aMode = *apiMode
 	}
 	var rpmVal, concVal int
 	var tpmVal int64
@@ -310,6 +340,7 @@ func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, _ /* userID 
 		BaseURL:           bURL,
 		DefaultModel:      defModel,
 		AuthType:          aType,
+		APIMode:           aMode,
 		RequestsPerMinute: rpmVal,
 		MaxConcurrent:     concVal,
 		TokensPerMinute:   tpmVal,
@@ -344,7 +375,7 @@ func (s *Store) List(ctx context.Context, userID string) ([]Metadata, error) {
 }
 
 func (s *Store) ListInNamespace(ctx context.Context, _ /* userID */, namespace string) ([]Metadata, error) {
-	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
+	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
 		FROM service_credentials sc
 		LEFT JOIN users cu ON cu.id = sc.created_by
 		LEFT JOIN users uu ON uu.id = sc.updated_by
@@ -356,7 +387,7 @@ func (s *Store) ListInNamespace(ctx context.Context, _ /* userID */, namespace s
 	items := make([]Metadata, 0)
 	for rows.Next() {
 		var item Metadata
-		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
+		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
 			return nil, fmt.Errorf("read provider credential metadata: %w", err)
 		}
 		items = append(items, item)
@@ -473,7 +504,7 @@ func (s *Store) GetMetadataByIDsInNamespace(ctx context.Context, ids []string, u
 		return result, nil
 	}
 	ns := strings.TrimSpace(namespace)
-	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
+	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
 		FROM service_credentials sc
 		LEFT JOIN users cu ON cu.id = sc.created_by
 		LEFT JOIN users uu ON uu.id = sc.updated_by
@@ -486,7 +517,7 @@ func (s *Store) GetMetadataByIDsInNamespace(ctx context.Context, ids []string, u
 	for rows.Next() {
 		var item Metadata
 		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName,
-			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
+			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
 			return nil, fmt.Errorf("scan provider credential metadata: %w", err)
 		}
 		result[item.ID] = item
@@ -513,14 +544,14 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 	var ciphertext []byte
 	var version int
 	err = tx.QueryRow(ctx, `SELECT id,service,target_key,scope,COALESCE(namespace,''),COALESCE(sandbox_name,''),ciphertext,key_version,
-		COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),
+		COALESCE(options->>'baseUrl',''),COALESCE(options->>'defaultModel',''),COALESCE(options->>'authType',''),COALESCE(options->>'apiMode',''),
 		COALESCE((options->>'requestsPerMinute')::int,0),COALESCE((options->>'maxConcurrent')::int,0),COALESCE((options->>'tokensPerMinute')::bigint,0),updated_at
 		FROM service_credentials
 		WHERE id=$1 AND service <> $2 AND $3=true AND scope='namespace' AND namespace=$4
 		FOR UPDATE`,
 		trimmedID, ServiceGitHub, canManageNamespace, strings.TrimSpace(namespace)).
 		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &ciphertext, &version,
-			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt)
+			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Metadata{}, ErrCredentialNotFound
 	}
@@ -538,6 +569,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 		BaseURL:           item.BaseURL,
 		DefaultModel:      item.DefaultModel,
 		AuthType:          item.AuthType,
+		APIMode:           item.APIMode,
 		RequestsPerMinute: item.RequestsPerMinute,
 		MaxConcurrent:     item.MaxConcurrent,
 		TokensPerMinute:   item.TokensPerMinute,
@@ -553,6 +585,9 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 	}
 	if patch.AuthType != nil {
 		merged.AuthType = strings.TrimSpace(*patch.AuthType)
+	}
+	if patch.APIMode != nil {
+		merged.APIMode = strings.ToLower(strings.TrimSpace(*patch.APIMode))
 	}
 	if patch.RequestsPerMinute != nil {
 		if *patch.RequestsPerMinute < 0 {
@@ -594,6 +629,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 				'baseUrl',$4::text,
 				'defaultModel',$5::text,
 				'authType',$6::text,
+				'apiMode',$12::text,
 				'requestsPerMinute',$7::int,
 				'maxConcurrent',$8::int,
 				'tokensPerMinute',$9::bigint
@@ -605,7 +641,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 		merged.Name, ciphertext, version,
 		nullIfEmpty(merged.BaseURL), nullIfEmpty(merged.DefaultModel), nullIfEmpty(merged.AuthType),
 		nullIfZeroInt(merged.RequestsPerMinute), nullIfZeroInt(merged.MaxConcurrent), nullIfZeroInt64(merged.TokensPerMinute),
-		trimmedID, nullIfEmpty(actorUserID)).Scan(&item.UpdatedAt, &item.CreatedBy, &item.UpdatedBy)
+		trimmedID, nullIfEmpty(actorUserID), nullIfEmpty(merged.APIMode)).Scan(&item.UpdatedAt, &item.CreatedBy, &item.UpdatedBy)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -625,6 +661,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 	item.BaseURL = merged.BaseURL
 	item.DefaultModel = merged.DefaultModel
 	item.AuthType = merged.AuthType
+	item.APIMode = merged.APIMode
 	item.RequestsPerMinute = merged.RequestsPerMinute
 	item.MaxConcurrent = merged.MaxConcurrent
 	item.TokensPerMinute = merged.TokensPerMinute

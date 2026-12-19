@@ -41,6 +41,7 @@ const (
 	providerJSONContentType     = "application/json"
 	providerStatusUnknown       = "unknown"
 	providerStatusAccepted      = "accepted"
+	providerStatusSupported     = "supported"
 	errInvalidProviderRequest   = "Invalid provider request"
 	openAIResponsesSubpath      = "/responses"
 	openAIChatSubpath           = "/chat/completions"
@@ -65,10 +66,11 @@ type OpenAIProxyConfig struct {
 
 // ProviderConnectionResult reports which OpenAI-compatible endpoints responded to a credential probe.
 type ProviderConnectionResult struct {
-	Connection      string `json:"connection"`
-	Authentication  string `json:"authentication"`
-	ChatCompletions string `json:"chatCompletions"`
-	ResponsesAPI    string `json:"responsesApi"`
+	Connection         string `json:"connection"`
+	Authentication     string `json:"authentication"`
+	ChatCompletions    string `json:"chatCompletions"`
+	ResponsesAPI       string `json:"responsesApi"`
+	RecommendedAPIMode string `json:"recommendedApiMode,omitempty"`
 }
 
 // SandboxAuthorizer binds a credential session to the current Kubernetes Sandbox state.
@@ -173,6 +175,11 @@ func (p *openAIProxy) TestProviderConnection(ctx context.Context, cred credentia
 		result.Connection = "reachable"
 		probe.apply(status)
 	}
+	if result.ResponsesAPI == providerStatusSupported {
+		result.RecommendedAPIMode = credentials.APIModeResponses
+	} else if result.ChatCompletions == providerStatusSupported {
+		result.RecommendedAPIMode = credentials.APIModeChatCompletions
+	}
 	return result, nil
 }
 
@@ -239,7 +246,7 @@ func classifyProviderEndpointStatus(status int) string {
 		return providerStatusUnknown
 	default:
 		if status >= http.StatusOK && status < http.StatusMultipleChoices || status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
-			return "supported"
+			return providerStatusSupported
 		}
 		return providerStatusUnknown
 	}

@@ -212,6 +212,7 @@ type CredentialMetadata struct {
 	BaseURL           string    `json:"baseUrl,omitempty"`
 	DefaultModel      string    `json:"defaultModel,omitempty"`
 	AuthType          string    `json:"authType,omitempty"`
+	APIMode           string    `json:"apiMode,omitempty"`
 	Repository        string    `json:"repository,omitempty"`
 	RequestsPerMinute int       `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent     int       `json:"maxConcurrent,omitempty"`
@@ -232,6 +233,7 @@ type SetCredentialRequest struct {
 	BaseURL           string `json:"baseUrl,omitempty"`
 	DefaultModel      string `json:"defaultModel,omitempty"`
 	AuthType          string `json:"authType,omitempty"`
+	APIMode           string `json:"apiMode,omitempty"`
 	RequestsPerMinute int    `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent     int    `json:"maxConcurrent,omitempty"`
 	TokensPerMinute   int64  `json:"tokensPerMinute,omitempty"`
@@ -244,6 +246,7 @@ type UpdateCredentialRequest struct {
 	BaseURL           *string `json:"baseUrl,omitempty"`
 	DefaultModel      *string `json:"defaultModel,omitempty"`
 	AuthType          *string `json:"authType,omitempty"`
+	APIMode           *string `json:"apiMode,omitempty"`
 	RequestsPerMinute *int    `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent     *int    `json:"maxConcurrent,omitempty"`
 	TokensPerMinute   *int64  `json:"tokensPerMinute,omitempty"`

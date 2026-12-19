@@ -89,14 +89,19 @@ if [ -n "${OPENAI_BASE_URL:-}" ] || [ -n "$ANTHROPIC_SDK_BASE_URL" ] || { [ -n "
     if [ -f "$CONFIG_FILE" ]; then
         BASE_JSON=$(cat "$CONFIG_FILE")
     fi
+    OPENAI_NPM_PKG="@ai-sdk/openai-compatible"
+    if [ "${BUDDY_OPENAI_API_MODE:-}" = "responses" ]; then
+        OPENAI_NPM_PKG="@ai-sdk/openai"
+    fi
     jq \
         --arg openai_url "${OPENAI_BASE_URL:-}" \
+        --arg openai_npm "$OPENAI_NPM_PKG" \
         --arg anthropic_url "$ANTHROPIC_SDK_BASE_URL" \
         --arg model_prov "$MODEL_PROVIDER" \
         --arg model_id "$MODEL_ID" \
         '
         (if $openai_url != "" then
-            .provider["buddy-openai"].npm = "@ai-sdk/openai-compatible"
+            .provider["buddy-openai"].npm = $openai_npm
             | .provider["buddy-openai"].name = "Buddy OpenAI"
             | .provider["buddy-openai"].options.baseURL = $openai_url
             | .provider["buddy-openai"].options.apiKey = "{env:OPENAI_API_KEY}"
