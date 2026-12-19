@@ -227,7 +227,9 @@ export function ExecutionActivity({
           label="Waking sandbox & resuming session..."
         />
       )}
-      {!rows.length && initialStatus && <StatusBadge status={initialStatus} />}
+      {!rows.length && initialStatus && !inline && (
+        <StatusBadge status={initialStatus} />
+      )}
       {debugDetails && rows.length > 0 && (
         <Collapsible className="my-2">
           <CollapsibleTrigger
@@ -267,7 +269,14 @@ export function ExecutionActivity({
         switch (type) {
           case "status": {
             const phase = d.phase ?? d.status;
-            if (inline && phase === "finished") return null;
+            if (
+              inline &&
+              phase &&
+              ["finished", "completed", "succeeded", "running", "starting"].includes(
+                phase,
+              )
+            )
+              return null;
             return <StatusBadge key={key} status={phase} />;
           }
           case "message":
