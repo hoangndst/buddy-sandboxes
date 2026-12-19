@@ -281,6 +281,8 @@ func NewServer(cfg Config) *Server {
 		}
 		s.taskDispatcher.SetCustomHarnesses(cfg.CustomHarnesses)
 		s.taskHandlers = NewTaskHandlers(s, s.taskStore, s.taskDispatcher)
+		s.taskHandlers.inputs = &execInputRouter{}
+		s.taskHandlers.activity = s.activityTracker
 		if cfg.HarnessStore != nil {
 			s.taskHandlers.SetHarnesses(cfg.HarnessStore, cfg.CustomHarnesses)
 		} else if hr, ok := s.taskStore.(HarnessReader); ok {

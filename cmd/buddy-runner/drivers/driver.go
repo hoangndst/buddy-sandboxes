@@ -1,0 +1,100 @@
+package drivers
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+)
+
+// Event types emitted by bidirectional runner drivers.
+const (
+	EventStatus        = "status"
+	EventReasoning     = "reasoning"
+	EventMessage       = "message"
+	EventToolCall      = "tool_call"
+	EventToolResult    = "tool_result"
+	EventFileChanged   = "file_changed"
+	EventUsage         = "usage"
+	EventWarning       = "warning"
+	EventInputRequired = "input_required"
+	EventInputResponse = "input_response"
+	EventLog           = "log"
+)
+
+// Control frame types sent from buddy-api to buddy-runner over exec stdin.
+const (
+	ControlInputResponse = "input_response"
+	ControlSteer         = "steer"
+	ControlCancel        = "cancel"
+)
+
+// Event is a normalized event produced by any driver.
+type Event struct {
+	Type string         `json:"type"`
+	Data map[string]any `json:"data"`
+}
+
+// RunConfig configures a driver session.
+type RunConfig struct {
+	Binary    string
+	Args      []string
+	WorkDir   string
+	Env       []string
+	SessionID string
+	Model     string
+}
+
+// InputResponse carries a user decision or elicitation answer back to the driver.
+type InputResponse struct {
+	RequestID string         `json:"request_id"`
+	Decision  string         `json:"decision,omitempty"` // "approve" | "deny"
+	Answers   map[string]any `json:"answers,omitempty"`
+	Message   string         `json:"message,omitempty"`
+}
+
+// ControlFrame represents a JSON line delivered over exec stdin from buddy-api.
+type ControlFrame struct {
+	Type      string         `json:"type"`
+	RequestID string         `json:"request_id,omitempty"`
+	Decision  string         `json:"decision,omitempty"`
+	Answers   map[string]any `json:"answers,omitempty"`
+	Message   string         `json:"message,omitempty"`
+}
+
+// ParseControlFrame decodes a single JSON control line.
+func ParseControlFrame(line []byte) (ControlFrame, error) {
+	var f ControlFrame
+	if err := json.Unmarshal(line, &f); err != nil {
+		return ControlFrame{}, err
+	}
+	return f, nil
+}
+
+// Driver defines the bidirectional contract implemented by every harness driver.
+type Driver interface {
+	Start(ctx context.Context, cfg RunConfig) error
+	SendPrompt(ctx context.Context, prompt string) error
+	RespondInput(ctx context.Context, resp InputResponse) error
+	Cancel(ctx context.Context) error
+	Events() <-chan Event
+	SessionID() string
+	Close() error
+}
+
+// Process abstracts a bidirectional stdio subprocess for testing without spawning real binaries.
+type Process interface {
+	Stdin() io.WriteCloser
+	Stdout() io.ReadCloser
+	Stderr() io.ReadCloser
+	Wait() error
+	Kill() error
+}
+
+// ProcessStarter starts a subprocess from binary, args, workDir, and env.
+type ProcessStarter func(
+	ctx context.Context,
+	binary string,
+	args []string,
+	workDir string,
+	env []string,
+) (Process, error)

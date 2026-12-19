@@ -1,0 +1,305 @@
+package claude
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
+)
+
+const defaultBinary = "/usr/local/bin/claude"
+
+// Driver speaks Claude Code's bidirectional stream-json protocol over stdio.
+type Driver struct {
+	starter   drivers.ProcessStarter
+	proc      drivers.Process
+	stdin     io.WriteCloser
+	events    chan drivers.Event
+	writeMu   sync.Mutex
+	mu        sync.Mutex
+	sessionID string
+	started   bool
+	closed    bool
+	cancelFn  context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+// New constructs a Claude driver. If starter is nil, os/exec is used.
+func New(starter drivers.ProcessStarter) *Driver {
+	if starter == nil {
+		starter = startOSProcess
+	}
+	return &Driver{
+		starter: starter,
+		events:  make(chan drivers.Event, 64),
+	}
+}
+
+// BuildArgs constructs CLI flags for bidirectional stream-json mode and optional session resume.
+func BuildArgs(cfg drivers.RunConfig) []string {
+	args := []string{
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+	}
+	if cfg.SessionID != "" {
+		args = append(args, "--resume", cfg.SessionID)
+	}
+	if cfg.Model != "" {
+		args = append(args, "--model", cfg.Model)
+	}
+	return append(args, cfg.Args...)
+}
+
+func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
+	d.mu.Lock()
+	if d.started {
+		d.mu.Unlock()
+		return fmt.Errorf("claude driver already started")
+	}
+	d.sessionID = cfg.SessionID
+	d.started = true
+	d.mu.Unlock()
+
+	bin := cfg.Binary
+	if bin == "" {
+		bin = defaultBinary
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	proc, err := d.starter(runCtx, bin, BuildArgs(cfg), cfg.WorkDir, cfg.Env)
+	if err != nil {
+		cancel()
+		return err
+	}
+	d.mu.Lock()
+	d.proc = proc
+	d.stdin = proc.Stdin()
+	d.cancelFn = cancel
+	d.mu.Unlock()
+
+	d.wg.Add(1)
+	go d.readLoop(proc.Stdout())
+	return nil
+}
+
+func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
+	return d.writeJSON(map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": prompt,
+		},
+	})
+}
+
+func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) error {
+	if resp.RequestID == "" {
+		return fmt.Errorf("request_id is required")
+	}
+	if len(resp.Answers) > 0 {
+		return d.writeJSON(map[string]any{
+			"type":       "elicitation_response",
+			"request_id": resp.RequestID,
+			"answers":    resp.Answers,
+		})
+	}
+	allow := resp.Decision == "approve"
+	return d.writeJSON(map[string]any{
+		"type":       "permission_response",
+		"request_id": resp.RequestID,
+		"allow":      allow,
+		"message":    resp.Message,
+	})
+}
+
+func (d *Driver) Cancel(_ context.Context) error {
+	_ = d.writeJSON(map[string]any{"type": "control", "action": "cancel"})
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc != nil {
+		return proc.Kill()
+	}
+	return nil
+}
+
+func (d *Driver) Events() <-chan drivers.Event { return d.events }
+
+func (d *Driver) SessionID() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sessionID
+}
+
+func (d *Driver) Close() error {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil
+	}
+	d.closed = true
+	cancel := d.cancelFn
+	stdin := d.stdin
+	proc := d.proc
+	d.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	var err error
+	if proc != nil {
+		err = proc.Wait()
+	}
+	d.wg.Wait()
+	close(d.events)
+	return err
+}
+
+func (d *Driver) writeJSON(payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	if d.stdin == nil {
+		return fmt.Errorf("claude stdin is closed")
+	}
+	_, err = d.stdin.Write(append(raw, '\n'))
+	return err
+}
+
+func (d *Driver) readLoop(r io.Reader) {
+	defer d.wg.Done()
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		d.handleLine(sc.Bytes())
+	}
+}
+
+func (d *Driver) handleLine(line []byte) {
+	var msg map[string]any
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return
+	}
+	if sid, ok := msg["session_id"].(string); ok && sid != "" {
+		d.mu.Lock()
+		d.sessionID = sid
+		d.mu.Unlock()
+	}
+	switch msg["type"] {
+	case "assistant":
+		d.handleAssistant(msg)
+	case "tool_result":
+		d.emit(drivers.EventToolResult, msg)
+	case "permission_request":
+		d.emitInputRequired("permission", msg)
+	case "elicitation_request":
+		d.emitInputRequired("elicitation", msg)
+	case "result":
+		d.emitUsageAndResult(msg)
+	}
+}
+
+func (d *Driver) handleAssistant(msg map[string]any) {
+	message, _ := msg["message"].(map[string]any)
+	blocks, _ := message["content"].([]any)
+	for _, b := range blocks {
+		block, _ := b.(map[string]any)
+		switch block["type"] {
+		case "thinking":
+			if txt, ok := block["thinking"].(string); ok && txt != "" {
+				d.emit(drivers.EventReasoning, map[string]any{"text": txt})
+			}
+		case "text":
+			if txt, ok := block["text"].(string); ok && txt != "" {
+				d.emit(drivers.EventMessage, map[string]any{"text": txt})
+			}
+		case "tool_use":
+			d.emit(drivers.EventToolCall, map[string]any{
+				"id":    block["id"],
+				"name":  block["name"],
+				"input": block["input"],
+			})
+		}
+	}
+}
+
+func (d *Driver) emitInputRequired(kind string, msg map[string]any) {
+	d.emit(drivers.EventInputRequired, map[string]any{
+		"request_id": msg["request_id"],
+		"kind":       kind,
+		"prompt":     msg["prompt"],
+		"tool":       msg["tool"],
+		"input":      msg["input"],
+		"fields":     msg["fields"],
+	})
+}
+
+func (d *Driver) emitUsageAndResult(msg map[string]any) {
+	if usage, ok := msg["usage"].(map[string]any); ok {
+		d.emit(drivers.EventUsage, usage)
+	}
+	if res, ok := msg["result"].(string); ok && res != "" {
+		d.emit(drivers.EventMessage, map[string]any{"text": res, "final": true})
+	}
+}
+
+func (d *Driver) emit(kind string, data map[string]any) {
+	d.events <- drivers.Event{Type: kind, Data: data}
+}
+
+type osProcess struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr io.ReadCloser
+}
+
+func (p *osProcess) Stdin() io.WriteCloser { return p.stdin }
+func (p *osProcess) Stdout() io.ReadCloser { return p.stdout }
+func (p *osProcess) Stderr() io.ReadCloser { return p.stderr }
+func (p *osProcess) Wait() error           { return p.cmd.Wait() }
+func (p *osProcess) Kill() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	return p.cmd.Process.Kill()
+}
+
+func startOSProcess(
+	ctx context.Context,
+	binary string,
+	args []string,
+	workDir string,
+	env []string,
+) (drivers.Process, error) {
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = workDir
+	cmd.Env = env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+}

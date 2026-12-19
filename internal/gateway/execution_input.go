@@ -1,0 +1,175 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+)
+
+type executionInputStore interface {
+	SetExecutionWaitingForInput(ctx context.Context, id, requestID string) error
+	ConsumeExecutionInput(ctx context.Context, id, requestID string) error
+	AppendExecutionEvent(ctx context.Context, id string, event store.ExecutionEvent) (store.ExecutionEvent, error)
+}
+
+type controlWriter struct {
+	mu sync.Mutex
+	w  io.WriteCloser
+}
+
+// execInputRouter holds live exec stdin handles for active executions so POST /executions/{id}/input
+// can forward control frames without reopening the container exec stream.
+type execInputRouter struct {
+	mu      sync.Mutex
+	writers map[string]*controlWriter
+}
+
+func (r *execInputRouter) register(execID string, w io.WriteCloser) func() {
+	if r == nil || execID == "" || w == nil {
+		return func() {}
+	}
+	cw := &controlWriter{w: w}
+	r.mu.Lock()
+	if r.writers == nil {
+		r.writers = make(map[string]*controlWriter)
+	}
+	r.writers[execID] = cw
+	r.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			if r.writers[execID] == cw {
+				delete(r.writers, execID)
+			}
+			r.mu.Unlock()
+		})
+	}
+}
+
+func (r *execInputRouter) send(execID string, frame drivers.ControlFrame) bool {
+	if r == nil || execID == "" {
+		return false
+	}
+	r.mu.Lock()
+	cw := r.writers[execID]
+	r.mu.Unlock()
+	if cw == nil {
+		return false
+	}
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return false
+	}
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	if _, err := cw.w.Write(append(raw, '\n')); err != nil {
+		return false
+	}
+	return true
+}
+
+type executionInputRequest struct {
+	RequestID string         `json:"request_id"`
+	Decision  string         `json:"decision,omitempty"`
+	Answers   map[string]any `json:"answers,omitempty"`
+	Message   string         `json:"message,omitempty"`
+}
+
+func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	ctx := r.Context()
+	principal, _ := PrincipalFromContext(ctx)
+	ns, _ := TenantNamespaceFromContext(ctx)
+
+	exec, err := h.store.GetExecution(ctx, id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	task, err := h.store.GetTask(ctx, exec.TaskID)
+	if err != nil || !authorizeTaskCancel(ctx, task, principal, ns) {
+		http.NotFound(w, r)
+		return
+	}
+
+	var req executionInputRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	req.RequestID = strings.TrimSpace(req.RequestID)
+	req.Decision = strings.TrimSpace(req.Decision)
+	if req.RequestID == "" {
+		writeJSONError(w, http.StatusBadRequest, "request_id is required")
+		return
+	}
+	if req.Decision != "" && req.Decision != "approve" && req.Decision != "deny" {
+		writeJSONError(w, http.StatusBadRequest, "decision must be approve or deny")
+		return
+	}
+
+	inputStore, ok := h.store.(executionInputStore)
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "Execution input unavailable")
+		return
+	}
+
+	// Atomically verify execution is waiting_for_input with matching request_id.
+	if err := inputStore.ConsumeExecutionInput(ctx, id, req.RequestID); err != nil {
+		if errors.Is(err, store.ErrInputNotWaiting) {
+			writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
+		return
+	}
+
+	// Persist response event before forwarding the control frame to exec stdin.
+	rawData, err := json.Marshal(req)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to encode input response")
+		return
+	}
+	if _, err := inputStore.AppendExecutionEvent(ctx, id, store.ExecutionEvent{
+		Type: drivers.EventInputResponse,
+		Data: rawData,
+		TS:   time.Now().UTC(),
+	}); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to persist input response event")
+		return
+	}
+
+	delivered := h.inputs.send(id, drivers.ControlFrame{
+		Type:      drivers.ControlInputResponse,
+		RequestID: req.RequestID,
+		Decision:  req.Decision,
+		Answers:   req.Answers,
+		Message:   req.Message,
+	})
+
+	if h.activity != nil && exec.SandboxName != nil && *exec.SandboxName != "" {
+		h.activity.EndInputWait(task.Namespace, *exec.SandboxName)
+		h.activity.Touch(task.Namespace, *exec.SandboxName)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"execution_id": id,
+		"request_id":   req.RequestID,
+		"status":       "running",
+		"delivered":    delivered,
+	})
+}

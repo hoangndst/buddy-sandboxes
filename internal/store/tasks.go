@@ -438,7 +438,7 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 	_, err = tx.Exec(ctx, `
 		UPDATE executions
 		SET status = 'cancelled', completed_at = NOW()
-		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying')
+		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying', 'waiting_for_input')
 	`, id)
 	if err != nil {
 		return fmt.Errorf("cancel executions: %w", err)
@@ -530,7 +530,7 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 						  SELECT 1 FROM executions active
 						  WHERE active.namespace = e.namespace
 						    AND active.workspace_name = e.workspace_name
-						    AND active.status IN ('running', 'verifying')
+						    AND active.status IN ('running', 'verifying', 'waiting_for_input')
 					  )
 					  AND NOT EXISTS (
 						  SELECT 1 FROM threads th_ws
@@ -552,7 +552,7 @@ func (p *Postgres) ClaimNextExecution(ctx context.Context, workerID string) (*Ex
 					  AND NOT EXISTS (
 						  SELECT 1 FROM executions active_thread
 						  WHERE active_thread.thread_id = e.thread_id
-						    AND active_thread.status IN ('running', 'verifying')
+						    AND active_thread.status IN ('running', 'verifying', 'waiting_for_input')
 					  )
 					  AND NOT EXISTS (
 						  SELECT 1 FROM tasks earlier
@@ -636,7 +636,7 @@ func (p *Postgres) UpdateExecutionHeartbeat(ctx context.Context, executionID str
 	query := `
 		UPDATE executions
 		SET last_heartbeat_at = NOW()
-		WHERE id = $1 AND status IN ('running', 'verifying')
+		WHERE id = $1 AND status IN ('running', 'verifying', 'waiting_for_input')
 	`
 	tag, err := p.Pool.Exec(ctx, query, executionID)
 	if err != nil {
@@ -665,7 +665,7 @@ func (p *Postgres) AppendExecutionLog(ctx context.Context, executionID string, c
 			)
 		END,
 		last_heartbeat_at = NOW()
-		WHERE id = $1 AND status IN ('running', 'verifying')
+		WHERE id = $1 AND status IN ('running', 'verifying', 'waiting_for_input')
 	`
 	tag, err := p.Pool.Exec(ctx, query, executionID, chunk)
 	if err != nil {
@@ -884,7 +884,7 @@ func releaseThreadWarmStateOnCompletion(ctx context.Context, tx pgx.Tx, threadID
 			  JOIN tasks t2 ON t2.id = e2.task_id
 			  WHERE t2.thread_id = $1
 			    AND e2.id <> $2
-			    AND e2.status IN ('running', 'verifying')
+			    AND e2.status IN ('running', 'verifying', 'waiting_for_input')
 		  )
 	`, *threadID, executionID, res.HarnessSessionID, res.SessionFingerprint, invalidateCoverage); err != nil {
 		return fmt.Errorf("transition thread warm_state on completion: %w", err)
@@ -1226,7 +1226,7 @@ func (p *Postgres) MarkTaskBudgetExceeded(ctx context.Context, taskID, reason st
 		SET status = 'BudgetExceeded',
 		    error_message = COALESCE(NULLIF($2, ''), error_message, 'task budget exceeded'),
 		    completed_at = COALESCE(completed_at, NOW())
-		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying')
+		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying', 'waiting_for_input')
 	`, taskID, reason)
 	if err != nil {
 		return nil, fmt.Errorf("mark executions budget exceeded: %w", err)
