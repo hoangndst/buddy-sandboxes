@@ -408,14 +408,14 @@ export function ThreadChat({
               <MessageScrollerViewport className="h-full">
                 <MessageScrollerContent
                   aria-busy={Boolean(busyTurn)}
-                  className={cn(chatColumn, "gap-6 py-4")}
+                  className={cn(chatColumn, "gap-5 py-3")}
                 >
                   {turns.map((turn, index) => (
                     <MessageScrollerItem
                       key={`${turn.taskId}-${index}`}
                       messageId={turn.taskId}
                       scrollAnchor={index === turns.length - 1}
-                      className="flex flex-col gap-4"
+                      className="flex flex-col gap-3"
                     >
                       <Message align="end">
                         <MessageContent className="max-w-[min(100%,36rem)] gap-2">
@@ -457,15 +457,22 @@ export function ThreadChat({
                           </div>
 
                           {turn.executionId ? (
-                            <ExecutionActivity
-                              key={turn.executionId}
-                              id={turn.executionId}
-                              live={turn === busyTurn}
-                              inline
-                              initialStatus={turn.status}
-                              fallbackResponse={turn.response ?? undefined}
-                              onSuggestion={setDraft}
-                            />
+                            <>
+                              <ExecutionActivity
+                                key={turn.executionId}
+                                id={turn.executionId}
+                                live={turn === busyTurn}
+                                inline
+                                initialStatus={turn.status}
+                                fallbackResponse={turn.response ?? undefined}
+                                onSuggestion={setDraft}
+                              />
+                              {turn !== busyTurn && turn.response ? (
+                                <MessageFooter className="px-0 opacity-70 transition-opacity hover:opacity-100">
+                                  <CopyMessageAction text={turn.response} />
+                                </MessageFooter>
+                              ) : null}
+                            </>
                           ) : turn.response ? (
                             <>
                               <MarkdownContent
@@ -505,25 +512,9 @@ export function ThreadChat({
           <div
             className={cn(
               chatColumn,
-              "flex shrink-0 flex-col gap-2 border-t pt-4",
+              "flex shrink-0 flex-col gap-2 border-t pt-3",
             )}
           >
-            {turns.length > 0 ? (
-              <div className="flex scroll-fade-x scrollbar-none gap-2 overflow-x-auto overscroll-x-contain">
-                {emptySuggestions.slice(0, 3).map((suggestion) => (
-                  <Suggestion
-                    key={suggestion}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0"
-                    onClick={() => setDraft(suggestion)}
-                  >
-                    {suggestion}
-                  </Suggestion>
-                ))}
-              </div>
-            ) : null}
             <ThreadComposer
               threadId={threadId}
               draft={draft}

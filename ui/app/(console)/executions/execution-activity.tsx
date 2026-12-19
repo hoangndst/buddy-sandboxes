@@ -401,6 +401,14 @@ export function ExecutionActivity({
                   (typeof v !== "string" || v.trim() !== "") &&
                   eventText(v).trim() !== "",
               );
+            if (
+              inline &&
+              toolBlocks.length === 0 &&
+              ["todowrite", "todoread", "apply_patch"].includes(
+                (d.name ?? "").toLowerCase(),
+              )
+            )
+              return null;
             return (
               <Tool key={key}>
                 <ToolHeader
