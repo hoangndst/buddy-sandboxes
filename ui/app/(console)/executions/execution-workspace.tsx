@@ -89,7 +89,13 @@ export function ExecutionWorkspace({
             )}
           </div>
         </div>
-        <TabsContent value="activity" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">{activity}</TabsContent>
+        <TabsContent value="activity" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">
+          <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
+            <CardContent className="min-h-0 min-w-0 flex-1 overflow-auto p-4">
+              {activity}
+            </CardContent>
+          </Card>
+        </TabsContent>
         <TabsContent value="response" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">{response}</TabsContent>
         <TabsContent value="logs" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">{logs}</TabsContent>
         {hasVerificationOutput && (
