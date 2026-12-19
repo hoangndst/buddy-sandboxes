@@ -50,6 +50,8 @@ const defaultTenantNamespace = "default"
 // TaskHandlers handles HTTP endpoints for tasks, executions, and agent profiles.
 type TaskHandlers struct {
 	streams         streamLimits
+	inputs          *execInputRouter
+	activity        *SandboxActivityTracker
 	server          *Server
 	store           TaskStore
 	credentials     credentialIDLookup
@@ -126,6 +128,7 @@ func (h *TaskHandlers) ExecutionRouter() chi.Router {
 			h.GetExecutionHandler(w, r, chi.URLParam(r, "id"))
 		})
 		exec.Get("/events", h.executionEvents)
+		exec.Post("/input", h.executionInput)
 		exec.Get("/logs", func(w http.ResponseWriter, r *http.Request) {
 			h.GetExecutionLogsHandler(w, r, chi.URLParam(r, "id"))
 		})

@@ -9,19 +9,22 @@ import (
 )
 
 const (
-	HarnessCodex      = "codex"
-	HarnessClaude     = "claude"
-	HarnessClaudeCode = "claude-code"
-	HarnessOpenCode   = "opencode"
-	HarnessHermes     = "hermes"
-	HarnessShell      = "shell"
-	HarnessCustom     = "custom"
+	HarnessCodex       = "codex"
+	HarnessClaude      = "claude"
+	HarnessClaudeCode  = "claude-code"
+	HarnessOpenCode    = "opencode"
+	HarnessHermes      = "hermes"
+	HarnessAntigravity = "antigravity"
+	HarnessAgy         = "agy"
+	HarnessShell       = "shell"
+	HarnessCustom      = "custom"
 
-	DefaultAgentImageBase     = "buddy-sandboxes-base:local"
-	DefaultAgentImageCodex    = "buddy-sandboxes-codex:local"
-	DefaultAgentImageClaude   = "buddy-sandboxes-claude-code:local"
-	DefaultAgentImageOpenCode = "buddy-sandboxes-opencode:local"
-	DefaultAgentImageHermes   = "buddy-sandboxes-hermes:local"
+	DefaultAgentImageBase        = "buddy-sandboxes-base:local"
+	DefaultAgentImageCodex       = "buddy-sandboxes-codex:local"
+	DefaultAgentImageClaude      = "buddy-sandboxes-claude-code:local"
+	DefaultAgentImageOpenCode    = "buddy-sandboxes-opencode:local"
+	DefaultAgentImageHermes      = "buddy-sandboxes-hermes:local"
+	DefaultAgentImageAntigravity = "buddy-sandboxes-antigravity:local"
 )
 
 // HarnessSpec describes harness image and execution metadata.
@@ -96,6 +99,20 @@ var builtinHarnesses = []builtinHarnessEntry{
 			SpecVersion:       SpecVersion,
 		},
 		imageEnvVar:      "BUDDY_AGENT_IMAGE_HERMES",
+		flexibleProvider: true,
+	},
+	{
+		spec: HarnessSpec{
+			ID:                HarnessAntigravity,
+			Image:             DefaultAgentImageAntigravity,
+			Entrypoint:        DefaultEntrypoint,
+			Provider:          "",
+			RequiresWorkspace: true,
+			Builtin:           true,
+			SpecVersion:       SpecVersion,
+		},
+		aliases:          []string{HarnessAgy},
+		imageEnvVar:      "BUDDY_AGENT_IMAGE_ANTIGRAVITY",
 		flexibleProvider: true,
 	},
 	{

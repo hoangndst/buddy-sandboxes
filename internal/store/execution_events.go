@@ -41,3 +41,75 @@ func (p *Postgres) ExecutionEvents(ctx context.Context, id string, after int) ([
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[ExecutionEvent])
 }
+
+// AppendExecutionEvent inserts a single event with the next monotonic sequence number,
+// locking the parent execution row to prevent seq collisions with concurrent batch appends.
+func (p *Postgres) AppendExecutionEvent(ctx context.Context, id string, event ExecutionEvent) (ExecutionEvent, error) {
+	ts := event.TS
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return ExecutionEvent{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var exists int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM executions WHERE id = $1 FOR UPDATE`, id).Scan(&exists); err != nil {
+		return ExecutionEvent{}, err
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO execution_events (execution_id, seq, type, data, created_at)
+		VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM execution_events WHERE execution_id = $1), $2, $3, $4)
+		RETURNING seq, type, data, created_at
+	`, id, event.Type, event.Data, ts).Scan(&event.Seq, &event.Type, &event.Data, &event.TS)
+	if err != nil {
+		return ExecutionEvent{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ExecutionEvent{}, err
+	}
+	return event, nil
+}
+
+// ErrInputNotWaiting reports that an execution is not waiting for input or request_id does not match.
+var ErrInputNotWaiting = pgx.ErrNoRows
+
+// SetExecutionWaitingForInput marks an active execution as waiting_for_input for requestID.
+func (p *Postgres) SetExecutionWaitingForInput(ctx context.Context, id, requestID string) error {
+	tag, err := p.Pool.Exec(ctx, `
+		UPDATE executions
+		SET status = 'waiting_for_input',
+		    pending_input_request_id = $2,
+		    last_heartbeat_at = NOW()
+		WHERE id = $1 AND status IN ('running', 'verifying', 'waiting_for_input')
+	`, id, requestID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ConsumeExecutionInput atomically verifies requestID matches the pending prompt and resumes running status.
+func (p *Postgres) ConsumeExecutionInput(ctx context.Context, id, requestID string) error {
+	tag, err := p.Pool.Exec(ctx, `
+		UPDATE executions
+		SET status = 'running',
+		    pending_input_request_id = '',
+		    last_heartbeat_at = NOW()
+		WHERE id = $1
+		  AND status = 'waiting_for_input'
+		  AND pending_input_request_id = $2
+	`, id, requestID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInputNotWaiting
+	}
+	return nil
+}

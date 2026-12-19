@@ -2530,6 +2530,28 @@
         ],
         "type": "object"
       },
+      "SubmitExecutionInputRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "type": "object"
+      },
       "SystemSettingsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -5471,6 +5493,63 @@
           }
         },
         "summary": "Stream execution events",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
+    "/api/v1/executions/{id}/input": {
+      "post": {
+        "description": "Records an approval decision or elicitation response for an execution in waiting_for_input status and forwards it to the runner control channel.",
+        "operationId": "submitExecutionInput",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitExecutionInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Input accepted"
+          },
+          "409": {
+            "description": "Execution is not waiting for input or request_id does not match"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Submit input for a paused execution",
         "tags": [
           "Tasks"
         ]

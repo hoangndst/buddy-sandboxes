@@ -1,0 +1,379 @@
+package codex
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
+)
+
+const defaultBinary = "/usr/local/bin/codex"
+
+type rpcResult struct {
+	result map[string]any
+	err    error
+}
+
+// Driver speaks Codex app-server JSON-RPC 2.0 over stdio.
+type Driver struct {
+	starter   drivers.ProcessStarter
+	proc      drivers.Process
+	stdin     io.WriteCloser
+	events    chan drivers.Event
+	nextID    atomic.Int64
+	writeMu   sync.Mutex
+	mu        sync.Mutex
+	pending   map[int64]chan rpcResult
+	sessionID string
+	started   bool
+	closed    bool
+	cancelFn  context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+// New constructs a Codex app-server driver.
+func New(starter drivers.ProcessStarter) *Driver {
+	if starter == nil {
+		starter = startOSProcess
+	}
+	return &Driver{
+		starter: starter,
+		events:  make(chan drivers.Event, 64),
+		pending: make(map[int64]chan rpcResult),
+	}
+}
+
+func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
+	d.mu.Lock()
+	if d.started {
+		d.mu.Unlock()
+		return fmt.Errorf("codex driver already started")
+	}
+	d.sessionID = cfg.SessionID
+	d.started = true
+	d.mu.Unlock()
+
+	bin := cfg.Binary
+	if bin == "" {
+		bin = defaultBinary
+	}
+	args := append([]string{"app-server"}, cfg.Args...)
+	runCtx, cancel := context.WithCancel(ctx)
+	proc, err := d.starter(runCtx, bin, args, cfg.WorkDir, cfg.Env)
+	if err != nil {
+		cancel()
+		return err
+	}
+	d.mu.Lock()
+	d.proc = proc
+	d.stdin = proc.Stdin()
+	d.cancelFn = cancel
+	d.mu.Unlock()
+
+	d.wg.Add(1)
+	go d.readLoop(proc.Stdout())
+
+	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{"name": "buddy-runner", "version": "1.0"},
+	}); err != nil {
+		return fmt.Errorf("codex initialize: %w", err)
+	}
+	if err := d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "initialized",
+	}); err != nil {
+		return fmt.Errorf("codex initialized: %w", err)
+	}
+
+	method := "thread/start"
+	params := map[string]any{"model": cfg.Model}
+	if cfg.SessionID != "" {
+		method = "thread/resume"
+		params = map[string]any{"threadId": cfg.SessionID}
+	}
+	res, err := d.callRPC(ctx, method, params)
+	if err != nil {
+		return fmt.Errorf("codex %s: %w", method, err)
+	}
+	d.captureThreadID(res)
+	if d.SessionID() == "" {
+		return fmt.Errorf("codex %s returned empty threadId", method)
+	}
+	return nil
+}
+
+func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
+	return d.sendRPC("turn/start", map[string]any{
+		"threadId": d.SessionID(),
+		"input":    []map[string]any{{"type": "text", "text": prompt}},
+	})
+}
+
+func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) error {
+	if resp.RequestID == "" {
+		return fmt.Errorf("request_id is required")
+	}
+	result := map[string]any{"decision": resp.Decision}
+	if len(resp.Answers) > 0 {
+		result["answers"] = resp.Answers
+	}
+	if resp.Message != "" {
+		result["message"] = resp.Message
+	}
+	return d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      resp.RequestID,
+		"result":  result,
+	})
+}
+
+func (d *Driver) Cancel(_ context.Context) error {
+	return d.sendRPC("turn/interrupt", map[string]any{"threadId": d.SessionID()})
+}
+
+func (d *Driver) Events() <-chan drivers.Event { return d.events }
+
+func (d *Driver) SessionID() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sessionID
+}
+
+func (d *Driver) Close() error {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil
+	}
+	d.closed = true
+	cancel := d.cancelFn
+	stdin := d.stdin
+	proc := d.proc
+	d.failPendingLocked(fmt.Errorf("codex driver closed"))
+	d.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	var err error
+	if proc != nil {
+		err = proc.Wait()
+	}
+	d.wg.Wait()
+	close(d.events)
+	return err
+}
+
+func (d *Driver) callRPC(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
+	id := d.nextID.Add(1)
+	ch := make(chan rpcResult, 1)
+	d.mu.Lock()
+	d.pending[id] = ch
+	d.mu.Unlock()
+
+	defer func() {
+		d.mu.Lock()
+		delete(d.pending, id)
+		d.mu.Unlock()
+	}()
+
+	if err := d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}); err != nil {
+		return nil, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		return res.result, res.err
+	}
+}
+
+func (d *Driver) sendRPC(method string, params map[string]any) error {
+	return d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      d.nextID.Add(1),
+		"method":  method,
+		"params":  params,
+	})
+}
+
+func (d *Driver) writeJSON(payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	if d.stdin == nil {
+		return fmt.Errorf("codex stdin is closed")
+	}
+	_, err = d.stdin.Write(append(raw, '\n'))
+	return err
+}
+
+func (d *Driver) readLoop(r io.Reader) {
+	defer d.wg.Done()
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		d.handleLine(sc.Bytes())
+	}
+	d.mu.Lock()
+	d.failPendingLocked(fmt.Errorf("codex stdout closed"))
+	d.mu.Unlock()
+}
+
+func (d *Driver) failPendingLocked(err error) {
+	for id, ch := range d.pending {
+		ch <- rpcResult{err: err}
+		delete(d.pending, id)
+	}
+}
+
+func (d *Driver) handleLine(line []byte) {
+	var msg map[string]any
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return
+	}
+	if _, hasMethod := msg["method"]; !hasMethod {
+		d.handleResponse(msg)
+		return
+	}
+	method, _ := msg["method"].(string)
+	params, _ := msg["params"].(map[string]any)
+	switch method {
+	case "item/commandExecution/begin", "item/toolCall/begin":
+		d.emit(drivers.EventToolCall, params)
+	case "item/commandExecution/outputDelta":
+		params["delta"] = true
+		d.emit(drivers.EventToolResult, params)
+	case "item/commandExecution/end", "item/toolCall/end":
+		d.emit(drivers.EventToolResult, params)
+	case "item/agentMessage/delta":
+		d.emit(drivers.EventMessage, params)
+	case "item/reasoning/delta":
+		d.emit(drivers.EventReasoning, params)
+	case "turn/plan/updated":
+		d.emit(drivers.EventPlan, params)
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		d.emitInputRequired(msg["id"], "permission", params)
+	case "elicitation/create":
+		d.emitInputRequired(msg["id"], "elicitation", params)
+	case "turn/usage":
+		d.emit(drivers.EventUsage, params)
+	case "turn/completed":
+		d.emit(drivers.EventStatus, map[string]any{"phase": "completed"})
+	case "error":
+		d.emit(drivers.EventError, params)
+	}
+}
+
+func (d *Driver) handleResponse(msg map[string]any) {
+	idFloat, ok := msg["id"].(float64)
+	if res, hasRes := msg["result"].(map[string]any); hasRes {
+		d.captureThreadID(res)
+		if ok {
+			d.resolvePending(int64(idFloat), rpcResult{result: res})
+		}
+		return
+	}
+	if errObj, hasErr := msg["error"].(map[string]any); hasErr && ok {
+		d.resolvePending(int64(idFloat), rpcResult{err: fmt.Errorf("rpc error: %v", errObj["message"])})
+	}
+}
+
+func (d *Driver) resolvePending(id int64, res rpcResult) {
+	d.mu.Lock()
+	ch, exists := d.pending[id]
+	if exists {
+		delete(d.pending, id)
+	}
+	d.mu.Unlock()
+	if exists {
+		ch <- res
+	}
+}
+
+func (d *Driver) captureThreadID(res map[string]any) {
+	if tid, ok := res["threadId"].(string); ok && tid != "" {
+		d.mu.Lock()
+		d.sessionID = tid
+		d.mu.Unlock()
+	}
+}
+
+func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
+	data := map[string]any{
+		"request_id": fmt.Sprint(id),
+		"kind":       kind,
+	}
+	for k, v := range params {
+		data[k] = v
+	}
+	d.emit(drivers.EventInputRequired, data)
+}
+
+func (d *Driver) emit(kind string, data map[string]any) {
+	d.events <- drivers.Event{Type: kind, Data: data}
+}
+
+type osProcess struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr io.ReadCloser
+}
+
+func (p *osProcess) Stdin() io.WriteCloser { return p.stdin }
+func (p *osProcess) Stdout() io.ReadCloser { return p.stdout }
+func (p *osProcess) Stderr() io.ReadCloser { return p.stderr }
+func (p *osProcess) Wait() error           { return p.cmd.Wait() }
+func (p *osProcess) Kill() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	return p.cmd.Process.Kill()
+}
+
+func startOSProcess(
+	ctx context.Context,
+	binary string,
+	args []string,
+	workDir string,
+	env []string,
+) (drivers.Process, error) {
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = workDir
+	cmd.Env = env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+}

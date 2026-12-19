@@ -15,13 +15,16 @@ import (
 )
 
 const (
-	defaultSandboxWakeTimeout = 90 * time.Second
+	defaultSandboxWakeTimeout        = 90 * time.Second
+	defaultInputWaitSuspendThreshold = 30 * time.Minute
 )
 
 type sandboxActivityEntry struct {
-	lastActivity time.Time
-	activeExecs  int
-	activeTurns  int
+	lastActivity     time.Time
+	activeExecs      int
+	activeTurns      int
+	activeInputWaits int
+	inputWaitSince   time.Time
 }
 
 // SandboxActivityTracker records sandbox activity and active sessions in memory
@@ -118,6 +121,41 @@ func (t *SandboxActivityTracker) BeginTurn(namespace, name string) func() {
 	}
 }
 
+// BeginInputWait marks a sandbox as waiting for user input so the short idle sweeper
+// uses the longer abandoned-prompt timeout instead of suspending immediately.
+func (t *SandboxActivityTracker) BeginInputWait(namespace, name string) {
+	if t == nil || namespace == "" || name == "" {
+		return
+	}
+	now := time.Now()
+	t.mu.Lock()
+	entry := t.getOrCreateLocked(namespace, name, now)
+	if entry.activeInputWaits == 0 {
+		entry.inputWaitSince = now
+	}
+	entry.activeInputWaits++
+	entry.lastActivity = now
+	t.mu.Unlock()
+}
+
+// EndInputWait decrements the pending input wait counter for a sandbox.
+func (t *SandboxActivityTracker) EndInputWait(namespace, name string) {
+	if t == nil || namespace == "" || name == "" {
+		return
+	}
+	now := time.Now()
+	t.mu.Lock()
+	entry := t.getOrCreateLocked(namespace, name, now)
+	if entry.activeInputWaits > 0 {
+		entry.activeInputWaits--
+	}
+	if entry.activeInputWaits == 0 {
+		entry.inputWaitSince = time.Time{}
+	}
+	entry.lastActivity = now
+	t.mu.Unlock()
+}
+
 // IsIdle reports whether the sandbox has no active sessions/turns and has been idle
 // for at least threshold. Unknown running sandboxes are seeded to now so a gateway
 // restart grants a full idle grace window before suspending them.
@@ -134,7 +172,17 @@ func (t *SandboxActivityTracker) IsIdle(namespace, name string, threshold time.D
 		t.entries[key] = entry
 		return false
 	}
-	if entry.activeExecs > 0 || entry.activeTurns > 0 {
+	if entry.activeExecs > 0 {
+		return false
+	}
+	if entry.activeInputWaits > 0 {
+		waitThreshold := defaultInputWaitSuspendThreshold
+		if threshold > waitThreshold {
+			waitThreshold = threshold
+		}
+		return now.Sub(entry.inputWaitSince) >= waitThreshold
+	}
+	if entry.activeTurns > 0 {
 		return false
 	}
 	return now.Sub(entry.lastActivity) >= threshold

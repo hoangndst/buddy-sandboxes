@@ -1230,6 +1230,30 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "submitExecutionInput",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/executions/{id}/input",
+		Summary:       "Submit input for a paused execution",
+		Description:   "Records an approval decision or elicitation response for an execution in waiting_for_input status and forwards it to the runner control channel.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Tasks"},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Input accepted"},
+			"409": {Description: "Execution is not waiting for input or request_id does not match"},
+		},
+	}, func(ctx context.Context, input *struct {
+		ID   string `path:"id"`
+		Body struct {
+			RequestID string         `json:"request_id"`
+			Decision  string         `json:"decision,omitempty"`
+			Answers   map[string]any `json:"answers,omitempty"`
+			Message   string         `json:"message,omitempty"`
+		}
+	}) (*struct{ Body map[string]any }, error) {
+		return &struct{ Body map[string]any }{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "getExecutionLogs",
 		Method:        http.MethodGet,
 		Path:          "/api/v1/executions/{id}/logs",

@@ -8,19 +8,23 @@ import (
 
 func TestBuiltinHarnesses(t *testing.T) {
 	builtins := BuiltinHarnesses()
-	if len(builtins) != 5 {
-		t.Fatalf("expected 5 builtin harnesses, got %d", len(builtins))
+	if len(builtins) != 6 {
+		t.Fatalf("expected 6 builtin harnesses, got %d", len(builtins))
+	}
+	if got := CanonicalHarnessID("agy"); got != HarnessAntigravity {
+		t.Fatalf("expected agy alias to resolve to %s, got %s", HarnessAntigravity, got)
 	}
 	want := map[string]struct {
 		image             string
 		provider          string
 		requiresWorkspace bool
 	}{
-		HarnessCodex:      {DefaultAgentImageCodex, "openai", true},
-		HarnessClaudeCode: {DefaultAgentImageClaude, "anthropic", true},
-		HarnessOpenCode:   {DefaultAgentImageOpenCode, "", true},
-		HarnessHermes:     {DefaultAgentImageHermes, "", true},
-		HarnessShell:      {DefaultAgentImageBase, "", false},
+		HarnessCodex:       {DefaultAgentImageCodex, "openai", true},
+		HarnessClaudeCode:  {DefaultAgentImageClaude, "anthropic", true},
+		HarnessOpenCode:    {DefaultAgentImageOpenCode, "", true},
+		HarnessHermes:      {DefaultAgentImageHermes, "", true},
+		HarnessAntigravity: {DefaultAgentImageAntigravity, "", true},
+		HarnessShell:       {DefaultAgentImageBase, "", false},
 	}
 	for _, h := range builtins {
 		if !h.Builtin {

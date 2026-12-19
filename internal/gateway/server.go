@@ -271,6 +271,9 @@ func NewServer(cfg Config) *Server {
 		if s.taskDispatcher.activity == nil {
 			s.taskDispatcher.activity = s.activityTracker
 		}
+		if s.taskDispatcher.inputs == nil {
+			s.taskDispatcher.inputs = &execInputRouter{}
+		}
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
 			s.taskDispatcher.SetCredentials(s.providerCredentials, s.brokerCapabilities)
 		}
@@ -281,6 +284,12 @@ func NewServer(cfg Config) *Server {
 		}
 		s.taskDispatcher.SetCustomHarnesses(cfg.CustomHarnesses)
 		s.taskHandlers = NewTaskHandlers(s, s.taskStore, s.taskDispatcher)
+		if s.taskDispatcher != nil && s.taskDispatcher.inputs != nil {
+			s.taskHandlers.inputs = s.taskDispatcher.inputs
+		} else {
+			s.taskHandlers.inputs = &execInputRouter{}
+		}
+		s.taskHandlers.activity = s.activityTracker
 		if cfg.HarnessStore != nil {
 			s.taskHandlers.SetHarnesses(cfg.HarnessStore, cfg.CustomHarnesses)
 		} else if hr, ok := s.taskStore.(HarnessReader); ok {
