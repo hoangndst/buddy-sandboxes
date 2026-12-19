@@ -310,6 +310,41 @@ export function ExecutionActivity({
               )
                 ? "completed"
                 : rawToolStatus;
+            if (Array.isArray(input.todos)) {
+              const entries = input.todos
+                .filter(
+                  (t): t is Record<string, unknown> =>
+                    Boolean(t) && typeof t === "object",
+                )
+                .map((t) => ({
+                  content: String(t.content ?? t.title ?? t.step ?? "Step"),
+                  status: String(t.status ?? "pending"),
+                }));
+              if (entries.length > 0) return <Plan key={key} entries={entries} />;
+            }
+            if (typeof input.subagent_type === "string" || (typeof input.prompt === "string" && typeof input.description === "string")) {
+              const out = [d.output, d.error]
+                .filter((v) => v != null && eventText(v).trim() !== "")
+                .map(eventText)
+                .join("\n");
+              return (
+                <Subagent
+                  key={key}
+                  name={
+                    typeof input.description === "string"
+                      ? input.description
+                      : d.name ?? "Subagent"
+                  }
+                  status={toolStatus}
+                  task={
+                    typeof input.subagent_type === "string"
+                      ? `Agent: ${input.subagent_type}`
+                      : undefined
+                  }
+                  response={out || undefined}
+                />
+              );
+            }
             if (command)
               return (
                 <Terminal
