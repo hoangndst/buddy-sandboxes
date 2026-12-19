@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 )
@@ -24,6 +25,9 @@ type Driver struct {
 	proc         drivers.Process
 	stdin        io.WriteCloser
 	events       chan drivers.Event
+	done         chan struct{}
+	doneOnce     sync.Once
+	nextReqID    atomic.Int64
 	writeMu      sync.Mutex
 	mu           sync.Mutex
 	sessionID    string
@@ -43,6 +47,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 	return &Driver{
 		starter: starter,
 		events:  make(chan drivers.Event, 64),
+		done:    make(chan struct{}),
 	}
 }
 
@@ -53,6 +58,7 @@ func BuildArgs(cfg drivers.RunConfig) []string {
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
+		"--permission-prompt-tool", "stdio",
 	}
 	if cfg.SessionID != "" {
 		args = append(args, "--resume", cfg.SessionID)
@@ -132,10 +138,16 @@ func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) err
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
+	reqID := fmt.Sprintf("interrupt-%d", d.nextReqID.Add(1))
 	_ = d.writeJSON(map[string]any{
-		"type":    "control_request",
-		"request": map[string]any{"subtype": "interrupt"},
+		"type":       "control_request",
+		"request_id": reqID,
+		"request":    map[string]any{"subtype": "interrupt"},
 	})
+	select {
+	case <-d.done:
+	case <-time.After(50 * time.Millisecond):
+	}
 	d.mu.Lock()
 	proc := d.proc
 	d.mu.Unlock()
@@ -143,6 +155,10 @@ func (d *Driver) Cancel(_ context.Context) error {
 		return proc.Kill()
 	}
 	return nil
+}
+
+func (d *Driver) closeDone() {
+	d.doneOnce.Do(func() { close(d.done) })
 }
 
 func (d *Driver) Events() <-chan drivers.Event { return d.events }
@@ -165,6 +181,7 @@ func (d *Driver) Close() error {
 	proc := d.proc
 	d.mu.Unlock()
 
+	d.closeDone()
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -206,10 +223,8 @@ func (d *Driver) writeJSON(payload any) error {
 func (d *Driver) readLoop(r io.Reader) {
 	defer d.wg.Done()
 	defer d.closeEvents()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		d.handleLine(sc.Bytes())
+	if err := drivers.ForEachLine(r, d.handleLine); err != nil {
+		d.emit(drivers.EventError, map[string]any{"message": fmt.Sprintf("claude read error: %v", err)})
 	}
 }
 
@@ -226,6 +241,8 @@ func (d *Driver) handleLine(line []byte) {
 	switch msg["type"] {
 	case "assistant":
 		d.handleAssistant(msg)
+	case "user":
+		d.handleUser(msg)
 	case "tool_result":
 		d.emit(drivers.EventToolResult, msg)
 	case "control_request":
@@ -252,6 +269,17 @@ func (d *Driver) handleControlRequest(msg map[string]any) {
 		"input":      req["input"],
 		"prompt":     req["prompt"],
 	})
+}
+
+func (d *Driver) handleUser(msg map[string]any) {
+	message, _ := msg["message"].(map[string]any)
+	blocks, _ := message["content"].([]any)
+	for _, b := range blocks {
+		block, _ := b.(map[string]any)
+		if block["type"] == "tool_result" {
+			d.emit(drivers.EventToolResult, block)
+		}
+	}
 }
 
 func (d *Driver) handleAssistant(msg map[string]any) {
@@ -282,10 +310,23 @@ func (d *Driver) emitUsageAndResult(msg map[string]any) {
 	if usage, ok := msg["usage"].(map[string]any); ok {
 		d.emit(drivers.EventUsage, usage)
 	}
+	isErr, _ := msg["is_error"].(bool)
 	if res, ok := msg["result"].(string); ok && res != "" {
-		d.emit(drivers.EventMessage, map[string]any{"text": res, "final": true})
+		if isErr {
+			d.emit(drivers.EventError, map[string]any{"message": res})
+		} else {
+			d.emit(drivers.EventMessage, map[string]any{"text": res, "final": true})
+		}
 	}
-	d.emit(drivers.EventStatus, map[string]any{"phase": "completed"})
+	phase := "completed"
+	statusData := map[string]any{"phase": phase}
+	if isErr {
+		statusData["phase"] = "failed"
+		if res, ok := msg["result"].(string); ok && res != "" {
+			statusData["error"] = res
+		}
+	}
+	d.emit(drivers.EventStatus, statusData)
 }
 
 func (d *Driver) emit(kind string, data map[string]any) {
@@ -295,7 +336,10 @@ func (d *Driver) emit(kind string, data map[string]any) {
 	if closed {
 		return
 	}
-	d.events <- drivers.Event{Type: kind, Data: data}
+	select {
+	case d.events <- drivers.Event{Type: kind, Data: data}:
+	case <-d.done:
+	}
 }
 
 type osProcess struct {

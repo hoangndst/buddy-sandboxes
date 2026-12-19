@@ -159,7 +159,7 @@ func TestCodexDriverContractAndHandshake(t *testing.T) {
 		`"thread/resume"`,
 		`"turn/start"`,
 		`"id":"apr-1"`,
-		`"decision":"deny"`,
+		`"decision":"decline"`,
 		`"target":"linux"`,
 		`"turn/interrupt"`,
 	}
@@ -168,4 +168,73 @@ func TestCodexDriverContractAndHandshake(t *testing.T) {
 			t.Fatalf("expected %s in stdin, got %s", want, in)
 		}
 	}
+	if strings.Contains(in, `"decision":""`) {
+		t.Fatalf("expected empty decision to be omitted on elicitation response, got %s", in)
+	}
+}
+
+func TestCodexApproveMappingAndAgentMessageDeltaAndTurnError(t *testing.T) {
+	var proc *mockProc
+	d := New(func(_ context.Context, _ string, _ []string, _ string, _ []string) (drivers.Process, error) {
+		proc = newMockProc(func(line string) {
+			var req map[string]any
+			if json.Unmarshal([]byte(line), &req) != nil {
+				return
+			}
+			method, _ := req["method"].(string)
+			switch method {
+			case "initialize":
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{}}`+"\n", req["id"])
+				}()
+			case "thread/start":
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"thread":{"id":"thr-obj-1"}}}`+"\n", req["id"])
+				}()
+			case "turn/start":
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW,
+						`{"jsonrpc":"2.0","id":%v,"error":{"code":-32001,"message":"rate limited"}}`+"\n", req["id"])
+				}()
+			}
+		})
+		return proc, nil
+	})
+	ctx := context.Background()
+	if err := d.Start(ctx, drivers.RunConfig{WorkDir: "/workspace"}); err != nil {
+		t.Fatal(err)
+	}
+	if d.SessionID() != "thr-obj-1" {
+		t.Fatalf("expected thread.id thr-obj-1, got %q", d.SessionID())
+	}
+	if err := d.RespondInput(ctx, drivers.InputResponse{RequestID: "a1", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(proc.stdinString(), `"decision":"accept"`) {
+		t.Fatalf("expected approve mapped to accept, got %s", proc.stdinString())
+	}
+	go func() {
+		_, _ = io.WriteString(proc.outW,
+			`{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"delta":"hi there"}}`+"\n")
+		_, _ = io.WriteString(proc.outW,
+			`{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agentMessage","text":"final reply"}}}`+"\n")
+	}()
+	ev1 := <-d.Events()
+	ev2 := <-d.Events()
+	if ev1.Type != drivers.EventMessage || ev1.Data["text"] != "hi there" {
+		t.Fatalf("expected delta mapped to text, got %+v", ev1)
+	}
+	if ev2.Type != drivers.EventMessage || ev2.Data["text"] != "final reply" || ev2.Data["final"] != true {
+		t.Fatalf("expected item/completed final message, got %+v", ev2)
+	}
+	if err := d.SendPrompt(ctx, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	evErr := <-d.Events()
+	evStat := <-d.Events()
+	if evErr.Type != drivers.EventError || evStat.Type != drivers.EventStatus || evStat.Data["phase"] != "failed" {
+		t.Fatalf("expected EventError then failed status on turn/start error, got %+v and %+v", evErr, evStat)
+	}
+	_ = proc.outW.Close()
+	_ = d.Close()
 }

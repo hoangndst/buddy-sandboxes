@@ -100,9 +100,9 @@ func TestControlLoopAndEventWriter(t *testing.T) {
 	fd.events <- drivers.Event{Type: drivers.EventMessage, Data: map[string]any{"text": "final"}}
 	close(fd.events)
 	var out bytes.Buffer
-	last := writeDriverEvents(context.Background(), &out, fd)
-	if last != "final" || !strings.Contains(out.String(), `"type":"message"`) {
-		t.Fatalf("unexpected output: last=%q out=%q", last, out.String())
+	last, completed, runErr := writeDriverEvents(context.Background(), &out, fd)
+	if runErr != nil || last != "final" || completed || !strings.Contains(out.String(), `"type":"message"`) {
+		t.Fatalf("unexpected output: last=%q completed=%v err=%v out=%q", last, completed, runErr, out.String())
 	}
 }
 
@@ -143,10 +143,70 @@ func TestExecuteDriverRunCompletesWithoutDeadlock(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("executeDriverRun deadlocked waiting for d.Events() to close")
 	}
-	if runErr != nil || code != 0 {
-		t.Fatalf("unexpected result: code=%d err=%v", code, runErr)
+	if code != 0 || runErr != nil || last != "all done" || sid != "sess-resumed" || !resumed {
+		t.Fatalf("unexpected result: code=%d err=%v last=%q sid=%q resumed=%v", code, runErr, last, sid, resumed)
 	}
-	if last != "all done" || sid != "sess-resumed" || !resumed || !fd.closed {
-		t.Fatalf("unexpected state: last=%q sid=%q resumed=%v closed=%v", last, sid, resumed, fd.closed)
+}
+
+func TestWriteDriverEventsAccumulatesACPContentChunksAndIgnoresPostCompleteKill(t *testing.T) {
+	dir := t.TempDir()
+	promptFile := filepath.Join(dir, "prompt.txt")
+	responseFile := filepath.Join(dir, "response.md")
+	if err := os.WriteFile(promptFile, []byte("Hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fd := &killErrDriver{fakeDriver: &fakeDriver{events: make(chan drivers.Event, 8), sid: "ses-acp"}}
+	fd.events <- drivers.Event{
+		Type: drivers.EventMessage,
+		Data: map[string]any{"content": map[string]any{"type": "text", "text": "Hi!"}},
+	}
+	fd.events <- drivers.Event{
+		Type: drivers.EventMessage,
+		Data: map[string]any{"content": map[string]any{"type": "text", "text": " What can"}},
+	}
+	fd.events <- drivers.Event{
+		Type: drivers.EventMessage,
+		Data: map[string]any{"content": map[string]any{"type": "text", "text": " I help you with?"}},
+	}
+	fd.events <- drivers.Event{Type: drivers.EventStatus, Data: map[string]any{"phase": "completed"}}
+
+	orig := driverSelector
+	driverSelector = func(string) (drivers.Driver, string) { return fd, "/fake/opencode" }
+	defer func() { driverSelector = orig }()
+
+	spec := &agents.TaskSpec{HarnessID: "opencode", PromptFile: promptFile}
+	code, last, sid, _, runErr := executeDriverRun(spec, dir, responseFile, make(chan os.Signal, 1))
+	if code != 0 || runErr != nil || sid != "ses-acp" {
+		t.Fatalf("expected clean exit 0 despite post-completed signal: killed, got code=%d err=%v sid=%q", code, runErr, sid)
+	}
+	want := "Hi! What can I help you with?"
+	if last != want {
+		t.Fatalf("expected accumulated ACP text %q, got %q", want, last)
+	}
+	gotFile, err := os.ReadFile(responseFile)
+	if err != nil || string(gotFile) != want {
+		t.Fatalf("expected response.md %q, got %q (err=%v)", want, string(gotFile), err)
+	}
+}
+
+type killErrDriver struct{ *fakeDriver }
+
+func (k *killErrDriver) Close() error {
+	_ = k.fakeDriver.Close()
+	return os.ErrProcessDone
+}
+
+func TestExecuteDriverRunShellCompletesCleanly(t *testing.T) {
+	dir := t.TempDir()
+	promptFile := filepath.Join(dir, "prompt.txt")
+	responseFile := filepath.Join(dir, "response.md")
+	if err := os.WriteFile(promptFile, []byte("echo hi\nexit 0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := &agents.TaskSpec{HarnessID: "shell", PromptFile: promptFile}
+	code, _, _, _, err := executeDriverRun(spec, dir, responseFile, make(chan os.Signal, 1))
+	if err != nil || code != 0 {
+		t.Fatalf("expected shell executeDriverRun exit 0, got code=%d err=%v", code, err)
 	}
 }

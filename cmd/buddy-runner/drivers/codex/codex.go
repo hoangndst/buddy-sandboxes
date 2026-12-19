@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,11 +26,15 @@ type Driver struct {
 	proc         drivers.Process
 	stdin        io.WriteCloser
 	events       chan drivers.Event
+	done         chan struct{}
+	doneOnce     sync.Once
 	nextID       atomic.Int64
 	writeMu      sync.Mutex
 	mu           sync.Mutex
 	pending      map[int64]chan rpcResult
 	rawIDs       map[string]any
+	turnStartID  int64
+	turnID       string
 	sessionID    string
 	started      bool
 	closed       bool
@@ -49,6 +52,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 	return &Driver{
 		starter: starter,
 		events:  make(chan drivers.Event, 64),
+		done:    make(chan struct{}),
 		pending: make(map[int64]chan rpcResult),
 		rawIDs:  make(map[string]any),
 	}
@@ -120,17 +124,41 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 }
 
 func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
-	return d.sendRPC("turn/start", map[string]any{
-		"threadId": d.SessionID(),
-		"input":    []map[string]any{{"type": "text", "text": prompt}},
+	id := d.nextID.Add(1)
+	d.mu.Lock()
+	d.turnStartID = id
+	d.turnID = ""
+	d.mu.Unlock()
+	return d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "turn/start",
+		"params": map[string]any{
+			"threadId": d.SessionID(),
+			"input":    []map[string]any{{"type": "text", "text": prompt}},
+		},
 	})
+}
+
+func mapCodexDecision(decision string) string {
+	switch decision {
+	case "approve":
+		return "accept"
+	case "deny":
+		return "decline"
+	default:
+		return decision
+	}
 }
 
 func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) error {
 	if resp.RequestID == "" {
 		return fmt.Errorf("request_id is required")
 	}
-	result := map[string]any{"decision": resp.Decision}
+	result := map[string]any{}
+	if resp.Decision != "" {
+		result["decision"] = mapCodexDecision(resp.Decision)
+	}
 	if len(resp.Answers) > 0 {
 		result["answers"] = resp.Answers
 	}
@@ -165,7 +193,19 @@ func normalizeRPCID(raw any) any {
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
-	return d.sendRPC("turn/interrupt", map[string]any{"threadId": d.SessionID()})
+	d.mu.Lock()
+	turnID := d.turnID
+	clear(d.rawIDs)
+	d.mu.Unlock()
+	params := map[string]any{"threadId": d.SessionID()}
+	if turnID != "" {
+		params["turnId"] = turnID
+	}
+	return d.sendRPC("turn/interrupt", params)
+}
+
+func (d *Driver) closeDone() {
+	d.doneOnce.Do(func() { close(d.done) })
 }
 
 func (d *Driver) Events() <-chan drivers.Event { return d.events }
@@ -189,6 +229,7 @@ func (d *Driver) Close() error {
 	d.failPendingLocked(fmt.Errorf("codex driver closed"))
 	d.mu.Unlock()
 
+	d.closeDone()
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -269,10 +310,8 @@ func (d *Driver) writeJSON(payload any) error {
 func (d *Driver) readLoop(r io.Reader) {
 	defer d.wg.Done()
 	defer d.closeEvents()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		d.handleLine(sc.Bytes())
+	if err := drivers.ForEachLine(r, d.handleLine); err != nil {
+		d.emit(drivers.EventError, map[string]any{"message": fmt.Sprintf("codex read error: %v", err)})
 	}
 	d.mu.Lock()
 	d.failPendingLocked(fmt.Errorf("codex stdout closed"))
@@ -306,7 +345,31 @@ func (d *Driver) handleLine(line []byte) {
 	case "item/commandExecution/end", "item/toolCall/end":
 		d.emit(drivers.EventToolResult, params)
 	case "item/agentMessage/delta":
-		d.emit(drivers.EventMessage, params)
+		out := map[string]any{}
+		for k, v := range params {
+			out[k] = v
+		}
+		if delta, ok := params["delta"].(string); ok && delta != "" {
+			out["text"] = delta
+			delete(out, "delta")
+		}
+		d.emit(drivers.EventMessage, out)
+	case "item/completed":
+		if item, ok := params["item"].(map[string]any); ok {
+			if typ, _ := item["type"].(string); typ == "agentMessage" {
+				if txt, ok := item["text"].(string); ok && txt != "" {
+					d.emit(drivers.EventMessage, map[string]any{"text": txt, "final": true})
+				}
+			}
+		}
+	case "turn/started":
+		if turn, ok := params["turn"].(map[string]any); ok {
+			if tid, ok := turn["id"].(string); ok && tid != "" {
+				d.mu.Lock()
+				d.turnID = tid
+				d.mu.Unlock()
+			}
+		}
 	case "item/reasoning/delta":
 		d.emit(drivers.EventReasoning, params)
 	case "turn/plan/updated":
@@ -318,7 +381,18 @@ func (d *Driver) handleLine(line []byte) {
 	case "turn/usage":
 		d.emit(drivers.EventUsage, params)
 	case "turn/completed":
-		d.emit(drivers.EventStatus, map[string]any{"phase": "completed"})
+		d.mu.Lock()
+		clear(d.rawIDs)
+		d.mu.Unlock()
+		phase := "completed"
+		statusData := map[string]any{"phase": phase}
+		if turn, ok := params["turn"].(map[string]any); ok {
+			if st, _ := turn["status"].(string); st == drivers.PhaseFailed || st == "interrupted" {
+				statusData["phase"] = drivers.PhaseFailed
+				statusData["turn_status"] = st
+			}
+		}
+		d.emit(drivers.EventStatus, statusData)
 	case "error":
 		d.emit(drivers.EventError, params)
 	}
@@ -328,13 +402,33 @@ func (d *Driver) handleResponse(msg map[string]any) {
 	idFloat, ok := msg["id"].(float64)
 	if res, hasRes := msg["result"].(map[string]any); hasRes {
 		d.captureThreadID(res)
+		if turn, ok := res["turn"].(map[string]any); ok {
+			if tid, ok := turn["id"].(string); ok && tid != "" {
+				d.mu.Lock()
+				d.turnID = tid
+				d.mu.Unlock()
+			}
+		}
 		if ok {
 			d.resolvePending(int64(idFloat), rpcResult{result: res})
 		}
 		return
 	}
 	if errObj, hasErr := msg["error"].(map[string]any); hasErr && ok {
-		d.resolvePending(int64(idFloat), rpcResult{err: fmt.Errorf("rpc error: %v", errObj["message"])})
+		code := 0
+		if c, ok := errObj["code"].(float64); ok {
+			code = int(c)
+		}
+		errMsg := fmt.Sprint(errObj["message"])
+		d.mu.Lock()
+		isTurnStart := d.turnStartID > 0 && int64(idFloat) == d.turnStartID
+		d.mu.Unlock()
+		if isTurnStart {
+			d.emit(drivers.EventError, map[string]any{"code": code, "message": errMsg})
+			d.emit(drivers.EventStatus, map[string]any{"phase": drivers.PhaseFailed, "error": errMsg})
+			return
+		}
+		d.resolvePending(int64(idFloat), rpcResult{err: fmt.Errorf("rpc error (%d): %s", code, errMsg)})
 	}
 }
 
@@ -388,7 +482,10 @@ func (d *Driver) emit(kind string, data map[string]any) {
 	if closed {
 		return
 	}
-	d.events <- drivers.Event{Type: kind, Data: data}
+	select {
+	case d.events <- drivers.Event{Type: kind, Data: data}:
+	case <-d.done:
+	}
 }
 
 type osProcess struct {

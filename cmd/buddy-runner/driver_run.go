@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,16 +37,14 @@ func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
 	if r == nil {
 		return
 	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 16*1024), 256*1024)
-	for sc.Scan() {
+	_ = drivers.ForEachLine(r, func(line []byte) {
 		if ctx.Err() != nil {
 			return
 		}
-		frame, err := drivers.ParseControlFrame(sc.Bytes())
+		frame, err := drivers.ParseControlFrame(line)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "invalid control frame: %v\n", err)
-			continue
+			return
 		}
 		switch frame.Type {
 		case drivers.ControlInputResponse:
@@ -63,31 +61,78 @@ func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
 		case drivers.ControlCancel:
 			_ = d.Cancel(ctx)
 		}
-	}
+	})
 }
 
-func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) string {
+func extractEventMessageText(data map[string]any) (text string, isFinal, isBlock bool) {
+	if txt, ok := data["text"].(string); ok && txt != "" {
+		final, _ := data["final"].(bool)
+		_, isDelta := data["delta"]
+		return txt, final, !final && !isDelta
+	}
+	if content, ok := data["content"].(map[string]any); ok {
+		if typ, _ := content["type"].(string); typ == "" || typ == "text" {
+			if txt, ok := content["text"].(string); ok && txt != "" {
+				return txt, false, false
+			}
+		}
+	}
+	return "", false, false
+}
+
+func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) (string, bool, error) {
 	enc := json.NewEncoder(out)
-	var lastText string
+	var finalText string
+	var chunks strings.Builder
+	var lastErr string
+	result := func() string {
+		if finalText != "" {
+			return finalText
+		}
+		return chunks.String()
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			return lastText
+			return result(), false, ctx.Err()
 		case ev, ok := <-d.Events():
 			if !ok {
-				return lastText
+				return result(), false, nil
+			}
+			if ev.Type == drivers.EventError {
+				if msg, ok := ev.Data["message"].(string); ok && msg != "" {
+					lastErr = msg
+				}
 			}
 			if ev.Type == drivers.EventMessage {
-				if txt, ok := ev.Data["text"].(string); ok && txt != "" {
-					lastText = txt
+				if txt, isFinal, isBlock := extractEventMessageText(ev.Data); txt != "" {
+					if isFinal {
+						finalText = txt
+					} else {
+						if isBlock && chunks.Len() > 0 {
+							chunks.WriteString("\n\n")
+						}
+						chunks.WriteString(txt)
+					}
 				}
 			}
 			if err := enc.Encode(ev); err != nil {
 				fmt.Fprintf(os.Stderr, "encode event: %v\n", err)
 			}
 			if ev.Type == drivers.EventStatus {
-				if phase, ok := ev.Data["phase"].(string); ok && phase == "completed" {
-					return lastText
+				phase, _ := ev.Data["phase"].(string)
+				switch phase {
+				case "completed":
+					return result(), true, nil
+				case statusFailed:
+					errMsg, _ := ev.Data["error"].(string)
+					if errMsg == "" {
+						errMsg = lastErr
+					}
+					if errMsg == "" {
+						errMsg = "harness turn failed"
+					}
+					return result(), false, errors.New(errMsg)
 				}
 			}
 		}

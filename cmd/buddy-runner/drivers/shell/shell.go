@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -13,15 +12,19 @@ import (
 
 // Driver streams plain stdout/stderr log lines for non-agent shell tasks.
 type Driver struct {
-	starter  drivers.ProcessStarter
-	proc     drivers.Process
-	stdin    io.WriteCloser
-	events   chan drivers.Event
-	mu       sync.Mutex
-	started  bool
-	closed   bool
-	cancelFn context.CancelFunc
-	wg       sync.WaitGroup
+	starter      drivers.ProcessStarter
+	proc         drivers.Process
+	stdin        io.WriteCloser
+	events       chan drivers.Event
+	done         chan struct{}
+	doneOnce     sync.Once
+	eventsOnce   sync.Once
+	mu           sync.Mutex
+	started      bool
+	closed       bool
+	eventsClosed bool
+	cancelFn     context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // New constructs a plain shell fallback driver.
@@ -32,6 +35,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 	return &Driver{
 		starter: starter,
 		events:  make(chan drivers.Event, 64),
+		done:    make(chan struct{}),
 	}
 }
 
@@ -60,9 +64,20 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.cancelFn = cancel
 	d.mu.Unlock()
 
-	d.wg.Add(2)
-	go d.streamLines("stdout", proc.Stdout())
-	go d.streamLines("stderr", proc.Stderr())
+	d.wg.Add(3)
+	streamWG := &sync.WaitGroup{}
+	streamWG.Add(2)
+	go d.streamLines("stdout", proc.Stdout(), streamWG)
+	go d.streamLines("stderr", proc.Stderr(), streamWG)
+	go func() {
+		defer d.wg.Done()
+		streamWG.Wait()
+		d.emit(drivers.Event{
+			Type: drivers.EventStatus,
+			Data: map[string]any{"phase": "completed"},
+		})
+		d.closeEvents()
+	}()
 	return nil
 }
 
@@ -94,6 +109,32 @@ func (d *Driver) Cancel(_ context.Context) error {
 func (d *Driver) Events() <-chan drivers.Event { return d.events }
 func (d *Driver) SessionID() string            { return "" }
 
+func (d *Driver) closeDone() {
+	d.doneOnce.Do(func() { close(d.done) })
+}
+
+func (d *Driver) closeEvents() {
+	d.eventsOnce.Do(func() {
+		d.mu.Lock()
+		d.eventsClosed = true
+		d.mu.Unlock()
+		close(d.events)
+	})
+}
+
+func (d *Driver) emit(ev drivers.Event) {
+	d.mu.Lock()
+	closed := d.eventsClosed
+	d.mu.Unlock()
+	if closed {
+		return
+	}
+	select {
+	case d.events <- ev:
+	case <-d.done:
+	}
+}
+
 func (d *Driver) Close() error {
 	d.mu.Lock()
 	if d.closed {
@@ -106,6 +147,7 @@ func (d *Driver) Close() error {
 	proc := d.proc
 	d.mu.Unlock()
 
+	d.closeDone()
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -117,20 +159,19 @@ func (d *Driver) Close() error {
 		err = proc.Wait()
 	}
 	d.wg.Wait()
-	close(d.events)
+	d.closeEvents()
 	return err
 }
 
-func (d *Driver) streamLines(stream string, r io.Reader) {
+func (d *Driver) streamLines(stream string, r io.Reader, streamWG *sync.WaitGroup) {
 	defer d.wg.Done()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		d.events <- drivers.Event{
+	defer streamWG.Done()
+	_ = drivers.ForEachLine(r, func(line []byte) {
+		d.emit(drivers.Event{
 			Type: drivers.EventLog,
-			Data: map[string]any{"stream": stream, "text": sc.Text()},
-		}
-	}
+			Data: map[string]any{"stream": stream, "text": string(line)},
+		})
+	})
 }
 
 type osProcess struct {

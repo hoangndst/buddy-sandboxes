@@ -197,10 +197,16 @@ func executeDriverRun(
 		return 1, "", drv.SessionID(), false, err
 	}
 
-	lastText := writeDriverEvents(ctx, os.Stdout, drv)
+	lastText, completed, turnErr := writeDriverEvents(ctx, os.Stdout, drv)
 	closeErr := drv.Close()
+	if completed && isExpectedPostCompleteCloseErr(closeErr) {
+		closeErr = nil
+	}
 	sessionID := drv.SessionID()
 	resumeUsed := cfg.SessionID != "" && sessionID == cfg.SessionID
+	if turnErr != nil {
+		return 1, lastText, sessionID, resumeUsed, turnErr
+	}
 	if lastText != "" && closeErr == nil && readResponseFile(responseFile) == "" {
 		_ = os.WriteFile(responseFile, []byte(lastText), 0600)
 	}
@@ -208,6 +214,20 @@ func executeDriverRun(
 		return 1, lastText, sessionID, resumeUsed, closeErr
 	}
 	return 0, lastText, sessionID, resumeUsed, nil
+}
+
+func isExpectedPostCompleteCloseErr(err error) bool {
+	if err == nil || errors.Is(err, os.ErrProcessDone) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			sig := ws.Signal()
+			return sig == syscall.SIGKILL || sig == syscall.SIGTERM
+		}
+	}
+	return strings.Contains(err.Error(), "signal: killed") || strings.Contains(err.Error(), "signal: terminated")
 }
 
 func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {
