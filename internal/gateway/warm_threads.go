@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -117,7 +118,7 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 		return nil, fmt.Errorf("load thread %s: %w", threadID, err)
 	}
 
-	sbx, err := d.ensureThreadSandbox(ctx, ws, th, task, plan.Image)
+	sbx, err := d.ensureThreadSandbox(ctx, ws, th, task, exec.ID, plan.Image)
 	if err != nil {
 		return nil, err
 	}
@@ -225,11 +226,31 @@ func (d *TaskDispatcher) resolveEffectiveTurnModel(ctx context.Context, task *st
 	return model
 }
 
+func emitWakeStatusEvent(ctx context.Context, db TaskStore, execID, message string) {
+	sink, ok := db.(eventWriter)
+	if !ok || execID == "" {
+		return
+	}
+	raw, err := json.Marshal(map[string]string{
+		"phase":   "waking",
+		"message": message,
+	})
+	if err != nil {
+		return
+	}
+	_ = sink.AppendExecutionEvents(ctx, execID, []store.ExecutionEvent{{
+		Type: eventTypeStatus,
+		Data: raw,
+		TS:   time.Now().UTC(),
+	}})
+}
+
 func (d *TaskDispatcher) ensureThreadSandbox(
 	ctx context.Context,
 	ws warmThreadStore,
 	th *store.Thread,
 	task *store.Task,
+	execID string,
 	image string,
 ) (*sandboxesv1alpha1.Sandbox, error) {
 	if th.WarmSandboxName != "" {
@@ -237,12 +258,16 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 		err := d.client.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: th.WarmSandboxName}, sbx)
 		if err == nil {
 			if sbx.Spec.Image == image && sbx.DeletionTimestamp == nil && sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseFailed {
+				needsWake := sbx.Spec.Suspend || sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning
 				if sbx.Spec.Suspend {
 					patch := client.MergeFrom(sbx.DeepCopy())
 					sbx.Spec.Suspend = false
 					if err := d.client.Patch(ctx, sbx, patch); err != nil {
 						return nil, fmt.Errorf("wake thread sandbox %s: %w", sbx.Name, err)
 					}
+				}
+				if needsWake {
+					emitWakeStatusEvent(ctx, d.store, execID, "Waking sandbox...")
 				}
 				running, waitErr := d.waitForSandboxRunning(ctx, task.Namespace, sbx.Name)
 				if waitErr != nil {
@@ -298,6 +323,7 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 	if err := d.createOrReuseThreadSandbox(ctx, task.Namespace, th.ID, image, sbx); err != nil {
 		return nil, err
 	}
+	emitWakeStatusEvent(ctx, d.store, execID, "Starting sandbox...")
 	running, err := d.waitForSandboxRunning(ctx, task.Namespace, sbxName)
 	if err != nil {
 		d.cleanupFailedThreadSandbox(ws, th.ID, sbx)

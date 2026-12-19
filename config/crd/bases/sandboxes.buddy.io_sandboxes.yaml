@@ -233,6 +233,15 @@ spec:
                       x-kubernetes-map-type: atomic
                   type: object
                 type: array
+              idleSuspendSeconds:
+                description: |-
+                  IdleSuspendSeconds requests automatic suspension after the sandbox has been idle
+                  with no active executions or terminal sessions for this many seconds.
+                  Setting 0 disables automatic idle suspension.
+                format: int32
+                maximum: 86400
+                minimum: 0
+                type: integer
               image:
                 description: Image is the container image to run in the sandbox.
                 minLength: 1
@@ -623,6 +632,19 @@ spec:
                 description: Suspend requests cold suspension of a writable PVC-backed
                   workspace.
                 type: boolean
+              suspensionStrategy:
+                allOf:
+                - enum:
+                  - Stop
+                  - Snapshot
+                - enum:
+                  - Stop
+                  - Snapshot
+                default: Stop
+                description: |-
+                  SuspensionStrategy defines how compute suspension is performed.
+                  Defaults to Stop (terminates the Pod and preserves PVC storage).
+                type: string
               testOracle:
                 description: |-
                   TestOracle lists workspace-relative file paths, directories, or glob patterns

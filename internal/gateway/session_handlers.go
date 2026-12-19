@@ -77,8 +77,14 @@ func (h *SessionHandlers) validateRunningSandbox(w http.ResponseWriter, r *http.
 		return "", nil, false
 	}
 
-	if rejectSuspendedPodAccess(w, sbx) {
-		return "", nil, false
+	if sandboxSuspensionBlocksPodAccess(sbx) {
+		woken, err := wakeSandboxAndWait(r.Context(), h.server.client, ns, sbx.Name, defaultSandboxWakeTimeout)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to wake sandbox %s: %v", sandboxName, err), http.StatusConflict)
+			return "", nil, false
+		}
+		sbx = woken
+		h.server.activityTracker.Touch(ns, sbx.Name)
 	}
 
 	if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {
@@ -599,6 +605,7 @@ func (h *SessionHandlers) StreamSession(w http.ResponseWriter, r *http.Request, 
 		NoFollow:    noFollow,
 	}
 
+	defer h.server.activityTracker.BeginExec(ns, sbx.Name)()
 	_ = h.hub.Attach(sessionCtx, wsConn, req)
 }
 

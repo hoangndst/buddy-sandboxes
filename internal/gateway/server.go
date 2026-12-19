@@ -104,6 +104,7 @@ type Server struct {
 	authSessionHandlers *AuthSessionHandlers
 	wsTicketHandlers    *WSTicketHandlers
 	wsAllowedOrigins    []string
+	activityTracker     *SandboxActivityTracker
 	credentialHandlers  http.Handler
 	providerCredentials *credentials.Store
 	gitCredentials      *credentials.GitStore
@@ -181,6 +182,7 @@ func NewServer(cfg Config) *Server {
 		remoteExecutor:      cfg.RemoteExecutor,
 		auth:                cfg.Auth,
 		wsAllowedOrigins:    append([]string(nil), cfg.WSAllowedOrigins...),
+		activityTracker:     NewSandboxActivityTracker(),
 		sessionStore:        cfg.SessionStore,
 		drainTimeout:        cfg.DrainTimeout,
 		propagationDelay:    cfg.PropagationDelay,
@@ -265,6 +267,9 @@ func NewServer(cfg Config) *Server {
 			s.taskDispatcher = cfg.TaskDispatcher
 		} else {
 			s.taskDispatcher = NewTaskDispatcher(s.taskStore, s.client, cfg.RemoteExecutor, "")
+		}
+		if s.taskDispatcher.activity == nil {
+			s.taskDispatcher.activity = s.activityTracker
 		}
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
 			s.taskDispatcher.SetCredentials(s.providerCredentials, s.brokerCapabilities)

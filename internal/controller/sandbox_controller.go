@@ -1241,6 +1241,9 @@ func (r *SandboxReconciler) reconcileStorage(ctx context.Context, sandbox *sandb
 				labelSandboxKey:   sandbox.Name,
 				labelManagedByKey: managedByValue,
 			},
+			Annotations: map[string]string{
+				sandboxesv1alpha1.PVCLayoutAnnotation: sandboxesv1alpha1.PVCLayoutV2,
+			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -1451,7 +1454,8 @@ func (r *SandboxReconciler) createSandboxPod(ctx context.Context, sandbox *sandb
 		}
 	}
 
-	desiredPod := r.buildSandboxPod(sandbox, name)
+	isV2Layout, homeSubPath := r.resolveWorkspacePVCLayout(ctx, sandbox)
+	desiredPod := r.buildSandboxPodWithLayout(sandbox, name, isV2Layout, homeSubPath)
 	deadlineSeconds, hasDeadline, valid := newPodDeadlineSeconds(sandbox, time.Now())
 	if !valid {
 		r.markSandboxFailed(sandbox, metav1.Now(), nil, "DeadlineExceeded", "Less than one whole second remains in the Sandbox execution deadline")
@@ -1780,7 +1784,7 @@ func (r *SandboxReconciler) resolveWorkspaceDetails(sandbox *sandboxesv1alpha1.S
 	return mountPath, gitSpec, workspaceReadOnly
 }
 
-func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.Sandbox, gitSpec *sandboxesv1alpha1.GitRepositorySpec, workspaceReadOnly bool) []corev1.Volume {
+func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.Sandbox, gitSpec *sandboxesv1alpha1.GitRepositorySpec, workspaceReadOnly, isV2Layout bool) []corev1.Volume {
 	volumes := []corev1.Volume{
 		{
 			Name: "tmp-volume",
@@ -1849,7 +1853,7 @@ func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: pvcName,
-					ReadOnly:  workspaceReadOnly,
+					ReadOnly:  workspaceReadOnly && !isV2Layout,
 				},
 			},
 		})
@@ -1859,7 +1863,7 @@ func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: sandbox.Spec.Workspace.PersistentVolumeClaim.ClaimName,
-					ReadOnly:  sandbox.Spec.Workspace.PersistentVolumeClaim.ReadOnly,
+					ReadOnly:  sandbox.Spec.Workspace.PersistentVolumeClaim.ReadOnly && !isV2Layout,
 				},
 			},
 		})
@@ -1921,18 +1925,99 @@ func (r *SandboxReconciler) buildPodEnvVars(sandbox *sandboxesv1alpha1.Sandbox) 
 	return envVars
 }
 
+func sanitizeSubPathSegment(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), ".")
+	if s == "" || s == "." || s == ".." || strings.Contains(s, "..") {
+		return "default"
+	}
+	return s
+}
+
+func (r *SandboxReconciler) resolveWorkspacePVCLayout(ctx context.Context, sandbox *sandboxesv1alpha1.Sandbox) (bool, string) {
+	if r.Client == nil {
+		return false, ""
+	}
+	var pvcName string
+	switch {
+	case sandbox.Spec.WorkspaceRef != nil && sandbox.Spec.WorkspaceRef.Name != "":
+		pvcName = sandbox.Status.PVCName
+		if pvcName == "" {
+			pvcName = fmt.Sprintf("ws-%s-pvc", sandbox.Spec.WorkspaceRef.Name)
+		}
+	case sandbox.Spec.Workspace.PersistentVolumeClaim != nil && sandbox.Spec.Workspace.PersistentVolumeClaim.ClaimName != "":
+		pvcName = sandbox.Spec.Workspace.PersistentVolumeClaim.ClaimName
+	case !workspaceIsEphemeral(sandbox.Spec.Workspace) && sandbox.Spec.Workspace.Size != "":
+		pvcName = fmt.Sprintf("%s-workspace", sandbox.Name)
+	default:
+		return false, ""
+	}
+
+	var pvc corev1.PersistentVolumeClaim
+	if err := r.Get(ctx, client.ObjectKey{Namespace: sandbox.Namespace, Name: pvcName}, &pvc); err != nil {
+		return false, ""
+	}
+	if pvc.Annotations == nil || pvc.Annotations[sandboxesv1alpha1.PVCLayoutAnnotation] != sandboxesv1alpha1.PVCLayoutV2 {
+		return false, ""
+	}
+
+	scope := sandbox.Name
+	if sandbox.Labels != nil && strings.TrimSpace(sandbox.Labels["sandboxes.buddy.io/thread-id"]) != "" {
+		scope = strings.TrimSpace(sandbox.Labels["sandboxes.buddy.io/thread-id"])
+	}
+	return true, "home/" + sanitizeSubPathSegment(scope)
+}
+
+func workspaceVolumeMount(mountPath string, readOnly, isV2 bool) corev1.VolumeMount {
+	m := corev1.VolumeMount{
+		Name:      "workspace-volume",
+		MountPath: mountPath,
+		ReadOnly:  readOnly,
+	}
+	if isV2 {
+		m.SubPath = "workspace"
+	}
+	return m
+}
+
+func homeVolumeMount(isV2 bool, homeSubPath string) corev1.VolumeMount {
+	if isV2 && homeSubPath != "" {
+		return corev1.VolumeMount{
+			Name:      "workspace-volume",
+			MountPath: defaultHomeDir,
+			SubPath:   homeSubPath,
+			ReadOnly:  false,
+		}
+	}
+	return corev1.VolumeMount{
+		Name:      "home-volume",
+		MountPath: defaultHomeDir,
+	}
+}
+
 func (r *SandboxReconciler) buildSandboxPod(sandbox *sandboxesv1alpha1.Sandbox, name string) *corev1.Pod {
+	return r.buildSandboxPodWithLayout(sandbox, name, false, "")
+}
+
+func (r *SandboxReconciler) buildSandboxPodWithLayout(sandbox *sandboxesv1alpha1.Sandbox, name string, isV2Layout bool, homeSubPath string) *corev1.Pod {
 	mountPath, gitSpec, workspaceReadOnly := r.resolveWorkspaceDetails(sandbox)
 	workingDir := sandbox.Spec.WorkingDir
 	if workingDir == "" {
 		workingDir = defaultWorkingDir
 	}
 
-	volumes := r.buildPodWorkspaceVolumes(sandbox, gitSpec, workspaceReadOnly)
+	volumes := r.buildPodWorkspaceVolumes(sandbox, gitSpec, workspaceReadOnly, isV2Layout)
 	volumeMounts := []corev1.VolumeMount{
-		{Name: "workspace-volume", MountPath: mountPath, ReadOnly: workspaceReadOnly},
+		workspaceVolumeMount(mountPath, workspaceReadOnly, isV2Layout),
 		{Name: "tmp-volume", MountPath: "/tmp"},
-		{Name: "home-volume", MountPath: defaultHomeDir},
+		homeVolumeMount(isV2Layout, homeSubPath),
 		{Name: "buddy-scratch", MountPath: "/run/buddy"},
 	}
 	toolsImage := r.getToolsInitImage()
@@ -2021,14 +2106,14 @@ func (r *SandboxReconciler) buildSandboxPod(sandbox *sandboxesv1alpha1.Sandbox, 
 		initContainers = append(initContainers, r.buildToolsInitContainer(toolsImage))
 	}
 	if gitSpec != nil && gitSpec.URL != "" {
-		initContainers = append(initContainers, r.buildGitInitContainer(sandbox, mountPath, gitSpec))
+		initContainers = append(initContainers, r.buildGitInitContainer(sandbox, mountPath, gitSpec, isV2Layout, homeSubPath))
 	}
 	if len(sandbox.Spec.TestOracle) > 0 {
-		initContainers = append(initContainers, r.buildTestOracleInitContainer(sandbox, toolsImage, mountPath))
+		initContainers = append(initContainers, r.buildTestOracleInitContainer(sandbox, toolsImage, mountPath, isV2Layout))
 	}
 	if len(sandbox.Spec.MCPServers) > 0 {
 		for _, server := range sandbox.Spec.MCPServers {
-			initContainers = append(initContainers, r.buildMCPSidecarContainer(server, mountPath, workspaceReadOnly))
+			initContainers = append(initContainers, r.buildMCPSidecarContainer(server, mountPath, workspaceReadOnly, isV2Layout))
 		}
 	}
 	if len(initContainers) > 0 {
@@ -2084,6 +2169,7 @@ func (r *SandboxReconciler) buildMCPSidecarContainer(
 	server sandboxesv1alpha1.MCPServerSpec,
 	mountPath string,
 	workspaceReadOnly bool,
+	isV2Layout bool,
 ) corev1.Container {
 	boolFalse := false
 	boolTrue := true
@@ -2097,11 +2183,7 @@ func (r *SandboxReconciler) buildMCPSidecarContainer(
 
 	if server.MountWorkspace {
 		sidecarReadOnly := server.MountWorkspaceReadOnly || workspaceReadOnly
-		sidecarMounts = append(sidecarMounts, corev1.VolumeMount{
-			Name:      "workspace-volume",
-			MountPath: mountPath,
-			ReadOnly:  sidecarReadOnly,
-		})
+		sidecarMounts = append(sidecarMounts, workspaceVolumeMount(mountPath, sidecarReadOnly, isV2Layout))
 	}
 
 	sidecarEnv := []corev1.EnvVar{
@@ -2411,7 +2493,7 @@ func (r *SandboxReconciler) buildToolsInitContainer(image string) corev1.Contain
 	}
 }
 
-func (r *SandboxReconciler) buildTestOracleInitContainer(sandbox *sandboxesv1alpha1.Sandbox, toolsImage, mountPath string) corev1.Container {
+func (r *SandboxReconciler) buildTestOracleInitContainer(sandbox *sandboxesv1alpha1.Sandbox, toolsImage, mountPath string, isV2Layout bool) corev1.Container {
 	boolFalse := false
 	boolTrue := true
 	uid := nonRootUID
@@ -2433,7 +2515,7 @@ func (r *SandboxReconciler) buildTestOracleInitContainer(sandbox *sandboxesv1alp
 			{Name: "BUDDY_TEST_ORACLE_JSON", Value: string(rawPatterns)},
 		},
 		VolumeMounts: []corev1.VolumeMount{
-			{Name: "workspace-volume", MountPath: mountPath, ReadOnly: true},
+			workspaceVolumeMount(mountPath, true, isV2Layout),
 			{Name: "pristine-tests", MountPath: "/pristine-tests", ReadOnly: false},
 		},
 		SecurityContext: &corev1.SecurityContext{
@@ -2451,7 +2533,7 @@ func (r *SandboxReconciler) buildTestOracleInitContainer(sandbox *sandboxesv1alp
 	}
 }
 
-func (r *SandboxReconciler) buildGitInitContainer(sandbox *sandboxesv1alpha1.Sandbox, mountPath string, gitSpec *sandboxesv1alpha1.GitRepositorySpec) corev1.Container {
+func (r *SandboxReconciler) buildGitInitContainer(sandbox *sandboxesv1alpha1.Sandbox, mountPath string, gitSpec *sandboxesv1alpha1.GitRepositorySpec, isV2Layout bool, homeSubPath string) corev1.Container {
 	boolFalse := false
 	boolTrue := true
 	uid := nonRootUID
@@ -2492,9 +2574,9 @@ func (r *SandboxReconciler) buildGitInitContainer(sandbox *sandboxesv1alpha1.San
 		Env:             envVars,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		VolumeMounts: []corev1.VolumeMount{
-			{Name: "workspace-volume", MountPath: mountPath},
+			workspaceVolumeMount(mountPath, false, isV2Layout),
 			{Name: "tmp-volume", MountPath: "/tmp"},
-			{Name: "home-volume", MountPath: defaultHomeDir},
+			homeVolumeMount(isV2Layout, homeSubPath),
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: &boolFalse,

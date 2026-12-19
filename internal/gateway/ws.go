@@ -118,6 +118,9 @@ func (h *WSHandler) SetPortForwardDialer(d PortForwardDialer) {
 
 // ExecHandler upgrades HTTP connection to WebSocket and multiplexes interactive terminal I/O.
 func (h *WSHandler) ExecHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.checkOrigin(w, r) {
+		return
+	}
 	ns, sbx, ok := h.validateRunningSandbox(w, r)
 	if !ok {
 		return
@@ -128,9 +131,6 @@ func (h *WSHandler) ExecHandler(w http.ResponseWriter, r *http.Request) {
 		cmdParams = []string{"/bin/sh"}
 	}
 	tty := r.URL.Query().Get("tty") != "false"
-	if !h.checkOrigin(w, r) {
-		return
-	}
 
 	wsConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -145,6 +145,7 @@ func (h *WSHandler) ExecHandler(w http.ResponseWriter, r *http.Request) {
 	principal, _ := PrincipalFromContext(r.Context())
 	h.server.registerScopedSession(sessionID, requestTokenID(r), principal.ID, ns, wsConn, sessionCancel)
 	defer h.server.deregisterSession(sessionID)
+	defer h.server.activityTracker.BeginExec(ns, sbx.Name)()
 
 	stdinReader, stdinWriter := io.Pipe()
 	defer func() { _ = stdinReader.Close() }()
@@ -230,8 +231,14 @@ func (h *WSHandler) validateRunningSandbox(w http.ResponseWriter, r *http.Reques
 		http.Error(w, fmt.Sprintf("Failed to get sandbox: %v", err), http.StatusInternalServerError)
 		return "", nil, false
 	}
-	if rejectSuspendedPodAccess(w, &sbx) {
-		return "", nil, false
+	if sandboxSuspensionBlocksPodAccess(&sbx) {
+		woken, err := wakeSandboxAndWait(r.Context(), h.client, ns, sbx.Name, defaultSandboxWakeTimeout)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to wake sandbox %s: %v", id, err), http.StatusConflict)
+			return "", nil, false
+		}
+		sbx = *woken
+		h.server.activityTracker.Touch(ns, sbx.Name)
 	}
 
 	if sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning {

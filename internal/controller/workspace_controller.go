@@ -447,6 +447,9 @@ func (r *WorkspaceReconciler) buildPersistentVolumeClaim(ws *sandboxesv1alpha1.W
 				labelManagedByKey: managedByValue,
 				labelWorkspaceKey: ws.Name,
 			},
+			Annotations: map[string]string{
+				sandboxesv1alpha1.PVCLayoutAnnotation: sandboxesv1alpha1.PVCLayoutV2,
+			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{
