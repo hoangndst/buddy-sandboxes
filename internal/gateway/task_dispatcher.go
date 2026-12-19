@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -1367,7 +1367,11 @@ func (d *TaskDispatcher) streamHarnessExec(
 				time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
 			}
 			if setErr != nil {
-				log.Printf("execution %s: failed to set waiting_for_input for %s: %v", execID, reqID, setErr)
+				slog.Error("failed to set waiting_for_input",
+					"execution_id", execID,
+					"request_id", reqID,
+					"err", setErr,
+				)
 				events.emit("error", map[string]string{
 					"message": fmt.Sprintf("failed to persist waiting_for_input state: %v", setErr),
 				})
@@ -1650,7 +1654,10 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 	}
 	if ss, ok := d.store.(skillStore); ok && strings.TrimSpace(namespace) != "" {
 		if skills, err := ss.ListSkills(writeCtx, namespace); err != nil {
-			log.Printf("list skills for namespace %s: %v", namespace, err)
+			slog.Warn("failed to list skills for namespace",
+				"namespace", namespace,
+				"err", err,
+			)
 		} else {
 			for _, sk := range skills {
 				if !sk.Enabled {
