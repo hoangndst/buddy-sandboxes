@@ -217,7 +217,7 @@ func executeDriverRun(
 }
 
 func isExpectedPostCompleteCloseErr(err error) bool {
-	if err == nil || errors.Is(err, os.ErrProcessDone) {
+	if err == nil || errors.Is(err, os.ErrProcessDone) || errors.Is(err, context.Canceled) {
 		return true
 	}
 	var exitErr *exec.ExitError
