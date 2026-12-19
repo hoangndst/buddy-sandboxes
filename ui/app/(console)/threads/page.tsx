@@ -1,7 +1,16 @@
+import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
 import type { Agent } from "@/app/(console)/agents/agent-types";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
 import { gatewayGet } from "@/lib/gateway";
 import type { Thread } from "./thread";
 import { ThreadsBrowser } from "./threads-browser";
@@ -33,9 +42,31 @@ export default async function Threads({
   ]);
   if (!threadsRes) redirect("/login");
   const agents = agentsRes?.agents ?? agentsRes?.items ?? [];
+  const activeAgent = agent ? agents.find((a) => a.id === agent) : undefined;
 
   return (
-    <ConsoleLayout fullWidth>
+    <ConsoleLayout
+      fullWidth
+      breadcrumb={
+        activeAgent ? (
+          <Breadcrumb>
+            <BreadcrumbList>
+              <BreadcrumbItem>
+                <BreadcrumbLink render={<Link href="/threads" />}>
+                  Threads
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbPage className="truncate">
+                  {activeAgent.name}
+                </BreadcrumbPage>
+              </BreadcrumbItem>
+            </BreadcrumbList>
+          </Breadcrumb>
+        ) : undefined
+      }
+    >
       <ThreadsBrowser
         agents={agents}
         threads={threadsRes.threads}

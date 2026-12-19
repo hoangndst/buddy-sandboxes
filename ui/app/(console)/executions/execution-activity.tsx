@@ -235,6 +235,14 @@ export function ExecutionActivity({
   const latestPhase = [...rows]
     .reverse()
     .find(([, f]) => f.type === "status")?.[1].data.phase;
+  const firstFileChangeKey = rows.find(([, f]) => f.type === "file_change")?.[0];
+  const groupedFileChanges = rows
+    .filter(([, f]) => f.type === "file_change")
+    .map(([, f]) => ({
+      path: f.data.path || "Changed file",
+      operation: f.data.op,
+      diff: f.data.diff,
+    }));
   const workingLabel =
     latestPhase === "waking"
       ? "Waking sandbox…"
@@ -406,7 +414,8 @@ export function ExecutionActivity({
               inline &&
               toolBlocks.length === 0 &&
               (["todowrite", "todoread", "apply_patch"].includes(lowerName) ||
-                /^\d+\s+todos?$/.test(lowerName))
+                /^\d+\s+todos?$/.test(lowerName) ||
+                lowerName.startsWith("success. updated the following files"))
             )
               return null;
             return (
@@ -492,18 +501,8 @@ export function ExecutionActivity({
             return <Plan key={key} entries={entries} />;
           }
           case "file_change":
-            return (
-              <FileTree
-                key={key}
-                files={[
-                  {
-                    path: d.path || "Changed file",
-                    operation: d.op,
-                    diff: d.diff,
-                  },
-                ]}
-              />
-            );
+            if (key !== firstFileChangeKey) return null;
+            return <FileTree key="file-tree-grouped" files={groupedFileChanges} />;
           case "file_tree":
             return (
               <FileTree
