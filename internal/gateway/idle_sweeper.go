@@ -16,7 +16,7 @@ import (
 
 const (
 	defaultSandboxWakeTimeout        = 90 * time.Second
-	defaultInputWaitSuspendThreshold = 30 * time.Minute
+	defaultInputWaitSuspendThreshold = 3 * time.Minute
 )
 
 type sandboxActivityEntry struct {

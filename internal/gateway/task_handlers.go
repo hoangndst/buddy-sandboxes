@@ -52,6 +52,7 @@ type TaskHandlers struct {
 	streams         streamLimits
 	inputs          *execInputRouter
 	activity        *SandboxActivityTracker
+	coldResume      coldResumeFunc
 	server          *Server
 	store           TaskStore
 	credentials     credentialIDLookup

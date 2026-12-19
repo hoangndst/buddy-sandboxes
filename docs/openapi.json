@@ -5500,7 +5500,7 @@
     },
     "/api/v1/executions/{id}/input": {
       "post": {
-        "description": "Records an approval decision or elicitation response for an execution in waiting_for_input status and forwards it to the runner control channel.",
+        "description": "Records an approval decision or elicitation response for an execution in waiting_for_input status and delivers it over the live runner control channel or wakes and resumes the sandbox session.",
         "operationId": "submitExecutionInput",
         "parameters": [
           {
@@ -5523,7 +5523,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5532,7 +5532,7 @@
                 }
               }
             },
-            "description": "Input accepted"
+            "description": "Input accepted (mode: warm or cold_resume)"
           },
           "409": {
             "description": "Execution is not waiting for input or request_id does not match"

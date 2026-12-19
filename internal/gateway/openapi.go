@@ -1234,11 +1234,11 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/executions/{id}/input",
 		Summary:       "Submit input for a paused execution",
-		Description:   "Records an approval decision or elicitation response for an execution in waiting_for_input status and forwards it to the runner control channel.",
-		DefaultStatus: http.StatusOK,
+		Description:   "Records an approval decision or elicitation response for an execution in waiting_for_input status and delivers it over the live runner control channel or wakes and resumes the sandbox session.",
+		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"Tasks"},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "Input accepted"},
+			"202": {Description: "Input accepted (mode: warm or cold_resume)"},
 			"409": {Description: "Execution is not waiting for input or request_id does not match"},
 		},
 	}, func(ctx context.Context, input *struct {

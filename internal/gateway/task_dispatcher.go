@@ -14,6 +14,7 @@ import (
 	"time"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -163,6 +164,13 @@ type TaskDispatcher struct {
 	activeCancels        map[string]context.CancelCauseFunc
 	activity             *SandboxActivityTracker
 	inputs               *execInputRouter
+	inputWaitWarmTimeout time.Duration
+	baseCtx              context.Context
+}
+
+type resumeSpec struct {
+	sessionID string
+	prompt    string
 }
 
 var (
@@ -261,6 +269,7 @@ func (d *TaskDispatcher) Start(ctx context.Context) {
 		return
 	}
 	d.running = true
+	d.baseCtx = ctx
 	d.mu.Unlock()
 
 	d.wg.Add(2)
@@ -405,7 +414,59 @@ func (d *TaskDispatcher) cleanupOrphanSandbox(ctx context.Context, orphan store.
 	}
 }
 
+// ResumeDetachedExecution wakes a parked execution's sandbox (when needed) and dispatches a
+// continuation turn using the persisted session ID and user-input continuation prompt.
+func (d *TaskDispatcher) ResumeDetachedExecution(
+	_ context.Context,
+	exec *store.Execution,
+	task *store.Task,
+	sessionID, prompt string,
+) error {
+	if exec == nil || task == nil {
+		return errors.New("execution and task are required for cold resume")
+	}
+	if d.store == nil {
+		return errors.New("task store is not configured")
+	}
+	d.mu.Lock()
+	baseCtx := d.baseCtx
+	d.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
+	execCopy := *exec
+	spec := &resumeSpec{sessionID: sessionID, prompt: prompt}
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		select {
+		case d.workerSem <- struct{}{}:
+			defer func() { <-d.workerSem }()
+		case <-baseCtx.Done():
+			return
+		}
+		if d.client != nil && execCopy.SandboxName != nil && *execCopy.SandboxName != "" {
+			if _, err := wakeSandboxAndWait(baseCtx, d.client, task.Namespace, *execCopy.SandboxName, defaultSandboxWakeTimeout); err != nil {
+				exitCode := 1
+				_, _ = d.store.CompleteExecution(baseCtx, execCopy.ID, store.ExecutionResult{
+					Status:       statusFailed,
+					ExitCode:     &exitCode,
+					ErrorMessage: fmt.Sprintf("wake sandbox for resume: %v", err),
+				}, "")
+				return
+			}
+		}
+		d.runExecutionWithResume(baseCtx, &execCopy, spec)
+	}()
+	return nil
+}
+
 func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution) {
+	d.runExecutionWithResume(ctx, exec, nil)
+}
+
+func (d *TaskDispatcher) runExecutionWithResume(ctx context.Context, exec *store.Execution, resume *resumeSpec) {
 	execCtx, cancelExec := context.WithCancelCause(ctx)
 	defer cancelExec(nil)
 
@@ -486,7 +547,7 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 	if customRunner != nil {
 		result, runErr = customRunner(execCtx, exec, profile)
 	} else {
-		result, runErr = d.executeHarness(execCtx, task, exec, profile)
+		result, runErr = d.executeHarnessWithResume(execCtx, task, exec, profile, resume)
 	}
 
 	if errors.Is(context.Cause(execCtx), errTaskCancelled) {
@@ -508,6 +569,15 @@ func (d *TaskDispatcher) runExecution(ctx context.Context, exec *store.Execution
 		d.finishBudgetExceededExecution(ctx, task, exec, result)
 		return
 	}
+	if result.Status == statusWaitingForInput {
+		// Detached while parked for user input: leave executions.status='waiting_for_input'
+		// intact without calling CompleteExecution so retry/task completion logic does not fire.
+		return
+	}
+	d.finalizeExecution(ctx, execCtx, task, exec, result, runErr)
+}
+
+func (d *TaskDispatcher) finalizeExecution(ctx, execCtx context.Context, task *store.Task, exec *store.Execution, result store.ExecutionResult, runErr error) {
 	if ctx.Err() != nil {
 		if result.Status == statusBudgetExceeded {
 			if result.ErrorMessage == "" {
@@ -959,7 +1029,26 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 	}), nil
 }
 
+func applyResumeSpec(task *store.Task, agent *agents.Agent, resume *resumeSpec) *store.Task {
+	if resume == nil {
+		return task
+	}
+	if resume.sessionID != "" {
+		agent.HarnessSessionID = resume.sessionID
+	}
+	if resume.prompt != "" {
+		copied := *task
+		copied.Prompt = resume.prompt
+		return &copied
+	}
+	return task
+}
+
 func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent) (result store.ExecutionResult, retErr error) {
+	return d.executeHarnessWithResume(ctx, task, exec, profile, nil)
+}
+
+func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, resume *resumeSpec) (result store.ExecutionResult, retErr error) {
 	if profile == nil {
 		exitCode := 1
 		err := errors.New("agent profile is required for headless task execution")
@@ -1017,7 +1106,8 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 			agent.HarnessSessionID, agent.SessionFingerprint = th.HarnessSessionID, th.SessionFingerprint
 		}
 	}
-	plan, err := agents.PlanWithExecution(task, exec, agent, harness)
+	planTask := applyResumeSpec(task, agent, resume)
+	plan, err := agents.PlanWithExecution(planTask, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
 		return store.ExecutionResult{
@@ -1126,7 +1216,15 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	stdout := &lineCapture{sink: events, logs: logWriter, stream: "stdout", prefix: prefix}
 	stderr := &lineCapture{sink: events, logs: logWriter, stream: "stderr"}
 	events.phase("running")
-	exitCode, execErr := d.streamHarnessExec(ctx, harnessCtx, exec.ID, runner, harnessCmd, events, logWriter, stdout, stderr, prefix)
+	exitCode, execErr, detached := d.streamHarnessExec(ctx, harnessCtx, exec.ID, runner, harnessCmd, events, logWriter, stdout, stderr, prefix)
+	if detached {
+		stdout.close()
+		stderr.close()
+		_ = logWriter.Close()
+		return store.ExecutionResult{
+			Status: statusWaitingForInput,
+		}, nil
+	}
 	stdout.close()
 	stderr.close()
 	events.phase("verifying")
@@ -1155,28 +1253,114 @@ func (d *TaskDispatcher) streamHarnessExec(
 	logWriter *liveLogWriter,
 	stdout, stderr *lineCapture,
 	prefix string,
-) (int, error) {
+) (int, error, bool) {
 	if d.inputs == nil {
-		return d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
+		code, err := d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
+		return code, err, false
 	}
+	streamCtx, cancelStream := context.WithCancel(harnessCtx)
+	defer cancelStream()
+
 	stdinR, stdinW := io.Pipe()
 	defer func() { _ = stdinR.Close() }()
-	unreg := d.inputs.register(execID, stdinW)
-	defer unreg()
 	defer func() { _ = stdinW.Close() }()
+
+	warmTimeout := d.inputWaitWarmTimeout
+	if warmTimeout <= 0 {
+		warmTimeout = defaultInputWaitSuspendThreshold
+	}
+
+	var waitMu sync.Mutex
+	var waitingReqID string
+	var detached bool
+	var waitTimer *time.Timer
+	defer func() {
+		waitMu.Lock()
+		if waitTimer != nil {
+			waitTimer.Stop()
+		}
+		waitMu.Unlock()
+	}()
+
+	unreg := d.inputs.registerWithHook(execID, stdinW, func(frame drivers.ControlFrame) {
+		if frame.Type != drivers.ControlInputResponse {
+			return
+		}
+		waitMu.Lock()
+		if frame.RequestID == "" || waitingReqID == frame.RequestID {
+			waitingReqID = ""
+			if waitTimer != nil {
+				waitTimer.Stop()
+				waitTimer = nil
+			}
+		}
+		waitMu.Unlock()
+	})
+	defer unreg()
+
 	stdout.sink = events
 	stdout.logs = logWriter
 	stdout.stream = "stdout"
 	stdout.prefix = prefix
 	stdout.onInputRequired = func(reqID string) {
-		if is, ok := d.store.(executionInputStore); ok && reqID != "" {
+		if reqID == "" {
+			return
+		}
+		if is, ok := d.store.(executionInputStore); ok {
 			_ = is.SetExecutionWaitingForInput(ctx, execID, reqID)
 		}
 		if d.activity != nil {
 			d.activity.BeginInputWait(runner.Namespace(), runner.SandboxName())
 		}
+		waitMu.Lock()
+		waitingReqID = reqID
+		if waitTimer != nil {
+			waitTimer.Stop()
+		}
+		waitTimer = time.AfterFunc(warmTimeout, func() {
+			waitMu.Lock()
+			stillWaiting := waitingReqID == reqID
+			waitMu.Unlock()
+			if !stillWaiting {
+				return
+			}
+			cur, getErr := d.store.GetExecution(context.Background(), execID)
+			if getErr != nil || cur == nil || cur.Status != statusWaitingForInput || cur.PendingInputRequestID != reqID {
+				return
+			}
+			waitMu.Lock()
+			if waitingReqID != reqID {
+				waitMu.Unlock()
+				return
+			}
+			detached = true
+			waitMu.Unlock()
+			cancelStream()
+		})
+		waitMu.Unlock()
 	}
-	return d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
+
+	code, err := d.executor.StreamExec(streamCtx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
+	waitMu.Lock()
+	reqID := waitingReqID
+	isDetached := detached
+	waitMu.Unlock()
+	if reqID != "" && !isDetached {
+		if cur, getErr := d.store.GetExecution(context.Background(), execID); getErr == nil && cur != nil && cur.Status == statusWaitingForInput && cur.PendingInputRequestID == reqID {
+			isDetached = true
+		}
+	}
+	if isDetached {
+		if d.activity != nil {
+			d.activity.EndInputWait(runner.Namespace(), runner.SandboxName())
+		}
+		events.emit(eventTypeStatus, map[string]string{
+			"phase":      "waiting_for_input_detached",
+			"request_id": reqID,
+		})
+		return 0, nil, true
+	}
+	return code, err, false
 }
 
 func (d *TaskDispatcher) finishHarnessExecution(

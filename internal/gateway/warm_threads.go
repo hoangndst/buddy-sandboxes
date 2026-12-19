@@ -21,7 +21,10 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
-const labelThreadID = "sandboxes.buddy.io/thread-id"
+const (
+	statusWaitingForInput = "waiting_for_input"
+	labelThreadID         = "sandboxes.buddy.io/thread-id"
+)
 
 type warmThreadStore interface {
 	GetThread(ctx context.Context, id string) (*store.Thread, error)

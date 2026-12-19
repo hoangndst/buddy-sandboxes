@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -22,9 +23,12 @@ type executionInputStore interface {
 	AppendExecutionEvent(ctx context.Context, id string, event store.ExecutionEvent) (store.ExecutionEvent, error)
 }
 
+type coldResumeFunc func(ctx context.Context, exec *store.Execution, task *store.Task, sessionID, prompt string) error
+
 type controlWriter struct {
-	mu sync.Mutex
-	w  io.WriteCloser
+	mu          sync.Mutex
+	w           io.WriteCloser
+	onDelivered func(drivers.ControlFrame)
 }
 
 // execInputRouter holds live exec stdin handles for active executions so POST /executions/{id}/input
@@ -35,10 +39,14 @@ type execInputRouter struct {
 }
 
 func (r *execInputRouter) register(execID string, w io.WriteCloser) func() {
+	return r.registerWithHook(execID, w, nil)
+}
+
+func (r *execInputRouter) registerWithHook(execID string, w io.WriteCloser, onDelivered func(drivers.ControlFrame)) func() {
 	if r == nil || execID == "" || w == nil {
 		return func() {}
 	}
-	cw := &controlWriter{w: w}
+	cw := &controlWriter{w: w, onDelivered: onDelivered}
 	r.mu.Lock()
 	if r.writers == nil {
 		r.writers = make(map[string]*controlWriter)
@@ -83,9 +91,14 @@ func (r *execInputRouter) send(execID string, frame drivers.ControlFrame) bool {
 		return false
 	}
 	cw.mu.Lock()
-	defer cw.mu.Unlock()
-	if _, err := cw.w.Write(append(raw, '\n')); err != nil {
+	_, err = cw.w.Write(append(raw, '\n'))
+	cb := cw.onDelivered
+	cw.mu.Unlock()
+	if err != nil {
 		return false
+	}
+	if cb != nil {
+		cb(frame)
 	}
 	return true
 }
@@ -95,6 +108,62 @@ type executionInputRequest struct {
 	Decision  string         `json:"decision,omitempty"`
 	Answers   map[string]any `json:"answers,omitempty"`
 	Message   string         `json:"message,omitempty"`
+}
+
+func findInputRequiredEvent(ctx context.Context, db TaskStore, execID, requestID string) map[string]any {
+	reader, ok := db.(eventReader)
+	if !ok {
+		return nil
+	}
+	after := 0
+	for {
+		events, err := reader.ExecutionEvents(ctx, execID, after)
+		if err != nil || len(events) == 0 {
+			return nil
+		}
+		for _, ev := range events {
+			after = ev.Seq
+			if ev.Type != drivers.EventInputRequired {
+				continue
+			}
+			var data map[string]any
+			if json.Unmarshal(ev.Data, &data) != nil {
+				continue
+			}
+			if fmt.Sprint(data["request_id"]) == requestID {
+				return data
+			}
+		}
+		if len(events) < 64 {
+			return nil
+		}
+	}
+}
+
+func buildInputContinuationPrompt(req executionInputRequest, orig map[string]any) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The user has responded to your pending input request (%s).\n", req.RequestID)
+	if orig != nil {
+		if tool, ok := orig["tool"].(string); ok && tool != "" {
+			fmt.Fprintf(&b, "Tool: %s\n", tool)
+		}
+		if prompt, ok := orig["prompt"].(string); ok && prompt != "" {
+			fmt.Fprintf(&b, "Prompt: %s\n", prompt)
+		}
+	}
+	if req.Decision != "" {
+		fmt.Fprintf(&b, "Decision: %s\n", req.Decision)
+	}
+	if len(req.Answers) > 0 {
+		if raw, err := json.Marshal(req.Answers); err == nil {
+			fmt.Fprintf(&b, "Answers: %s\n", raw)
+		}
+	}
+	if strings.TrimSpace(req.Message) != "" {
+		fmt.Fprintf(&b, "Message: %s\n", strings.TrimSpace(req.Message))
+	}
+	b.WriteString("Proceed directly using this response without re-asking for this approval.")
+	return b.String()
 }
 
 func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
@@ -136,11 +205,6 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.inputs.has(id) {
-		writeJSONError(w, http.StatusConflict, "Execution input channel is not connected")
-		return
-	}
-
 	// Atomically verify execution is waiting_for_input with matching request_id.
 	if err := inputStore.ConsumeExecutionInput(ctx, id, req.RequestID); err != nil {
 		if errors.Is(err, store.ErrInputNotWaiting) {
@@ -151,7 +215,7 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Persist response event before forwarding the control frame to exec stdin.
+	// Persist response event before forwarding or waking.
 	rawData, err := json.Marshal(req)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to encode input response")
@@ -166,13 +230,31 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	delivered := h.inputs.send(id, drivers.ControlFrame{
+	mode := "warm"
+	frame := drivers.ControlFrame{
 		Type:      drivers.ControlInputResponse,
 		RequestID: req.RequestID,
 		Decision:  req.Decision,
 		Answers:   req.Answers,
 		Message:   req.Message,
-	})
+	}
+	if !h.inputs.send(id, frame) {
+		mode = "cold_resume"
+		orig := findInputRequiredEvent(ctx, h.store, id, req.RequestID)
+		contPrompt := buildInputContinuationPrompt(req, orig)
+		sessionID := ""
+		if exec.ThreadID != nil && *exec.ThreadID != "" {
+			if ws, ok := h.store.(warmThreadStore); ok {
+				if th, thErr := ws.GetThread(ctx, *exec.ThreadID); thErr == nil && th != nil {
+					sessionID = th.HarnessSessionID
+				}
+			}
+		}
+		if err := h.dispatchColdResume(ctx, exec, task, sessionID, contPrompt); err != nil {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to resume execution: %v", err))
+			return
+		}
+	}
 
 	if h.activity != nil && exec.SandboxName != nil && *exec.SandboxName != "" {
 		h.activity.EndInputWait(task.Namespace, *exec.SandboxName)
@@ -180,11 +262,23 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"execution_id": id,
 		"request_id":   req.RequestID,
-		"status":       "running",
-		"delivered":    delivered,
+		"status":       "accepted",
+		"mode":         mode,
 	})
+}
+
+func (h *TaskHandlers) dispatchColdResume(
+	ctx context.Context,
+	exec *store.Execution,
+	task *store.Task,
+	sessionID, prompt string,
+) error {
+	if h.coldResume == nil {
+		return errors.New("cold resume dispatcher is not configured")
+	}
+	return h.coldResume(ctx, exec, task, sessionID, prompt)
 }
