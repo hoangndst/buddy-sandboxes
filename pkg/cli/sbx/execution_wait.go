@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,18 +51,27 @@ type taskWaitSummary struct {
 }
 
 type waitTracker struct {
-	client   *client.Client
-	opts     taskWaitOptions
-	out      io.Writer
-	errOut   io.Writer
-	reader   *bufio.Reader
-	summary  taskWaitSummary
-	msgBuf   strings.Builder
-	lastErr  string
-	exitCode int
+	client        *client.Client
+	opts          taskWaitOptions
+	out           io.Writer
+	errOut        io.Writer
+	reader        *bufio.Reader
+	mu            sync.Mutex
+	wg            sync.WaitGroup
+	summary       taskWaitSummary
+	chunks        strings.Builder
+	finalText     string
+	lastSeq       int
+	submittedReqs map[string]bool
+	lastErr       string
+	exitCode      int
+	cancelStream  context.CancelFunc
 }
 
 func (w *waitTracker) handleEvent(ctx context.Context, ev client.ExecutionEvent) error {
+	if ev.Seq > w.lastSeq {
+		w.lastSeq = ev.Seq
+	}
 	w.summary.EventCounts[ev.Type]++
 	switch ev.Type {
 	case "status":
@@ -73,12 +83,7 @@ func (w *waitTracker) handleEvent(ctx context.Context, ev client.ExecutionEvent)
 			}
 		}
 	case "message":
-		if txt := eventMessageText(ev.Data); txt != "" {
-			w.msgBuf.WriteString(txt)
-			if !w.opts.outputJSON {
-				_, _ = fmt.Fprint(w.out, txt)
-			}
-		}
+		w.handleMessage(ev.Data)
 	case "tool_call", "tool_result":
 		if !w.opts.outputJSON {
 			_, _ = fmt.Fprintf(w.errOut, "[%s] %s\n", ev.Type, string(ev.Data))
@@ -87,7 +92,7 @@ func (w *waitTracker) handleEvent(ctx context.Context, ev client.ExecutionEvent)
 		var em map[string]any
 		if json.Unmarshal(ev.Data, &em) == nil {
 			if m, ok := em["message"].(string); ok && m != "" {
-				w.lastErr = m
+				w.setLastErr(m)
 			}
 		}
 		if !w.opts.outputJSON {
@@ -97,6 +102,49 @@ func (w *waitTracker) handleEvent(ctx context.Context, ev client.ExecutionEvent)
 		return w.handleInputRequired(ctx, ev.Data)
 	}
 	return nil
+}
+
+func (w *waitTracker) setLastErr(msg string) {
+	w.mu.Lock()
+	w.lastErr = msg
+	w.mu.Unlock()
+}
+
+func (w *waitTracker) setFailure(msg string) {
+	w.mu.Lock()
+	w.lastErr = msg
+	w.summary.Status = waitStatusFailed
+	w.exitCode = 1
+	cancel := w.cancelStream
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *waitTracker) handleMessage(raw json.RawMessage) {
+	txt, isFinal, isBlock := extractCLIEventMessageText(raw)
+	if txt == "" {
+		return
+	}
+	if isFinal {
+		hadChunks := w.chunks.Len() > 0
+		w.finalText = txt
+		if !w.opts.outputJSON && !hadChunks {
+			_, _ = fmt.Fprint(w.out, txt)
+		}
+		return
+	}
+	if isBlock && w.chunks.Len() > 0 {
+		w.chunks.WriteString("\n\n")
+		if !w.opts.outputJSON {
+			_, _ = fmt.Fprint(w.out, "\n\n")
+		}
+	}
+	w.chunks.WriteString(txt)
+	if !w.opts.outputJSON {
+		_, _ = fmt.Fprint(w.out, txt)
+	}
 }
 
 func (w *waitTracker) handleStatus(raw json.RawMessage) error {
@@ -115,15 +163,19 @@ func (w *waitTracker) handleStatus(raw json.RawMessage) error {
 	switch phase {
 	case waitStatusFailed:
 		if eStr, ok := st["error"].(string); ok && eStr != "" {
-			w.lastErr = eStr
+			w.setLastErr(eStr)
 		}
+		w.mu.Lock()
 		w.summary.Status = waitStatusFailed
 		w.exitCode = 1
+		w.mu.Unlock()
 		return errStreamTerminal
 	case "finished":
+		w.mu.Lock()
 		if w.summary.Status == "" {
 			w.summary.Status = waitStatusCompleted
 		}
+		w.mu.Unlock()
 		return errStreamTerminal
 	}
 	return nil
@@ -134,24 +186,37 @@ func (w *waitTracker) handleInputRequired(ctx context.Context, raw json.RawMessa
 	_ = json.Unmarshal(raw, &req)
 	reqID := fmt.Sprint(req["request_id"])
 	if w.opts.autoApprove || w.opts.autoDeny {
+		if w.submittedReqs[reqID] {
+			return nil
+		}
+		w.submittedReqs[reqID] = true
 		decision := decisionApprove
 		if w.opts.autoDeny {
 			decision = decisionDeny
 		}
 		if w.opts.approveDelay > 0 {
-			select {
-			case <-time.After(w.opts.approveDelay):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+			w.wg.Add(1)
+			go func() {
+				defer w.wg.Done()
+				select {
+				case <-time.After(w.opts.approveDelay):
+				case <-ctx.Done():
+					return
+				}
+				if _, err := w.client.SubmitExecutionInput(ctx, w.summary.ExecutionID, client.ExecutionInputRequest{
+					RequestID: reqID,
+					Decision:  decision,
+				}); err != nil {
+					w.setFailure(fmt.Sprintf("submit input: %v", err))
+				}
+			}()
+			return nil
 		}
 		if _, err := w.client.SubmitExecutionInput(ctx, w.summary.ExecutionID, client.ExecutionInputRequest{
 			RequestID: reqID,
 			Decision:  decision,
 		}); err != nil {
-			w.lastErr = fmt.Sprintf("submit input: %v", err)
-			w.summary.Status = waitStatusFailed
-			w.exitCode = 1
+			w.setFailure(fmt.Sprintf("submit input: %v", err))
 			return errStreamTerminal
 		}
 		return nil
@@ -193,20 +258,29 @@ func waitForExecutionID(ctx context.Context, c *client.Client, taskID string) (s
 	}
 }
 
-func eventMessageText(raw json.RawMessage) string {
+func extractCLIEventMessageText(raw json.RawMessage) (text string, isFinal, isBlock bool) {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
-		return ""
+		return "", false, false
 	}
 	if txt, ok := m["text"].(string); ok && txt != "" {
-		return txt
+		final, _ := m["final"].(bool)
+		_, isDelta := m["delta"]
+		return txt, final, !final && !isDelta
 	}
 	if content, ok := m["content"].(map[string]any); ok {
-		if txt, ok := content["text"].(string); ok && txt != "" {
-			return txt
+		if typ, _ := content["type"].(string); typ == "" || typ == "text" {
+			if txt, ok := content["text"].(string); ok && txt != "" {
+				return txt, false, false
+			}
 		}
 	}
-	return ""
+	return "", false, false
+}
+
+func eventMessageText(raw json.RawMessage) string {
+	txt, _, _ := extractCLIEventMessageText(raw)
+	return txt
 }
 
 func waitForTaskExecution(
@@ -224,16 +298,20 @@ func waitForTaskExecution(
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	streamCtx, cancelStream := context.WithCancel(waitCtx)
+	defer cancelStream()
 
 	threadID := ""
 	if task.ThreadID != nil {
 		threadID = *task.ThreadID
 	}
 	wt := &waitTracker{
-		client: c,
-		opts:   opts,
-		out:    out,
-		errOut: errOut,
+		client:        c,
+		opts:          opts,
+		out:           out,
+		errOut:        errOut,
+		submittedReqs: make(map[string]bool),
+		cancelStream:  cancelStream,
 		summary: taskWaitSummary{
 			ThreadID:    threadID,
 			TaskID:      task.ID,
@@ -254,27 +332,59 @@ func waitForTaskExecution(
 	}
 	wt.summary.ExecutionID = execID
 
-	streamErr := c.StreamExecutionEvents(waitCtx, execID, 0, func(ev client.ExecutionEvent) error {
-		return wt.handleEvent(waitCtx, ev)
-	})
-	if streamErr != nil && !errors.Is(streamErr, errStreamTerminal) {
-		switch {
-		case errors.Is(streamErr, context.DeadlineExceeded):
-			wt.summary.Status = "timeout"
-			wt.summary.Error = streamErr.Error()
-			wt.exitCode = 2
-		case errors.Is(streamErr, context.Canceled):
-			wt.summary.Status = "cancelled"
-			wt.exitCode = 1
-		default:
-			wt.summary.Status = waitStatusFailed
-			wt.summary.Error = streamErr.Error()
-			wt.exitCode = 1
-		}
-	}
+	streamErr := wt.streamUntilTerminal(streamCtx, c, execID)
+	cancelStream()
+	wt.wg.Wait()
+	wt.applyStreamError(streamErr)
 
 	wt.finalize(c, execID, start)
 	return wt.exitCode, nil
+}
+
+func (w *waitTracker) streamUntilTerminal(ctx context.Context, c *client.Client, execID string) error {
+	for {
+		streamErr := c.StreamExecutionEvents(ctx, execID, w.lastSeq, func(ev client.ExecutionEvent) error {
+			return w.handleEvent(ctx, ev)
+		})
+		if streamErr != nil {
+			return streamErr
+		}
+		if exec, err := c.GetExecution(ctx, execID); err == nil && exec != nil {
+			switch exec.Status {
+			case apiv1.ExecutionStateSucceeded, apiv1.ExecutionStateFailed, apiv1.ExecutionStateCancelled:
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func (w *waitTracker) applyStreamError(streamErr error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if streamErr == nil || errors.Is(streamErr, errStreamTerminal) {
+		return
+	}
+	if w.summary.Status == waitStatusFailed && w.exitCode != 0 {
+		return
+	}
+	switch {
+	case errors.Is(streamErr, context.DeadlineExceeded):
+		w.summary.Status = "timeout"
+		w.summary.Error = streamErr.Error()
+		w.exitCode = 2
+	case errors.Is(streamErr, context.Canceled):
+		w.summary.Status = "cancelled"
+		w.exitCode = 1
+	default:
+		w.summary.Status = waitStatusFailed
+		w.summary.Error = streamErr.Error()
+		w.exitCode = 1
+	}
 }
 
 func (w *waitTracker) finalize(c *client.Client, execID string, start time.Time) {
@@ -296,7 +406,11 @@ func (w *waitTracker) finalize(c *client.Client, execID string, start time.Time)
 		}
 	}
 	if w.summary.Response == "" {
-		w.summary.Response = w.msgBuf.String()
+		if w.finalText != "" {
+			w.summary.Response = w.finalText
+		} else {
+			w.summary.Response = w.chunks.String()
+		}
 	}
 	if w.summary.Error == "" {
 		w.summary.Error = w.lastErr
@@ -305,7 +419,7 @@ func (w *waitTracker) finalize(c *client.Client, execID string, start time.Time)
 		w.exitCode = 1
 	}
 	w.summary.DurationMs = time.Since(start).Milliseconds()
-	if !w.opts.outputJSON && w.msgBuf.Len() > 0 {
+	if !w.opts.outputJSON && (w.chunks.Len() > 0 || w.finalText != "") {
 		_, _ = fmt.Fprintln(w.out)
 	}
 	writeWaitSummary(w.out, w.summary, w.opts.outputJSON)
