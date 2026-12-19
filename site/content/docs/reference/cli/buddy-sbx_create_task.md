@@ -34,16 +34,23 @@ buddy-sbx create task [flags]
 
 ```
   -a, --agent string              Agent ID (required unless --thread is set)
+      --approve-delay string      Delay before auto-approve/auto-deny (e.g. 3m10s)
+      --auto-approve              Automatically approve input_required permission prompts
+      --auto-deny                 Automatically deny input_required permission prompts
   -b, --branch string             Target git branch
       --credential-id string      Provider credential ID override
+  -f, --follow                    Alias for --wait
   -h, --help                      help for task
       --max-attempts int          Maximum execution attempts (default 1)
       --max-cost int              Maximum cost budget in cents
       --max-tokens int            Maximum total tokens budget (input + output)
       --max-turns int             Maximum agent turns budget
+  -o, --output string             Output format when --wait is enabled (json)
   -p, --prompt string             Task instructions for the agent (required)
       --test-oracle stringArray   Protected test paths or globs (repeatable)
       --thread string             Thread ID to continue a multi-turn conversation
+      --timeout string            Maximum wait duration when --wait is enabled (default "5m")
+      --wait                      Stream SSE events until the execution reaches a terminal state
   -w, --workspace string          Target workspace name (optional; uses ephemeral scratch workspace if omitted)
 ```
 

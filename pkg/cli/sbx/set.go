@@ -43,6 +43,7 @@ Supported subcommands:
 	cmd.AddCommand(newSetNamespaceCmd(opt))
 	cmd.AddCommand(newSetMemberRoleCmd(opt))
 	cmd.AddCommand(newSetThreadCmd(opt))
+	cmd.AddCommand(newSetExecutionCmd(opt))
 	cmd.AddCommand(newSetAgentMemoryCmd(opt))
 
 	return cmd
