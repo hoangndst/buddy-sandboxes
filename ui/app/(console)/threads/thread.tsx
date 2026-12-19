@@ -13,7 +13,36 @@ import {
   MessageResponse,
 } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  ArrowUpIcon,
+  ChatCircleDotsIcon,
+  InfoIcon,
+} from "@phosphor-icons/react";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group";
+import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import {
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  EmptyDescription,
+} from "@/components/ui/empty";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Table, TableBody, TableRow, TableCell } from "@/components/ui/table";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -38,6 +67,8 @@ export type Thread = {
   status: string;
   warmState?: string;
   updatedAt: string;
+  namespace?: string;
+  workspaceName?: string;
 };
 type Turn = {
   taskId: string;
@@ -139,6 +170,8 @@ export function Transcript({ thread, turns }: ThreadData) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
   const last = turns.at(-1);
   const running =
@@ -157,64 +190,194 @@ export function Transcript({ thread, turns }: ThreadData) {
     const timer = setInterval(() => router.refresh(), running ? 3000 : 30000);
     return () => clearInterval(timer);
   }, [running, thread.warmState, router]);
+  const suggestions = [
+    "Summarize what we have done so far",
+    "What should I try next?",
+    "Continue from the last failure",
+    "List open risks in this thread",
+  ];
+  const title = thread.title?.trim() || "Untitled thread";
+  const suggest = (value: string) => {
+    setText(value);
+    composerRef.current?.focus();
+  };
   return (
-    <div className="mx-auto flex h-[calc(100dvh-8rem)] w-full max-w-4xl flex-col gap-4">
-      <header className="flex flex-wrap items-center gap-2">
-        <h1 className="truncate text-2xl font-medium">
-          {thread.title || thread.id}
-        </h1>
-        <ThreadState thread={thread} />
-        <span className="text-sm text-muted-foreground">
-          {thread.agentName}
-        </span>
-      </header>
-      <Conversation className="min-h-0">
-        <ConversationContent>
-          {turns.map((t) => (
-            <section
-              key={t.taskId}
-              className="grid min-w-0 gap-3 wrap-anywhere"
-            >
-              <Message from="user">
-                <MessageContent className="whitespace-pre-wrap">
-                  {t.prompt}
-                </MessageContent>
-              </Message>
-              {t.executionId ? (
-                <ExecutionActivity
-                  key={t.executionId}
-                  id={t.executionId}
-                  live={running && t === last}
-                  initialStatus={t.status}
-                  fallbackResponse={t.response}
-                  inline
-                />
-              ) : (
-                t.response && (
-                  <Message from="assistant">
-                    <MessageContent>
-                      <MessageResponse>{t.response}</MessageResponse>
-                    </MessageContent>
-                  </Message>
-                )
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col gap-4 overflow-hidden">
+      <header className="flex min-w-0 shrink-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Avatar>
+            <AvatarImage src="/buddy-favicon-180.png" alt="" />
+            <AvatarFallback>
+              {(thread.agentName || "Assistant").slice(0, 1)}
+            </AvatarFallback>
+          </Avatar>
+          <h1 className="truncate text-sm font-medium">{title}</h1>
+          {(running ||
+            [
+              "sleeping",
+              "idle_cold",
+              "idle_warm",
+              "waking",
+              "waiting_for_input_detached",
+            ].includes(thread.warmState?.toLowerCase() ?? "")) && (
+            <ThreadState thread={thread} />
+          )}
+        </div>
+        <Sheet>
+          <SheetTrigger
+            render={
+              <Button variant="outline" size="sm" aria-label="Thread details" />
+            }
+          >
+            <InfoIcon data-icon="inline-start" />
+            Details
+          </SheetTrigger>
+          <SheetContent className="overflow-y-auto">
+            <SheetHeader>
+              <SheetTitle>Thread details</SheetTitle>
+              <SheetDescription>
+                Agent, workspace, and session information.
+              </SheetDescription>
+            </SheetHeader>
+            <div className="flex min-w-0 flex-col gap-4 px-4 pb-4">
+              <Table>
+                <TableBody>
+                  <TableRow>
+                    <TableCell>Title</TableCell>
+                    <TableCell className="whitespace-normal wrap-anywhere">
+                      {title}
+                    </TableCell>
+                  </TableRow>
+                  <TableRow>
+                    <TableCell>Status</TableCell>
+                    <TableCell>
+                      <ThreadState thread={thread} />
+                    </TableCell>
+                  </TableRow>
+                  {[
+                    ["Agent", thread.agentName],
+                    ["Workspace", thread.workspaceName],
+                    ["Namespace", thread.namespace],
+                    [
+                      "Updated",
+                      thread.updatedAt
+                        ? new Date(thread.updatedAt).toLocaleString()
+                        : undefined,
+                    ],
+                    ["Thread ID", thread.id],
+                  ]
+                    .filter(([, v]) => v)
+                    .map(([label, value]) => (
+                      <TableRow key={label}>
+                        <TableCell>{label}</TableCell>
+                        <TableCell className="whitespace-normal wrap-anywhere">
+                          {value}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                </TableBody>
+              </Table>
+              {thread.agentId && (
+                <Button
+                  variant="outline"
+                  nativeButton={false}
+                  render={
+                    <Link
+                      href={"/agents/" + encodeURIComponent(thread.agentId)}
+                    />
+                  }
+                >
+                  View agent
+                </Button>
               )}
-              <Link
-                className="w-fit text-xs text-muted-foreground hover:underline"
-                href={
-                  t.executionId
-                    ? "/executions/" +
-                      encodeURIComponent(t.executionId) +
-                      "?tab=activity"
-                    : "/tasks/" + encodeURIComponent(t.taskId)
-                }
+            </div>
+          </SheetContent>
+        </Sheet>
+      </header>
+      <Separator />
+      {turns.length === 0 ? (
+        <Empty className="min-h-0 px-0">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <ChatCircleDotsIcon />
+            </EmptyMedia>
+            <EmptyTitle>
+              {thread.status === "archived"
+                ? "No turns recorded"
+                : "Start the thread"}
+            </EmptyTitle>
+            <EmptyDescription>
+              {thread.status === "archived"
+                ? "This archived thread has no recorded messages."
+                : "Send a message, or pick a suggestion below."}
+            </EmptyDescription>
+          </EmptyHeader>
+          {thread.status === "active" && (
+            <div className="flex max-w-full flex-wrap justify-center gap-2">
+              {suggestions.map((suggestion) => (
+                <Button
+                  key={suggestion}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => suggest(suggestion)}
+                >
+                  {suggestion}
+                </Button>
+              ))}
+            </div>
+          )}
+        </Empty>
+      ) : (
+        <Conversation className="min-h-0">
+          <ConversationContent className="px-0 py-4">
+            {turns.map((t) => (
+              <section
+                key={t.taskId}
+                className="grid min-w-0 gap-3 wrap-anywhere"
               >
-                {t.status}
-              </Link>
-            </section>
-          ))}
-        </ConversationContent>
-        <ConversationScrollButton />
-      </Conversation>
+                <Message from="user">
+                  <MessageContent className="whitespace-pre-wrap">
+                    {t.prompt}
+                  </MessageContent>
+                </Message>
+                {t.executionId ? (
+                  <ExecutionActivity
+                    key={t.executionId}
+                    id={t.executionId}
+                    live={running && t === last}
+                    initialStatus={t.status.replaceAll("_", " ")}
+                    fallbackResponse={t.response}
+                    inline
+                  />
+                ) : (
+                  t.response && (
+                    <Message from="assistant">
+                      <MessageContent>
+                        <MessageResponse>{t.response}</MessageResponse>
+                      </MessageContent>
+                    </Message>
+                  )
+                )}
+                <Link
+                  className="w-fit text-xs text-muted-foreground hover:underline"
+                  href={
+                    t.executionId
+                      ? "/executions/" +
+                        encodeURIComponent(t.executionId) +
+                        "?tab=activity"
+                      : "/tasks/" + encodeURIComponent(t.taskId)
+                  }
+                >
+                  {t.status.replaceAll("_", " ")}
+                </Link>
+              </section>
+            ))}
+          </ConversationContent>
+          <ConversationScrollButton />
+        </Conversation>
+      )}
       {sendError && (
         <Alert variant="destructive">
           <AlertTitle>Could not send message</AlertTitle>
@@ -223,7 +386,8 @@ export function Transcript({ thread, turns }: ThreadData) {
       )}
       {thread.status === "active" && (
         <form
-          className="flex items-end gap-2"
+          ref={formRef}
+          className="flex shrink-0 flex-col gap-3 pb-[env(safe-area-inset-bottom)]"
           onSubmit={async (e) => {
             e.preventDefault();
             if (!text.trim() || busy || running) return;
@@ -250,16 +414,63 @@ export function Transcript({ thread, turns }: ThreadData) {
             }
           }}
         >
-          <Textarea
-            aria-label="Message"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Message agent"
-            className="max-h-48"
-          />
-          <Button type="submit" disabled={busy || running || !text.trim()}>
-            Send
-          </Button>
+          <Separator />
+          {turns.length > 0 && (
+            <div
+              className="flex gap-2 overflow-x-auto pb-1"
+              aria-label="Suggested replies"
+            >
+              {suggestions.slice(0, 3).map((suggestion) => (
+                <Button
+                  key={suggestion}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={busy}
+                  onClick={() => suggest(suggestion)}
+                >
+                  {suggestion}
+                </Button>
+              ))}
+            </div>
+          )}
+          <InputGroup>
+            <InputGroupTextarea
+              ref={composerRef}
+              aria-label="Next message"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Next message"
+              maxLength={20000}
+              rows={2}
+              disabled={busy}
+              className="max-h-40 min-h-16 overflow-y-auto p-3"
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  if (!busy && !running && text.trim())
+                    formRef.current?.requestSubmit();
+                }
+              }}
+            />
+            <InputGroupAddon align="block-end">
+              <InputGroupButton
+                type="submit"
+                variant="default"
+                size="icon-sm"
+                className="ms-auto"
+                disabled={busy || running || !text.trim()}
+                aria-label={busy ? "Sending" : "Send"}
+              >
+                {busy ? <Spinner /> : <ArrowUpIcon />}
+              </InputGroupButton>
+            </InputGroupAddon>
+          </InputGroup>
         </form>
       )}
     </div>

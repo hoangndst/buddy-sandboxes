@@ -1,18 +1,22 @@
+import { stringify } from "yaml";
 import type { Agent } from "@/app/(console)/agents/agent-types";
-// JSON-quoted scalars are valid YAML and preserve Markdown and multiline prompts.
 export function resourceYaml(
   kind: "Agent" | "Skill",
   name: string,
   spec: Record<string, unknown>,
 ) {
-  return (
-    `apiVersion: buddy.io/v1alpha1\nkind: ${kind}\nmetadata:\n  name: ${JSON.stringify(name)}\nspec:\n` +
-    Object.entries(spec)
-      .filter(
-        ([, value]) => value !== undefined && value !== null && value !== "",
-      )
-      .map(([key, value]) => `  ${key}: ${JSON.stringify(value)}\n`)
-      .join("")
+  return stringify(
+    {
+      apiVersion: "buddy.io/v1alpha1",
+      kind,
+      metadata: { name },
+      spec: Object.fromEntries(
+        Object.entries(spec).filter(
+          ([, value]) => value !== undefined && value !== null && value !== "",
+        ),
+      ),
+    },
+    { lineWidth: 0, blockQuote: "literal" },
   );
 }
 export function agentYaml(agent: Agent) {
