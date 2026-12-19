@@ -35,18 +35,37 @@ const inlineStatusTone: Record<string, string> = {
   running: "text-muted-foreground",
   neutral: "text-muted-foreground",
 };
+function compactToolTitle(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= 72) return trimmed;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      const u = new URL(trimmed.split(/\s+/)[0]);
+      const parts = u.pathname.split("/").filter(Boolean);
+      const tail = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : u.pathname;
+      return `${u.host}${tail}`;
+    }
+  } catch {
+    // Fall through to path/text truncation.
+  }
+  return trimmed.slice(0, 69) + "…";
+}
+
 export function ToolHeader({ title, type, state, className }: ToolHeaderProps) {
   const presentation = statusPresentation(state);
+  const fullTitle = title ?? type.split("-").slice(1).join("-");
   return (
-    <TraceCollapsibleTrigger className={className}>
-      <TraceLine status={traceStatus(state)}>
-        <TraceIcon>
+    <TraceCollapsibleTrigger className={cn("w-full min-w-0", className)}>
+      <TraceLine status={traceStatus(state)} className="w-full min-w-0">
+        <TraceIcon className="shrink-0">
           <WrenchIcon />
         </TraceIcon>
-        <TraceTitle>{title ?? type.split("-").slice(1).join("-")}</TraceTitle>
+        <TraceTitle className="min-w-0 flex-1 truncate" title={fullTitle}>
+          {compactToolTitle(fullTitle)}
+        </TraceTitle>
         <span
           className={cn(
-            "inline-flex items-center gap-1 text-xs font-normal",
+            "inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-normal",
             inlineStatusTone[presentation.kind] ?? inlineStatusTone.neutral,
           )}
         >
