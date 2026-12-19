@@ -197,8 +197,13 @@ func executeDriverRun(
 		return 1, "", drv.SessionID(), false, err
 	}
 
-	lastText := writeDriverEvents(ctx, os.Stdout, drv)
+	lastText, completed := writeDriverEvents(ctx, os.Stdout, drv)
 	closeErr := drv.Close()
+	if completed {
+		// Long-lived stdio harnesses (acp, claude stream-json, codex app-server) are terminated
+		// via Close() after emitting status completed, so SIGKILL on Wait is expected.
+		closeErr = nil
+	}
 	sessionID := drv.SessionID()
 	resumeUsed := cfg.SessionID != "" && sessionID == cfg.SessionID
 	if lastText != "" && closeErr == nil && readResponseFile(responseFile) == "" {

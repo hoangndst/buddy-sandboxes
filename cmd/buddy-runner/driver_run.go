@@ -66,20 +66,46 @@ func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
 	}
 }
 
-func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) string {
+func extractEventMessageText(data map[string]any) (text string, isFinal bool) {
+	if txt, ok := data["text"].(string); ok && txt != "" {
+		final, _ := data["final"].(bool)
+		return txt, final
+	}
+	if content, ok := data["content"].(map[string]any); ok {
+		if typ, _ := content["type"].(string); typ == "" || typ == "text" {
+			if txt, ok := content["text"].(string); ok && txt != "" {
+				return txt, false
+			}
+		}
+	}
+	return "", false
+}
+
+func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) (string, bool) {
 	enc := json.NewEncoder(out)
-	var lastText string
+	var finalText string
+	var chunks strings.Builder
+	result := func() string {
+		if finalText != "" {
+			return finalText
+		}
+		return chunks.String()
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			return lastText
+			return result(), false
 		case ev, ok := <-d.Events():
 			if !ok {
-				return lastText
+				return result(), false
 			}
 			if ev.Type == drivers.EventMessage {
-				if txt, ok := ev.Data["text"].(string); ok && txt != "" {
-					lastText = txt
+				if txt, isFinal := extractEventMessageText(ev.Data); txt != "" {
+					if isFinal {
+						finalText = txt
+					} else {
+						chunks.WriteString(txt)
+					}
 				}
 			}
 			if err := enc.Encode(ev); err != nil {
@@ -87,7 +113,7 @@ func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) str
 			}
 			if ev.Type == drivers.EventStatus {
 				if phase, ok := ev.Data["phase"].(string); ok && phase == "completed" {
-					return lastText
+					return result(), true
 				}
 			}
 		}
