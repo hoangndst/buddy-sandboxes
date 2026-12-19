@@ -71,7 +71,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { Trace, TraceLine, TraceTitle, TraceIcon } from "@/components/ui/trace";
 import { cn } from "cn";
 
 const chatColumn = "mx-auto w-full max-w-3xl px-1 sm:px-0 lg:max-w-4xl";
@@ -269,13 +268,6 @@ function ThreadComposer({
 function turnTraceStatus(status: string) {
   return traceStatus(status);
 }
-function TurnTraceStatusIcon({ status }: { status: string }) {
-  return (
-    <TraceIcon>
-      <StatusIcon status={status} />
-    </TraceIcon>
-  );
-}
 
 export function ThreadChat({
   threadId,
@@ -388,12 +380,6 @@ export function ThreadChat({
                       scrollAnchor={index === turns.length - 1}
                       className="flex flex-col gap-4"
                     >
-                      {index > 0 ? (
-                        <Marker variant="separator">
-                          <MarkerContent>Turn {index + 1}</MarkerContent>
-                        </Marker>
-                      ) : null}
-
                       <Message align="end">
                         <MessageContent className="max-w-[min(100%,36rem)] gap-2">
                           <Bubble align="end" variant="muted">
@@ -412,34 +398,26 @@ export function ThreadChat({
 
                       <Message>
                         <MessageContent className="gap-3">
-                          <Trace>
-                            <TraceLine status={turnTraceStatus(turn.status)}>
-                              <TraceTitle>
-                                Turn {index + 1}
-                                <span className="font-normal text-muted-foreground">
-                                  {" "}
-                                  {assistant}
-                                </span>
-                              </TraceTitle>
-                              <TurnTraceStatusIcon status={turn.status} />
-                            </TraceLine>
-                            <TraceLine>
-                              <Button
-                                nativeButton={false}
-                                variant="ghost"
-                                size="xs"
-                                className="h-auto px-0"
-                                render={
-                                  <Link
-                                    href={`/tasks/${encodeURIComponent(turn.taskId)}`}
-                                  />
-                                }
-                              >
-                                <ArrowSquareOutIcon data-icon="inline-start" />
-                                Open task
-                              </Button>
-                            </TraceLine>
-                          </Trace>
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span className="font-medium text-foreground">
+                              {assistant}
+                            </span>
+                            <StatusIcon status={turn.status} />
+                            <Button
+                              nativeButton={false}
+                              variant="ghost"
+                              size="xs"
+                              className="ml-auto h-auto px-0 text-muted-foreground"
+                              render={
+                                <Link
+                                  href={`/tasks/${encodeURIComponent(turn.taskId)}`}
+                                />
+                              }
+                            >
+                              <ArrowSquareOutIcon data-icon="inline-start" />
+                              Open task
+                            </Button>
+                          </div>
 
                           {turn.executionId ? (
                             <ExecutionActivity

@@ -300,8 +300,16 @@ export function ExecutionActivity({
                 : typeof input.command === "string"
                   ? input.command
                   : undefined;
-            const toolStatus =
+            const rawToolStatus =
               d.is_error || d.error ? "failed" : d.status || "running";
+            const toolStatus =
+              !live &&
+              !resuming &&
+              ["running", "pending", "inProgress", "in_progress"].includes(
+                rawToolStatus,
+              )
+                ? "completed"
+                : rawToolStatus;
             if (command)
               return (
                 <Terminal
@@ -310,11 +318,19 @@ export function ExecutionActivity({
                   status={toolStatus}
                   output={
                     [d.output, d.error]
-                      .filter((v) => v != null)
+                      .filter((v) => v != null && eventText(v).trim() !== "")
                       .map(eventText)
                       .join("\n") || undefined
                   }
                 />
+              );
+            const toolBlocks = [d.input, d.output, d.error]
+              .map((v, i) => ({ v, i }))
+              .filter(
+                ({ v }) =>
+                  v != null &&
+                  (typeof v !== "string" || v.trim() !== "") &&
+                  eventText(v).trim() !== "",
               );
             return (
               <Tool key={key}>
@@ -333,25 +349,24 @@ export function ExecutionActivity({
                             : "input-available"
                   }
                 />
-                <ToolContent className="flex flex-col gap-2">
-                  {[d.input, d.output, d.error].map(
-                    (v, i) =>
-                      v != null && (
-                        <CodeBlock
-                          key={i}
-                          size="sm"
-                          variant={i === 2 ? "destructive" : "default"}
-                        >
-                          <CodeBlockContent wrap className="max-h-64">
-                            {i === 0 && typeof v !== "string"
-                              ? JSON.stringify(v, null, 2)
-                              : eventText(v)}
-                          </CodeBlockContent>
-                        </CodeBlock>
-                      ),
-                  )}
-                  {d.truncated && "Output truncated"}
-                </ToolContent>
+                {toolBlocks.length > 0 && (
+                  <ToolContent className="flex flex-col gap-2">
+                    {toolBlocks.map(({ v, i }) => (
+                      <CodeBlock
+                        key={i}
+                        size="sm"
+                        variant={i === 2 ? "destructive" : "default"}
+                      >
+                        <CodeBlockContent wrap className="max-h-64">
+                          {i === 0 && typeof v !== "string"
+                            ? JSON.stringify(v, null, 2)
+                            : eventText(v)}
+                        </CodeBlockContent>
+                      </CodeBlock>
+                    ))}
+                    {d.truncated && "Output truncated"}
+                  </ToolContent>
+                )}
               </Tool>
             );
           }
@@ -367,6 +382,7 @@ export function ExecutionActivity({
               />
             );
           case "input_response": {
+            if (inline && d.decision === "approve") return null;
             const target =
               d.request_id != null
                 ? inputLabels.get(String(d.request_id))
