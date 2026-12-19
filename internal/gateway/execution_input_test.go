@@ -199,3 +199,52 @@ func TestSandboxActivityTrackerWaitingForInputProtection(t *testing.T) {
 		t.Fatal("sandbox with active turn must remain non-idle after input wait ends")
 	}
 }
+
+type eventCollector struct {
+	*memTaskStore
+	mu     sync.Mutex
+	events []store.ExecutionEvent
+}
+
+func (e *eventCollector) ExecutionEventTotals(_ context.Context, _ string) (store.EventTotals, error) {
+	return store.EventTotals{}, nil
+}
+
+func (e *eventCollector) AppendExecutionEvents(_ context.Context, _ string, evs []store.ExecutionEvent) error {
+	e.mu.Lock()
+	e.events = append(e.events, evs...)
+	e.mu.Unlock()
+	return nil
+}
+
+func TestRawDriverJSONLEventAndInputRequired(t *testing.T) {
+	f := &eventCollector{memTaskStore: newMemTaskStore()}
+	c := startCapture(context.Background(), f, "exec-raw")
+	if c == nil {
+		t.Fatal("startCapture returned nil")
+	}
+
+	var gotReqID string
+	var logs bytes.Buffer
+	lc := &lineCapture{
+		sink:   c,
+		logs:   &logs,
+		stream: "stdout",
+		prefix: enableEvents(nil, "claude-code"),
+		onInputRequired: func(requestID string) {
+			gotReqID = requestID
+		},
+	}
+	line := `{"type":"input_required","data":{"request_id":"req-99","kind":"permission","prompt":"allow?"}}` + "\n"
+	if _, err := lc.Write([]byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	c.finish()
+
+	if gotReqID != "req-99" {
+		t.Fatalf("expected onInputRequired(req-99), got %q", gotReqID)
+	}
+	if len(f.events) == 0 || f.events[0].Type != drivers.EventInputRequired {
+		t.Fatalf("expected input_required as first event, got %+v", f.events)
+	}
+}

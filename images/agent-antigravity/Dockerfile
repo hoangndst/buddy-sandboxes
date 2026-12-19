@@ -11,8 +11,13 @@ RUN mkdir -p /opt/antigravity/bin /home/sandbox/.local/bin /home/sandbox/.agents
     && chown -R sandbox:sandbox /opt/antigravity /home/sandbox
 
 USER sandbox
-RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
-    && if [ -x /home/sandbox/.local/bin/agy ]; then mv /home/sandbox/.local/bin/agy /opt/antigravity/bin/agy; fi
+RUN set -eu \
+    && curl -fsSL https://antigravity.google/cli/install.sh | bash \
+    && AGY_BIN="$(command -v agy || true)" \
+    && if [ -z "$AGY_BIN" ] && [ -x /home/sandbox/.local/bin/agy ]; then AGY_BIN=/home/sandbox/.local/bin/agy; fi \
+    && test -n "$AGY_BIN" \
+    && mv "$AGY_BIN" /opt/antigravity/bin/agy \
+    && test -x /opt/antigravity/bin/agy
 
 USER root
 COPY images/agent-antigravity/agy-wrapper.sh /usr/local/bin/agy

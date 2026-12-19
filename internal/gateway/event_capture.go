@@ -3,8 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
@@ -203,30 +201,8 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 	}
 }
 
-func enableEvents(plan *agents.RunPlan, harness string) string {
-	if !plan.IsCustomHarness {
-		switch harness {
-		case agents.HarnessClaudeCode, agents.HarnessCodex, agents.HarnessOpenCode, agents.HarnessHermes:
-		default:
-			return ""
-		}
-	}
-	var spec agents.TaskSpec
-	if json.Unmarshal(plan.TaskJSON, &spec) != nil {
-		return ""
-	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return ""
-	}
-	spec.EventNonce = hex.EncodeToString(nonce[:])
-	spec.EventFormat = "jsonl"
-	updated, err := json.Marshal(spec)
-	if err != nil {
-		return ""
-	}
-	plan.TaskJSON = updated
-	return "::buddy-event:" + spec.EventNonce + ":: "
+func enableEvents(_ *agents.RunPlan, _ string) string {
+	return ""
 }
 
 type lineCapture struct {

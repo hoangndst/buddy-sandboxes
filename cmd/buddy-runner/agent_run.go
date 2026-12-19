@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
 
@@ -60,15 +61,21 @@ func runAgentRun(args []string) error {
 		return sessionExitError(exitConfig)
 	}
 
-	epBinary, epArgs, validEntrypoint := resolveAgentEntrypoint(*entrypoint)
-	if !validEntrypoint {
-		resultSpec := agents.ResultSpec{
-			SpecVersion: agents.SpecVersion,
-			Status:      statusFailed,
-			ExitCode:    exitConfig,
+	useDriver := agents.IsSupportedAgentHarness(taskSpec.HarnessID)
+	var epBinary string
+	var epArgs []string
+	if !useDriver {
+		var validEntrypoint bool
+		epBinary, epArgs, validEntrypoint = resolveAgentEntrypoint(*entrypoint)
+		if !validEntrypoint {
+			resultSpec := agents.ResultSpec{
+				SpecVersion: agents.SpecVersion,
+				Status:      statusFailed,
+				ExitCode:    exitConfig,
+			}
+			writeResultFile(*resultFile, resultSpec)
+			return sessionExitError(exitConfig)
 		}
-		writeResultFile(*resultFile, resultSpec)
-		return sessionExitError(exitConfig)
 	}
 
 	responseFile := strings.TrimSpace(taskSpec.ResponseFile)
@@ -99,7 +106,19 @@ func runAgentRun(args []string) error {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
 
-	harnessExitCode, stdoutFallback, err := executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh)
+	var (
+		harnessExitCode int
+		stdoutFallback  string
+		sessionID       string
+		resumeUsed      bool
+	)
+	if useDriver {
+		harnessExitCode, stdoutFallback, sessionID, resumeUsed, err = executeDriverRun(
+			&taskSpec, *workDir, responseFile, sigCh,
+		)
+	} else {
+		harnessExitCode, stdoutFallback, err = executeHarnessSubprocess(epBinary, epArgs, *workDir, sigCh)
+	}
 	summary, proposedMemories := readHarnessResultFields(*resultFile)
 	if respText := readResponseFile(responseFile); respText != "" {
 		summary = respText
@@ -113,6 +132,8 @@ func runAgentRun(args []string) error {
 			ExitCode:         harnessExitCode,
 			Summary:          summary,
 			ProposedMemories: proposedMemories,
+			HarnessSessionID: sessionID,
+			ResumeUsed:       resumeUsed,
 		}
 		writeResultFile(*resultFile, resultSpec)
 		return sessionExitError(harnessExitCode)
@@ -123,8 +144,63 @@ func runAgentRun(args []string) error {
 		ExitCode:         harnessExitCode,
 		Summary:          summary,
 		ProposedMemories: proposedMemories,
+		HarnessSessionID: sessionID,
+		ResumeUsed:       resumeUsed,
 	}
 	return finalizeAgentRun(*resultFile, resultSpec, &taskSpec, harnessExitCode, *workDir, *pristineDir, sigCh)
+}
+
+func executeDriverRun(
+	taskSpec *agents.TaskSpec,
+	workDir, responseFile string,
+	sigCh <-chan os.Signal,
+) (int, string, string, bool, error) {
+	drv, bin := selectDriverForHarness(taskSpec.HarnessID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := drivers.RunConfig{
+		Binary:    bin,
+		WorkDir:   workDir,
+		Env:       os.Environ(),
+		SessionID: strings.TrimSpace(taskSpec.HarnessSessionID),
+	}
+	if err := drv.Start(ctx, cfg); err != nil {
+		return 1, "", "", false, err
+	}
+
+	go func() {
+		select {
+		case <-sigCh:
+			_ = drv.Cancel(ctx)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	go runControlLoop(ctx, os.Stdin, drv)
+
+	promptPath := strings.TrimSpace(taskSpec.PromptFile)
+	if promptPath == "" {
+		promptPath = agents.DefaultPromptFile
+	}
+	if data, err := os.ReadFile(promptPath); err == nil {
+		if err := drv.SendPrompt(ctx, string(data)); err != nil {
+			_ = drv.Close()
+			return 1, "", drv.SessionID(), false, err
+		}
+	}
+
+	lastText := writeDriverEvents(os.Stdout, drv)
+	closeErr := drv.Close()
+	sessionID := drv.SessionID()
+	resumeUsed := cfg.SessionID != "" && sessionID == cfg.SessionID
+	if lastText != "" && closeErr == nil && readResponseFile(responseFile) == "" {
+		_ = os.WriteFile(responseFile, []byte(lastText), 0600)
+	}
+	if closeErr != nil {
+		return 1, lastText, sessionID, resumeUsed, closeErr
+	}
+	return 0, lastText, sessionID, resumeUsed, nil
 }
 
 func resolveAgentEntrypoint(entrypoint string) (string, []string, bool) {

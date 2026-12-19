@@ -52,6 +52,12 @@ func (h *TaskHandlers) validateHarnessForAgent(r *http.Request, harnessID, owner
 	if hid == "" {
 		return "", http.StatusBadRequest, "harnessId is required"
 	}
+	if !agents.IsSupportedAgentHarness(hid) && !h.customHarnesses.Enabled {
+		return "", http.StatusBadRequest, fmt.Sprintf(
+			"Harness %q is not a supported agent harness (supported: codex, claude-code, opencode, hermes, antigravity)",
+			hid,
+		)
+	}
 	if h.harnesses == nil {
 		return hid, 0, ""
 	}
