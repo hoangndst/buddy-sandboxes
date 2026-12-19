@@ -8,6 +8,7 @@ import {
   CheckIcon,
   CopyIcon,
   InfoIcon,
+  StopIcon,
 } from "@phosphor-icons/react";
 import {
   useActionState,
@@ -149,14 +150,17 @@ function ThreadComposer({
   draft,
   onDraftChange,
   disabled,
+  busyTaskId,
 }: {
   threadId: string;
   draft: string;
   onDraftChange: (value: string) => void;
   disabled?: boolean;
+  busyTaskId?: string;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const wasPending = useRef(false);
+  const [stopping, setStopping] = useState(false);
   const router = useRouter();
   const submission = useRef<{ payload: string; key: string } | null>(null);
   const [state, action, pending] = useActionState(
@@ -248,17 +252,50 @@ function ThreadComposer({
               <AlertDescription>{state.error}</AlertDescription>
             </Alert>
           ) : null}
-          <PromptInputButton
-            type="submit"
-            variant="default"
-            size="icon-sm"
-            disabled={!canSend}
-            className="ml-auto"
-            aria-label={pending ? "Sending" : "Send"}
-          >
-            {pending ? <Spinner /> : <ArrowUpIcon />}
-            <span className="sr-only">{pending ? "Sending" : "Send"}</span>
-          </PromptInputButton>
+          {busyTaskId ? (
+            <PromptInputButton
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              disabled={stopping}
+              className="ml-auto"
+              aria-label={stopping ? "Stopping" : "Stop"}
+              onClick={async () => {
+                setStopping(true);
+                try {
+                  const res = await fetch(
+                    `/api/gateway/tasks/${encodeURIComponent(busyTaskId)}`,
+                    { method: "DELETE" },
+                  );
+                  if (!res.ok) throw new Error(await readGatewayError(res));
+                  router.refresh();
+                } catch (cause) {
+                  toast.add({
+                    title: "Could not stop turn",
+                    description: String(cause),
+                    type: "error",
+                  });
+                } finally {
+                  setStopping(false);
+                }
+              }}
+            >
+              {stopping ? <Spinner /> : <StopIcon weight="fill" />}
+              <span className="sr-only">{stopping ? "Stopping" : "Stop"}</span>
+            </PromptInputButton>
+          ) : (
+            <PromptInputButton
+              type="submit"
+              variant="default"
+              size="icon-sm"
+              disabled={!canSend}
+              className="ml-auto"
+              aria-label={pending ? "Sending" : "Send"}
+            >
+              {pending ? <Spinner /> : <ArrowUpIcon />}
+              <span className="sr-only">{pending ? "Sending" : "Send"}</span>
+            </PromptInputButton>
+          )}
         </PromptInputActions>
       </PromptInputBody>
     </PromptInput>
@@ -292,7 +329,7 @@ export function ThreadChat({
   });
 
   return (
-    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+    <MessageScrollerProvider autoScroll>
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
         <div
           className={cn(
@@ -491,6 +528,7 @@ export function ThreadChat({
               threadId={threadId}
               draft={draft}
               disabled={Boolean(busyTurn)}
+              busyTaskId={busyTurn?.taskId}
               onDraftChange={setDraft}
             />
           </div>
