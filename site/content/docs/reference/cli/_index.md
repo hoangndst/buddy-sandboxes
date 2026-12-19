@@ -27,6 +27,7 @@ The following flags are available across all commands:
 
 | Command | Summary |
 | :--- | :--- |
+| [`buddy-sbx apply`](./buddy-sbx_apply/) | Apply Agent or Skill definitions from a YAML manifest |
 | [`buddy-sbx attach`](./buddy-sbx_attach/) | Attach to a detached supervisor session |
 | [`buddy-sbx config`](./buddy-sbx_config/) | Manage local connection contexts |
 | [`buddy-sbx cp`](./buddy-sbx_cp/) | Copy files and directories between a local filesystem and a sandbox |

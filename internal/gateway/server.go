@@ -595,6 +595,8 @@ func NewServer(cfg Config) *Server {
 		})
 
 		// 2b. Admin harnesses
+		sub.Get("/admin/agents", s.adminResources)
+		sub.Get("/admin/tasks", s.adminResources)
 		sub.Route("/admin/harnesses", func(harnesses chi.Router) {
 			harnesses.Use(func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -662,6 +664,7 @@ func NewServer(cfg Config) *Server {
 			sub.Mount("/tasks", s.taskHandlers.TaskRouter())
 			sub.Mount("/executions", s.taskHandlers.ExecutionRouter())
 			sub.Mount("/agents", s.taskHandlers.AgentRouter())
+			sub.Mount("/skills", s.taskHandlers.SkillRouter())
 			sub.Mount("/threads", s.taskHandlers.ThreadRouter())
 		}
 
