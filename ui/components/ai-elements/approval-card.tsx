@@ -131,9 +131,15 @@ export function ApprovalCard({
   const isCommandApproval = ["command", "command_execution"].includes(
     request.kind ?? "",
   );
+  const inputObj =
+    request.input && typeof request.input === "object"
+      ? (request.input as Record<string, unknown>)
+      : undefined;
   const rawCommand =
-    (typeof request.tool === "string" && request.tool) ||
+    (typeof request.command === "string" && request.command) ||
+    (typeof inputObj?.command === "string" && inputObj.command) ||
     (typeof request.input === "string" && request.input) ||
+    (typeof request.tool === "string" && request.tool) ||
     "";
   return (
     <Confirmation
