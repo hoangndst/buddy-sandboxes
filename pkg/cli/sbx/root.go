@@ -127,6 +127,7 @@ and managing containerized agent environments in Kubernetes.`,
 	cmd.AddCommand(newDescribeCmd(opts))
 	cmd.AddCommand(newDeleteCmd(opts))
 	cmd.AddCommand(newCreateCmd(opts))
+	cmd.AddCommand(newApplyCmd(opts))
 	cmd.AddCommand(newSetCmd(opts))
 	cmd.AddCommand(newRunCmd(opts))
 	cmd.AddCommand(newAttachCmd(opts))

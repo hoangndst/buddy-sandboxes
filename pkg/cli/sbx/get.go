@@ -144,6 +144,8 @@ Supported resource types:
 				return runGetExecutions(cmd, c, flagTask, resourceName, flagOutput)
 			case resourceAgents, resourceAgent:
 				return runGetAgents(cmd, c, resourceName, flagOutput)
+			case "skills", "skill":
+				return runGetSkills(cmd, c, resourceName, flagOutput)
 			case resourceThreads, resourceThread:
 				return runGetThreads(cmd, c, resourceName, flagWorkspace, flagOutput)
 			case "agent-memories", "agent-memory":
@@ -732,12 +734,27 @@ func formatAgentRow(w *tabwriter.Writer, a apiv1.AgentResponse, isWide bool) {
 	}
 }
 
-func runGetAgents(cmd *cobra.Command, c *client.Client, agentID, output string) error {
+func runGetAgents(cmd *cobra.Command, c *client.Client, agentIDOrName, output string) error {
 	isWide := output == outputWide
-	if agentID != "" {
-		a, err := c.GetAgent(cmd.Context(), agentID)
+	if agentIDOrName != "" {
+		a, err := c.GetAgent(cmd.Context(), agentIDOrName)
 		if err != nil {
-			return err
+			// Fall back to lookup by name so `buddy-sbx get agent <name> -o yaml` works.
+			listResp, listErr := c.ListAgents(cmd.Context())
+			if listErr != nil {
+				return err
+			}
+			for i := range listResp.Agents {
+				if listResp.Agents[i].Name == agentIDOrName {
+					found := listResp.Agents[i]
+					a = &found
+					err = nil
+					break
+				}
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if output == outputJSON {
 			data, err := json.MarshalIndent(a, "", "  ")
@@ -745,6 +762,14 @@ func runGetAgents(cmd *cobra.Command, c *client.Client, agentID, output string) 
 				return err
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+			return err
+		}
+		if output == outputYAML {
+			data, err := marshalManifestsYAML([]any{agentToManifest(*a)})
+			if err != nil {
+				return err
+			}
+			_, err = cmd.OutOrStdout().Write(data)
 			return err
 		}
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
@@ -770,6 +795,18 @@ func runGetAgents(cmd *cobra.Command, c *client.Client, agentID, output string) 
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 		return err
 	}
+	if output == outputYAML {
+		docs := make([]any, 0, len(agentList))
+		for _, a := range agentList {
+			docs = append(docs, agentToManifest(a))
+		}
+		data, err := marshalManifestsYAML(docs)
+		if err != nil {
+			return err
+		}
+		_, err = cmd.OutOrStdout().Write(data)
+		return err
+	}
 	if len(agentList) == 0 {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No agents found.")
 		return err
@@ -782,6 +819,70 @@ func runGetAgents(cmd *cobra.Command, c *client.Client, agentID, output string) 
 	}
 	for _, a := range agentList {
 		formatAgentRow(w, a, isWide)
+	}
+	return w.Flush()
+}
+
+func runGetSkills(cmd *cobra.Command, c *client.Client, name, output string) error {
+	if name != "" {
+		s, err := c.GetSkill(cmd.Context(), name)
+		if err != nil {
+			return err
+		}
+		if output == outputJSON {
+			data, err := json.MarshalIndent(s, "", "  ")
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+			return err
+		}
+		if output == outputYAML {
+			data, err := marshalManifestsYAML([]any{skillToManifest(*s)})
+			if err != nil {
+				return err
+			}
+			_, err = cmd.OutOrStdout().Write(data)
+			return err
+		}
+		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "NAME\tNAMESPACE\tENABLED\tDESCRIPTION")
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\n", s.Name, s.Namespace, s.Enabled, s.Description)
+		return w.Flush()
+	}
+
+	resp, err := c.ListSkills(cmd.Context())
+	if err != nil {
+		return err
+	}
+	if output == outputJSON {
+		data, err := json.MarshalIndent(resp.Skills, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
+		return err
+	}
+	if output == outputYAML {
+		docs := make([]any, 0, len(resp.Skills))
+		for _, s := range resp.Skills {
+			docs = append(docs, skillToManifest(s))
+		}
+		data, err := marshalManifestsYAML(docs)
+		if err != nil {
+			return err
+		}
+		_, err = cmd.OutOrStdout().Write(data)
+		return err
+	}
+	if len(resp.Skills) == 0 {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No skills found.")
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "NAME\tNAMESPACE\tENABLED\tDESCRIPTION")
+	for _, s := range resp.Skills {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\n", s.Name, s.Namespace, s.Enabled, s.Description)
 	}
 	return w.Flush()
 }

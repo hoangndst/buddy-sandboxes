@@ -2063,6 +2063,125 @@ func RegisterOpenAPIOperations(api huma.API) {
 			Body apiv1.ListNamespaceAuditResponse
 		}{}, nil
 	})
+	registerPhase3OpenAPIRoutes(api)
+}
+
+type AdminResourceQueryInput struct {
+	Namespace string `query:"namespace" doc:"Filter results to a specific namespace"`
+	User      string `query:"user" doc:"Filter results by creator user ID"`
+	Limit     int    `query:"limit" doc:"Maximum items per page (1-99)"`
+	Cursor    string `query:"cursor" doc:"Pagination cursor from a previous response"`
+}
+
+type SkillNamePathInput struct {
+	Name string `path:"name" doc:"Skill name"`
+}
+
+type CreateSkillInput struct {
+	Body apiv1.CreateSkillRequest
+}
+
+type UpdateSkillInput struct {
+	Name string `path:"name" doc:"Skill name"`
+	Body apiv1.UpdateSkillRequest
+}
+
+type SkillOutput struct {
+	Body apiv1.SkillResponse
+}
+
+type ListSkillsOutput struct {
+	Body apiv1.ListSkillsResponse
+}
+
+type DeleteSkillOutput struct {
+	Status int `status:"204"`
+}
+
+func registerPhase3OpenAPIRoutes(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID:   "listAdminAgents",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/admin/agents",
+		Summary:       "List agents across namespaces (Admin)",
+		Description:   "Lists agents across namespaces with optional namespace, creator, and cursor filters. Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *AdminResourceQueryInput) (*ListAgentsOutput, error) {
+		return &ListAgentsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listAdminTasks",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/admin/tasks",
+		Summary:       "List tasks across namespaces (Admin)",
+		Description:   "Lists tasks across namespaces with optional namespace, creator, and cursor filters. Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *AdminResourceQueryInput) (*ListTasksOutput, error) {
+		return &ListTasksOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listSkills",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/skills",
+		Summary:       "List skills",
+		Description:   "Lists namespace-scoped reusable skills in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Skills"},
+	}, func(_ context.Context, _ *struct{}) (*ListSkillsOutput, error) {
+		return &ListSkillsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createSkill",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/skills",
+		Summary:       "Create skill",
+		Description:   "Creates a namespace-scoped reusable skill.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Skills"},
+	}, func(_ context.Context, _ *CreateSkillInput) (*SkillOutput, error) {
+		return &SkillOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getSkill",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/skills/{name}",
+		Summary:       "Get skill",
+		Description:   "Retrieves a namespace-scoped skill by name.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Skills"},
+	}, func(_ context.Context, _ *SkillNamePathInput) (*SkillOutput, error) {
+		return &SkillOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateSkill",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/skills/{name}",
+		Summary:       "Update skill",
+		Description:   "Updates a namespace-scoped skill by name.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Skills"},
+	}, func(_ context.Context, _ *UpdateSkillInput) (*SkillOutput, error) {
+		return &SkillOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteSkill",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/skills/{name}",
+		Summary:       "Delete skill",
+		Description:   "Deletes a namespace-scoped skill by name.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Skills"},
+	}, func(_ context.Context, _ *SkillNamePathInput) (*DeleteSkillOutput, error) {
+		return &DeleteSkillOutput{Status: http.StatusNoContent}, nil
+	})
 }
 
 // GenerateOpenAPISpec exports the complete OpenAPI 3.1 specification as formatted JSON.

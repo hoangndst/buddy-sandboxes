@@ -165,3 +165,19 @@ jobs:
             ghcr.io/hoangndst/buddy-sandboxes-hermes:${{ steps.versions.outputs.hermes }}
             ghcr.io/hoangndst/buddy-sandboxes-hermes:sha-${{ github.sha }}
             ghcr.io/hoangndst/buddy-sandboxes-hermes:latest
+
+      - name: Build and Push Antigravity Agent Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/agent-antigravity/Dockerfile
+          build-contexts: |
+            ghcr.io/hoangndst/buddy-sandboxes-base:latest=docker-image://localhost:5000/buddy-sandboxes-base:latest
+            buddy-sandboxes-base:local=docker-image://localhost:5000/buddy-sandboxes-base:latest
+          build-args: |
+            BASE_IMAGE=ghcr.io/hoangndst/buddy-sandboxes-base:latest
+          platforms: ${{ steps.platforms.outputs.platforms }}
+          push: ${{ steps.platforms.outputs.push }}
+          tags: |
+            ghcr.io/hoangndst/buddy-sandboxes-antigravity:sha-${{ github.sha }}
+            ghcr.io/hoangndst/buddy-sandboxes-antigravity:latest

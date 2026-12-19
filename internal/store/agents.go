@@ -217,7 +217,24 @@ func (p *Postgres) GetAgent(ctx context.Context, id string) (*Agent, error) {
 
 // ListAgents returns all agents ordered by creation time.
 func (p *Postgres) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := p.Pool.Query(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+agentEnrichedJoin+` ORDER BY a.created_at ASC, a.id ASC`)
+	return p.listAgents(ctx, ` ORDER BY a.created_at ASC, a.id ASC`)
+}
+
+// ListAdminAgents returns agents across namespaces with optional namespace, creator, and cursor filters.
+func (p *Postgres) ListAdminAgents(ctx context.Context, filter TaskFilter) ([]Agent, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	return p.listAgents(ctx, ` WHERE ($1 = '' OR a.owner_namespace = $1)
+		AND ($2 = '' OR a.created_by = $2)
+		AND ($3 = '' OR (a.created_at, a.id) < ($4, $3))
+		ORDER BY a.created_at DESC, a.id DESC
+		LIMIT $5`, filter.Namespace, filter.UserID, filter.BeforeID, filter.BeforeTime, limit)
+}
+
+func (p *Postgres) listAgents(ctx context.Context, suffix string, args ...any) ([]Agent, error) {
+	rows, err := p.Pool.Query(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+agentEnrichedJoin+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}

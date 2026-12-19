@@ -199,6 +199,7 @@ CODEX_IMG ?= $(REGISTRY)/buddy-sandboxes-codex:0.177.4
 CLAUDE_IMG ?= $(REGISTRY)/buddy-sandboxes-claude-code:2.1.346
 OPENCODE_IMG ?= $(REGISTRY)/buddy-sandboxes-opencode:1.19.6
 HERMES_IMG ?= $(REGISTRY)/buddy-sandboxes-hermes:0.19.0
+ANTIGRAVITY_IMG ?= $(REGISTRY)/buddy-sandboxes-antigravity:latest
 
 .PHONY: docker-build-agent-base
 docker-build-agent-base: ## Build the hardened agent base image.
@@ -220,8 +221,12 @@ docker-build-agent-opencode: docker-build-agent-base ## Build the in-tree OpenCo
 docker-build-agent-hermes: docker-build-agent-base ## Build the in-tree Hermes Agent image.
 	$(CONTAINER_TOOL) build -f images/agent-hermes/Dockerfile --build-arg BASE_IMAGE=buddy-sandboxes-base:local -t $(HERMES_IMG) -t buddy-sandboxes-hermes:local .
 
+.PHONY: docker-build-agent-antigravity
+docker-build-agent-antigravity: docker-build-agent-base ## Build the in-tree Antigravity agent image.
+	$(CONTAINER_TOOL) build -f images/agent-antigravity/Dockerfile --build-arg BASE_IMAGE=buddy-sandboxes-base:local -t $(ANTIGRAVITY_IMG) -t buddy-sandboxes-antigravity:local .
+
 .PHONY: docker-build-agent-images
-docker-build-agent-images: docker-build-agent-codex docker-build-agent-claude docker-build-agent-opencode docker-build-agent-hermes ## Build all in-tree agent images.
+docker-build-agent-images: docker-build-agent-codex docker-build-agent-claude docker-build-agent-opencode docker-build-agent-hermes docker-build-agent-antigravity ## Build all in-tree agent images.
 
 .PHONY: kind-load-agent-images
 kind-load-agent-images: docker-build-agent-images ## Build and load agent images into KinD cluster.
@@ -229,6 +234,7 @@ kind-load-agent-images: docker-build-agent-images ## Build and load agent images
 	kind load docker-image $(CLAUDE_IMG) --name $(KIND_CLUSTER)
 	kind load docker-image $(OPENCODE_IMG) --name $(KIND_CLUSTER)
 	kind load docker-image $(HERMES_IMG) --name $(KIND_CLUSTER)
+	kind load docker-image $(ANTIGRAVITY_IMG) --name $(KIND_CLUSTER)
 
 .PHONY: gateway-migrate
 gateway-migrate: ## Run the buddy-api schema migration Job in the current Kubernetes context.

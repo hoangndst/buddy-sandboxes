@@ -126,6 +126,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return sessionAdminHarnessRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/settings"):
 		return path == "/api/v1/admin/settings" && (method == http.MethodGet || method == http.MethodPatch)
+	case path == "/api/v1/admin/agents" || path == "/api/v1/admin/tasks":
+		return method == http.MethodGet
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
 		return true
 	case strings.HasPrefix(path, "/api/v1/credentials/"):
@@ -193,7 +195,9 @@ func sessionRouteRequiresAdmin(path string) bool {
 	return routeInGroup(path, "/api/v1/admin/users") ||
 		routeInGroup(path, "/api/v1/admin/provisioning") ||
 		routeInGroup(path, "/api/v1/admin/harnesses") ||
-		routeInGroup(path, "/api/v1/admin/settings")
+		routeInGroup(path, "/api/v1/admin/settings") ||
+		routeInGroup(path, "/api/v1/admin/agents") ||
+		routeInGroup(path, "/api/v1/admin/tasks")
 }
 
 func sessionAdminProvisioningRouteAllowed(method, path string) bool {
@@ -254,7 +258,7 @@ func sessionRouteIsClassified(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case routeInGroup(route, "/api/v1/overview"):
 		return method == http.MethodGet
-	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"), routeInGroup(route, "/api/v1/threads"):
+	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"), routeInGroup(route, "/api/v1/skills"), routeInGroup(route, "/api/v1/threads"):
 		return true
 	case routeInGroup(route, "/api/v1/namespaces"), routeInGroup(route, "/api/v1/invitations"):
 		return true

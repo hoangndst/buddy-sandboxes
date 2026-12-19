@@ -449,7 +449,8 @@ type TaskResponse struct {
 
 // ListTasksResponse represents a list of tasks.
 type ListTasksResponse struct {
-	Tasks []TaskResponse `json:"tasks"`
+	Tasks      []TaskResponse `json:"tasks"`
+	NextCursor string         `json:"nextCursor,omitempty"`
 }
 
 // CreateThreadRequest represents a request to create a persistent agent thread.
@@ -633,7 +634,40 @@ type UpdateAgentRequest struct {
 
 // ListAgentsResponse represents a list of agents.
 type ListAgentsResponse struct {
-	Agents []AgentResponse `json:"agents"`
+	Agents     []AgentResponse `json:"agents"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+}
+
+// SkillResponse represents a namespace-scoped reusable skill.
+type SkillResponse struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Namespace   string    `json:"namespace"`
+	Description string    `json:"description,omitempty"`
+	Content     string    `json:"content,omitempty"`
+	Enabled     bool      `json:"enabled"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// CreateSkillRequest defines the payload to create a skill.
+type CreateSkillRequest struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Content     string `json:"content,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+}
+
+// UpdateSkillRequest defines the payload to update a skill.
+type UpdateSkillRequest struct {
+	Description *string `json:"description,omitempty"`
+	Content     *string `json:"content,omitempty"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+}
+
+// ListSkillsResponse represents a list of skills in a namespace.
+type ListSkillsResponse struct {
+	Skills []SkillResponse `json:"skills"`
 }
 
 // ContainerDiagnostic describes the runtime state of a single pod container.

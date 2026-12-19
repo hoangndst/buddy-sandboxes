@@ -575,6 +575,27 @@
         ],
         "type": "object"
       },
+      "CreateSkillRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateTaskRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1217,6 +1238,9 @@
               "array",
               "null"
             ]
+          },
+          "nextCursor": {
+            "type": "string"
           }
         },
         "required": [
@@ -1406,9 +1430,30 @@
         ],
         "type": "object"
       },
+      "ListSkillsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "skills"
+        ],
+        "type": "object"
+      },
       "ListTasksResponse": {
         "additionalProperties": false,
         "properties": {
+          "nextCursor": {
+            "type": "string"
+          },
           "tasks": {
             "items": {
               "$ref": "#/components/schemas/TaskResponse"
@@ -2439,6 +2484,46 @@
         ],
         "type": "object"
       },
+      "SkillResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "namespace",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "StartDeviceAuthorizationInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3016,6 +3101,21 @@
         ],
         "type": "object"
       },
+      "UpdateSkillRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "UpdateSystemSettingsRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3329,6 +3429,82 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/agents": {
+      "get": {
+        "description": "Lists agents across namespaces with optional namespace, creator, and cursor filters. Requires platform admin role.",
+        "operationId": "listAdminAgents",
+        "parameters": [
+          {
+            "description": "Filter results to a specific namespace",
+            "explode": false,
+            "in": "query",
+            "name": "namespace",
+            "schema": {
+              "description": "Filter results to a specific namespace",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter results by creator user ID",
+            "explode": false,
+            "in": "query",
+            "name": "user",
+            "schema": {
+              "description": "Filter results by creator user ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1-99)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum items per page (1-99)",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Pagination cursor from a previous response",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Pagination cursor from a previous response",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAgentsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List agents across namespaces (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/harnesses": {
       "get": {
         "description": "Lists all built-in and registered agent runtime harnesses.",
@@ -3651,6 +3827,82 @@
           }
         },
         "summary": "Update runtime system settings (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/api/v1/admin/tasks": {
+      "get": {
+        "description": "Lists tasks across namespaces with optional namespace, creator, and cursor filters. Requires platform admin role.",
+        "operationId": "listAdminTasks",
+        "parameters": [
+          {
+            "description": "Filter results to a specific namespace",
+            "explode": false,
+            "in": "query",
+            "name": "namespace",
+            "schema": {
+              "description": "Filter results to a specific namespace",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter results by creator user ID",
+            "explode": false,
+            "in": "query",
+            "name": "user",
+            "schema": {
+              "description": "Filter results by creator user ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1-99)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum items per page (1-99)",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Pagination cursor from a previous response",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Pagination cursor from a previous response",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListTasksResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List tasks across namespaces (Admin)",
         "tags": [
           "Admin"
         ]
@@ -7705,6 +7957,214 @@
         "summary": "Upload files to sandbox workspace",
         "tags": [
           "Sandboxes"
+        ]
+      }
+    },
+    "/api/v1/skills": {
+      "get": {
+        "description": "Lists namespace-scoped reusable skills in the active namespace.",
+        "operationId": "listSkills",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSkillsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List skills",
+        "tags": [
+          "Skills"
+        ]
+      },
+      "post": {
+        "description": "Creates a namespace-scoped reusable skill.",
+        "operationId": "createSkill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create skill",
+        "tags": [
+          "Skills"
+        ]
+      }
+    },
+    "/api/v1/skills/{name}": {
+      "delete": {
+        "description": "Deletes a namespace-scoped skill by name.",
+        "operationId": "deleteSkill",
+        "parameters": [
+          {
+            "description": "Skill name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Skill name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete skill",
+        "tags": [
+          "Skills"
+        ]
+      },
+      "get": {
+        "description": "Retrieves a namespace-scoped skill by name.",
+        "operationId": "getSkill",
+        "parameters": [
+          {
+            "description": "Skill name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Skill name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get skill",
+        "tags": [
+          "Skills"
+        ]
+      },
+      "patch": {
+        "description": "Updates a namespace-scoped skill by name.",
+        "operationId": "updateSkill",
+        "parameters": [
+          {
+            "description": "Skill name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "Skill name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update skill",
+        "tags": [
+          "Skills"
         ]
       }
     },
