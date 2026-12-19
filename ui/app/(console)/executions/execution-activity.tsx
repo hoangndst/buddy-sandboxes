@@ -371,12 +371,16 @@ export function ExecutionActivity({
               d.request_id != null
                 ? inputLabels.get(String(d.request_id))
                 : undefined;
+            const shortTarget =
+              target && target.length > 64
+                ? target.slice(0, 61) + "…"
+                : target;
             const decision = inputDecisionLabel(d.decision);
             return (
               <StatusBadge
                 key={key}
                 status={d.decision || "submitted"}
-                label={target ? `${decision} · ${target}` : decision}
+                label={shortTarget ? `${decision} · ${shortTarget}` : decision}
               />
             );
           }

@@ -128,32 +128,56 @@ export function ApprovalCard({
         label={result || "Resolved"}
       />
     );
+  const isCommandApproval = ["command", "command_execution"].includes(
+    request.kind ?? "",
+  );
+  const rawCommand =
+    (typeof request.tool === "string" && request.tool) ||
+    (typeof request.input === "string" && request.input) ||
+    "";
   return (
     <Confirmation
+      icon={isCommandApproval ? "command" : "permission"}
       title={
-        <>
-          {approval ? "Permission required" : "Question"}
-          {request.tool ? `: ${request.tool}` : ""}
-        </>
+        approval ? (
+          rawCommand ? (
+            <span className="font-mono text-xs">{`Run ${rawCommand}?`}</span>
+          ) : (
+            "Permission required"
+          )
+        ) : (
+          <>
+            Question
+            {request.tool ? `: ${request.tool}` : ""}
+          </>
+        )
+      }
+      description={
+        approval ? "The command runs in this sandbox." : undefined
       }
       actions={
         <>
-          {" "}
           {approval ? (
             <>
-              <Button disabled={busy} onClick={() => void submit("approve")}>
-                Approve
-              </Button>
               <Button
+                size="sm"
                 variant="outline"
                 disabled={busy}
                 onClick={() => void submit("deny")}
               >
                 Deny
               </Button>
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void submit("approve")}
+              >
+                Approve
+              </Button>
             </>
           ) : (
             <Button
+              size="sm"
               disabled={
                 busy ||
                 fields.some((f) => f.required && !answers[f.key]?.trim())
@@ -166,11 +190,12 @@ export function ApprovalCard({
         </>
       }
     >
-      {" "}
       {request.prompt && (
-        <p className="whitespace-pre-wrap wrap-anywhere">{request.prompt}</p>
+        <p className="whitespace-pre-wrap wrap-anywhere text-xs text-muted-foreground">
+          {request.prompt}
+        </p>
       )}
-      {request.input != null && (
+      {!approval && request.input != null && (
         <CodeBlock size="sm">
           <CodeBlockContent wrap className="max-h-64">
             {typeof request.input === "string"
@@ -179,9 +204,9 @@ export function ApprovalCard({
           </CodeBlockContent>
         </CodeBlock>
       )}
-      <FieldGroup>
-        {!approval &&
-          fields.map((field) => {
+      {!approval && (
+        <FieldGroup>
+          {fields.map((field) => {
             const options = choices(field.options);
             return (
               <Field key={field.key}>
@@ -219,16 +244,17 @@ export function ApprovalCard({
               </Field>
             );
           })}
-        <Field>
-          <FieldLabel>Note (optional)</FieldLabel>
-          <Input
-            aria-label="Note (optional)"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            maxLength={1000}
-          />
-        </Field>
-      </FieldGroup>
+          <Field>
+            <FieldLabel>Note (optional)</FieldLabel>
+            <Input
+              aria-label="Note (optional)"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              maxLength={1000}
+            />
+          </Field>
+        </FieldGroup>
+      )}
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{error}</AlertTitle>
