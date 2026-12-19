@@ -24,7 +24,7 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
   }
   headers.set("authorization", `Bearer ${session.buddyToken}`);
   const activeNamespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace;
-  if (activeNamespace) headers.set("X-Buddy-Namespace", activeNamespace);
+  if (activeNamespace && path[0] !== "admin") headers.set("X-Buddy-Namespace", activeNamespace);
   try {
     const response = await gatewayFetch(target, {
       method: request.method,

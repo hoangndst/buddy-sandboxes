@@ -7,7 +7,11 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import {
+  Message,
+  MessageContent,
+  MessageResponse,
+} from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
@@ -20,7 +24,7 @@ import {
   DialogTrigger,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 import { ExecutionActivity } from "../executions/execution-activity";
@@ -44,10 +48,23 @@ type Turn = {
 };
 export type ThreadData = { thread: Thread; turns: Turn[] };
 export function ThreadState({ thread }: { thread: Thread }) {
-  const state = thread.status === "archived" ? "archived" : thread.warmState || thread.status;
+  const state =
+    thread.status === "archived"
+      ? "archived"
+      : thread.warmState || thread.status;
   return (
     <Badge variant="secondary" className="capitalize">
-      {state === "idle_warm" ? "Warm" : state === "running_turn" ? "Running" : state.replaceAll("_", " ")}
+      {state === "waiting_for_input_detached" ||
+      state === "idle_cold" ||
+      state === "sleeping"
+        ? "Parked ($0) · wakes on reply"
+        : state === "waking"
+          ? "Waking sandbox..."
+          : state === "idle_warm"
+            ? "Warm"
+            : state === "running_turn"
+              ? "Running"
+              : state.replaceAll("_", " ")}
     </Badge>
   );
 }
@@ -76,18 +93,27 @@ export function NewThread({ agentId }: { agentId: string }) {
             e.preventDefault();
             setBusy(true);
             try {
-              const t = await post("threads", { agentId, title: new FormData(e.currentTarget).get("title") });
+              const t = await post("threads", {
+                agentId,
+                title: new FormData(e.currentTarget).get("title"),
+              });
               router.push("/threads/" + encodeURIComponent(t.id));
             } catch (error) {
-              toast.add({ title: "Could not create thread", description: String(error), type: "error" });
+              toast.add({
+                title: "Could not create thread",
+                description: String(error),
+                type: "error",
+              });
               setBusy(false);
             }
           }}
         >
-          <Field>
-            <FieldLabel htmlFor="title">Title</FieldLabel>
-            <Input required name="title" id="title" maxLength={120} />
-          </Field>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="title">Title</FieldLabel>
+              <Input required name="title" id="title" maxLength={120} />
+            </Field>
+          </FieldGroup>
           <DialogFooter>
             <Button type="submit" disabled={busy}>
               Create thread
@@ -106,9 +132,14 @@ export function Transcript({ thread, turns }: ThreadData) {
   const running =
     !!last &&
     !last.completedAt &&
-    !["succeeded", "failed", "cancelled", "canceled", "budgetexceeded", "testtamperingdetected"].includes(
-      last.status.toLowerCase(),
-    );
+    ![
+      "succeeded",
+      "failed",
+      "cancelled",
+      "canceled",
+      "budgetexceeded",
+      "testtamperingdetected",
+    ].includes(last.status.toLowerCase());
   useEffect(() => {
     if (!running && !thread.warmState) return;
     const timer = setInterval(() => router.refresh(), running ? 3000 : 30000);
@@ -117,19 +148,35 @@ export function Transcript({ thread, turns }: ThreadData) {
   return (
     <div className="mx-auto flex h-[calc(100dvh-8rem)] w-full max-w-4xl flex-col gap-4">
       <header className="flex flex-wrap items-center gap-2">
-        <h1 className="truncate text-2xl font-medium">{thread.title || thread.id}</h1>
+        <h1 className="truncate text-2xl font-medium">
+          {thread.title || thread.id}
+        </h1>
         <ThreadState thread={thread} />
-        <span className="text-sm text-muted-foreground">{thread.agentName}</span>
+        <span className="text-sm text-muted-foreground">
+          {thread.agentName}
+        </span>
       </header>
       <Conversation className="min-h-0">
         <ConversationContent>
           {turns.map((t) => (
-            <section key={t.taskId} className="grid min-w-0 gap-3 wrap-anywhere">
+            <section
+              key={t.taskId}
+              className="grid min-w-0 gap-3 wrap-anywhere"
+            >
               <Message from="user">
-                <MessageContent className="whitespace-pre-wrap">{t.prompt}</MessageContent>
+                <MessageContent className="whitespace-pre-wrap">
+                  {t.prompt}
+                </MessageContent>
               </Message>
-              {running && t === last && t.executionId ? (
-                <ExecutionActivity key={t.executionId} id={t.executionId} live inline />
+              {t.executionId ? (
+                <ExecutionActivity
+                  key={t.executionId}
+                  id={t.executionId}
+                  live={running && t === last}
+                  initialStatus={t.status}
+                  fallbackResponse={t.response}
+                  inline
+                />
               ) : (
                 t.response && (
                   <Message from="assistant">
@@ -143,7 +190,9 @@ export function Transcript({ thread, turns }: ThreadData) {
                 className="w-fit text-xs text-muted-foreground hover:underline"
                 href={
                   t.executionId
-                    ? "/executions/" + encodeURIComponent(t.executionId) + "?tab=activity"
+                    ? "/executions/" +
+                      encodeURIComponent(t.executionId) +
+                      "?tab=activity"
                     : "/tasks/" + encodeURIComponent(t.taskId)
                 }
               >
@@ -166,7 +215,11 @@ export function Transcript({ thread, turns }: ThreadData) {
               setText("");
               router.refresh();
             } catch (error) {
-              toast.add({ title: "Could not send message", description: String(error), type: "error" });
+              toast.add({
+                title: "Could not send message",
+                description: String(error),
+                type: "error",
+              });
             } finally {
               setBusy(false);
             }

@@ -1,5 +1,8 @@
 "use client";
 
+import { useState } from "react";
+import { Input } from "@/components/ui/input";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { useRouter } from "next/navigation";
 import { AgentsConsole } from "@/app/(console)/agents/agents-console";
 import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
@@ -15,31 +18,65 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
-export type Sandbox = { name: string; image?: string; phase?: string; createdAt?: string };
+export type Sandbox = {
+  name: string;
+  image?: string;
+  phase?: string;
+  createdAt?: string;
+};
 
 export function Resources({
   tab,
   namespace,
   choices,
   sandboxes,
+  userFilter = "",
+  limit = "25",
 }: {
   tab: "tasks" | "agents" | "sandboxes";
   namespace: string;
   choices: { value: string; label: string }[];
   sandboxes: Sandbox[] | null;
+  userFilter?: string;
+  limit?: string;
 }) {
   const router = useRouter();
-  const options = tab === "sandboxes" ? choices : [{ value: "*", label: "All namespaces" }, ...choices];
-  function navigate(next: string, scope: string) {
+  const [user, setUser] = useState(userFilter);
+  const [pageLimit, setPageLimit] = useState(limit);
+  const options =
+    tab === "sandboxes"
+      ? choices
+      : [{ value: "*", label: "All namespaces" }, ...choices];
+  function navigate(
+    next: string,
+    scope: string,
+    creator = userFilter,
+    count = limit,
+  ) {
     const params = new URLSearchParams();
     if (next !== "sandboxes") params.set("tab", next);
     if (scope && scope !== "*") params.set("namespace", scope);
-    router.push(params.size ? `/admin/resources?${params}` : "/admin/resources");
+    if (creator) params.set("user", creator);
+    params.set("limit", count);
+    router.push(
+      params.size ? `/admin/resources?${params}` : "/admin/resources",
+    );
   }
   return (
-    <Tabs value={tab} onValueChange={(value) => navigate(value, namespace)} className="min-w-0 gap-5">
+    <Tabs
+      value={tab}
+      onValueChange={(value) => navigate(value, namespace)}
+      className="min-w-0 gap-5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <TabsList variant="line" aria-label="Resource type">
           <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
@@ -64,7 +101,9 @@ export function Resources({
                     <span className="flex min-w-0 flex-col">
                       <span>{item.label}</span>
                       {item.label !== item.value && (
-                        <span className="text-muted-foreground">{item.value}</span>
+                        <span className="text-muted-foreground">
+                          {item.value}
+                        </span>
                       )}
                     </span>
                   </SelectItem>
@@ -74,6 +113,42 @@ export function Resources({
           </Select>
         )}
       </div>
+      {tab !== "sandboxes" && (
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            navigate(tab, namespace, user.trim(), pageLimit);
+          }}
+        >
+          <FieldGroup className="flex-row flex-wrap">
+            <Field className="w-full sm:w-64">
+              <FieldLabel htmlFor="resource-user">Creator user ID</FieldLabel>
+              <Input
+                id="resource-user"
+                placeholder="All users"
+                value={user}
+                onChange={(e) => setUser(e.target.value)}
+              />
+            </Field>
+            <Field className="w-28">
+              <FieldLabel htmlFor="resource-limit">Page size</FieldLabel>
+              <Input
+                id="resource-limit"
+                type="number"
+                min={1}
+                max={99}
+                required
+                value={pageLimit}
+                onChange={(e) => setPageLimit(e.target.value)}
+              />
+            </Field>
+          </FieldGroup>
+          <Button type="submit" variant="outline">
+            Apply filters
+          </Button>
+        </form>
+      )}
       <TabsContent value="sandboxes" className="min-w-0">
         {!namespace ? (
           <Empty>
@@ -107,7 +182,9 @@ export function Resources({
                       <StatusBadge status={item.phase} />
                     </TableCell>
                     <TableCell>
-                      {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "-"}
+                      {item.createdAt
+                        ? new Date(item.createdAt).toLocaleDateString()
+                        : "-"}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -123,11 +200,25 @@ export function Resources({
         )}
       </TabsContent>
       <TabsContent value="agents" className="min-w-0">
-        {tab === "agents" && <AgentsConsole key={namespace} namespace={namespace} platform />}
+        {tab === "agents" && (
+          <AgentsConsole
+            key={`${namespace}:${userFilter}:${limit}`}
+            namespace={namespace}
+            userFilter={userFilter}
+            limit={limit}
+            platform
+          />
+        )}
       </TabsContent>
       <TabsContent value="tasks" className="min-w-0">
         {tab === "tasks" && (
-          <TasksConsole key={namespace} namespace={namespace} platform />
+          <TasksConsole
+            key={`${namespace}:${userFilter}:${limit}`}
+            namespace={namespace}
+            userFilter={userFilter}
+            limit={limit}
+            platform
+          />
         )}
       </TabsContent>
     </Tabs>

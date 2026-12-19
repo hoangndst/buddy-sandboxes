@@ -48,7 +48,7 @@ const getStatusBadge = (status: ToolUIPart["state"]) => {
   };
 
   return (
-    <Badge className="gap-1.5 rounded-none text-xs" variant="secondary">
+    <Badge className="gap-1.5 rounded-none text-xs" variant={status === "output-error" || status === "output-denied" ? "destructive" : "secondary"}>
       {icons[status]}
       {labels[status]}
     </Badge>

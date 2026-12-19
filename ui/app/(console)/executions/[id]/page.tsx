@@ -38,7 +38,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   );
   const hasResponse = Boolean(execution.response?.trim());
   const hasVerificationOutput = Boolean(execution.verificationOutput);
-  const isActive = ["pending", "queued", "starting", "scheduled", "running", "verifying"].includes(execution.status.toLowerCase());
+  const isActive = ["pending", "queued", "starting", "scheduled", "running", "verifying", "waking", "waiting_for_input", "waiting_for_input_detached"].includes(execution.status.toLowerCase());
   const details = [
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
@@ -56,7 +56,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
     <ExecutionWorkspace
       details={details}
-      activity={<ExecutionActivity id={execution.id} live={isActive} />}
+      activity={<ExecutionActivity id={execution.id} live={isActive} initialStatus={execution.status} />}
       defaultTab={isActive ? "activity" : hasResponse ? "response" : "logs"}
       hasVerificationOutput={hasVerificationOutput}
       response={

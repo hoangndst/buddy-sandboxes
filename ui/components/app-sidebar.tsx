@@ -61,6 +61,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
     { title: "Tasks", url: "/tasks", icon: <ListChecks weight="regular" aria-hidden="true"/> },
     { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
     { title: "Threads", url: "/threads", icon: <Chats aria-hidden="true"/> },
+    { title: "Skills", url: "/skills", icon: <Scroll aria-hidden="true"/> },
     { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
   ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
   const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin";

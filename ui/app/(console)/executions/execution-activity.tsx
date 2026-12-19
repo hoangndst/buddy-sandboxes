@@ -8,52 +8,33 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
-import { Reasoning, ReasoningTrigger, ReasoningContent } from "@/components/ai-elements/reasoning";
+import {
+  Message,
+  MessageContent,
+  MessageResponse,
+} from "@/components/ai-elements/message";
+import {
+  Reasoning,
+  ReasoningTrigger,
+  ReasoningContent,
+} from "@/components/ai-elements/reasoning";
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-type Entry = { content: string; status: string };
-type Data = {
-  id?: string;
-  text?: string;
-  done?: boolean;
-  name?: string;
-  status?: string;
-  input?: unknown;
-  output?: unknown;
-  error?: string;
-  message?: string;
-  entries?: Entry[];
-  path?: string;
-  op?: string;
-  phase?: string;
-  inputTokens?: number;
-  outputTokens?: number;
-  contextUsed?: number;
-  contextWindow?: number;
-  costMicrocents?: number;
-  truncated?: boolean;
-};
-type Frame = { seq: number; type: string; data: Data };
-const upserts = new Set(["message", "reasoning", "tool_call"]);
-function fold(rows: Map<string, Frame>, frame: Frame) {
-  const { seq, type, data } = frame;
-  const key =
-    upserts.has(type) && data.id
-      ? type + ":" + data.id
-      : ["plan", "usage", "status"].includes(type)
-        ? type
-        : String(seq);
-  const previous = rows.get(key)?.data;
-  if (previous && upserts.has(type)) {
-    const merged = { ...previous, ...data };
-    if (type !== "tool_call") merged.text = (previous.text ?? "") + (data.text ?? "");
-    rows.set(key, { ...frame, data: merged });
-  } else rows.set(key, frame);
-}
+import { foldEvent, eventText, type Frame } from "@/lib/execution-events";
+import {
+  ApprovalCard,
+  inputDecisionLabel,
+} from "@/components/ai-elements/approval-card";
+import { Plan } from "@/components/ai-elements/plan";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 
 function useExecutionEvents(id: string, live: boolean) {
   const router = useRouter();
@@ -72,15 +53,22 @@ function useExecutionEvents(id: string, live: boolean) {
       let ended = false;
       try {
         const response = await fetch(
-          "/api/gateway/executions/" + encodeURIComponent(id) + "/events?follow=" + live,
+          "/api/gateway/executions/" +
+            encodeURIComponent(id) +
+            "/events?follow=" +
+            live,
           {
             signal,
             cache: "no-store",
-            headers: { Accept: "text/event-stream", ...(cursor ? { "Last-Event-ID": String(cursor) } : {}) },
+            headers: {
+              Accept: "text/event-stream",
+              ...(cursor ? { "Last-Event-ID": String(cursor) } : {}),
+            },
           },
         );
         if (!response.ok || !response.body) {
-          if (response.status >= 500 || response.status === 429) throw new Error();
+          if (response.status >= 500 || response.status === 429)
+            throw new Error();
           setStatus("Activity unavailable");
           return;
         }
@@ -91,11 +79,23 @@ function useExecutionEvents(id: string, live: boolean) {
               ended = true;
               return;
             }
-            const frame = JSON.parse(event.data) as Frame;
-            if (!Number.isSafeInteger(frame.seq) || frame.seq <= cursor || !frame.data) return;
+            let frame: Frame;
+            try {
+              frame = JSON.parse(event.data) as Frame;
+            } catch {
+              return;
+            }
+            if (
+              !frame ||
+              !Number.isSafeInteger(frame.seq) ||
+              typeof frame.data !== "object" ||
+              frame.seq <= cursor ||
+              !frame.data
+            )
+              return;
             cursor = frame.seq;
             failures = 0;
-            fold(entries, frame);
+            foldEvent(entries, frame);
             if (paint === undefined)
               paint = requestAnimationFrame(() => {
                 paint = undefined;
@@ -103,11 +103,17 @@ function useExecutionEvents(id: string, live: boolean) {
               });
           },
         });
-        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-        while (!ended) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          parser.feed(chunk.value);
+        const reader = response.body
+          .pipeThrough(new TextDecoderStream())
+          .getReader();
+        try {
+          while (!ended) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            parser.feed(chunk.value);
+          }
+        } finally {
+          await reader.cancel().catch(() => undefined);
         }
         if (signal.aborted) return;
         if (ended || !live) {
@@ -123,7 +129,10 @@ function useExecutionEvents(id: string, live: boolean) {
         return;
       }
       setStatus("Reconnecting…");
-      timer = window.setTimeout(() => void read(), Math.min(1000 * 2 ** failures, 15000));
+      timer = window.setTimeout(
+        () => void read(),
+        Math.min(1000 * 2 ** failures, 15000),
+      );
     }
     void read();
     return () => {
@@ -135,28 +144,64 @@ function useExecutionEvents(id: string, live: boolean) {
   return { rows, status, retry: () => setAttempt((n) => n + 1) };
 }
 
-function output(value: unknown) {
-  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
-}
-
 export function ExecutionActivity({
   id,
   live,
   inline = false,
+  initialStatus,
+  fallbackResponse,
 }: {
   id: string;
   live: boolean;
   inline?: boolean;
+  initialStatus?: string;
+  fallbackResponse?: string;
 }) {
-  const { rows, status, retry } = useExecutionEvents(id, live);
+  const [resume, setResume] = useState<{ mode: string; after: number }>();
+  const resuming = !!resume && resume.mode !== "conflict";
+  const { rows, status, retry } = useExecutionEvents(id, live || resuming);
+  const answered = new Set(
+    rows
+      .filter(([, f]) => f.type === "input_response")
+      .map(([, f]) => f.data.request_id),
+  );
+
+  const onResolved = (mode: string) => {
+    setResume({ mode, after: Math.max(0, ...rows.map(([, f]) => f.seq)) });
+    retry();
+  };
+  const waking =
+    resume?.mode === "cold_resume" &&
+    !rows.some(
+      ([, f]) =>
+        f.seq > resume.after &&
+        f.type === "status" &&
+        !["waking", "waiting_for_input_detached"].includes(f.data.phase ?? ""),
+    );
   const content = (
     <>
-      {rows.map(([key, { data: d, type }]) => {
+      {waking && (
+        <Badge variant="secondary">Waking sandbox & resuming session...</Badge>
+      )}
+      {!rows.length && initialStatus && (
+        <Badge variant="secondary">{initialStatus.replaceAll("_", " ")}</Badge>
+      )}
+      {rows.map(([key, { data: d, type, seq }]) => {
+        const finalMessage = rows.some(
+          ([, f]) =>
+            f.seq > seq &&
+            f.type === "message" &&
+            (f.data.final || f.data.done),
+        );
         switch (type) {
           case "status":
             return (
               <Badge key={key} variant="secondary" className="capitalize">
-                {d.phase}
+                {d.phase === "waiting_for_input_detached"
+                  ? "Parked ($0) · wakes on reply"
+                  : d.phase === "waking"
+                    ? "Waking sandbox..."
+                    : (d.phase ?? d.status)?.replaceAll("_", " ")}
               </Badge>
             );
           case "message":
@@ -169,7 +214,11 @@ export function ExecutionActivity({
             );
           case "reasoning":
             return (
-              <Reasoning key={key} defaultOpen={false} isStreaming={live && !d.done}>
+              <Reasoning
+                key={key + String(finalMessage)}
+                defaultOpen={(live || resuming) && !finalMessage}
+                isStreaming={(live || resuming) && !d.done && !finalMessage}
+              >
                 <ReasoningTrigger />
                 <ReasoningContent>{d.text ?? ""}</ReasoningContent>
               </Reasoning>
@@ -181,10 +230,10 @@ export function ExecutionActivity({
                   title={d.name}
                   type="tool-command"
                   state={
-                    d.status === "completed"
-                      ? "output-available"
-                      : d.status === "failed"
-                        ? "output-error"
+                    d.status === "failed" || d.is_error
+                      ? "output-error"
+                      : d.status === "completed"
+                        ? "output-available"
                         : d.status === "pending"
                           ? "input-streaming"
                           : d.status === "awaiting_approval"
@@ -200,7 +249,9 @@ export function ExecutionActivity({
                           className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs"
                           key={i}
                         >
-                          {output(v)}
+                          {i === 0 && typeof v !== "string"
+                            ? JSON.stringify(v, null, 2)
+                            : eventText(v)}
                         </pre>
                       ),
                   )}
@@ -208,30 +259,54 @@ export function ExecutionActivity({
                 </ToolContent>
               </Tool>
             );
-          case "plan":
+          case "input_required":
+            if (answered.has(d.request_id)) return null;
             return (
-              <ol className="grid gap-2" key={key}>
-                {d.entries?.map((item, i) => (
-                  <li className="flex gap-2" key={i}>
-                    <Badge variant="outline">{item.status}</Badge>
-                    {item.content}
-                  </li>
-                ))}
-              </ol>
+              <ApprovalCard
+                key={key}
+                executionId={id}
+                request={d}
+                resolved={answered.has(d.request_id)}
+                onResolved={onResolved}
+              />
             );
+          case "input_response":
+            return (
+              <Badge key={key} variant="secondary">
+                {inputDecisionLabel(d.decision)} · {d.request_id}
+              </Badge>
+            );
+          case "plan":
+            return <Plan key={key} entries={d.entries ?? []} />;
           case "file_change":
             return (
-              <div key={key} className="flex gap-2">
-                <Badge variant="outline">{d.op}</Badge>
-                <code>{d.path}</code>
-              </div>
+              <Card key={key} size="sm">
+                <CardHeader>
+                  <CardTitle>
+                    <Badge variant="outline">{d.op ?? "Modified"}</Badge>{" "}
+                    {d.path}
+                  </CardTitle>
+                </CardHeader>
+                {d.diff && (
+                  <CardContent>
+                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">
+                      {d.diff}
+                    </pre>
+                  </CardContent>
+                )}
+              </Card>
             );
           case "usage":
             return (
-              <p key={key} className="text-xs text-muted-foreground">
-                {d.inputTokens ?? 0} input tokens, {d.outputTokens ?? 0} output tokens{" "}
+              <Badge key={key} variant="outline">
+                {d.inputTokens ?? 0} input · {d.outputTokens ?? 0} output ·{" "}
+                {d.cachedTokens ?? 0} cached tokens{" "}
                 {d.contextWindow ? (
-                  <meter aria-label="Context used" max={d.contextWindow} value={d.contextUsed ?? 0} />
+                  <meter
+                    aria-label="Context used"
+                    max={d.contextWindow}
+                    value={d.contextUsed ?? 0}
+                  />
                 ) : null}{" "}
                 {d.costMicrocents != null &&
                   new Intl.NumberFormat("en-US", {
@@ -239,25 +314,52 @@ export function ExecutionActivity({
                     currency: "USD",
                     maximumFractionDigits: 5,
                   }).format(d.costMicrocents / 1e8)}
-              </p>
+              </Badge>
             );
           case "warning":
           case "error":
             return (
-              <Alert key={key} variant={type === "error" ? "destructive" : "default"}>
-                <AlertTitle>{d.message}</AlertTitle>
+              <Alert
+                key={key}
+                variant={type === "error" ? "destructive" : "warning"}
+              >
+                <AlertTitle>
+                  {d.message ?? d.error ?? d.text ?? type}
+                </AlertTitle>
               </Alert>
             );
           case "log":
+          default:
             return (
-              <pre key={key} className="whitespace-pre-wrap wrap-anywhere text-xs">
-                {d.text}
-              </pre>
+              <Collapsible key={key}>
+                <CollapsibleTrigger
+                  render={<Button variant="ghost" size="sm" />}
+                >
+                  Show {type === "log" ? "raw log" : type}
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">
+                    {d.text ?? eventText(d)}
+                  </pre>
+                </CollapsibleContent>
+              </Collapsible>
             );
         }
       })}
+      {!live &&
+        fallbackResponse &&
+        !rows.some(([, f]) => f.type === "message") && (
+          <Message from="assistant">
+            <MessageContent>
+              <MessageResponse>{fallbackResponse}</MessageResponse>
+            </MessageContent>
+          </Message>
+        )}
       {status && (
-        <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <div
+          role="status"
+          className="flex items-center gap-2 text-sm text-muted-foreground"
+        >
           {status}
           {status === "Activity unavailable" && (
             <Button variant="outline" onClick={retry}>
@@ -272,7 +374,9 @@ export function ExecutionActivity({
     <div className="grid min-w-0 gap-2 wrap-anywhere">{content}</div>
   ) : (
     <Conversation className="min-h-0 border">
-      <ConversationContent className="gap-2 wrap-anywhere">{content}</ConversationContent>
+      <ConversationContent className="gap-2 wrap-anywhere">
+        {content}
+      </ConversationContent>
       <ConversationScrollButton />
     </Conversation>
   );

@@ -92,9 +92,9 @@ export function SandboxDetail({
     }
   }
 
-  const suspended = suspensionPhase?.toLowerCase() === "suspended";
+  const suspended = suspensionPhase?.toLowerCase() === "suspended" || phase?.toLowerCase() === "suspended";
   const suspending = suspend && !suspended;
-  const resuming = suspensionPhase?.toLowerCase() === "resuming";
+  const resuming = [suspensionPhase, phase].some(v => ["resuming", "waking"].includes(v?.toLowerCase() ?? ""));
 
   return (
     <Tabs value={tab} onValueChange={changeTab}>
@@ -114,7 +114,7 @@ export function SandboxDetail({
             <div className="flex flex-wrap gap-2">
               {suspended ? (
                 <Button disabled={busy} onClick={() => void action("resume")}>
-                  Resume
+                  Wake / Resume
                 </Button>
               ) : suspending ? (
                 <Button variant="outline" disabled>
@@ -122,7 +122,7 @@ export function SandboxDetail({
                 </Button>
               ) : resuming ? (
                 <Button variant="outline" disabled>
-                  Resuming…
+                  Waking sandbox...
                 </Button>
               ) : (
                 <Button
