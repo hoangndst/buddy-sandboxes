@@ -55,17 +55,22 @@ export function ThreadState({ thread }: { thread: Thread }) {
     />
   );
 }
-async function post(path: string, body: object, idempotencyKey?: string) {
+async function request(path: string, method: string, body?: object, idempotencyKey?: string) {
   const res = await fetch("/api/gateway/" + path, {
-    method: "POST",
+    method,
     headers: {
-      "content-type": "application/json",
+      ...(body ? { "content-type": "application/json" } : {}),
       ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
     },
-    body: JSON.stringify(body),
+    ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (!res.ok) throw new Error(await readGatewayError(res));
-  return res.json();
+  if (res.status === 204) return null;
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+function post(path: string, body: object, idempotencyKey?: string) {
+  return request(path, "POST", body, idempotencyKey);
 }
 export function NewThread({ agentId }: { agentId: string }) {
   const router = useRouter();
@@ -116,6 +121,11 @@ export function NewThread({ agentId }: { agentId: string }) {
 }
 export function Transcript({ thread, turns }: ThreadData) {
   const router = useRouter();
+  const [busyAction, setBusyAction] = useState<"archive" | "delete" | null>(
+    null,
+  );
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const archived = thread.status === "archived";
   const running = turns.some(
     (turn) => !turn.completedAt && isActiveStatus(turn.status),
   );
@@ -192,6 +202,92 @@ export function Transcript({ thread, turns }: ThreadData) {
               View agent
             </Button>
           )}
+          <div className="flex flex-col gap-2 border-t pt-4">
+            <Button
+              variant="outline"
+              disabled={busyAction !== null}
+              onClick={async () => {
+                setBusyAction("archive");
+                try {
+                  await request(
+                    "threads/" + encodeURIComponent(thread.id),
+                    "PATCH",
+                    { status: archived ? "active" : "archived" },
+                  );
+                  toast.add({
+                    title: archived ? "Thread restored" : "Thread archived",
+                    type: "success",
+                  });
+                  router.refresh();
+                } catch (error) {
+                  toast.add({
+                    title: archived
+                      ? "Could not restore thread"
+                      : "Could not archive thread",
+                    description: String(error),
+                    type: "error",
+                  });
+                } finally {
+                  setBusyAction(null);
+                }
+              }}
+            >
+              {archived ? "Restore thread" : "Archive thread"}
+            </Button>
+            <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+              <DialogTrigger
+                render={
+                  <Button variant="destructive" disabled={busyAction !== null} />
+                }
+              >
+                Delete thread
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Delete thread?</DialogTitle>
+                </DialogHeader>
+                <p className="text-sm text-muted-foreground">
+                  This permanently removes “{title}” and its conversation
+                  history.
+                </p>
+                <DialogFooter>
+                  <Button
+                    variant="outline"
+                    disabled={busyAction === "delete"}
+                    onClick={() => setDeleteOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    disabled={busyAction === "delete"}
+                    onClick={async () => {
+                      setBusyAction("delete");
+                      try {
+                        await request(
+                          "threads/" + encodeURIComponent(thread.id),
+                          "DELETE",
+                        );
+                        setDeleteOpen(false);
+                        toast.add({ title: "Thread deleted", type: "success" });
+                        router.push("/threads");
+                        router.refresh();
+                      } catch (error) {
+                        toast.add({
+                          title: "Could not delete thread",
+                          description: String(error),
+                          type: "error",
+                        });
+                        setBusyAction(null);
+                      }
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
         </div>
       }
     />
