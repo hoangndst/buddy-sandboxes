@@ -158,6 +158,25 @@ func TestExecutionInputLifecycleAndOrdering(t *testing.T) {
 		t.Fatalf("expected 409 for already answered request, got %d", rr.Code)
 	}
 
+	// 5. Disconnected exec stdin returns 409 without consuming pending_input_request_id.
+	unreg()
+	fs.mu.Lock()
+	fs.waitingExecID = "exec-1"
+	fs.pendingReqID = "req-2"
+	fs.mu.Unlock()
+	rr = httptest.NewRecorder()
+	req = withAuth(httptest.NewRequest(http.MethodPost, "/executions/exec-1/input", strings.NewReader(`{"request_id":"req-2","decision":"approve"}`)), "user-1", "team-a")
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when exec stdin is disconnected, got %d", rr.Code)
+	}
+	fs.mu.Lock()
+	stillPending := fs.pendingReqID
+	fs.mu.Unlock()
+	if stillPending != "req-2" {
+		t.Fatalf("expected pending_input_request_id to remain req-2 when disconnected, got %q", stillPending)
+	}
+
 	// Ensure stdin writer satisfies io.WriteCloser.
 	var _ io.WriteCloser = recorder
 }
@@ -165,16 +184,18 @@ func TestExecutionInputLifecycleAndOrdering(t *testing.T) {
 func TestSandboxActivityTrackerWaitingForInputProtection(t *testing.T) {
 	tr := NewSandboxActivityTracker()
 	now := time.Now()
+	endTurn := tr.BeginTurn("ns", "sbx")
+	defer endTurn()
 	tr.BeginInputWait("ns", "sbx")
 
 	if tr.IsIdle("ns", "sbx", 5*time.Minute, now.Add(10*time.Minute)) {
 		t.Fatal("sandbox waiting for input must not be suspended by 5m short idle sweeper")
 	}
 	if !tr.IsIdle("ns", "sbx", 5*time.Minute, now.Add(35*time.Minute)) {
-		t.Fatal("sandbox waiting for input should suspend after abandoned prompt timeout (30m)")
+		t.Fatal("sandbox waiting for input should suspend after abandoned prompt timeout (30m) even while turn is held")
 	}
 	tr.EndInputWait("ns", "sbx")
-	if !tr.IsIdle("ns", "sbx", 5*time.Minute, time.Now().Add(6*time.Minute)) {
-		t.Fatal("sandbox should return to normal idle threshold after input wait ends")
+	if tr.IsIdle("ns", "sbx", 5*time.Minute, time.Now().Add(6*time.Minute)) {
+		t.Fatal("sandbox with active turn must remain non-idle after input wait ends")
 	}
 }

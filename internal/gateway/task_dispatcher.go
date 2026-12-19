@@ -161,6 +161,7 @@ type TaskDispatcher struct {
 	workerSem            chan struct{}
 	activeCancels        map[string]context.CancelCauseFunc
 	activity             *SandboxActivityTracker
+	inputs               *execInputRouter
 }
 
 var (

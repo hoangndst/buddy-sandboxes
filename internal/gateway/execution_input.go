@@ -58,6 +58,16 @@ func (r *execInputRouter) register(execID string, w io.WriteCloser) func() {
 	}
 }
 
+func (r *execInputRouter) has(execID string) bool {
+	if r == nil || execID == "" {
+		return false
+	}
+	r.mu.Lock()
+	_, ok := r.writers[execID]
+	r.mu.Unlock()
+	return ok
+}
+
 func (r *execInputRouter) send(execID string, frame drivers.ControlFrame) bool {
 	if r == nil || execID == "" {
 		return false
@@ -123,6 +133,11 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	inputStore, ok := h.store.(executionInputStore)
 	if !ok {
 		writeJSONError(w, http.StatusServiceUnavailable, "Execution input unavailable")
+		return
+	}
+
+	if !h.inputs.has(id) {
+		writeJSONError(w, http.StatusConflict, "Execution input channel is not connected")
 		return
 	}
 

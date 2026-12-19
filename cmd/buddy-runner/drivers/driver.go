@@ -11,11 +11,13 @@ const (
 	EventStatus        = "status"
 	EventReasoning     = "reasoning"
 	EventMessage       = "message"
+	EventPlan          = "plan"
 	EventToolCall      = "tool_call"
 	EventToolResult    = "tool_result"
-	EventFileChanged   = "file_changed"
+	EventFileChange    = "file_change"
 	EventUsage         = "usage"
 	EventWarning       = "warning"
+	EventError         = "error"
 	EventInputRequired = "input_required"
 	EventInputResponse = "input_response"
 	EventLog           = "log"
@@ -29,6 +31,7 @@ const (
 )
 
 // Event is a normalized event produced by any driver.
+// Incremental output chunks (for example long-running tool commands) carry data["delta"] = true.
 type Event struct {
 	Type string         `json:"type"`
 	Data map[string]any `json:"data"`

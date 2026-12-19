@@ -225,8 +225,8 @@ func TestAdminHarnessEndpoints(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("unmarshal list: %v", err)
 	}
-	if len(listResp.Items) != 5 {
-		t.Fatalf("expected 5 harnesses, got %d", len(listResp.Items))
+	if len(listResp.Items) != 6 {
+		t.Fatalf("expected 6 harnesses, got %d", len(listResp.Items))
 	}
 
 	// Admin get single harness.

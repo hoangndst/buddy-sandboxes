@@ -42,18 +42,35 @@ func (p *Postgres) ExecutionEvents(ctx context.Context, id string, after int) ([
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[ExecutionEvent])
 }
 
-// AppendExecutionEvent inserts a single event with the next monotonic sequence number.
+// AppendExecutionEvent inserts a single event with the next monotonic sequence number,
+// locking the parent execution row to prevent seq collisions with concurrent batch appends.
 func (p *Postgres) AppendExecutionEvent(ctx context.Context, id string, event ExecutionEvent) (ExecutionEvent, error) {
 	ts := event.TS
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	}
-	err := p.Pool.QueryRow(ctx, `
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return ExecutionEvent{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var exists int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM executions WHERE id = $1 FOR UPDATE`, id).Scan(&exists); err != nil {
+		return ExecutionEvent{}, err
+	}
+	err = tx.QueryRow(ctx, `
 		INSERT INTO execution_events (execution_id, seq, type, data, created_at)
 		VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM execution_events WHERE execution_id = $1), $2, $3, $4)
 		RETURNING seq, type, data, created_at
 	`, id, event.Type, event.Data, ts).Scan(&event.Seq, &event.Type, &event.Data, &event.TS)
-	return event, err
+	if err != nil {
+		return ExecutionEvent{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ExecutionEvent{}, err
+	}
+	return event, nil
 }
 
 // ErrInputNotWaiting reports that an execution is not waiting for input or request_id does not match.

@@ -305,7 +305,8 @@ func (w *lineCapture) line(line []byte) {
 		return
 	}
 	switch event.Type {
-	case eventTypeStatus, "tool_call", eventTypeMessage, "reasoning", "usage", "plan", "file_change", "warning", "error", eventTypeLog:
+	case eventTypeStatus, "tool_call", "tool_result", eventTypeMessage, "reasoning", "usage", "plan", "file_change",
+		"input_required", "input_response", "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
 		w.plain(line[len(w.prefix):])

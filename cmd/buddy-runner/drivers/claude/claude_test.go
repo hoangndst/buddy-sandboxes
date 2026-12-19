@@ -70,8 +70,10 @@ func TestClaudeDriverContract(t *testing.T) {
 				`{"type":"thinking","thinking":"plan"},` +
 				`{"type":"tool_use","id":"t1","name":"Bash","input":{"cmd":"ls"}}]}}`,
 			`{"type":"tool_result","tool_use_id":"t1","content":"ok"}`,
-			`{"type":"permission_request","request_id":"req-1","tool":"Bash","prompt":"allow ls?"}`,
-			`{"type":"elicitation_request","request_id":"req-2","prompt":"which branch?"}`,
+			`{"type":"control_request","request_id":"req-1",` +
+				`"request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"cmd":"ls"}}}`,
+			`{"type":"control_request","request_id":"req-2",` +
+				`"request":{"subtype":"elicitation","prompt":"which branch?"}}`,
 			`{"type":"result","result":"done","usage":{"input_tokens":10}}`,
 		}
 		for _, l := range lines {
@@ -98,6 +100,9 @@ func TestClaudeDriverContract(t *testing.T) {
 			t.Fatalf("event %d: want %s, got %s", i, w, got[i].Type)
 		}
 	}
+	if got[3].Data["kind"] != "permission" || got[4].Data["kind"] != "elicitation" {
+		t.Fatalf("unexpected input_required kinds: %+v / %+v", got[3].Data, got[4].Data)
+	}
 	if err := d.RespondInput(ctx, drivers.InputResponse{RequestID: "req-1", Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +121,11 @@ func TestClaudeDriverContract(t *testing.T) {
 	}
 	in := proc.stdinString()
 	wants := []string{
-		`"permission_response"`,
-		`"allow":true`,
-		`"elicitation_response"`,
-		`"branch":"main"`,
-		`"action":"cancel"`,
+		`"type":"control_response"`,
+		`"subtype":"success"`,
+		`"behavior":"allow"`,
+		`"updatedInput":{"branch":"main"}`,
+		`"subtype":"interrupt"`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(in, want) {

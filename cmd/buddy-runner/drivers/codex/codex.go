@@ -15,6 +15,11 @@ import (
 
 const defaultBinary = "/usr/local/bin/codex"
 
+type rpcResult struct {
+	result map[string]any
+	err    error
+}
+
 // Driver speaks Codex app-server JSON-RPC 2.0 over stdio.
 type Driver struct {
 	starter   drivers.ProcessStarter
@@ -24,6 +29,7 @@ type Driver struct {
 	nextID    atomic.Int64
 	writeMu   sync.Mutex
 	mu        sync.Mutex
+	pending   map[int64]chan rpcResult
 	sessionID string
 	started   bool
 	closed    bool
@@ -39,6 +45,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 	return &Driver{
 		starter: starter,
 		events:  make(chan drivers.Event, 64),
+		pending: make(map[int64]chan rpcResult),
 	}
 }
 
@@ -72,10 +79,33 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.wg.Add(1)
 	go d.readLoop(proc.Stdout())
 
-	if cfg.SessionID != "" {
-		return d.sendRPC("thread/resume", map[string]any{"threadId": cfg.SessionID})
+	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{"name": "buddy-runner", "version": "1.0"},
+	}); err != nil {
+		return fmt.Errorf("codex initialize: %w", err)
 	}
-	return d.sendRPC("thread/start", map[string]any{"model": cfg.Model})
+	if err := d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "initialized",
+	}); err != nil {
+		return fmt.Errorf("codex initialized: %w", err)
+	}
+
+	method := "thread/start"
+	params := map[string]any{"model": cfg.Model}
+	if cfg.SessionID != "" {
+		method = "thread/resume"
+		params = map[string]any{"threadId": cfg.SessionID}
+	}
+	res, err := d.callRPC(ctx, method, params)
+	if err != nil {
+		return fmt.Errorf("codex %s: %w", method, err)
+	}
+	d.captureThreadID(res)
+	if d.SessionID() == "" {
+		return fmt.Errorf("codex %s returned empty threadId", method)
+	}
+	return nil
 }
 
 func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
@@ -125,6 +155,7 @@ func (d *Driver) Close() error {
 	cancel := d.cancelFn
 	stdin := d.stdin
 	proc := d.proc
+	d.failPendingLocked(fmt.Errorf("codex driver closed"))
 	d.mu.Unlock()
 
 	if stdin != nil {
@@ -140,6 +171,36 @@ func (d *Driver) Close() error {
 	d.wg.Wait()
 	close(d.events)
 	return err
+}
+
+func (d *Driver) callRPC(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
+	id := d.nextID.Add(1)
+	ch := make(chan rpcResult, 1)
+	d.mu.Lock()
+	d.pending[id] = ch
+	d.mu.Unlock()
+
+	defer func() {
+		d.mu.Lock()
+		delete(d.pending, id)
+		d.mu.Unlock()
+	}()
+
+	if err := d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}); err != nil {
+		return nil, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		return res.result, res.err
+	}
 }
 
 func (d *Driver) sendRPC(method string, params map[string]any) error {
@@ -172,6 +233,16 @@ func (d *Driver) readLoop(r io.Reader) {
 	for sc.Scan() {
 		d.handleLine(sc.Bytes())
 	}
+	d.mu.Lock()
+	d.failPendingLocked(fmt.Errorf("codex stdout closed"))
+	d.mu.Unlock()
+}
+
+func (d *Driver) failPendingLocked(err error) {
+	for id, ch := range d.pending {
+		ch <- rpcResult{err: err}
+		delete(d.pending, id)
+	}
 }
 
 func (d *Driver) handleLine(line []byte) {
@@ -179,8 +250,8 @@ func (d *Driver) handleLine(line []byte) {
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
 	}
-	if res, ok := msg["result"].(map[string]any); ok {
-		d.captureThreadID(res)
+	if _, hasMethod := msg["method"]; !hasMethod {
+		d.handleResponse(msg)
 		return
 	}
 	method, _ := msg["method"].(string)
@@ -188,12 +259,17 @@ func (d *Driver) handleLine(line []byte) {
 	switch method {
 	case "item/commandExecution/begin", "item/toolCall/begin":
 		d.emit(drivers.EventToolCall, params)
+	case "item/commandExecution/outputDelta":
+		params["delta"] = true
+		d.emit(drivers.EventToolResult, params)
 	case "item/commandExecution/end", "item/toolCall/end":
 		d.emit(drivers.EventToolResult, params)
 	case "item/agentMessage/delta":
 		d.emit(drivers.EventMessage, params)
 	case "item/reasoning/delta":
 		d.emit(drivers.EventReasoning, params)
+	case "turn/plan/updated":
+		d.emit(drivers.EventPlan, params)
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		d.emitInputRequired(msg["id"], "permission", params)
 	case "elicitation/create":
@@ -202,6 +278,34 @@ func (d *Driver) handleLine(line []byte) {
 		d.emit(drivers.EventUsage, params)
 	case "turn/completed":
 		d.emit(drivers.EventStatus, map[string]any{"phase": "completed"})
+	case "error":
+		d.emit(drivers.EventError, params)
+	}
+}
+
+func (d *Driver) handleResponse(msg map[string]any) {
+	idFloat, ok := msg["id"].(float64)
+	if res, hasRes := msg["result"].(map[string]any); hasRes {
+		d.captureThreadID(res)
+		if ok {
+			d.resolvePending(int64(idFloat), rpcResult{result: res})
+		}
+		return
+	}
+	if errObj, hasErr := msg["error"].(map[string]any); hasErr && ok {
+		d.resolvePending(int64(idFloat), rpcResult{err: fmt.Errorf("rpc error: %v", errObj["message"])})
+	}
+}
+
+func (d *Driver) resolvePending(id int64, res rpcResult) {
+	d.mu.Lock()
+	ch, exists := d.pending[id]
+	if exists {
+		delete(d.pending, id)
+	}
+	d.mu.Unlock()
+	if exists {
+		ch <- res
 	}
 }
 

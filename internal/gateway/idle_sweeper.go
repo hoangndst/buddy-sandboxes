@@ -172,7 +172,7 @@ func (t *SandboxActivityTracker) IsIdle(namespace, name string, threshold time.D
 		t.entries[key] = entry
 		return false
 	}
-	if entry.activeExecs > 0 || entry.activeTurns > 0 {
+	if entry.activeExecs > 0 {
 		return false
 	}
 	if entry.activeInputWaits > 0 {
@@ -181,6 +181,9 @@ func (t *SandboxActivityTracker) IsIdle(namespace, name string, threshold time.D
 			waitThreshold = threshold
 		}
 		return now.Sub(entry.inputWaitSince) >= waitThreshold
+	}
+	if entry.activeTurns > 0 {
+		return false
 	}
 	return now.Sub(entry.lastActivity) >= threshold
 }

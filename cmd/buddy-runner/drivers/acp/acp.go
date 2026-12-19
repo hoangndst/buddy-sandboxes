@@ -13,8 +13,13 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 )
 
+type rpcResult struct {
+	result map[string]any
+	err    error
+}
+
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
-// for harnesses with native ACP support (opencode acp, hermes acp).
+// for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
 type Driver struct {
 	starter   drivers.ProcessStarter
 	proc      drivers.Process
@@ -23,6 +28,7 @@ type Driver struct {
 	nextID    atomic.Int64
 	writeMu   sync.Mutex
 	mu        sync.Mutex
+	pending   map[int64]chan rpcResult
 	sessionID string
 	started   bool
 	closed    bool
@@ -38,6 +44,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 	return &Driver{
 		starter: starter,
 		events:  make(chan drivers.Event, 64),
+		pending: make(map[int64]chan rpcResult),
 	}
 }
 
@@ -70,15 +77,29 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.wg.Add(1)
 	go d.readLoop(proc.Stdout())
 
-	if cfg.SessionID != "" {
-		return d.sendRPC("session/resume", map[string]any{
-			"sessionId": cfg.SessionID,
-			"cwd":       cfg.WorkDir,
-		})
+	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": map[string]any{},
+		"clientInfo":         map[string]any{"name": "buddy-runner", "version": "1.0"},
+	}); err != nil {
+		return fmt.Errorf("acp initialize: %w", err)
 	}
-	return d.sendRPC("session/new", map[string]any{
-		"cwd": cfg.WorkDir,
-	})
+
+	method := "session/new"
+	params := map[string]any{"cwd": cfg.WorkDir}
+	if cfg.SessionID != "" {
+		method = "session/resume"
+		params["sessionId"] = cfg.SessionID
+	}
+	res, err := d.callRPC(ctx, method, params)
+	if err != nil {
+		return fmt.Errorf("acp %s: %w", method, err)
+	}
+	d.captureSessionID(res)
+	if d.SessionID() == "" {
+		return fmt.Errorf("acp %s returned empty sessionId", method)
+	}
+	return nil
 }
 
 func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
@@ -125,6 +146,7 @@ func (d *Driver) Close() error {
 	cancel := d.cancelFn
 	stdin := d.stdin
 	proc := d.proc
+	d.failPendingLocked(fmt.Errorf("acp driver closed"))
 	d.mu.Unlock()
 
 	if stdin != nil {
@@ -140,6 +162,36 @@ func (d *Driver) Close() error {
 	d.wg.Wait()
 	close(d.events)
 	return err
+}
+
+func (d *Driver) callRPC(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
+	id := d.nextID.Add(1)
+	ch := make(chan rpcResult, 1)
+	d.mu.Lock()
+	d.pending[id] = ch
+	d.mu.Unlock()
+
+	defer func() {
+		d.mu.Lock()
+		delete(d.pending, id)
+		d.mu.Unlock()
+	}()
+
+	if err := d.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}); err != nil {
+		return nil, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		return res.result, res.err
+	}
 }
 
 func (d *Driver) sendRPC(method string, params map[string]any) error {
@@ -172,6 +224,16 @@ func (d *Driver) readLoop(r io.Reader) {
 	for sc.Scan() {
 		d.handleLine(sc.Bytes())
 	}
+	d.mu.Lock()
+	d.failPendingLocked(fmt.Errorf("acp stdout closed"))
+	d.mu.Unlock()
+}
+
+func (d *Driver) failPendingLocked(err error) {
+	for id, ch := range d.pending {
+		ch <- rpcResult{err: err}
+		delete(d.pending, id)
+	}
 }
 
 func (d *Driver) handleLine(line []byte) {
@@ -179,8 +241,8 @@ func (d *Driver) handleLine(line []byte) {
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
 	}
-	if res, ok := msg["result"].(map[string]any); ok {
-		d.captureSessionID(res)
+	if _, hasMethod := msg["method"]; !hasMethod {
+		d.handleResponse(msg)
 		return
 	}
 	method, _ := msg["method"].(string)
@@ -192,6 +254,34 @@ func (d *Driver) handleLine(line []byte) {
 		d.emitInputRequired(msg["id"], "permission", params)
 	case "elicitation/create", "session/elicitation":
 		d.emitInputRequired(msg["id"], "elicitation", params)
+	case "error":
+		d.emit(drivers.EventError, params)
+	}
+}
+
+func (d *Driver) handleResponse(msg map[string]any) {
+	idFloat, ok := msg["id"].(float64)
+	if res, hasRes := msg["result"].(map[string]any); hasRes {
+		d.captureSessionID(res)
+		if ok {
+			d.resolvePending(int64(idFloat), rpcResult{result: res})
+		}
+		return
+	}
+	if errObj, hasErr := msg["error"].(map[string]any); hasErr && ok {
+		d.resolvePending(int64(idFloat), rpcResult{err: fmt.Errorf("rpc error: %v", errObj["message"])})
+	}
+}
+
+func (d *Driver) resolvePending(id int64, res rpcResult) {
+	d.mu.Lock()
+	ch, exists := d.pending[id]
+	if exists {
+		delete(d.pending, id)
+	}
+	d.mu.Unlock()
+	if exists {
+		ch <- res
 	}
 }
 
@@ -205,9 +295,14 @@ func (d *Driver) handleUpdate(params map[string]any) {
 		d.emit(drivers.EventReasoning, update)
 	case "agent_message_chunk":
 		d.emit(drivers.EventMessage, update)
+	case "plan":
+		d.emit(drivers.EventPlan, update)
 	case "tool_call":
 		d.emit(drivers.EventToolCall, update)
 	case "tool_call_update":
+		if _, hasStatus := update["status"]; !hasStatus {
+			update["delta"] = true
+		}
 		d.emit(drivers.EventToolResult, update)
 	case "usage":
 		d.emit(drivers.EventUsage, update)

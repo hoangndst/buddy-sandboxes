@@ -12,7 +12,10 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 )
 
-const defaultBinary = "/usr/local/bin/claude"
+const (
+	defaultBinary   = "/usr/local/bin/claude"
+	kindElicitation = "elicitation"
+)
 
 // Driver speaks Claude Code's bidirectional stream-json protocol over stdio.
 type Driver struct {
@@ -97,28 +100,38 @@ func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
 	})
 }
 
+// RespondInput sends Claude Code's stream-json control_response envelope.
 func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) error {
 	if resp.RequestID == "" {
 		return fmt.Errorf("request_id is required")
 	}
-	if len(resp.Answers) > 0 {
-		return d.writeJSON(map[string]any{
-			"type":       "elicitation_response",
-			"request_id": resp.RequestID,
-			"answers":    resp.Answers,
-		})
+	inner := map[string]any{
+		"behavior": "deny",
 	}
-	allow := resp.Decision == "approve"
+	if resp.Decision == "approve" || len(resp.Answers) > 0 {
+		inner["behavior"] = "allow"
+	}
+	if len(resp.Answers) > 0 {
+		inner["updatedInput"] = resp.Answers
+	}
+	if resp.Message != "" {
+		inner["message"] = resp.Message
+	}
 	return d.writeJSON(map[string]any{
-		"type":       "permission_response",
-		"request_id": resp.RequestID,
-		"allow":      allow,
-		"message":    resp.Message,
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "success",
+			"request_id": resp.RequestID,
+			"response":   inner,
+		},
 	})
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
-	_ = d.writeJSON(map[string]any{"type": "control", "action": "cancel"})
+	_ = d.writeJSON(map[string]any{
+		"type":    "control_request",
+		"request": map[string]any{"subtype": "interrupt"},
+	})
 	d.mu.Lock()
 	proc := d.proc
 	d.mu.Unlock()
@@ -201,13 +214,30 @@ func (d *Driver) handleLine(line []byte) {
 		d.handleAssistant(msg)
 	case "tool_result":
 		d.emit(drivers.EventToolResult, msg)
-	case "permission_request":
-		d.emitInputRequired("permission", msg)
-	case "elicitation_request":
-		d.emitInputRequired("elicitation", msg)
+	case "control_request":
+		d.handleControlRequest(msg)
 	case "result":
 		d.emitUsageAndResult(msg)
+	case "error":
+		d.emit(drivers.EventError, msg)
 	}
+}
+
+func (d *Driver) handleControlRequest(msg map[string]any) {
+	req, _ := msg["request"].(map[string]any)
+	subtype, _ := req["subtype"].(string)
+	kind := "permission"
+	if subtype == kindElicitation {
+		kind = kindElicitation
+	}
+	d.emit(drivers.EventInputRequired, map[string]any{
+		"request_id": msg["request_id"],
+		"kind":       kind,
+		"subtype":    subtype,
+		"tool":       req["tool_name"],
+		"input":      req["input"],
+		"prompt":     req["prompt"],
+	})
 }
 
 func (d *Driver) handleAssistant(msg map[string]any) {
@@ -232,17 +262,6 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 			})
 		}
 	}
-}
-
-func (d *Driver) emitInputRequired(kind string, msg map[string]any) {
-	d.emit(drivers.EventInputRequired, map[string]any{
-		"request_id": msg["request_id"],
-		"kind":       kind,
-		"prompt":     msg["prompt"],
-		"tool":       msg["tool"],
-		"input":      msg["input"],
-		"fields":     msg["fields"],
-	})
 }
 
 func (d *Driver) emitUsageAndResult(msg map[string]any) {
