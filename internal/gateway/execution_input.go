@@ -26,8 +26,9 @@ type executionInputStore interface {
 type coldResumeFunc func(ctx context.Context, exec *store.Execution, task *store.Task, sessionID, prompt string) error
 
 type controlWriter struct {
-	mu sync.Mutex
-	w  io.WriteCloser
+	mu          sync.Mutex
+	w           io.WriteCloser
+	onDelivered func(drivers.ControlFrame)
 }
 
 // execInputRouter holds live exec stdin handles for active executions so POST /executions/{id}/input
@@ -38,10 +39,14 @@ type execInputRouter struct {
 }
 
 func (r *execInputRouter) register(execID string, w io.WriteCloser) func() {
+	return r.registerWithHook(execID, w, nil)
+}
+
+func (r *execInputRouter) registerWithHook(execID string, w io.WriteCloser, onDelivered func(drivers.ControlFrame)) func() {
 	if r == nil || execID == "" || w == nil {
 		return func() {}
 	}
-	cw := &controlWriter{w: w}
+	cw := &controlWriter{w: w, onDelivered: onDelivered}
 	r.mu.Lock()
 	if r.writers == nil {
 		r.writers = make(map[string]*controlWriter)
@@ -86,9 +91,14 @@ func (r *execInputRouter) send(execID string, frame drivers.ControlFrame) bool {
 		return false
 	}
 	cw.mu.Lock()
-	defer cw.mu.Unlock()
-	if _, err := cw.w.Write(append(raw, '\n')); err != nil {
+	_, err = cw.w.Write(append(raw, '\n'))
+	cb := cw.onDelivered
+	cw.mu.Unlock()
+	if err != nil {
 		return false
+	}
+	if cb != nil {
+		cb(frame)
 	}
 	return true
 }
@@ -267,13 +277,8 @@ func (h *TaskHandlers) dispatchColdResume(
 	task *store.Task,
 	sessionID, prompt string,
 ) error {
-	if h.coldResume != nil {
-		return h.coldResume(ctx, exec, task, sessionID, prompt)
+	if h.coldResume == nil {
+		return errors.New("cold resume dispatcher is not configured")
 	}
-	if h.server != nil && h.server.client != nil && exec.SandboxName != nil && *exec.SandboxName != "" {
-		if _, err := wakeSandboxAndWait(ctx, h.server.client, task.Namespace, *exec.SandboxName, defaultSandboxWakeTimeout); err != nil {
-			return err
-		}
-	}
-	return nil
+	return h.coldResume(ctx, exec, task, sessionID, prompt)
 }

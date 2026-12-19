@@ -35,7 +35,8 @@ func (f *fakeInputStore) SetExecutionWaitingForInput(_ context.Context, id, requ
 	f.waitingExecID = id
 	f.pendingReqID = requestID
 	if ex, ok := f.executions[id]; ok {
-		ex.Status = "waiting_for_input"
+		ex.Status = statusWaitingForInput
+		ex.PendingInputRequestID = requestID
 	}
 	return nil
 }
@@ -50,6 +51,7 @@ func (f *fakeInputStore) ConsumeExecutionInput(_ context.Context, id, requestID 
 	f.pendingReqID = ""
 	if ex, ok := f.executions[id]; ok {
 		ex.Status = "running"
+		ex.PendingInputRequestID = ""
 	}
 	f.order = append(f.order, "consume")
 	return nil
@@ -378,5 +380,152 @@ func TestRawDriverJSONLEventAndInputRequired(t *testing.T) {
 	}
 	if len(f.appendedEvents) == 0 || f.appendedEvents[0].Type != drivers.EventInputRequired {
 		t.Fatalf("expected input_required as first event, got %+v", f.appendedEvents)
+	}
+}
+
+type warmLongWorkExecutor struct {
+	gotInput chan struct{}
+	waitFor  time.Duration
+}
+
+func (w warmLongWorkExecutor) StreamExec(
+	ctx context.Context,
+	_, _ string,
+	_ []string,
+	_ bool,
+	stdin io.Reader,
+	stdout, _ io.Writer,
+	_ <-chan apiv1.ResizeMessage,
+) (int, error) {
+	_, _ = io.WriteString(stdout, `{"type":"input_required","data":{"request_id":"req-warm","prompt":"approve?"}}`+"\n")
+	buf := make([]byte, 512)
+	_, err := stdin.Read(buf)
+	if err != nil {
+		return 1, err
+	}
+	close(w.gotInput)
+	select {
+	case <-time.After(w.waitFor):
+		return 0, nil
+	case <-ctx.Done():
+		return 1, ctx.Err()
+	}
+}
+
+func TestWarmApprovalCancelsWaitTimerAndAllowsLongWork(t *testing.T) {
+	mem := newMemTaskStore()
+	mem.executions["exec-warm"] = &store.Execution{ID: "exec-warm", Status: "running"}
+	fs := &fakeInputStore{memTaskStore: mem}
+
+	exec := warmLongWorkExecutor{
+		gotInput: make(chan struct{}),
+		waitFor:  180 * time.Millisecond,
+	}
+	d := NewTaskDispatcher(fs, nil, exec, "worker-warm")
+	d.inputs = &execInputRouter{}
+	d.activity = NewSandboxActivityTracker()
+	d.inputWaitWarmTimeout = 60 * time.Millisecond
+
+	c := startCapture(context.Background(), fs, "exec-warm")
+	var logs bytes.Buffer
+	stdout := &lineCapture{}
+	stderr := &lineCapture{sink: c, logs: &logs, stream: "stderr"}
+	lw := newLiveLogWriter(context.Background(), fs, "exec-warm")
+	runner := stubRunner{ns: "team-a", name: "sbx-warm", pod: "pod-warm"}
+
+	done := make(chan struct {
+		code     int
+		err      error
+		detached bool
+	}, 1)
+	go func() {
+		code, err, detached := d.streamHarnessExec(context.Background(), context.Background(), "exec-warm", runner, []string{"runner"}, c, lw, stdout, stderr, "")
+		done <- struct {
+			code     int
+			err      error
+			detached bool
+		}{code: code, err: err, detached: detached}
+	}()
+
+	// Wait until input_required is persisted and stdin writer is registered.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		fs.mu.Lock()
+		waiting := fs.pendingReqID == "req-warm"
+		fs.mu.Unlock()
+		if waiting && d.inputs.has("exec-warm") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := fs.ConsumeExecutionInput(context.Background(), "exec-warm", "req-warm"); err != nil {
+		t.Fatalf("consume failed: %v", err)
+	}
+	if !d.inputs.send("exec-warm", drivers.ControlFrame{
+		Type:      drivers.ControlInputResponse,
+		RequestID: "req-warm",
+		Decision:  "approve",
+	}) {
+		t.Fatal("expected warm control frame to be delivered")
+	}
+	<-exec.gotInput
+
+	res := <-done
+	c.finish()
+	_ = lw.Close()
+
+	if res.detached || res.err != nil || res.code != 0 {
+		t.Fatalf("expected warm approval work to finish cleanly, got code=%d err=%v detached=%v", res.code, res.err, res.detached)
+	}
+}
+
+func TestRunExecutionDoesNotCompleteDetachedWaitingForInput(t *testing.T) {
+	mem := newMemTaskStore()
+	mem.tasks["task-wait"] = &store.Task{ID: "task-wait", Namespace: "team-a", UserID: "user-1", MaxAttempts: 2}
+	mem.executions["exec-wait"] = &store.Execution{
+		ID:            "exec-wait",
+		TaskID:        "task-wait",
+		Namespace:     "team-a",
+		AttemptNumber: 1,
+		Status:        statusWaitingForInput,
+	}
+	fs := &fakeInputStore{
+		memTaskStore:  mem,
+		waitingExecID: "exec-wait",
+		pendingReqID:  "req-wait",
+	}
+
+	d := NewTaskDispatcher(fs, nil, nil, "worker-wait")
+	d.SetRunnerFunc(func(_ context.Context, _ *store.Execution, _ *store.Agent) (store.ExecutionResult, error) {
+		return store.ExecutionResult{Status: statusWaitingForInput}, nil
+	})
+
+	d.runExecution(context.Background(), mem.executions["exec-wait"])
+
+	got := mem.executions["exec-wait"]
+	if got.Status != statusWaitingForInput {
+		t.Fatalf("expected execution to remain waiting_for_input, got %q", got.Status)
+	}
+	if got.CompletedAt != nil {
+		t.Fatalf("expected CompletedAt to remain nil for detached waiting_for_input, got %v", got.CompletedAt)
+	}
+	if len(mem.executions) != 1 {
+		t.Fatalf("expected no retry execution to be created, got %d executions", len(mem.executions))
+	}
+}
+
+func TestDispatchColdResumeRequiresConfiguredHandler(t *testing.T) {
+	h := NewTaskHandlers(&Server{}, newMemTaskStore(), nil)
+	sbx := "sbx-unconfigured"
+	err := h.dispatchColdResume(context.Background(), &store.Execution{ID: "exec-1", SandboxName: &sbx}, &store.Task{ID: "task-1", Namespace: "team-a"}, "sess-1", "continue")
+	if err == nil {
+		t.Fatal("expected error when coldResume dispatcher is not configured")
+	}
+}
+
+func TestServerWiresColdResumeToTaskDispatcher(t *testing.T) {
+	s := NewServer(Config{TaskStore: newMemTaskStore()})
+	if s.taskHandlers == nil || s.taskHandlers.coldResume == nil {
+		t.Fatal("expected server to wire taskHandlers.coldResume to TaskDispatcher.ResumeDetachedExecution")
 	}
 }

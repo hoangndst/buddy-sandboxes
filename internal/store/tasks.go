@@ -104,7 +104,8 @@ type Execution struct {
 	ResolvedCredentialKey *string    `json:"resolvedCredentialKey,omitempty"`
 	ResolvedWorkspace     *string    `json:"resolvedWorkspace,omitempty"`
 	ResolvedBaseRef       *string    `json:"resolvedBaseRef,omitempty"`
-	Status                string     `json:"status"` // scheduled, running, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded
+	Status                string     `json:"status"` // scheduled, running, verifying, waiting_for_input, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded
+	PendingInputRequestID string     `json:"pendingInputRequestId,omitempty"`
 	ExitCode              *int       `json:"exitCode,omitempty"`
 	VerificationPassed    *bool      `json:"verificationPassed,omitempty"`
 	VerificationOutput    *string    `json:"verificationOutput,omitempty"`
@@ -453,7 +454,7 @@ const executionEnrichedSelect = `
 	       e.resolved_harness_image, e.resolved_image, e.resolved_model,
 	       e.resolved_credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''),
 	       e.resolved_credential_key, e.resolved_workspace, e.resolved_base_ref,
-	       e.status, e.exit_code, e.verification_passed,
+	       e.status, e.pending_input_request_id, e.exit_code, e.verification_passed,
 	       e.verification_output, e.tamper_detected, e.diff_stat, e.diff, e.error_message, e.log_buffer, e.response,
 	       e.used_input_tokens, e.used_output_tokens, e.used_cached_tokens, e.used_turns, e.used_cost_microcents,
 	       e.started_at, e.last_heartbeat_at, e.completed_at, e.created_at
@@ -472,7 +473,7 @@ func scanExecution(row pgx.Row) (Execution, error) {
 		&e.ResolvedHarnessImage, &e.ResolvedImage, &e.ResolvedModel,
 		&e.ResolvedCredentialID, &e.CredentialName, &e.CredentialService,
 		&e.ResolvedCredentialKey, &e.ResolvedWorkspace, &e.ResolvedBaseRef,
-		&e.Status, &e.ExitCode, &e.VerificationPassed,
+		&e.Status, &e.PendingInputRequestID, &e.ExitCode, &e.VerificationPassed,
 		&e.VerificationOutput, &e.TamperDetected, &e.DiffStat, &e.Diff, &e.ErrorMessage, &e.LogBuffer, &e.Response,
 		&e.UsedInputTokens, &e.UsedOutputTokens, &e.UsedCachedTokens, &e.UsedTurns, &e.UsedCostMicrocents,
 		&e.StartedAt, &e.LastHeartbeatAt, &e.CompletedAt, &e.CreatedAt,
