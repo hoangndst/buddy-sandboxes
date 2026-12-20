@@ -133,14 +133,25 @@ export function SandboxDetail({
                   Suspend
                 </Button>
               )}
-              <Button
-                nativeButton={false}
-                variant="outline"
-                render={<Link href={`/sandboxes/${encodeURIComponent(name)}/terminal`} />}
-              >
-                <TerminalWindow data-icon="inline-start" aria-hidden="true" />
-                Terminal
-              </Button>
+              {suspended || suspending ? (
+                <Button
+                  variant="outline"
+                  disabled
+                  title={suspended ? "Resume the sandbox before opening a terminal." : "Sandbox is suspending."}
+                >
+                  <TerminalWindow data-icon="inline-start" aria-hidden="true" />
+                  Terminal
+                </Button>
+              ) : (
+                <Button
+                  nativeButton={false}
+                  variant="outline"
+                  render={<Link href={`/sandboxes/${encodeURIComponent(name)}/terminal`} />}
+                >
+                  <TerminalWindow data-icon="inline-start" aria-hidden="true" />
+                  Terminal
+                </Button>
+              )}
               <AlertDialog
                 open={Boolean(suspendOpen)}
                 onOpenChange={(open) => {

@@ -64,7 +64,7 @@ function Content({ view }: { view: View }) {
 export function ConsoleLoading({ view, label }: { view: View; label: string }) {
   return (
     <Suspense fallback={<Skeleton className="m-6 h-8 w-40" />}>
-      <ConsoleShell fullWidth={view === "terminal" || view === "execution"}>
+      <ConsoleShell mainId={false} fullWidth={view === "terminal" || view === "execution"}>
         <div role="status" aria-label={label} className={cn("mx-auto w-full", {
           "max-w-3xl": view === "settings" || view === "form",
           "max-w-5xl": view === "tokens",

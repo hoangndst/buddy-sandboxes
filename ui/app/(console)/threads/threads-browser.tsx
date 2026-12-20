@@ -280,8 +280,12 @@ export function ThreadsBrowser({
                 <RobotIcon className="size-3.5" />
               </AvatarFallback>
             </Avatar>
-            <span className="min-w-0 flex-1 truncate">All agents</span>
-            <Badge variant="secondary" className="hidden text-[10px] md:inline-flex">
+            <span className="min-w-0 flex-1 truncate">All threads</span>
+            <Badge
+              variant="secondary"
+              title={`${total} total threads across ${agents.length} agents`}
+              className="hidden text-[10px] md:inline-flex"
+            >
               {total}
             </Badge>
           </Link>
@@ -315,14 +319,12 @@ export function ThreadsBrowser({
                     {harnessNames[agent.harnessId] || agent.harnessId}
                   </span>
                 </div>
-                {count ? (
-                  <Badge
-                    variant="outline"
-                    className="hidden text-[10px] md:inline-flex"
-                  >
-                    {count}
-                  </Badge>
-                ) : null}
+                <Badge
+                  variant="outline"
+                  className="hidden text-[10px] md:inline-flex"
+                >
+                  {count ?? 0}
+                </Badge>
               </Link>
             );
           })}

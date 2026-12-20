@@ -242,7 +242,7 @@ function clearPendingCreate(name: string) {
               <SidebarMenuButton
                 size="lg"
                 tooltip={label}
-                aria-label={`Namespace: ${label}${role ? `, ${role}` : ""}`}
+                aria-label={`${label}${role ? `, ${role}` : ""}, switch namespace`}
                 className="data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
               />
             }

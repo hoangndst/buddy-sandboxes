@@ -72,8 +72,9 @@ function formatTaskTokens(task: Task): string {
 
 function formatTaskCost(task: Task): string {
   const used = task.usedCostCents ?? 0;
-  if (used === 0 && !task.maxCostCents) return "-";
-  const usedStr = `$${(used / 100).toFixed(4)}`;
+  const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
+  if (used === 0 && !task.maxCostCents) return totalTokens > 0 ? "Not tracked" : "-";
+  const usedStr = used === 0 ? "Not tracked" : `$${(used / 100).toFixed(4)}`;
   return task.maxCostCents ? `${usedStr} / $${(task.maxCostCents / 100).toFixed(2)}` : usedStr;
 }
 
@@ -401,9 +402,9 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     </>}
     <section className="min-w-0">
       {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tasks</Button> : tasks.length ? <div className="grid min-w-0 gap-8">
-        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="active-tasks-heading" className="text-sm font-medium">Active runs</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
+        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
-          <h3 id="task-history-heading" className="text-sm font-medium">History</h3>
+          <h2 id="task-history-heading" className="text-sm font-medium">History</h2>
           {taskTable(history, "No finished runs")}
           {(finishedTasks.length > 0 || hasMore) && (
             <div className="flex flex-wrap items-center justify-between gap-3">

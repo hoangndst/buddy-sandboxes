@@ -74,43 +74,57 @@ export default async function SandboxesPage() {
           {running} of {items.length} running
         </p>
         {items.length ? (
-          <Card className="overflow-x-auto">
+          <Card>
             <CardContent className="p-0">
-              <Table className="min-w-[780px]">
+              <Table className="w-full table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Container image</TableHead>
-                    <TableHead>Credential</TableHead>
-                    <TableHead>Phase</TableHead>
-                    <TableHead>Namespace</TableHead>
-                    <TableHead className="text-right">Created</TableHead>
+                    <TableHead className="w-[30%]">Name</TableHead>
+                    <TableHead className="hidden w-[30%] md:table-cell">Container image</TableHead>
+                    <TableHead className="hidden w-[18%] lg:table-cell">Credential</TableHead>
+                    <TableHead className="w-[12%]">Phase</TableHead>
+                    <TableHead className="w-[10%] text-right">Created</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {items.map((item) => (
                     <TableRow key={item.name}>
-                      <TableCell>
+                      <TableCell className="min-w-0">
                         <Link
-                          className="font-medium hover:text-primary hover:underline"
+                          className="block truncate font-medium hover:text-primary hover:underline"
                           href={`/sandboxes/${encodeURIComponent(item.name)}`}
+                          title={item.name}
                         >
                           {item.name}
                         </Link>
+                        {item.namespace && (
+                          <span
+                            className="block truncate text-xs text-muted-foreground"
+                            title={item.namespace}
+                          >
+                            {item.namespace}
+                          </span>
+                        )}
                       </TableCell>
-                      <TableCell className="max-w-80 truncate text-muted-foreground">
+                      <TableCell
+                        className="hidden truncate text-muted-foreground md:table-cell"
+                        title={item.image || undefined}
+                      >
                         {item.image || "-"}
                       </TableCell>
-                      <TableCell className="max-w-52 truncate text-muted-foreground">
+                      <TableCell
+                        className="hidden truncate text-muted-foreground lg:table-cell"
+                        title={formatSandboxCredential(item)}
+                      >
                         {formatSandboxCredential(item)}
                       </TableCell>
                       <TableCell>
                         <StatusBadge status={sandboxDisplayStatus(item)} />
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {item.namespace || "-"}
-                      </TableCell>
-                      <TableCell className="text-right text-muted-foreground">
+                      <TableCell
+                        className="text-right text-muted-foreground"
+                        title={item.createdAt ? new Date(item.createdAt).toISOString() : undefined}
+                      >
                         {item.createdAt
                           ? new Date(item.createdAt).toLocaleDateString()
                           : "-"}
