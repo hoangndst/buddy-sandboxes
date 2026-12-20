@@ -592,7 +592,6 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 			for _, ch := range changes {
 				d.emit(ch.Type, ch.Data)
 			}
-			return
 		}
 	}
 	norm := drivers.NormalizeToolData(update)
@@ -601,6 +600,8 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 	}
 	d.emit(eventType, norm)
 }
+
+const statusCompleted = "completed"
 
 func isTerminalToolSuccess(eventType string, update map[string]any, isDelta bool) bool {
 	if eventType != drivers.EventToolResult || isDelta {
@@ -614,7 +615,7 @@ func isTerminalToolSuccess(eventType string, update map[string]any, isDelta bool
 	}
 	status, _ := update["status"].(string)
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "completed", "succeeded", "done":
+	case statusCompleted, "succeeded", "done":
 		return true
 	default:
 		return false

@@ -430,7 +430,7 @@ func TestACPFileChangeEmittedOnlyOnCompletedUpdate(t *testing.T) {
 		t.Fatalf("expected failure details preserved, got %+v", ev.Data)
 	}
 
-	// 3. Completed tool_call_update emits canonical file_change.
+	// 3. Completed tool_call_update emits canonical file_change AND tool_result so the tool_call closes.
 	d.handleUpdate(map[string]any{
 		"update": map[string]any{
 			"sessionUpdate": "tool_call_update",
@@ -446,5 +446,11 @@ func TestACPFileChangeEmittedOnlyOnCompletedUpdate(t *testing.T) {
 	}
 	if ev.Data["path"] != "calc.py" || ev.Data["op"] != drivers.ToolKindEdit || ev.Data["key"] != "file:calc.py" {
 		t.Fatalf("unexpected file_change payload: %+v", ev.Data)
+	}
+	evResult := <-d.Events()
+	if evResult.Type != drivers.EventToolResult ||
+		evResult.Data["id"] != "tc-2" ||
+		evResult.Data["status"] != "completed" {
+		t.Fatalf("expected closing tool_result for tc-2 after file_change, got %+v", evResult)
 	}
 }
