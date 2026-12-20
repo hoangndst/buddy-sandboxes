@@ -362,12 +362,20 @@ export function ExecutionActivity({
             const rawToolStatus =
               d.is_error || d.error ? "failed" : d.status || "running";
             const toolStatus =
-              !live &&
+              isFinished &&
               !resuming &&
-              ["running", "pending", "inProgress", "in_progress"].includes(
-                rawToolStatus,
-              )
-                ? "completed"
+              [
+                "running",
+                "pending",
+                "inProgress",
+                "in_progress",
+                "awaiting_approval",
+              ].includes(rawToolStatus)
+                ? ["failed", "cancelled"].includes(
+                    (latestPhase ?? initialStatus ?? "").toLowerCase(),
+                  )
+                  ? "cancelled"
+                  : "completed"
                 : rawToolStatus;
             const isSubagent =
               d.kind === "subagent" ||
