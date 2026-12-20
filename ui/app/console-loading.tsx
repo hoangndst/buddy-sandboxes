@@ -1,4 +1,8 @@
+import { Suspense } from "react";
+import { RouteBreadcrumb } from "@/components/route-breadcrumb";
 import { SettingsSkeleton, TableSkeleton, TextSkeleton } from "@/components/loading-content";
+import { Separator } from "@/components/ui/separator";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -59,33 +63,53 @@ function Content({ view }: { view: View }) {
   }
 }
 
+export function LoadingHeader() {
+  return (
+    <div className="flex h-16 min-w-0 shrink-0 items-center gap-2 overflow-x-auto">
+      <div className="flex min-w-0 items-center gap-2 px-4">
+        <SidebarTrigger className="-ml-1" />
+        <Separator
+          orientation="vertical"
+          className="mr-2 data-vertical:h-4 data-vertical:self-auto"
+        />
+        <Suspense fallback={<Skeleton className="h-4 w-24" />}>
+          <RouteBreadcrumb />
+        </Suspense>
+      </div>
+    </div>
+  );
+}
+
 export function ConsoleLoading({ view, label }: { view: View; label: string }) {
   const fullWidth = view === "terminal" || view === "execution";
   return (
-    <div
-      className={cn(
-        "flex w-full min-w-0 flex-1 flex-col",
-        fullWidth
-          ? "min-h-0 overflow-hidden px-4 py-3 lg:px-6"
-          : "mx-auto max-w-[1680px] px-4 py-6 lg:px-8 2xl:px-10",
-      )}
-    >
+    <div className={fullWidth ? "flex h-[calc(100svh-1rem)] min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "flex min-h-svh min-w-0 flex-1 flex-col"}>
+      <LoadingHeader />
       <div
-        role="status"
-        aria-label={label}
-        className={cn("mx-auto w-full", {
-          "max-w-3xl": view === "settings" || view === "form",
-          "max-w-5xl": view === "tokens",
-        })}
+        className={cn(
+          "flex w-full min-w-0 flex-1 flex-col",
+          fullWidth
+            ? "min-h-0 overflow-hidden px-4 py-3 lg:px-6"
+            : "mx-auto max-w-[1680px] px-4 py-6 lg:px-8 2xl:px-10",
+        )}
       >
-        <div aria-hidden="true">
-          <div className="mb-6 grid gap-3">
-            <Skeleton className="h-9 w-52 max-w-full" />
-            {view !== "settings" && view !== "terminal" && (
-              <Skeleton className="h-4 w-2/3 max-w-md" />
-            )}
+        <div
+          role="status"
+          aria-label={label}
+          className={cn("mx-auto w-full", {
+            "max-w-3xl": view === "settings" || view === "form",
+            "max-w-5xl": view === "tokens",
+          })}
+        >
+          <div aria-hidden="true">
+            <div className="mb-6 grid gap-3">
+              <Skeleton className="h-9 w-52 max-w-full" />
+              {view !== "settings" && view !== "terminal" && (
+                <Skeleton className="h-4 w-2/3 max-w-md" />
+              )}
+            </div>
+            <Content view={view} />
           </div>
-          <Content view={view} />
         </div>
       </div>
     </div>
