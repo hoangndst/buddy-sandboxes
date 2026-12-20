@@ -698,6 +698,9 @@
       "CredentialMetadata": {
         "additionalProperties": false,
         "properties": {
+          "apiMode": {
+            "type": "string"
+          },
           "authType": {
             "type": "string"
           },
@@ -2035,6 +2038,9 @@
           "connection": {
             "type": "string"
           },
+          "recommendedApiMode": {
+            "type": "string"
+          },
           "responsesApi": {
             "type": "string"
           }
@@ -2442,6 +2448,9 @@
       "SetCredentialRequest": {
         "additionalProperties": false,
         "properties": {
+          "apiMode": {
+            "type": "string"
+          },
           "authType": {
             "type": "string"
           },
@@ -3050,6 +3059,9 @@
       "UpdateCredentialRequest": {
         "additionalProperties": false,
         "properties": {
+          "apiMode": {
+            "type": "string"
+          },
           "authType": {
             "type": "string"
           },
