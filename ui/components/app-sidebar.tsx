@@ -101,7 +101,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>Administration</DropdownMenuLabel>
                         {adminItems.map(({ title, url }) => (
-                          <DropdownMenuItem key={url} render={<Link href={url} aria-current={pathname === url ? "page" : undefined} />}>
+                          <DropdownMenuItem key={url} render={<Link prefetch={false} href={url} aria-current={pathname === url ? "page" : undefined} />}>
                             {title}
                           </DropdownMenuItem>
                         ))}
@@ -121,7 +121,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
                           <SidebarMenuSubItem key={url}>
                             <SidebarMenuSubButton
                               isActive={pathname === url}
-                              render={<Link href={url} aria-current={pathname === url ? "page" : undefined} onNavigate={() => setOpenMobile(false)} />}
+                              render={<Link prefetch={false} href={url} aria-current={pathname === url ? "page" : undefined} onNavigate={() => setOpenMobile(false)} />}
                             >
                               <span>{title}</span>
                             </SidebarMenuSubButton>

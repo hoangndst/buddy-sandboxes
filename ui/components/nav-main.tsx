@@ -42,46 +42,56 @@ export function NavMain({
     <SidebarGroup>
       <SidebarGroupLabel>{label}</SidebarGroupLabel>
       <SidebarMenu>
-        {items.map((item) => (
-          <Collapsible
-            key={item.title}
-            defaultOpen={item.isActive}
-            render={<SidebarMenuItem />}
-          >
+        {items.map((item) => {
+          const button = (
             <SidebarMenuButton
               tooltip={item.title}
-              render={<Link onNavigate={() => setOpenMobile(false)} href={item.url} aria-current={item.isActive ? "page" : undefined} />}
+              render={
+                <Link
+                  prefetch={false}
+                  onNavigate={() => setOpenMobile(false)}
+                  href={item.url}
+                  aria-current={item.isActive ? "page" : undefined}
+                />
+              }
               isActive={item.isActive}
             >
               {item.icon}
               <span>{item.title}</span>
             </SidebarMenuButton>
-            {item.items?.length ? (
-              <>
-                <CollapsibleTrigger
-                  render={
-                    <SidebarMenuAction className="aria-expanded:rotate-90" />
-                  }
-                >
-                  <CaretRightIcon
-                  />
-                  <span className="sr-only">Toggle</span>
-                </CollapsibleTrigger>
-                <CollapsibleContent>
-                  <SidebarMenuSub>
-                    {item.items?.map((subItem) => (
-                      <SidebarMenuSubItem key={subItem.title}>
-                        <SidebarMenuSubButton render={<a href={subItem.url} />}>
-                          <span>{subItem.title}</span>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                    ))}
-                  </SidebarMenuSub>
-                </CollapsibleContent>
-              </>
-            ) : null}
-          </Collapsible>
-        ))}
+          );
+          if (!item.items?.length) {
+            return <SidebarMenuItem key={item.title}>{button}</SidebarMenuItem>;
+          }
+          return (
+            <Collapsible
+              key={item.title}
+              defaultOpen={item.isActive}
+              render={<SidebarMenuItem />}
+            >
+              {button}
+              <CollapsibleTrigger
+                render={
+                  <SidebarMenuAction className="aria-expanded:rotate-90" />
+                }
+              >
+                <CaretRightIcon />
+                <span className="sr-only">Toggle</span>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <SidebarMenuSub>
+                  {item.items.map((subItem) => (
+                    <SidebarMenuSubItem key={subItem.title}>
+                      <SidebarMenuSubButton render={<a href={subItem.url} />}>
+                        <span>{subItem.title}</span>
+                      </SidebarMenuSubButton>
+                    </SidebarMenuSubItem>
+                  ))}
+                </SidebarMenuSub>
+              </CollapsibleContent>
+            </Collapsible>
+          );
+        })}
       </SidebarMenu>
     </SidebarGroup>
   )
