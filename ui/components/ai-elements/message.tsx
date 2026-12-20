@@ -8,6 +8,8 @@ import {
 } from "react";
 import type { UIMessage } from "ai";
 import { Streamdown } from "streamdown";
+import { createMathPlugin } from "@streamdown/math";
+import "katex/dist/katex.min.css";
 import {
   Message as MessageRow,
   MessageContent as RowContent,
@@ -48,10 +50,15 @@ export function MessageContent({
     </RowContent>
   );
 }
+const streamdownPlugins = {
+  math: createMathPlugin({ singleDollarTextMath: true }),
+};
+
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 export const MessageResponse = memo(
-  ({ className, controls, components, ...props }: MessageResponseProps) => (
+  ({ className, controls, components, plugins, ...props }: MessageResponseProps) => (
     <Streamdown
+      plugins={{ ...streamdownPlugins, ...plugins }}
       controls={
         controls ?? {
           table: { copy: true, download: false, fullscreen: false },
