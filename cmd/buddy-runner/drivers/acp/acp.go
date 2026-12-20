@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,15 +33,22 @@ func isSessionLoadFallbackErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if re, ok := err.(*rpcError); ok {
+	var re *rpcError
+	if errors.As(err, &re) {
 		if re.code == -32601 || re.code == -32002 {
 			return true
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "method not found") ||
+	if strings.Contains(msg, "method not found") ||
 		strings.Contains(msg, "session not found") ||
-		strings.Contains(msg, "unknown session")
+		strings.Contains(msg, "unknown session") {
+		return true
+	}
+	return strings.Contains(msg, "session") &&
+		(strings.Contains(msg, "not found") ||
+			strings.Contains(msg, "does not exist") ||
+			strings.Contains(msg, "unknown"))
 }
 
 func normalizeRPCID(raw any) any {

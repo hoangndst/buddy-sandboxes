@@ -373,30 +373,52 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamStatusCode = response.StatusCode
 	var probedBody []byte
 	var probeErr error
-	if chatState.eligible && response.StatusCode == http.StatusBadRequest {
+	compatRewrite := ""
+	isChatCompletionPost := relPath == openAIChatSubpath && r.Method == http.MethodPost && hasBody
+	didTokenRewrite := false
+	didEffortRewrite := false
+	for isChatCompletionPost && response.StatusCode == http.StatusBadRequest {
 		probedBody, probeErr = readProbeWithIdleTimeout(response.Body, maxChatErrorProbeBytes, cancel)
-		if probeErr == nil {
+		if probeErr != nil {
+			break
+		}
+		var retryBody []byte
+		rewritten := false
+		if !didTokenRewrite && chatState.eligible {
 			if targetPref := detectChatTokenParamMismatch(probedBody, chatState.sentParam); targetPref != chatTokenParamUnknown && targetPref != chatState.sentParam {
-				if retryBody, rewritten := rewriteChatTokenParam(body, chatState.sentParam.keyName(), targetPref.keyName()); rewritten {
-					_ = response.Body.Close()
+				if rb, ok := rewriteChatTokenParam(body, chatState.sentParam.keyName(), targetPref.keyName()); ok {
+					retryBody, rewritten, didTokenRewrite = rb, true, true
 					p.chatTokenCache.set(targetHost, chatState.model, targetPref)
-					retryReq, reqErr := buildOpenAIUpstreamRequest(ctx, r, upstreamURL, targetHost, proxyToken, cred, accept, retryBody, hasBody)
-					if reqErr != nil {
-						http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
-						return
-					}
-					response, err = p.client.Do(retryReq)
-					if err != nil {
-						upstreamStatusCode = 0
-						http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
-						return
-					}
-					upstreamStatusCode = response.StatusCode
-					probedBody = nil
-					probeErr = nil
 				}
 			}
 		}
+		if !rewritten && !didEffortRewrite && detectReasoningEffortToolsMismatch(probedBody, body) {
+			if rb, ok := rewriteReasoningEffortNone(body); ok {
+				retryBody, rewritten, didEffortRewrite = rb, true, true
+				compatRewrite = "reasoning_effort=none"
+				slog.Warn("rewriting reasoning_effort to none for chat completions tools compatibility",
+					"host", targetHost, "model", chatState.model)
+			}
+		}
+		if !rewritten {
+			break
+		}
+		_ = response.Body.Close()
+		body = retryBody
+		retryReq, reqErr := buildOpenAIUpstreamRequest(ctx, r, upstreamURL, targetHost, proxyToken, cred, accept, body, hasBody)
+		if reqErr != nil {
+			http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		response, err = p.client.Do(retryReq)
+		if err != nil {
+			upstreamStatusCode = 0
+			http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
+			return
+		}
+		upstreamStatusCode = response.StatusCode
+		probedBody = nil
+		probeErr = nil
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode >= http.StatusBadRequest {
@@ -405,6 +427,9 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
 		http.Error(w, "Provider redirects are not supported", http.StatusBadGateway)
 		return
+	}
+	if compatRewrite != "" {
+		w.Header().Set("X-Buddy-Compat-Rewrite", compatRewrite)
 	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
 		if value := response.Header.Get(name); value != "" && !strings.ContainsAny(value, "\r\n") {
@@ -1401,6 +1426,44 @@ func rewriteChatTokenParam(body []byte, fromKey, toKey string) ([]byte, bool) {
 		return body, false
 	}
 	return rewritten, true
+}
+
+func detectReasoningEffortToolsMismatch(errBody, reqBody []byte) bool {
+	if len(errBody) == 0 || len(reqBody) == 0 {
+		return false
+	}
+	msg := strings.ToLower(string(errBody))
+	if !strings.Contains(msg, "reasoning_effort") || (!strings.Contains(msg, "tool") && !strings.Contains(msg, "function")) {
+		return false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(reqBody, &payload); err != nil {
+		return false
+	}
+	_, hasTools := payload["tools"]
+	_, hasFunctions := payload["functions"]
+	if !hasTools && !hasFunctions {
+		return false
+	}
+	effort, _ := payload["reasoning_effort"].(string)
+	return !strings.EqualFold(effort, "none")
+}
+
+func rewriteReasoningEffortNone(reqBody []byte) ([]byte, bool) {
+	var payload map[string]any
+	if err := json.Unmarshal(reqBody, &payload); err != nil {
+		return nil, false
+	}
+	effort, _ := payload["reasoning_effort"].(string)
+	if strings.EqualFold(effort, "none") {
+		return nil, false
+	}
+	payload["reasoning_effort"] = "none"
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 func detectChatTokenParamMismatch(body []byte, sentParam chatTokenParamPreference) chatTokenParamPreference {

@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
@@ -127,7 +125,7 @@ func BuildProviderBinding(
 			Value: providerService.ClientBaseURL,
 		})
 	}
-	if apiMode := resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL); apiMode != "" {
+	if apiMode := resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL, resolvedMeta.DiscoveredCapabilities); apiMode != "" {
 		sbx.Spec.Env = append(sbx.Spec.Env, corev1.EnvVar{
 			Name:  openAIAPIModeEnv,
 			Value: apiMode,
@@ -335,32 +333,23 @@ func BuildTurnProviderEnv(
 	env["BUDDY_PROVIDER_MODE"] = providerModeBroker
 	if params.Provider == credentials.ServiceOpenAI {
 		// Always set explicitly so reused warm pods do not inherit a stale API mode.
-		env[openAIAPIModeEnv] = resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL)
+		env[openAIAPIModeEnv] = resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL, resolvedMeta.DiscoveredCapabilities)
 	}
 	return env, hash, nil
 }
 
 const openAIAPIModeEnv = "BUDDY_OPENAI_API_MODE"
 
-func resolveOpenAIAPIMode(serviceID, apiMode, baseURL string) string {
+func resolveOpenAIAPIMode(serviceID, apiMode, baseURL string, discovered *credentials.DiscoveredCapabilities) string {
 	if serviceID != credentials.ServiceOpenAI {
 		return ""
 	}
-	switch strings.ToLower(strings.TrimSpace(apiMode)) {
-	case credentials.APIModeResponses:
-		return credentials.APIModeResponses
-	case credentials.APIModeChatCompletions:
-		return credentials.APIModeChatCompletions
+	var discModes []string
+	if discovered != nil {
+		discModes = discovered.SupportedAPIModes
 	}
-	trimmedBase := strings.TrimSpace(baseURL)
-	if trimmedBase == "" {
-		return credentials.APIModeResponses
-	}
-	u, err := url.Parse(trimmedBase)
-	if err == nil && strings.EqualFold(u.Hostname(), "api.openai.com") {
-		return credentials.APIModeResponses
-	}
-	return ""
+	compat := credentials.ResolveAPIModeCompatibility(nil, "", apiMode, discModes, baseURL)
+	return compat.ResolvedMode
 }
 
 func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) (credentials.Metadata, bool, error) {

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,10 +30,52 @@ func TestResolveOpenAIAPIMode(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := resolveOpenAIAPIMode(tc.service, tc.mode, tc.baseURL); got != tc.want {
+			if got := resolveOpenAIAPIMode(tc.service, tc.mode, tc.baseURL, nil); got != tc.want {
 				t.Fatalf("resolveOpenAIAPIMode(%q, %q, %q) = %q, want %q", tc.service, tc.mode, tc.baseURL, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReasoningEffortToolsRewrite(t *testing.T) {
+	azureErr := []byte(`{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'."}}`)
+	reqWithTools := []byte(`{"model":"gpt-6-luna","reasoning_effort":"high","tools":[{"type":"function"}]}`)
+	if !detectReasoningEffortToolsMismatch(azureErr, reqWithTools) {
+		t.Fatal("expected mismatch detection for azure tools + reasoning_effort error")
+	}
+	rewritten, ok := rewriteReasoningEffortNone(reqWithTools)
+	if !ok || !strings.Contains(string(rewritten), `"reasoning_effort":"none"`) {
+		t.Fatalf("unexpected rewritten body: ok=%v body=%s", ok, string(rewritten))
+	}
+	if detectReasoningEffortToolsMismatch(azureErr, rewritten) {
+		t.Fatal("must not re-trigger when reasoning_effort is already none")
+	}
+	reqOmittedEffort := []byte(`{"model":"gpt-6-luna","tools":[{"type":"function"}]}`)
+	if !detectReasoningEffortToolsMismatch(azureErr, reqOmittedEffort) {
+		t.Fatal("expected mismatch detection when reasoning_effort is omitted and provider defaults it on")
+	}
+	rewrittenOmitted, ok := rewriteReasoningEffortNone(reqOmittedEffort)
+	if !ok || !strings.Contains(string(rewrittenOmitted), `"reasoning_effort":"none"`) {
+		t.Fatalf("unexpected rewritten body for omitted effort: ok=%v body=%s", ok, string(rewrittenOmitted))
+	}
+	reqNoTools := []byte(`{"model":"gpt-6-luna","reasoning_effort":"high"}`)
+	if detectReasoningEffortToolsMismatch(azureErr, reqNoTools) {
+		t.Fatal("must not trigger when request has no tools")
+	}
+}
+
+func TestOpenAIProxyRewritesReasoningEffortOn400(t *testing.T) {
+	azureErr := `{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"reasoning_effort","code":null}}`
+	hermesReq := `{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"ping"}}]}`
+	if !detectReasoningEffortToolsMismatch([]byte(azureErr), []byte(hermesReq)) {
+		t.Fatal("expected detectReasoningEffortToolsMismatch to match Hermes request")
+	}
+	retry, ok := rewriteReasoningEffortNone([]byte(hermesReq))
+	if !ok {
+		t.Fatal("expected rewriteReasoningEffortNone to succeed")
+	}
+	if !strings.Contains(string(retry), `"reasoning_effort":"none"`) {
+		t.Fatalf("missing reasoning_effort=none in %s", string(retry))
 	}
 }
 

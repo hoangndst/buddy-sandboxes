@@ -35,6 +35,8 @@ type Harness struct {
 	RequiresWorkspace bool      `json:"requiresWorkspace"`
 	ModelAllowlist    []string  `json:"modelAllowlist,omitempty"`
 	AllowedNamespaces []string  `json:"allowedNamespaces,omitempty"`
+	SupportedAPIModes []string  `json:"supportedApiModes,omitempty"`
+	PreferredAPIMode  string    `json:"preferredApiMode,omitempty"`
 	Builtin           bool      `json:"builtin"`
 	SpecVersion       string    `json:"specVersion"`
 	Enabled           bool      `json:"enabled"`
@@ -65,15 +67,17 @@ type HarnessStore interface {
 	RecordExecutionHarness(ctx context.Context, executionID, harnessID, harnessImage string) error
 }
 
-const harnessSelectCols = `id, name, image, entrypoint, provider, requires_workspace, model_allowlist, allowed_namespaces, builtin, spec_version, enabled, created_at, updated_at`
+const harnessSelectCols = `id, name, image, entrypoint, provider, requires_workspace, model_allowlist, allowed_namespaces, supported_api_modes, preferred_api_mode, builtin, spec_version, enabled, created_at, updated_at`
 
 func scanHarness(row pgx.Row) (*Harness, error) {
 	var h Harness
 	var allowlistRaw []byte
 	var namespacesRaw []byte
+	var apiModesRaw []byte
 	err := row.Scan(
 		&h.ID, &h.Name, &h.Image, &h.Entrypoint, &h.Provider, &h.RequiresWorkspace,
-		&allowlistRaw, &namespacesRaw, &h.Builtin, &h.SpecVersion, &h.Enabled, &h.CreatedAt, &h.UpdatedAt,
+		&allowlistRaw, &namespacesRaw, &apiModesRaw, &h.PreferredAPIMode,
+		&h.Builtin, &h.SpecVersion, &h.Enabled, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -86,6 +90,11 @@ func scanHarness(row pgx.Row) (*Harness, error) {
 	if len(namespacesRaw) > 0 {
 		if err := json.Unmarshal(namespacesRaw, &h.AllowedNamespaces); err != nil {
 			return nil, fmt.Errorf("unmarshal allowed namespaces: %w", err)
+		}
+	}
+	if len(apiModesRaw) > 0 {
+		if err := json.Unmarshal(apiModesRaw, &h.SupportedAPIModes); err != nil {
+			return nil, fmt.Errorf("unmarshal supported api modes: %w", err)
 		}
 	}
 	return &h, nil
@@ -159,6 +168,15 @@ func (p *Postgres) CreateHarness(ctx context.Context, actorID string, harness Ha
 		return nil, fmt.Errorf("marshal allowed namespaces: %w", err)
 	}
 
+	apiModes := harness.SupportedAPIModes
+	if apiModes == nil {
+		apiModes = []string{}
+	}
+	apiModesJSON, err := json.Marshal(apiModes)
+	if err != nil {
+		return nil, fmt.Errorf("marshal supported api modes: %w", err)
+	}
+
 	tx, err := p.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("begin harness create: %w", err)
@@ -166,11 +184,11 @@ func (p *Postgres) CreateHarness(ctx context.Context, actorID string, harness Ha
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	created, err := scanHarness(tx.QueryRow(ctx, `
-		INSERT INTO harnesses (id, name, image, entrypoint, provider, requires_workspace, model_allowlist, allowed_namespaces, builtin, spec_version, enabled)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10)
+		INSERT INTO harnesses (id, name, image, entrypoint, provider, requires_workspace, model_allowlist, allowed_namespaces, supported_api_modes, preferred_api_mode, builtin, spec_version, enabled)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, $11, $12)
 		RETURNING `+harnessSelectCols,
 		id, strings.TrimSpace(harness.Name), image, entrypoint, strings.TrimSpace(harness.Provider),
-		harness.RequiresWorkspace, allowlistJSON, namespacesJSON, specVersion, harness.Enabled,
+		harness.RequiresWorkspace, allowlistJSON, namespacesJSON, apiModesJSON, strings.TrimSpace(harness.PreferredAPIMode), specVersion, harness.Enabled,
 	))
 	if err != nil {
 		var pgErr *pgconn.PgError

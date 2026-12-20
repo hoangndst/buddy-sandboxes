@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -29,24 +30,25 @@ const (
 )
 
 type Metadata struct {
-	ID                   string    `json:"id"`
-	Service              string    `json:"service"`
-	Name                 string    `json:"name,omitempty"`
-	Scope                string    `json:"scope"`
-	Namespace            string    `json:"namespace,omitempty"`
-	SandboxName          string    `json:"sandboxName,omitempty"`
-	BaseURL              string    `json:"baseUrl,omitempty"`
-	DefaultModel         string    `json:"defaultModel,omitempty"`
-	AuthType             string    `json:"authType,omitempty"`
-	APIMode              string    `json:"apiMode,omitempty"`
-	RequestsPerMinute    int       `json:"requestsPerMinute,omitempty"`
-	MaxConcurrent        int       `json:"maxConcurrent,omitempty"`
-	TokensPerMinute      int64     `json:"tokensPerMinute,omitempty"`
-	UpdatedAt            time.Time `json:"updatedAt"`
-	CreatedBy            string    `json:"createdBy,omitempty"`
-	CreatedByDisplayName string    `json:"createdByDisplayName,omitempty"`
-	UpdatedBy            string    `json:"updatedBy,omitempty"`
-	UpdatedByDisplayName string    `json:"updatedByDisplayName,omitempty"`
+	ID                     string                  `json:"id"`
+	Service                string                  `json:"service"`
+	Name                   string                  `json:"name,omitempty"`
+	Scope                  string                  `json:"scope"`
+	Namespace              string                  `json:"namespace,omitempty"`
+	SandboxName            string                  `json:"sandboxName,omitempty"`
+	BaseURL                string                  `json:"baseUrl,omitempty"`
+	DefaultModel           string                  `json:"defaultModel,omitempty"`
+	AuthType               string                  `json:"authType,omitempty"`
+	APIMode                string                  `json:"apiMode,omitempty"`
+	DiscoveredCapabilities *DiscoveredCapabilities `json:"discoveredCapabilities,omitempty"`
+	RequestsPerMinute      int                     `json:"requestsPerMinute,omitempty"`
+	MaxConcurrent          int                     `json:"maxConcurrent,omitempty"`
+	TokensPerMinute        int64                   `json:"tokensPerMinute,omitempty"`
+	UpdatedAt              time.Time               `json:"updatedAt"`
+	CreatedBy              string                  `json:"createdBy,omitempty"`
+	CreatedByDisplayName   string                  `json:"createdByDisplayName,omitempty"`
+	UpdatedBy              string                  `json:"updatedBy,omitempty"`
+	UpdatedByDisplayName   string                  `json:"updatedByDisplayName,omitempty"`
 }
 
 type Options struct {
@@ -226,6 +228,7 @@ func upsertServiceCredentialTx(
 		ON CONFLICT(namespace,service,target_key) WHERE scope='namespace'
 		DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
 			options=(service_credentials.options - 'apiMode') || EXCLUDED.options,
+			discovered_capabilities=NULL,
 			created_by=COALESCE(service_credentials.created_by, EXCLUDED.created_by),
 			updated_by=COALESCE(EXCLUDED.updated_by, service_credentials.updated_by),
 			updated_at=now()`
@@ -233,22 +236,35 @@ func upsertServiceCredentialTx(
 	return err
 }
 
+func unmarshalDiscoveredCapabilities(raw []byte) *DiscoveredCapabilities {
+	if len(raw) == 0 {
+		return nil
+	}
+	var caps DiscoveredCapabilities
+	if err := json.Unmarshal(raw, &caps); err != nil {
+		return nil
+	}
+	return &caps
+}
+
 // GetByIDInNamespace looks up provider credential metadata by ID if accessible in namespace.
 func (s *Store) GetByIDInNamespace(ctx context.Context, id, _ /* userID */, namespace, _ /* sandboxName */ string) (Metadata, error) {
 	var item Metadata
-	err := s.pool.QueryRow(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
+	var capsRaw []byte
+	err := s.pool.QueryRow(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),sc.discovered_capabilities,COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
 		FROM service_credentials sc
 		LEFT JOIN users cu ON cu.id = sc.created_by
 		LEFT JOIN users uu ON uu.id = sc.updated_by
 		WHERE sc.id=$1 AND sc.service <> $2 AND $3 <> '' AND sc.scope='namespace' AND sc.namespace=$3`,
 		strings.TrimSpace(id), ServiceGitHub, strings.TrimSpace(namespace)).
-		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName)
+		Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &capsRaw, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Metadata{}, fmt.Errorf("provider credential not found")
 	}
 	if err != nil {
 		return Metadata{}, fmt.Errorf("get provider credential by id: %w", err)
 	}
+	item.DiscoveredCapabilities = unmarshalDiscoveredCapabilities(capsRaw)
 	return item, nil
 }
 
@@ -375,7 +391,7 @@ func (s *Store) List(ctx context.Context, userID string) ([]Metadata, error) {
 }
 
 func (s *Store) ListInNamespace(ctx context.Context, _ /* userID */, namespace string) ([]Metadata, error) {
-	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
+	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),sc.discovered_capabilities,COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
 		FROM service_credentials sc
 		LEFT JOIN users cu ON cu.id = sc.created_by
 		LEFT JOIN users uu ON uu.id = sc.updated_by
@@ -387,9 +403,11 @@ func (s *Store) ListInNamespace(ctx context.Context, _ /* userID */, namespace s
 	items := make([]Metadata, 0)
 	for rows.Next() {
 		var item Metadata
-		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
+		var capsRaw []byte
+		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName, &item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &capsRaw, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
 			return nil, fmt.Errorf("read provider credential metadata: %w", err)
 		}
+		item.DiscoveredCapabilities = unmarshalDiscoveredCapabilities(capsRaw)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -504,7 +522,7 @@ func (s *Store) GetMetadataByIDsInNamespace(ctx context.Context, ids []string, u
 		return result, nil
 	}
 	ns := strings.TrimSpace(namespace)
-	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
+	rows, err := s.pool.Query(ctx, `SELECT sc.id,sc.service,sc.target_key,sc.scope,COALESCE(sc.namespace,''),COALESCE(sc.sandbox_name,''),COALESCE(sc.options->>'baseUrl',''),COALESCE(sc.options->>'defaultModel',''),COALESCE(sc.options->>'authType',''),COALESCE(sc.options->>'apiMode',''),sc.discovered_capabilities,COALESCE((sc.options->>'requestsPerMinute')::int,0),COALESCE((sc.options->>'maxConcurrent')::int,0),COALESCE((sc.options->>'tokensPerMinute')::bigint,0),sc.updated_at,COALESCE(sc.created_by,''),COALESCE(cu.display_name,''),COALESCE(sc.updated_by,''),COALESCE(uu.display_name,'')
 		FROM service_credentials sc
 		LEFT JOIN users cu ON cu.id = sc.created_by
 		LEFT JOIN users uu ON uu.id = sc.updated_by
@@ -516,10 +534,12 @@ func (s *Store) GetMetadataByIDsInNamespace(ctx context.Context, ids []string, u
 	defer rows.Close()
 	for rows.Next() {
 		var item Metadata
+		var capsRaw []byte
 		if err := rows.Scan(&item.ID, &item.Service, &item.Name, &item.Scope, &item.Namespace, &item.SandboxName,
-			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
+			&item.BaseURL, &item.DefaultModel, &item.AuthType, &item.APIMode, &capsRaw, &item.RequestsPerMinute, &item.MaxConcurrent, &item.TokensPerMinute, &item.UpdatedAt, &item.CreatedBy, &item.CreatedByDisplayName, &item.UpdatedBy, &item.UpdatedByDisplayName); err != nil {
 			return nil, fmt.Errorf("scan provider credential metadata: %w", err)
 		}
+		item.DiscoveredCapabilities = unmarshalDiscoveredCapabilities(capsRaw)
 		result[item.ID] = item
 	}
 	if err := rows.Err(); err != nil {
@@ -621,6 +641,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 		}
 	}
 
+	clearCaps := merged.BaseURL != item.BaseURL || (patch.Value != nil && *patch.Value != "")
 	err = tx.QueryRow(ctx, `UPDATE service_credentials
 		SET target_key=$1,
 			ciphertext=$2,
@@ -634,6 +655,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 				'maxConcurrent',$8::int,
 				'tokensPerMinute',$9::bigint
 			)),
+			discovered_capabilities=CASE WHEN $13::boolean THEN NULL ELSE discovered_capabilities END,
 			updated_by=COALESCE($11::text, updated_by),
 			updated_at=now()
 		WHERE id=$10
@@ -641,7 +663,7 @@ func (s *Store) UpdateByIDAudited(ctx context.Context, actorUserID, namespace, i
 		merged.Name, ciphertext, version,
 		nullIfEmpty(merged.BaseURL), nullIfEmpty(merged.DefaultModel), nullIfEmpty(merged.AuthType),
 		nullIfZeroInt(merged.RequestsPerMinute), nullIfZeroInt(merged.MaxConcurrent), nullIfZeroInt64(merged.TokensPerMinute),
-		trimmedID, nullIfEmpty(actorUserID), nullIfEmpty(merged.APIMode)).Scan(&item.UpdatedAt, &item.CreatedBy, &item.UpdatedBy)
+		trimmedID, nullIfEmpty(actorUserID), nullIfEmpty(merged.APIMode), clearCaps).Scan(&item.UpdatedAt, &item.CreatedBy, &item.UpdatedBy)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {

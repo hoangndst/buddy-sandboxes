@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
@@ -94,6 +95,58 @@ func (h *CredentialHandlers) CredentialRouter() chi.Router {
 	return r
 }
 
+type capabilityPersister interface {
+	SaveDiscoveredCapabilities(context.Context, string, credentials.DiscoveredCapabilities) error
+}
+
+func providerResultToCapabilities(result ProviderConnectionResult) credentials.DiscoveredCapabilities {
+	supported := make([]string, 0, 2)
+	if result.ResponsesAPI == providerStatusSupported {
+		supported = append(supported, credentials.APIModeResponses)
+	}
+	if result.ChatCompletions == providerStatusSupported {
+		supported = append(supported, credentials.APIModeChatCompletions)
+	}
+	return credentials.DiscoveredCapabilities{
+		ChatCompletions:    result.ChatCompletions,
+		ResponsesAPI:       result.ResponsesAPI,
+		SupportedAPIModes:  supported,
+		RecommendedAPIMode: result.RecommendedAPIMode,
+		ProbedAt:           time.Now().UTC(),
+	}
+}
+
+const providerStatusReachable = "reachable"
+
+func (h *CredentialHandlers) persistDiscoveredCapabilities(ctx context.Context, credID string, result ProviderConnectionResult) {
+	if result.Connection != providerStatusReachable {
+		return
+	}
+	persister, ok := h.store.(capabilityPersister)
+	if !ok {
+		return
+	}
+	if err := persister.SaveDiscoveredCapabilities(ctx, credID, providerResultToCapabilities(result)); err != nil {
+		slog.Warn("failed to persist discovered credential capabilities", "credential_id", credID, "err", err)
+	}
+}
+
+func (h *CredentialHandlers) discoverCredentialCapabilitiesAsync(credID string, cred credentials.Record) {
+	if h.tester == nil || strings.TrimSpace(credID) == "" || strings.TrimSpace(cred.Key) == "" {
+		return
+	}
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		result, err := h.tester.TestProviderConnection(probeCtx, cred)
+		if err != nil {
+			slog.Warn("background credential discovery failed", "credential_id", credID, "err", err)
+			return
+		}
+		h.persistDiscoveredCapabilities(probeCtx, credID, result)
+	}()
+}
+
 func (h *CredentialHandlers) TestProviderConnectionHandler(w http.ResponseWriter, r *http.Request) {
 	principal, ok := PrincipalFromContext(r.Context())
 	if !ok || principal.ID == "" {
@@ -138,6 +191,7 @@ func (h *CredentialHandlers) TestProviderConnectionHandler(w http.ResponseWriter
 		http.Error(w, "Unable to test provider connection", http.StatusBadGateway)
 		return
 	}
+	h.persistDiscoveredCapabilities(r.Context(), metadata.ID, result)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -234,6 +288,13 @@ func (h *CredentialHandlers) UpdateCredentialByIDHandler(w http.ResponseWriter, 
 		return
 	}
 	SetAuditResource(r.Context(), updated.ID, updated.Name)
+	if updated.Service == credentials.ServiceOpenAI && (request.BaseURL != nil || (request.Value != nil && *request.Value != "")) {
+		if getter, ok := h.store.(providerCredentialRecordGetter); ok {
+			if rec, _, gerr := getter.GetRecordByIDInNamespace(r.Context(), updated.ID, principal.ID, activeNS, ""); gerr == nil {
+				h.discoverCredentialCapabilitiesAsync(updated.ID, rec)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, credentialMetadataToAPI(updated))
 }
 
@@ -372,6 +433,25 @@ func (h *CredentialHandlers) SetCredentialHandler(w http.ResponseWriter, r *http
 		http.Error(w, "Invalid or unavailable credential request", http.StatusBadRequest)
 		h.recordFailedCredentialAttempt(r.Context(), principal.ID, "set_service_credential", service)
 		return
+	}
+	if service == credentials.ServiceOpenAI {
+		type namespaceCredentialLister interface {
+			ListInNamespace(context.Context, string, string) ([]credentials.Metadata, error)
+		}
+		if lister, ok := h.store.(namespaceCredentialLister); ok {
+			if list, lerr := lister.ListInNamespace(r.Context(), principal.ID, activeNS); lerr == nil {
+				for _, item := range list {
+					if item.Service == service && item.Name == request.Name {
+						if getter, ok := h.store.(providerCredentialRecordGetter); ok {
+							if rec, _, gerr := getter.GetRecordByIDInNamespace(r.Context(), item.ID, principal.ID, activeNS, ""); gerr == nil {
+								h.discoverCredentialCapabilitiesAsync(item.ID, rec)
+							}
+						}
+						break
+					}
+				}
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
