@@ -242,7 +242,7 @@ function clearPendingCreate(name: string) {
               <SidebarMenuButton
                 size="lg"
                 tooltip={label}
-                aria-label={`${label}${role ? `, ${role}` : ""}, switch namespace`}
+                aria-label={undefined}
                 className="data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
               />
             }
@@ -260,6 +260,7 @@ function clearPendingCreate(name: string) {
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{label}</span>
               {role && <span className="truncate text-xs capitalize text-muted-foreground">{role}</span>}
+              <span className="sr-only">Switch namespace</span>
             </div>
             <CaretUpDown className="ml-auto shrink-0 text-muted-foreground" aria-hidden="true" />
           </DropdownMenuTrigger>

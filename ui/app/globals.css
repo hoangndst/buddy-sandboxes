@@ -140,4 +140,18 @@
     --typeset-leading: 1.7;
     --typeset-flow: 0.875em;
   }
+
+  /* Hide native browser password reveal/clear icons where custom toggles exist. */
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear {
+    display: none;
+  }
+
+  /* Hide horizontal scrollbar chrome on scrollable tab strips. */
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }

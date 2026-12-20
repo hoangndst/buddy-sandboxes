@@ -1,5 +1,3 @@
-import { Suspense } from "react";
-import { ConsoleShell } from "@/app/console-shell";
 import { SettingsSkeleton, TableSkeleton, TextSkeleton } from "@/components/loading-content";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent } from "@/components/ui/card";
@@ -62,22 +60,34 @@ function Content({ view }: { view: View }) {
 }
 
 export function ConsoleLoading({ view, label }: { view: View; label: string }) {
+  const fullWidth = view === "terminal" || view === "execution";
   return (
-    <Suspense fallback={<Skeleton className="m-6 h-8 w-40" />}>
-      <ConsoleShell mainId={false} fullWidth={view === "terminal" || view === "execution"}>
-        <div role="status" aria-label={label} className={cn("mx-auto w-full", {
+    <div
+      className={cn(
+        "flex w-full min-w-0 flex-1 flex-col",
+        fullWidth
+          ? "min-h-0 overflow-hidden px-4 py-3 lg:px-6"
+          : "mx-auto max-w-[1680px] px-4 py-6 lg:px-8 2xl:px-10",
+      )}
+    >
+      <div
+        role="status"
+        aria-label={label}
+        className={cn("mx-auto w-full", {
           "max-w-3xl": view === "settings" || view === "form",
           "max-w-5xl": view === "tokens",
-        })}>
-          <div aria-hidden="true">
-            <div className="mb-6 grid gap-3">
-              <Skeleton className="h-9 w-52 max-w-full" />
-              {view !== "settings" && view !== "terminal" && <Skeleton className="h-4 w-2/3 max-w-md" />}
-            </div>
-            <Content view={view} />
+        })}
+      >
+        <div aria-hidden="true">
+          <div className="mb-6 grid gap-3">
+            <Skeleton className="h-9 w-52 max-w-full" />
+            {view !== "settings" && view !== "terminal" && (
+              <Skeleton className="h-4 w-2/3 max-w-md" />
+            )}
           </div>
+          <Content view={view} />
         </div>
-      </ConsoleShell>
-    </Suspense>
+      </div>
+    </div>
   );
 }

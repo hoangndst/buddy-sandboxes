@@ -76,20 +76,20 @@ export default async function SandboxesPage() {
         {items.length ? (
           <Card>
             <CardContent className="p-0">
-              <Table className="w-full table-fixed">
+              <Table className="w-full">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[30%]">Name</TableHead>
-                    <TableHead className="hidden w-[30%] md:table-cell">Container image</TableHead>
-                    <TableHead className="hidden w-[18%] lg:table-cell">Credential</TableHead>
-                    <TableHead className="w-[12%]">Phase</TableHead>
-                    <TableHead className="w-[10%] text-right">Created</TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead className="hidden md:table-cell">Container image</TableHead>
+                    <TableHead className="hidden lg:table-cell">Credential</TableHead>
+                    <TableHead className="whitespace-nowrap">Phase</TableHead>
+                    <TableHead className="hidden whitespace-nowrap text-right sm:table-cell">Created</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {items.map((item) => (
                     <TableRow key={item.name}>
-                      <TableCell className="min-w-0">
+                      <TableCell className="min-w-0 max-w-56 sm:max-w-none">
                         <Link
                           className="block truncate font-medium hover:text-primary hover:underline"
                           href={`/sandboxes/${encodeURIComponent(item.name)}`}
@@ -105,24 +105,29 @@ export default async function SandboxesPage() {
                             {item.namespace}
                           </span>
                         )}
+                        {item.createdAt && (
+                          <span className="block text-xs text-muted-foreground sm:hidden">
+                            {new Date(item.createdAt).toLocaleDateString()}
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell
-                        className="hidden truncate text-muted-foreground md:table-cell"
+                        className="hidden max-w-72 truncate text-muted-foreground md:table-cell"
                         title={item.image || undefined}
                       >
                         {item.image || "-"}
                       </TableCell>
                       <TableCell
-                        className="hidden truncate text-muted-foreground lg:table-cell"
+                        className="hidden max-w-48 truncate text-muted-foreground lg:table-cell"
                         title={formatSandboxCredential(item)}
                       >
                         {formatSandboxCredential(item)}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         <StatusBadge status={sandboxDisplayStatus(item)} />
                       </TableCell>
                       <TableCell
-                        className="text-right text-muted-foreground"
+                        className="hidden whitespace-nowrap text-right text-muted-foreground sm:table-cell"
                         title={item.createdAt ? new Date(item.createdAt).toISOString() : undefined}
                       >
                         {item.createdAt

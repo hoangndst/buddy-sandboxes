@@ -98,7 +98,7 @@ export function SandboxDetail({
 
   return (
     <Tabs value={tab} onValueChange={changeTab}>
-      <TabsList className="w-full justify-start overflow-x-auto">
+      <TabsList className="no-scrollbar w-full justify-start overflow-x-auto">
         <TabsTrigger value="overview">Overview</TabsTrigger>
         <TabsTrigger value="runtime">Runtime</TabsTrigger>
         <TabsTrigger value="workspace">Workspace</TabsTrigger>
