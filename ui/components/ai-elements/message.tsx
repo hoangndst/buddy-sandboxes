@@ -15,6 +15,7 @@ import {
   MessageContent as RowContent,
 } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { normalizeLatexDelimiters } from "@/lib/latex";
 import { cn } from "@/lib/utils";
 const MessageRole = createContext<UIMessage["role"]>("assistant");
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
@@ -56,47 +57,62 @@ const streamdownPlugins = {
 
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 export const MessageResponse = memo(
-  ({ className, controls, components, plugins, ...props }: MessageResponseProps) => (
-    <Streamdown
-      plugins={{ ...streamdownPlugins, ...plugins }}
-      controls={
-        controls ?? {
-          table: { copy: true, download: false, fullscreen: false },
-          code: { copy: true, download: false },
-        }
-      }
-      linkSafety={{ enabled: false }}
-      components={{
-        table: ({ children }) => (
-          <div className="typeset-scroll">
-            <table>{children}</table>
-          </div>
-        ),
-        a: ({ href, children, ...linkProps }) => {
-          const isWeb =
-            typeof href === "string" && /^https?:\/\//i.test(href);
-          if (!isWeb) {
-            return <code className="font-mono text-[0.85em]">{children}</code>;
+  ({
+    className,
+    controls,
+    components,
+    plugins,
+    children,
+    ...props
+  }: MessageResponseProps) => {
+    const content =
+      typeof children === "string"
+        ? normalizeLatexDelimiters(children)
+        : children;
+    return (
+      <Streamdown
+        plugins={{ ...streamdownPlugins, ...plugins }}
+        controls={
+          controls ?? {
+            table: { copy: true, download: false, fullscreen: false },
+            code: { copy: true, download: false },
           }
-          return (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              {...linkProps}
-            >
-              {children}
-            </a>
-          );
-        },
-        ...components,
-      }}
-      className={cn(
-        "typeset typeset-markdown size-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
-        className,
-      )}
-      {...props}
-    />
-  ),
+        }
+        linkSafety={{ enabled: false }}
+        components={{
+          table: ({ children }) => (
+            <div className="typeset-scroll">
+              <table>{children}</table>
+            </div>
+          ),
+          a: ({ href, children, ...linkProps }) => {
+            const isWeb =
+              typeof href === "string" && /^https?:\/\//i.test(href);
+            if (!isWeb) {
+              return <code className="font-mono text-[0.85em]">{children}</code>;
+            }
+            return (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                {...linkProps}
+              >
+                {children}
+              </a>
+            );
+          },
+          ...components,
+        }}
+        className={cn(
+          "typeset typeset-markdown size-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          className,
+        )}
+        {...props}
+      >
+        {content}
+      </Streamdown>
+    );
+  },
 );
 MessageResponse.displayName = "MessageResponse";
