@@ -1,6 +1,11 @@
 import { cn } from "@/lib/utils";
+import { normalizeLatexDelimiters } from "@/lib/latex";
+import { createMathPlugin } from "@streamdown/math";
+import "katex/dist/katex.min.css";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+const mathPlugin = createMathPlugin({ singleDollarTextMath: true });
 
 export function MarkdownContent({
   content,
@@ -20,7 +25,8 @@ export function MarkdownContent({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, mathPlugin.remarkPlugin]}
+        rehypePlugins={[mathPlugin.rehypePlugin]}
         components={{
           table: ({ children }) => (
             <div className="typeset-scroll">
@@ -29,7 +35,7 @@ export function MarkdownContent({
           ),
         }}
       >
-        {content}
+        {normalizeLatexDelimiters(content)}
       </ReactMarkdown>
     </div>
   );
