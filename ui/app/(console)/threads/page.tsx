@@ -25,24 +25,29 @@ export default async function Threads({
 }) {
   await connection();
   const query = await searchParams;
-  const agent = typeof query.agent === "string" ? query.agent : "";
+  const requestedAgent = typeof query.agent === "string" ? query.agent : "";
   const page = Math.max(1, Number.parseInt(query.page ?? "", 10) || 1);
   const offset = (page - 1) * 20;
 
-  const [threadsRes, agentsRes] = await Promise.all([
-    gatewayGet<{ threads: Thread[]; total: number }>(
-      "threads?" +
-        new URLSearchParams({
-          ...(agent ? { agentId: agent } : {}),
-          limit: "20",
-          offset: String(offset),
-        }),
-    ),
-    gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents"),
-  ]);
+  const agentsRes = await gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents");
+  if (!agentsRes) redirect("/login");
+  const agents = agentsRes.agents ?? agentsRes.items ?? [];
+  const activeAgent =
+    (requestedAgent ? agents.find((a) => a.id === requestedAgent) : undefined) ??
+    agents[0];
+  const agent = activeAgent?.id ?? "";
+
+  const threadsRes = agent
+    ? await gatewayGet<{ threads: Thread[]; total: number }>(
+        "threads?" +
+          new URLSearchParams({
+            agentId: agent,
+            limit: "20",
+            offset: String(offset),
+          }),
+      )
+    : { threads: [] as Thread[], total: 0 };
   if (!threadsRes) redirect("/login");
-  const agents = agentsRes?.agents ?? agentsRes?.items ?? [];
-  const activeAgent = agent ? agents.find((a) => a.id === agent) : undefined;
 
   return (
     <ConsoleLayout

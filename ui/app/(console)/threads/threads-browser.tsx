@@ -1,19 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ChatCircleDotsIcon,
   MagnifyingGlassIcon,
   PlusIcon,
-  RobotIcon,
+  SidebarSimpleIcon,
 } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,6 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -241,129 +240,140 @@ export function ThreadsBrowser({
       page: String(p),
     });
 
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const [collapsed, setCollapsed] = useState(false);
+  const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
+
+  const displayedAgentId = isPending && pendingAgentId ? pendingAgentId : selectedAgentId;
+  const displayedAgent = agents.find((a) => a.id === displayedAgentId) ?? activeAgent;
+
+  const selectAgent = (id: string) => {
+    if (id === selectedAgentId && !isPending) return;
+    setPendingAgentId(id);
+    startTransition(() => {
+      router.push(agentHref(id));
+    });
+  };
+
   return (
     <div className="flex min-h-[calc(100svh-3.5rem)] w-full flex-col md:flex-row">
-      {/* Agent rail: horizontal strip on mobile, compact vertical sidebar on desktop */}
+      {/* Collapsible agent rail */}
       <aside
         aria-label="Agents"
-        className="flex shrink-0 flex-col border-b bg-muted/20 md:w-64 md:border-r md:border-b-0"
+        className={cn(
+          "flex shrink-0 flex-col border-b transition-[width] duration-150 md:border-r md:border-b-0",
+          collapsed ? "md:w-14" : "md:w-56",
+        )}
       >
-        <div className="flex items-center justify-between px-3 py-2.5 md:border-b">
-          <span className="text-xs font-medium text-muted-foreground">
-            Agents
-          </span>
-          <Link
-            href="/agents/new"
-            aria-label="Create agent"
-            className={cn(
-              buttonVariants({ variant: "ghost", size: "icon-xs" }),
-              "text-muted-foreground",
+        <div
+          className={cn(
+            "flex items-center px-3 py-2.5 md:border-b",
+            collapsed ? "md:justify-center md:px-2" : "justify-between",
+          )}
+        >
+          {!collapsed && (
+            <span className="text-xs font-medium text-muted-foreground">
+              Agents
+            </span>
+          )}
+          <div className="flex items-center gap-0.5">
+            {!collapsed && (
+              <Link
+                href="/agents/new"
+                aria-label="Create agent"
+                className={cn(
+                  buttonVariants({ variant: "ghost", size: "icon-xs" }),
+                  "text-muted-foreground",
+                )}
+              >
+                <PlusIcon />
+              </Link>
             )}
-          >
-            <PlusIcon />
-          </Link>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={collapsed ? "Expand agents panel" : "Collapse agents panel"}
+              className="hidden text-muted-foreground md:inline-flex"
+              onClick={() => setCollapsed((v) => !v)}
+            >
+              <SidebarSimpleIcon />
+            </Button>
+          </div>
         </div>
 
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
-          <Link
-            href={agentHref("")}
-            prefetch={false}
-            className={cn(
-              "flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors hover:bg-muted",
-              !selectedAgentId
-                ? "bg-muted font-medium text-foreground"
-                : "text-muted-foreground",
-            )}
-          >
-            <Avatar className="size-7 shrink-0">
-              <AvatarFallback className="text-xs">
-                <RobotIcon className="size-3.5" />
-              </AvatarFallback>
-            </Avatar>
-            <span className="min-w-0 flex-1 truncate">All threads</span>
-            <Badge
-              variant="secondary"
-              title={`${total} total threads across ${agents.length} agents`}
-              className="hidden text-[10px] md:inline-flex"
-            >
-              {total}
-            </Badge>
-          </Link>
-
           {agents.map((agent) => {
-            const active = selectedAgentId === agent.id;
-            const count = countsByAgent.get(agent.id);
+            const active = displayedAgentId === agent.id;
+            const count = agent.id === selectedAgentId ? total : countsByAgent.get(agent.id);
             return (
-              <Link
+              <button
                 key={agent.id}
-                href={agentHref(agent.id)}
-                prefetch={false}
+                type="button"
+                title={collapsed ? agent.name : undefined}
+                aria-current={active ? "true" : undefined}
+                onClick={() => selectAgent(agent.id)}
                 className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors hover:bg-muted",
+                  "flex shrink-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted",
+                  collapsed && "md:justify-center md:px-1.5",
                   active
                     ? "bg-muted font-medium text-foreground"
                     : "text-muted-foreground",
                 )}
               >
-                <Avatar className="size-7 shrink-0">
-                  <AvatarFallback className="text-xs font-medium">
-                    {agent.name.slice(0, 1).toUpperCase()}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="min-w-0 flex-1">
-                  <span className="block truncate text-sm leading-tight text-foreground">
-                    {agent.name}
-                  </span>
-                  <span className="hidden items-center gap-1 truncate text-[11px] leading-tight text-muted-foreground md:flex">
-                    <HarnessIcon id={agent.harnessId} />
-                    {harnessNames[agent.harnessId] || agent.harnessId}
-                  </span>
-                </div>
-                <Badge
-                  variant="outline"
-                  className="hidden text-[10px] md:inline-flex"
-                >
-                  {count ?? 0}
-                </Badge>
-              </Link>
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-md border bg-background">
+                  <HarnessIcon id={agent.harnessId} />
+                </span>
+                {!collapsed && (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {agent.name}
+                    </span>
+                    {count !== undefined && (
+                      <span className="hidden text-xs tabular-nums text-muted-foreground md:inline">
+                        {count}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
             );
           })}
         </nav>
       </aside>
 
       {/* Main threads pane */}
-      <section className="flex min-w-0 flex-1 flex-col">
+      <section className="flex min-w-0 flex-1 flex-col bg-background">
         <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-          {activeAgent ? (
+          {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <Avatar className="size-8 shrink-0">
-                <AvatarFallback className="text-xs font-medium">
-                  {activeAgent.name.slice(0, 1).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
+                <HarnessIcon id={displayedAgent.harnessId} />
+              </span>
               <div className="min-w-0">
                 <h1 className="truncate text-sm font-medium leading-tight">
-                  {activeAgent.name}
+                  {displayedAgent.name}
                 </h1>
-                <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-                  <HarnessIcon id={activeAgent.harnessId} />
-                  {harnessNames[activeAgent.harnessId] || activeAgent.harnessId}
-                  {activeAgent.modelName ? ` · ${activeAgent.modelName}` : ""}
+                <p className="flex flex-wrap items-center gap-2 truncate text-xs text-muted-foreground">
+                  <span>{harnessNames[displayedAgent.harnessId] || displayedAgent.harnessId}</span>
+                  {displayedAgent.modelName && (
+                    <span className="font-mono text-muted-foreground/80">
+                      {displayedAgent.modelName}
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
           ) : (
             <div className="min-w-0 flex-1">
-              <h1 className="text-sm font-medium leading-tight">All threads</h1>
-              <p className="text-xs text-muted-foreground">
-                {total} {total === 1 ? "conversation" : "conversations"}
-              </p>
+              <h1 className="text-sm font-medium leading-tight">Threads</h1>
             </div>
           )}
           <div className="flex items-center gap-2">
-            {activeAgent && (
+            {displayedAgent && (
               <Link
-                href={`/agents/${encodeURIComponent(activeAgent.id)}`}
+                href={`/agents/${encodeURIComponent(displayedAgent.id)}`}
                 className={buttonVariants({ variant: "outline", size: "sm" })}
               >
                 Agent details
@@ -371,7 +381,7 @@ export function ThreadsBrowser({
             )}
             <CreateThreadDialog
               agents={agents}
-              defaultAgentId={selectedAgentId}
+              defaultAgentId={displayedAgentId}
             />
           </div>
         </header>
@@ -408,43 +418,45 @@ export function ThreadsBrowser({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {filteredThreads.length ? (
+          {isPending ? (
+            <div
+              role="status"
+              aria-label="Loading agent threads"
+              className="divide-y"
+            >
+              {[0, 1, 2, 3, 4].map((row) => (
+                <div key={row} className="flex items-center justify-between gap-4 px-4 py-3">
+                  <div className="grid min-w-0 flex-1 gap-1.5">
+                    <Skeleton className="h-4 w-52 max-w-full" />
+                    <Skeleton className="h-3 w-32 max-w-full" />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <Skeleton className="h-5 w-16" />
+                    <Skeleton className="h-3.5 w-8" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredThreads.length ? (
             <div className="divide-y">
               {filteredThreads.map((t) => (
                 <Link
                   key={t.id}
                   href={"/threads/" + encodeURIComponent(t.id)}
                   prefetch={false}
-                  className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40"
+                  className="flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-muted/40"
                 >
-                  <Avatar className="size-8 shrink-0">
-                    <AvatarFallback className="text-xs font-medium">
-                      {(t.agentName || t.agentId || "A")
-                        .slice(0, 1)
-                        .toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium leading-tight">
                       {t.title?.trim() || "Untitled thread"}
                     </p>
-                    <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-                      {!selectedAgentId && (
-                        <span>{t.agentName || t.agentId}</span>
-                      )}
-                      {!selectedAgentId && t.workspaceName && <span>·</span>}
-                      {t.workspaceName && (
-                        <span className="font-mono">{t.workspaceName}</span>
-                      )}
-                      {!selectedAgentId && !t.workspaceName && null}
-                      {selectedAgentId && !t.workspaceName && (
-                        <span className="font-mono">{t.id}</span>
-                      )}
+                    <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                      {t.workspaceName || t.id}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2.5">
                     <ThreadState thread={t} />
-                    <span className="w-10 text-right text-xs text-muted-foreground tabular-nums">
+                    <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
                       {relativeTime(t.updatedAt)}
                     </span>
                   </div>
@@ -463,16 +475,16 @@ export function ThreadsBrowser({
                 <EmptyDescription>
                   {search
                     ? "Try a different search term or status filter."
-                    : activeAgent
-                      ? `Start a conversation with ${activeAgent.name}.`
-                      : "Pick an agent and start your first conversation."}
+                    : displayedAgent
+                      ? `Start a conversation with ${displayedAgent.name}.`
+                      : "Create an agent to start a conversation."}
                 </EmptyDescription>
               </EmptyHeader>
               {!search && (
                 <EmptyContent>
                   <CreateThreadDialog
                     agents={agents}
-                    defaultAgentId={selectedAgentId}
+                    defaultAgentId={displayedAgentId}
                   />
                 </EmptyContent>
               )}
