@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { resolveHarnessProvider } from "@/lib/harness-provider";
+import { resolveApiModeCompatibility } from "@/lib/api-mode-compat";
 import { readGatewayError } from "@/lib/gateway-error";
 import { CaretDown } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
@@ -78,6 +79,17 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   if (agent && !choices.some(([id]) => id === agent.harnessId)) choices.push([agent.harnessId, harnessNames[agent.harnessId] || agent.harnessId]);
   const credentialService = resolveHarnessProvider(harnessId, harnesses);
   const compatibleCredentials = (credentials ?? []).filter((item) => ownerKind !== "platform" && ["openai", "anthropic"].includes(item.service) && (!credentialService || item.service === credentialService) && item.scope === "namespace");
+  const selectedHarness = harnesses?.find((item) => item.id === harnessId);
+  const selectedCredential = credentials?.find((item) => item.id === credentialId);
+  const apiModeCompat = selectedCredential?.service === "openai"
+    ? resolveApiModeCompatibility({
+        harnessSupported: selectedHarness?.supportedApiModes,
+        harnessPreferred: selectedHarness?.preferredApiMode,
+        credentialApiMode: selectedCredential.apiMode,
+        credentialDiscovered: selectedCredential.discoveredCapabilities?.supportedApiModes,
+        credentialBaseUrl: selectedCredential.baseUrl,
+      })
+    : null;
   const ownerChoices = !agent && canManage && namespace ? ["platform", "namespace"] : [];
   return <form className="grid grid-cols-1 gap-8" onSubmit={save}>
     <FieldGroup>
@@ -91,7 +103,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
             credentials={compatibleCredentials}
             defaultLabel="No credential assigned" binding={agent}
           />
-        )}<FieldDescription>Leave blank to choose a credential when starting a task.</FieldDescription></Field>}
+        )}{apiModeCompat?.status === "incompatible" ? <FieldDescription className="text-amber-700 dark:text-amber-300" role="alert">{apiModeCompat.reason}</FieldDescription> : <FieldDescription>Leave blank to choose a credential when starting a task.</FieldDescription>}</Field>}
         {ownerChoices.length > 0 && <Field><FieldLabel htmlFor="agent-owner-kind">Agent ownership</FieldLabel><Select items={{ namespace: "Namespace", platform: "Platform" }} value={ownerKind} onValueChange={(value) => { if (value) { setOwnerKind(value); setCredentialId(""); } }}><SelectTrigger id="agent-owner-kind" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup>{ownerChoices.map((kind) => <SelectItem key={kind} value={kind}>{kind === "platform" ? "Platform" : "Namespace"}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{ownerKind === "namespace" ? "Namespace members can use this agent." : "Available across the platform."}</FieldDescription></Field>}
       </div></FieldSet>
       <FieldSet className="min-w-0"><FieldLegend>Instructions</FieldLegend>

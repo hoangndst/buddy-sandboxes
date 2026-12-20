@@ -27,6 +27,8 @@ export type Harness = {
   requiresWorkspace: boolean;
   modelAllowlist?: string[];
   allowedNamespaces?: string[];
+  supportedApiModes?: string[];
+  preferredApiMode?: string;
   builtin: boolean;
   specVersion: string;
   enabled: boolean;
