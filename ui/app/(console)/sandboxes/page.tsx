@@ -112,13 +112,13 @@ export default async function SandboxesPage() {
                         )}
                       </TableCell>
                       <TableCell
-                        className="hidden max-w-72 truncate text-muted-foreground md:table-cell"
+                        className="hidden max-w-52 truncate text-muted-foreground md:table-cell"
                         title={item.image || undefined}
                       >
                         {item.image || "-"}
                       </TableCell>
                       <TableCell
-                        className="hidden max-w-48 truncate text-muted-foreground lg:table-cell"
+                        className="hidden max-w-36 truncate text-muted-foreground lg:table-cell"
                         title={formatSandboxCredential(item)}
                       >
                         {formatSandboxCredential(item)}

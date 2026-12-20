@@ -83,7 +83,12 @@ export function LoadingHeader() {
 export function ConsoleLoading({ view, label }: { view: View; label: string }) {
   const fullWidth = view === "terminal" || view === "execution";
   return (
-    <div className={fullWidth ? "flex h-[calc(100svh-1rem)] min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "flex min-h-svh min-w-0 flex-1 flex-col"}>
+    <div
+      className={cn(
+        "relative flex min-w-0 flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",
+        fullWidth ? "h-[calc(100svh-1rem)] min-h-0 overflow-hidden" : "min-h-svh",
+      )}
+    >
       <LoadingHeader />
       <div
         className={cn(
@@ -97,15 +102,21 @@ export function ConsoleLoading({ view, label }: { view: View; label: string }) {
           role="status"
           aria-label={label}
           className={cn("mx-auto w-full", {
+            "max-w-7xl": view === "overview" || view === "list" || view === "detail",
             "max-w-3xl": view === "settings" || view === "form",
             "max-w-5xl": view === "tokens",
           })}
         >
           <div aria-hidden="true">
-            <div className="mb-6 grid gap-3">
-              <Skeleton className="h-9 w-52 max-w-full" />
-              {view !== "settings" && view !== "terminal" && (
-                <Skeleton className="h-4 w-2/3 max-w-md" />
+            <div className="mb-8 flex items-end justify-between gap-4">
+              <div className="grid gap-2">
+                <Skeleton className="h-9 w-48 max-w-full" />
+                {view !== "settings" && view !== "terminal" && view !== "list" && (
+                  <Skeleton className="h-4 w-64 max-w-full" />
+                )}
+              </div>
+              {(view === "list" || view === "overview") && (
+                <Skeleton className="h-8 w-32 shrink-0" />
               )}
             </div>
             <Content view={view} />
