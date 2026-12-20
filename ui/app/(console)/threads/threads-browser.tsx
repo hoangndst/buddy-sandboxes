@@ -322,7 +322,7 @@ export function ThreadsBrowser({
                     : "text-muted-foreground",
                 )}
               >
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-md border bg-background">
+                <span className="flex size-5 shrink-0 items-center justify-center">
                   <HarnessIcon id={agent.harnessId} />
                 </span>
                 {!collapsed && (
@@ -348,7 +348,7 @@ export function ThreadsBrowser({
         <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
+              <span className="flex size-5 shrink-0 items-center justify-center">
                 <HarnessIcon id={displayedAgent.harnessId} />
               </span>
               <div className="min-w-0">
