@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -127,5 +129,81 @@ func TestBuildTurnProviderEnvClearsStaleOpenAIAPIMode(t *testing.T) {
 	val, present := env[openAIAPIModeEnv]
 	if !present || val != "" {
 		t.Fatalf("expected %s explicitly cleared on custom auto endpoint, got present=%v val=%q", openAIAPIModeEnv, present, val)
+	}
+}
+
+func TestBuildTurnProviderEnvRejectsIncompatibleHarnessAPIMode(t *testing.T) {
+	creds := apiModeTestCreds{
+		meta: credentials.Metadata{
+			ID:      "cred-chat-only",
+			Service: credentials.ServiceOpenAI,
+			BaseURL: "https://chat-only.example.com/v1",
+			APIMode: credentials.APIModeAuto,
+			DiscoveredCapabilities: &credentials.DiscoveredCapabilities{
+				ChatCompletions:    "supported",
+				ResponsesAPI:       "unsupported",
+				SupportedAPIModes:  []string{credentials.APIModeChatCompletions},
+				RecommendedAPIMode: credentials.APIModeChatCompletions,
+			},
+		},
+	}
+	_, _, err := BuildTurnProviderEnv(context.Background(), creds, apiModeTestCaps{}, ProviderBindingParams{
+		UserID:                   "user-1",
+		Namespace:                "default",
+		SandboxName:              "sbx-1",
+		Provider:                 credentials.ServiceOpenAI,
+		CredentialID:             "cred-chat-only",
+		HarnessSupportedAPIModes: []string{credentials.APIModeResponses},
+		HarnessPreferredAPIMode:  credentials.APIModeResponses,
+	})
+	if err == nil {
+		t.Fatal("expected 409 conflict for incompatible harness/credential API modes")
+	}
+	var pErr *ProviderBindingError
+	if !errors.As(err, &pErr) || pErr.StatusCode != http.StatusConflict {
+		t.Fatalf("expected ProviderBindingError(409), got %T: %v", err, err)
+	}
+
+	env, _, err := BuildTurnProviderEnv(context.Background(), creds, apiModeTestCaps{}, ProviderBindingParams{
+		UserID:                   "user-1",
+		Namespace:                "default",
+		SandboxName:              "sbx-1",
+		Provider:                 credentials.ServiceOpenAI,
+		CredentialID:             "cred-chat-only",
+		HarnessSupportedAPIModes: []string{credentials.APIModeResponses, credentials.APIModeChatCompletions},
+		HarnessPreferredAPIMode:  credentials.APIModeResponses,
+	})
+	if err != nil {
+		t.Fatalf("expected compatible pair to succeed, got %v", err)
+	}
+	if got := env[openAIAPIModeEnv]; got != credentials.APIModeChatCompletions {
+		t.Fatalf("expected resolved mode %q, got %q", credentials.APIModeChatCompletions, got)
+	}
+}
+
+func TestCredentialMetadataToAPIIncludesDiscoveredCapabilities(t *testing.T) {
+	probedAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	got := credentialMetadataToAPI(credentials.Metadata{
+		ID:      "cred-1",
+		Service: credentials.ServiceOpenAI,
+		DiscoveredCapabilities: &credentials.DiscoveredCapabilities{
+			ChatCompletions:    "supported",
+			ResponsesAPI:       "unsupported",
+			SupportedAPIModes:  []string{credentials.APIModeChatCompletions},
+			RecommendedAPIMode: credentials.APIModeChatCompletions,
+			ProbedAt:           probedAt,
+		},
+	})
+	if got.DiscoveredCapabilities == nil {
+		t.Fatal("expected discoveredCapabilities to be populated")
+	}
+	if got.DiscoveredCapabilities.ResponsesAPI != "unsupported" {
+		t.Fatalf("responsesApi = %q, want unsupported", got.DiscoveredCapabilities.ResponsesAPI)
+	}
+	if got.DiscoveredCapabilities.RecommendedAPIMode != credentials.APIModeChatCompletions {
+		t.Fatalf("recommendedApiMode = %q, want %q", got.DiscoveredCapabilities.RecommendedAPIMode, credentials.APIModeChatCompletions)
+	}
+	if !got.DiscoveredCapabilities.ProbedAt.Equal(probedAt) {
+		t.Fatalf("probedAt = %v, want %v", got.DiscoveredCapabilities.ProbedAt, probedAt)
 	}
 }

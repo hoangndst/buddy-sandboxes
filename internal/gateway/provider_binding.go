@@ -36,19 +36,21 @@ const (
 
 // ProviderBindingParams contains the parameters needed to bind a provider credential and broker capability to a sandbox.
 type ProviderBindingParams struct {
-	UserID                  string
-	Namespace               string
-	SandboxName             string
-	CreationID              string
-	Provider                string
-	CredentialID            string
-	CredentialKey           string
-	Model                   string
-	TaskID                  string
-	ExecutionID             string
-	MaxDurationSeconds      *int64
-	ProviderTokenTTLSeconds *int64
-	ExpiresAt               *time.Time
+	UserID                   string
+	Namespace                string
+	SandboxName              string
+	CreationID               string
+	Provider                 string
+	CredentialID             string
+	CredentialKey            string
+	Model                    string
+	TaskID                   string
+	ExecutionID              string
+	HarnessSupportedAPIModes []string
+	HarnessPreferredAPIMode  string
+	MaxDurationSeconds       *int64
+	ProviderTokenTTLSeconds  *int64
+	ExpiresAt                *time.Time
 }
 
 type taskAwareCapabilityIssuer interface {
@@ -125,11 +127,8 @@ func BuildProviderBinding(
 			Value: providerService.ClientBaseURL,
 		})
 	}
-	if apiMode := resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL, resolvedMeta.DiscoveredCapabilities); apiMode != "" {
-		sbx.Spec.Env = append(sbx.Spec.Env, corev1.EnvVar{
-			Name:  openAIAPIModeEnv,
-			Value: apiMode,
-		})
+	if err := appendOpenAIAPIModeEnv(sbx, params, resolvedMeta); err != nil {
+		return nil, err
 	}
 
 	if providerService.SupportsDefaultModel {
@@ -332,24 +331,56 @@ func BuildTurnProviderEnv(
 	env[providerService.ValueEnvironment] = token
 	env["BUDDY_PROVIDER_MODE"] = providerModeBroker
 	if params.Provider == credentials.ServiceOpenAI {
+		apiMode, compatErr := resolveOpenAIAPIModeForHarness(params.Provider, params.HarnessSupportedAPIModes, params.HarnessPreferredAPIMode, resolvedMeta.APIMode, resolvedMeta.BaseURL, resolvedMeta.DiscoveredCapabilities)
+		if compatErr != nil {
+			return nil, nil, compatErr
+		}
 		// Always set explicitly so reused warm pods do not inherit a stale API mode.
-		env[openAIAPIModeEnv] = resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL, resolvedMeta.DiscoveredCapabilities)
+		env[openAIAPIModeEnv] = apiMode
 	}
 	return env, hash, nil
 }
 
 const openAIAPIModeEnv = "BUDDY_OPENAI_API_MODE"
 
+func appendOpenAIAPIModeEnv(sbx *sandboxesv1alpha1.Sandbox, params ProviderBindingParams, meta credentials.Metadata) error {
+	if params.Provider != credentials.ServiceOpenAI {
+		return nil
+	}
+	apiMode, err := resolveOpenAIAPIModeForHarness(params.Provider, params.HarnessSupportedAPIModes, params.HarnessPreferredAPIMode, meta.APIMode, meta.BaseURL, meta.DiscoveredCapabilities)
+	if err != nil {
+		return err
+	}
+	if apiMode != "" {
+		sbx.Spec.Env = append(sbx.Spec.Env, corev1.EnvVar{
+			Name:  openAIAPIModeEnv,
+			Value: apiMode,
+		})
+	}
+	return nil
+}
+
 func resolveOpenAIAPIMode(serviceID, apiMode, baseURL string, discovered *credentials.DiscoveredCapabilities) string {
+	mode, _ := resolveOpenAIAPIModeForHarness(serviceID, nil, "", apiMode, baseURL, discovered)
+	return mode
+}
+
+func resolveOpenAIAPIModeForHarness(serviceID string, harnessSupported []string, harnessPreferred, apiMode, baseURL string, discovered *credentials.DiscoveredCapabilities) (string, error) {
 	if serviceID != credentials.ServiceOpenAI {
-		return ""
+		return "", nil
 	}
 	var discModes []string
 	if discovered != nil {
 		discModes = discovered.SupportedAPIModes
 	}
-	compat := credentials.ResolveAPIModeCompatibility(nil, "", apiMode, discModes, baseURL)
-	return compat.ResolvedMode
+	compat := credentials.ResolveAPIModeCompatibility(harnessSupported, harnessPreferred, apiMode, discModes, baseURL)
+	if !compat.Compatible {
+		return "", &ProviderBindingError{
+			StatusCode: http.StatusConflict,
+			Message:    "Credential API mode is incompatible with harness: " + compat.Reason,
+		}
+	}
+	return compat.ResolvedMode, nil
 }
 
 func resolveProviderBindingCredential(ctx context.Context, providerCreds credentials.ProviderCredentialPolicy, params *ProviderBindingParams) (credentials.Metadata, bool, error) {

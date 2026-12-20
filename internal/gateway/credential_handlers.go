@@ -299,21 +299,32 @@ func (h *CredentialHandlers) UpdateCredentialByIDHandler(w http.ResponseWriter, 
 }
 
 func credentialMetadataToAPI(item credentials.Metadata) apiv1.CredentialMetadata {
+	var discovered *apiv1.DiscoveredCapabilities
+	if item.DiscoveredCapabilities != nil {
+		discovered = &apiv1.DiscoveredCapabilities{
+			ChatCompletions:    item.DiscoveredCapabilities.ChatCompletions,
+			ResponsesAPI:       item.DiscoveredCapabilities.ResponsesAPI,
+			SupportedAPIModes:  append([]string(nil), item.DiscoveredCapabilities.SupportedAPIModes...),
+			RecommendedAPIMode: item.DiscoveredCapabilities.RecommendedAPIMode,
+			ProbedAt:           item.DiscoveredCapabilities.ProbedAt,
+		}
+	}
 	return apiv1.CredentialMetadata{
-		ID:                item.ID,
-		Service:           item.Service,
-		Name:              item.Name,
-		Scope:             item.Scope,
-		Namespace:         item.Namespace,
-		SandboxName:       item.SandboxName,
-		BaseURL:           item.BaseURL,
-		DefaultModel:      item.DefaultModel,
-		AuthType:          item.AuthType,
-		APIMode:           item.APIMode,
-		RequestsPerMinute: item.RequestsPerMinute,
-		MaxConcurrent:     item.MaxConcurrent,
-		TokensPerMinute:   item.TokensPerMinute,
-		UpdatedAt:         item.UpdatedAt,
+		ID:                     item.ID,
+		Service:                item.Service,
+		Name:                   item.Name,
+		Scope:                  item.Scope,
+		Namespace:              item.Namespace,
+		SandboxName:            item.SandboxName,
+		BaseURL:                item.BaseURL,
+		DefaultModel:           item.DefaultModel,
+		AuthType:               item.AuthType,
+		APIMode:                item.APIMode,
+		DiscoveredCapabilities: discovered,
+		RequestsPerMinute:      item.RequestsPerMinute,
+		MaxConcurrent:          item.MaxConcurrent,
+		TokensPerMinute:        item.TokensPerMinute,
+		UpdatedAt:              item.UpdatedAt,
 		Attribution: apiv1.Attribution{
 			CreatedBy:            item.CreatedBy,
 			CreatedByDisplayName: item.CreatedByDisplayName,

@@ -180,16 +180,18 @@ func (d *TaskDispatcher) bindTurnProviderEnv(
 	}
 
 	env, hash, err := BuildTurnProviderEnv(ctx, d.providerCredentials, d.brokerCapabilities, ProviderBindingParams{
-		UserID:       task.UserID,
-		Namespace:    task.Namespace,
-		SandboxName:  sbx.Name,
-		CreationID:   creationID,
-		Provider:     provider,
-		CredentialID: credID,
-		Model:        model,
-		ExpiresAt:    &exp,
-		TaskID:       task.ID,
-		ExecutionID:  exec.ID,
+		UserID:                   task.UserID,
+		Namespace:                task.Namespace,
+		SandboxName:              sbx.Name,
+		CreationID:               creationID,
+		Provider:                 provider,
+		CredentialID:             credID,
+		Model:                    model,
+		ExpiresAt:                &exp,
+		TaskID:                   task.ID,
+		ExecutionID:              exec.ID,
+		HarnessSupportedAPIModes: plan.SupportedAPIModes,
+		HarnessPreferredAPIMode:  plan.PreferredAPIMode,
 	})
 	if err != nil {
 		var pErr *ProviderBindingError
