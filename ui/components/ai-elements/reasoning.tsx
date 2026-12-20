@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { BrainIcon } from "@phosphor-icons/react";
-import { Streamdown } from "streamdown";
+import { MessageResponse } from "./message";
 import {
   Trace,
   TraceLine,
@@ -104,7 +104,9 @@ export function ReasoningContent({
 }: ReasoningContentProps) {
   return (
     <TraceCollapsibleContent {...props}>
-      <Streamdown>{children}</Streamdown>
+      <MessageResponse className="text-xs text-muted-foreground [--typeset-size:0.75rem] [--typeset-leading:1.6] [--typeset-flow:0.75em]">
+        {children}
+      </MessageResponse>
     </TraceCollapsibleContent>
   );
 }
