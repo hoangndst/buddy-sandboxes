@@ -7,6 +7,7 @@ import { inWorkspace } from "../agents/agent-types";
 import { CredentialSelect } from "@/components/credential-select";
 import { attributionLabel, credentialLabel, type Attribution, type CredentialBinding, type ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton, TableSkeleton } from "@/components/loading-content";
+import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
 import { StatusBadge } from "@/components/status-badge";
 
@@ -401,7 +402,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents?.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
     </>}
     <section className="min-w-0">
-      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tasks</Button> : tasks.length ? <div className="grid min-w-0 gap-8">
+      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : tasks.length ? <div className="grid min-w-0 gap-8">
         {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <h2 id="task-history-heading" className="text-sm font-medium">History</h2>

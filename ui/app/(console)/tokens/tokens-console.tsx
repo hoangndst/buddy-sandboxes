@@ -3,6 +3,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 
 
 import { TableSkeleton } from "@/components/loading-content";
+import { LoadError } from "@/components/load-error";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -146,7 +147,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
       <header className="grid gap-1">
         <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Active sessions and tokens</h2>
       </header>
-      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tokens</Button> : tokens.length ? <>
+      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <LoadError title="Could not load tokens and sessions" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : tokens.length ? <>
         <div className="divide-y md:hidden">
           {tokens.map((token) => {
             const canRevoke = token.kind === "session" || token.kind === "cli";
