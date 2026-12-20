@@ -98,6 +98,11 @@ function useExecutionEvents(id: string, live: boolean) {
           onEvent(event) {
             if (event.event === "end") {
               ended = true;
+              if (paint !== undefined) {
+                cancelAnimationFrame(paint);
+                paint = undefined;
+              }
+              setRows([...entries]);
               return;
             }
             let frame: Frame;
@@ -235,6 +240,11 @@ export function ExecutionActivity({
   const latestPhase = [...rows]
     .reverse()
     .find(([, f]) => f.type === "status")?.[1].data.phase;
+  const isFinished =
+    !live ||
+    ["completed", "finished", "succeeded", "failed", "cancelled"].includes(
+      (latestPhase ?? "").toLowerCase(),
+    );
   const firstFileChangeKey = rows.find(([, f]) => f.type === "file_change")?.[0];
   const groupedFileChanges = rows
     .filter(([, f]) => f.type === "file_change")
@@ -456,8 +466,17 @@ export function ExecutionActivity({
               </Tool>
             );
           }
-          case "input_required":
+          case "input_required": {
             if (answered.has(d.request_id)) return null;
+            const superseded = rows.some(
+              ([, f]) =>
+                f.seq > seq &&
+                (f.type === "tool_call" || f.type === "input_required"),
+            );
+            if (isFinished || superseded) {
+              if (inline) return null;
+              return <StatusBadge key={key} status="cancelled" label="Expired" />;
+            }
             return (
               <ApprovalCard
                 key={key}
@@ -467,6 +486,7 @@ export function ExecutionActivity({
                 onResolved={onResolved}
               />
             );
+          }
           case "input_response": {
             if (inline && d.decision === "approve") return null;
             const target =
