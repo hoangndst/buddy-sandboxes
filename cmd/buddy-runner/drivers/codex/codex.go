@@ -101,6 +101,8 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	}
 
 	method := "thread/start"
+	// The outer Kubernetes pod and NetworkPolicy enforce sandbox isolation; nested
+	// bubblewrap inside unprivileged pods fails on user namespaces.
 	params := map[string]any{
 		"sandbox": "danger-full-access",
 	}

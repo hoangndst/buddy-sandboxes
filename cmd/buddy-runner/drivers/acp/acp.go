@@ -579,17 +579,38 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 		return
 	}
 	id := drivers.ExtractToolID(update)
-	if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
-		for _, ch := range changes {
-			d.emit(ch.Type, ch.Data)
+	if isTerminalToolSuccess(eventType, update, isDelta) {
+		if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
+			for _, ch := range changes {
+				d.emit(ch.Type, ch.Data)
+			}
+			return
 		}
-		return
 	}
 	norm := drivers.NormalizeToolData(update)
 	if isDelta {
 		norm["delta"] = true
 	}
 	d.emit(eventType, norm)
+}
+
+func isTerminalToolSuccess(eventType string, update map[string]any, isDelta bool) bool {
+	if eventType != drivers.EventToolResult || isDelta {
+		return false
+	}
+	if isErr, _ := update["is_error"].(bool); isErr {
+		return false
+	}
+	if errVal, hasErr := update["error"]; hasErr && errVal != nil {
+		return false
+	}
+	status, _ := update["status"].(string)
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "succeeded", "done":
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *Driver) captureSessionID(res map[string]any) {

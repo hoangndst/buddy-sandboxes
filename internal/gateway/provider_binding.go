@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -332,8 +333,9 @@ func BuildTurnProviderEnv(
 
 	env[providerService.ValueEnvironment] = token
 	env["BUDDY_PROVIDER_MODE"] = providerModeBroker
-	if apiMode := resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL); apiMode != "" {
-		env[openAIAPIModeEnv] = apiMode
+	if params.Provider == credentials.ServiceOpenAI {
+		// Always set explicitly so reused warm pods do not inherit a stale API mode.
+		env[openAIAPIModeEnv] = resolveOpenAIAPIMode(params.Provider, resolvedMeta.APIMode, resolvedMeta.BaseURL)
 	}
 	return env, hash, nil
 }
@@ -350,8 +352,12 @@ func resolveOpenAIAPIMode(serviceID, apiMode, baseURL string) string {
 	case credentials.APIModeChatCompletions:
 		return credentials.APIModeChatCompletions
 	}
-	trimmedBase := strings.ToLower(strings.TrimSpace(baseURL))
-	if trimmedBase == "" || strings.Contains(trimmedBase, "api.openai.com") {
+	trimmedBase := strings.TrimSpace(baseURL)
+	if trimmedBase == "" {
+		return credentials.APIModeResponses
+	}
+	u, err := url.Parse(trimmedBase)
+	if err == nil && strings.EqualFold(u.Hostname(), "api.openai.com") {
 		return credentials.APIModeResponses
 	}
 	return ""

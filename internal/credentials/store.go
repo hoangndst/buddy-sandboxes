@@ -225,7 +225,7 @@ func upsertServiceCredentialTx(
 		VALUES($1,NULL,$2,$3,'namespace',NULL,$4,$5,$6,jsonb_strip_nulls(jsonb_build_object('baseUrl',$7::text,'defaultModel',$8::text,'authType',$9::text,'requestsPerMinute',$10::int,'maxConcurrent',$11::int,'tokensPerMinute',$12::bigint,'apiMode',$14::text)),$13,$13)
 		ON CONFLICT(namespace,service,target_key) WHERE scope='namespace'
 		DO UPDATE SET ciphertext=EXCLUDED.ciphertext,key_version=EXCLUDED.key_version,
-			options=service_credentials.options || EXCLUDED.options,
+			options=(service_credentials.options - 'apiMode') || EXCLUDED.options,
 			created_by=COALESCE(service_credentials.created_by, EXCLUDED.created_by),
 			updated_by=COALESCE(EXCLUDED.updated_by, service_credentials.updated_by),
 			updated_at=now()`

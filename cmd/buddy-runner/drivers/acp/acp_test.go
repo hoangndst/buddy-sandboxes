@@ -388,3 +388,63 @@ func TestACPDriverCloseWithFloodedEventsAndPromptErrorAndLargeID(t *testing.T) {
 		t.Fatal("context cancelled")
 	}
 }
+
+func TestACPFileChangeEmittedOnlyOnCompletedUpdate(t *testing.T) {
+	d := New(nil)
+	d.mu.Lock()
+	d.promptID = 1
+	d.mu.Unlock()
+
+	patch := "*** Begin Patch\n*** Update File: calc.py\n-a\n+b\n*** End Patch"
+
+	// 1. Initial tool_call with patchText must emit tool_call, NOT file_change.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-1",
+			"title":         "apply_patch",
+			"rawInput":      map[string]any{"patchText": patch},
+		},
+	})
+	ev := <-d.Events()
+	if ev.Type != drivers.EventToolCall {
+		t.Fatalf("expected tool_call on initial patch call, got %q (%+v)", ev.Type, ev.Data)
+	}
+
+	// 2. Failed tool_call_update must emit tool_result with error, NOT file_change.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-1",
+			"title":         "apply_patch",
+			"status":        "failed",
+			"error":         "patch hunk did not match",
+			"rawInput":      map[string]any{"patchText": patch},
+		},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventToolResult {
+		t.Fatalf("expected tool_result on failed patch update, got %q (%+v)", ev.Type, ev.Data)
+	}
+	if ev.Data["status"] != "failed" || ev.Data["error"] != "patch hunk did not match" {
+		t.Fatalf("expected failure details preserved, got %+v", ev.Data)
+	}
+
+	// 3. Completed tool_call_update emits canonical file_change.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-2",
+			"title":         "apply_patch",
+			"status":        "completed",
+			"rawInput":      map[string]any{"patchText": patch},
+		},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventFileChange {
+		t.Fatalf("expected file_change on completed patch update, got %q (%+v)", ev.Type, ev.Data)
+	}
+	if ev.Data["path"] != "calc.py" || ev.Data["op"] != drivers.ToolKindEdit || ev.Data["key"] != "file:calc.py" {
+		t.Fatalf("unexpected file_change payload: %+v", ev.Data)
+	}
+}
