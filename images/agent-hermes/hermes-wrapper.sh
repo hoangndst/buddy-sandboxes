@@ -64,6 +64,11 @@ if os.environ.get("HERMES_CFG_API_KEY"):
     model["api_key"] = os.environ["HERMES_CFG_API_KEY"]
 if os.environ.get("HERMES_CFG_MODEL"):
     model["default"] = os.environ["HERMES_CFG_MODEL"]
+approvals = data.setdefault("approvals", {})
+if not isinstance(approvals, dict):
+    approvals = {}
+    data["approvals"] = approvals
+approvals.setdefault("mode", "smart")
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
 '

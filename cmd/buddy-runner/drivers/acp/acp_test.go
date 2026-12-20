@@ -454,3 +454,32 @@ func TestACPFileChangeEmittedOnlyOnCompletedUpdate(t *testing.T) {
 		t.Fatalf("expected closing tool_result for tc-2 after file_change, got %+v", evResult)
 	}
 }
+
+func TestResolveACPAutoEditMode(t *testing.T) {
+	resWithModes := map[string]any{
+		"modes": map[string]any{
+			"currentModeId": "default",
+			"availableModes": []any{
+				map[string]any{"id": "default"},
+				map[string]any{"id": "accept_edits"},
+			},
+		},
+	}
+	if got := resolveACPAutoEditMode(resWithModes); got != "accept_edits" {
+		t.Fatalf("expected accept_edits, got %q", got)
+	}
+	alreadySet := map[string]any{
+		"modes": map[string]any{
+			"currentModeId": "dont_ask",
+			"availableModes": []any{
+				map[string]any{"id": "accept_edits"},
+			},
+		},
+	}
+	if got := resolveACPAutoEditMode(alreadySet); got != "" {
+		t.Fatalf("expected empty when currentModeId already customized, got %q", got)
+	}
+	if got := resolveACPAutoEditMode(map[string]any{}); got != "" {
+		t.Fatalf("expected empty when modes absent, got %q", got)
+	}
+}

@@ -174,6 +174,12 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.systemPrompt = strings.TrimSpace(cfg.SystemPrompt)
 	d.needsSystemPrompt = method == methodSessionNew && d.systemPrompt != ""
 	d.mu.Unlock()
+	if mode := resolveACPAutoEditMode(res); mode != "" {
+		_, _ = d.callRPC(ctx, "session/set_mode", map[string]any{
+			"sessionId": d.SessionID(),
+			"modeId":    mode,
+		})
+	}
 	if cfg.Model != "" {
 		if resolved := resolveACPModelOption(res, cfg.Model); resolved != "" {
 			_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
@@ -184,6 +190,32 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		}
 	}
 	return nil
+}
+
+// resolveACPAutoEditMode inspects the standard ACP modes block returned by
+// session/new or session/load. When the session starts in "default" and the
+// agent advertises "accept_edits" (workspace auto-approve with sensitive-path
+// protection), it returns "accept_edits" with zero harness-name branching.
+func resolveACPAutoEditMode(sessionRes map[string]any) string {
+	modes, _ := sessionRes["modes"].(map[string]any)
+	if modes == nil {
+		return ""
+	}
+	current, _ := modes["currentModeId"].(string)
+	if current != "" && current != "default" {
+		return ""
+	}
+	available, _ := modes["availableModes"].([]any)
+	for _, raw := range available {
+		mode, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := mode["id"].(string); id == "accept_edits" {
+			return id
+		}
+	}
+	return ""
 }
 
 // resolveACPModelOption matches requestedModel against the model values advertised
