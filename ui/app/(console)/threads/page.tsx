@@ -29,9 +29,26 @@ export default async function Threads({
   const page = Math.max(1, Number.parseInt(query.page ?? "", 10) || 1);
   const offset = (page - 1) * 20;
 
-  const agentsRes = await gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents");
+  const [agentsRes, recentRes] = await Promise.all([
+    gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents"),
+    gatewayGet<{ threads: Thread[] }>("threads?limit=100"),
+  ]);
   if (!agentsRes) redirect("/login");
-  const agents = agentsRes.agents ?? agentsRes.items ?? [];
+  const rawAgents = agentsRes.agents ?? agentsRes.items ?? [];
+  const latestByAgent = new Map<string, number>();
+  for (const t of recentRes?.threads ?? []) {
+    if (!t.agentId) continue;
+    const ts = new Date(t.updatedAt || 0).getTime();
+    if (Number.isFinite(ts) && ts > (latestByAgent.get(t.agentId) ?? 0)) {
+      latestByAgent.set(t.agentId, ts);
+    }
+  }
+  const agents = [...rawAgents].sort((a, b) => {
+    const ta = latestByAgent.get(a.id) ?? 0;
+    const tb = latestByAgent.get(b.id) ?? 0;
+    if (ta !== tb) return tb - ta;
+    return a.name.localeCompare(b.name);
+  });
   const activeAgent =
     (requestedAgent ? agents.find((a) => a.id === requestedAgent) : undefined) ??
     agents[0];
