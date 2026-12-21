@@ -66,28 +66,29 @@ type rpcResult struct {
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
 // for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
 type Driver struct {
-	starter           drivers.ProcessStarter
-	proc              drivers.Process
-	stdin             io.WriteCloser
-	events            chan drivers.Event
-	done              chan struct{}
-	doneOnce          sync.Once
-	nextID            atomic.Int64
-	writeMu           sync.Mutex
-	mu                sync.Mutex
-	pending           map[int64]chan rpcResult
-	permOptions       map[string][]map[string]any
-	rawIDs            map[string]any
-	promptID          int64
-	sessionID         string
-	systemPrompt      string
-	needsSystemPrompt bool
-	started           bool
-	closed            bool
-	eventsClosed      bool
-	eventsOnce        sync.Once
-	cancelFn          context.CancelFunc
-	wg                sync.WaitGroup
+	starter            drivers.ProcessStarter
+	proc               drivers.Process
+	stdin              io.WriteCloser
+	events             chan drivers.Event
+	done               chan struct{}
+	doneOnce           sync.Once
+	nextID             atomic.Int64
+	writeMu            sync.Mutex
+	mu                 sync.Mutex
+	pending            map[int64]chan rpcResult
+	permOptions        map[string][]map[string]any
+	rawIDs             map[string]any
+	pendingFileChanges map[string][]drivers.Event
+	promptID           int64
+	sessionID          string
+	systemPrompt       string
+	needsSystemPrompt  bool
+	started            bool
+	closed             bool
+	eventsClosed       bool
+	eventsOnce         sync.Once
+	cancelFn           context.CancelFunc
+	wg                 sync.WaitGroup
 }
 
 // New constructs an ACP stdio driver.
@@ -96,12 +97,13 @@ func New(starter drivers.ProcessStarter) *Driver {
 		starter = startOSProcess
 	}
 	return &Driver{
-		starter:     starter,
-		events:      make(chan drivers.Event, 64),
-		done:        make(chan struct{}),
-		pending:     make(map[int64]chan rpcResult),
-		permOptions: make(map[string][]map[string]any),
-		rawIDs:      make(map[string]any),
+		starter:            starter,
+		events:             make(chan drivers.Event, 64),
+		done:               make(chan struct{}),
+		pending:            make(map[int64]chan rpcResult),
+		permOptions:        make(map[string][]map[string]any),
+		rawIDs:             make(map[string]any),
+		pendingFileChanges: make(map[string][]drivers.Event),
 	}
 }
 
@@ -371,7 +373,31 @@ func (d *Driver) clearPendingInputs() {
 	d.mu.Lock()
 	clear(d.rawIDs)
 	clear(d.permOptions)
+	clear(d.pendingFileChanges)
 	d.mu.Unlock()
+}
+
+func (d *Driver) stashPendingFileChanges(id string, changes []drivers.Event) {
+	if id == "" || len(changes) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingFileChanges == nil {
+		d.pendingFileChanges = make(map[string][]drivers.Event)
+	}
+	d.pendingFileChanges[id] = changes
+	d.mu.Unlock()
+}
+
+func (d *Driver) takePendingFileChanges(id string) []drivers.Event {
+	if id == "" {
+		return nil
+	}
+	d.mu.Lock()
+	changes := d.pendingFileChanges[id]
+	delete(d.pendingFileChanges, id)
+	d.mu.Unlock()
+	return changes
 }
 
 func (d *Driver) closeDone() {
@@ -534,7 +560,7 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		_, hasStopReason := res["stopReason"]
 		if isPrompt || hasStopReason {
 			d.clearPendingInputs()
-			phase := "completed"
+			phase := statusCompleted
 			sr, _ := res["stopReason"].(string)
 			if sr == "error" || sr == drivers.PhaseFailed || sr == "refusal" {
 				phase = drivers.PhaseFailed
@@ -619,8 +645,17 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 		return
 	}
 	id := drivers.ExtractToolID(update)
-	if isTerminalToolSuccess(eventType, update, isDelta) {
+	if eventType == drivers.EventToolCall {
 		if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
+			d.stashPendingFileChanges(id, changes)
+		}
+	} else if eventType == drivers.EventToolResult && !isDelta {
+		pending := d.takePendingFileChanges(id)
+		if isTerminalToolSuccess(eventType, update, isDelta) {
+			changes := drivers.ExtractFileChanges(id, update)
+			if len(changes) == 0 {
+				changes = pending
+			}
 			for _, ch := range changes {
 				d.emit(ch.Type, ch.Data)
 			}

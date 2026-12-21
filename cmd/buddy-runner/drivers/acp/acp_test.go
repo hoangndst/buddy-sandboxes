@@ -453,6 +453,40 @@ func TestACPFileChangeEmittedOnlyOnCompletedUpdate(t *testing.T) {
 		evResult.Data["status"] != "completed" {
 		t.Fatalf("expected closing tool_result for tc-2 after file_change, got %+v", evResult)
 	}
+
+	// 4. Diff carried only on initial tool_call is stashed and emitted on minimal completed tool_call_update.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-3",
+			"kind":          "edit",
+			"title":         "write: ops.py",
+			"content": []any{
+				map[string]any{"type": "diff", "path": "ops.py", "newText": "def add(a, b): return a + b\n"},
+			},
+		},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventToolCall {
+		t.Fatalf("expected tool_call for tc-3, got %q", ev.Type)
+	}
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-3",
+			"status":        "completed",
+		},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventFileChange || ev.Data["path"] != "ops.py" || ev.Data["id"] != "tc-3" {
+		t.Fatalf("expected stashed file_change for ops.py on completed update, got %+v", ev)
+	}
+	evResult = <-d.Events()
+	if evResult.Type != drivers.EventToolResult ||
+		evResult.Data["id"] != "tc-3" ||
+		evResult.Data["status"] != "completed" {
+		t.Fatalf("expected closing tool_result for tc-3, got %+v", evResult)
+	}
 }
 
 func TestResolveACPAutoEditMode(t *testing.T) {
