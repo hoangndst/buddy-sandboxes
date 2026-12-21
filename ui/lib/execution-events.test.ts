@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { foldEvent, normalizeEvent, type Frame } from "./execution-events.ts";
+import {
+  answeredInputIDs,
+  foldEvent,
+  inputTargetLabel,
+  isTerminalPhase,
+  isWaitingPhase,
+  normalizeEvent,
+  type Frame,
+} from "./execution-events.ts";
 
 test("groups driver tool IDs, appends deltas, retains args and flags errors", () => {
   const rows = new Map<string, Frame>();
@@ -294,6 +302,37 @@ test("preserves tool_call seq across parallel tool_result and detached input_req
 
   assert.equal(rows.get("tool:t1")?.seq, 162);
   assert.equal(rows.get("tool:t1")?.data.status, "completed");
-  assert.equal(rows.get("168")?.type, "input_required");
+  assert.equal(rows.get("input:0")?.type, "input_required");
   assert.equal(rows.get("status")?.data.phase, "waiting_for_input_detached");
+  assert.equal(isWaitingPhase("waiting_for_input_detached"), true);
+  assert.equal(isTerminalPhase("waiting_for_input_detached"), false);
+});
+
+test("normalizes numeric request_id, deduplicates input_required, and extracts nested target", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, {
+    seq: 10,
+    type: "input_required",
+    data: {
+      request_id: 7 as unknown as string,
+      kind: "permission",
+      toolCall: {
+        title: "/run/buddy/skills",
+        rawInput: { filepath: "/run/buddy/skills/manifest.json" },
+      },
+    },
+  });
+  foldEvent(rows, {
+    seq: 11,
+    type: "input_required",
+    data: { request_id: "7", kind: "permission", command: "cat /run/buddy/skills/manifest.json" },
+  });
+  assert.equal([...rows.values()].filter((f) => f.type === "input_required").length, 1);
+  assert.equal(rows.get("input:7")?.data.request_id, "7");
+  assert.equal(
+    inputTargetLabel(rows.get("input:7")!.data),
+    "cat /run/buddy/skills/manifest.json",
+  );
+  foldEvent(rows, { seq: 12, type: "input_response", data: { request_id: "7", decision: "approve" } });
+  assert.equal(answeredInputIDs([...rows.entries()]).has("7"), true);
 });

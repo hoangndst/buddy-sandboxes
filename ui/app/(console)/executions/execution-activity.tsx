@@ -28,7 +28,16 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 
-import { foldEvent, eventText, type Frame } from "@/lib/execution-events";
+import {
+  answeredInputIDs,
+  eventText,
+  foldEvent,
+  inputTargetLabel,
+  isTerminalPhase,
+  isWaitingPhase,
+  normalizeRequestID,
+  type Frame,
+} from "@/lib/execution-events";
 import {
   ApprovalCard,
   inputDecisionLabel,
@@ -191,26 +200,14 @@ export function ExecutionActivity({
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
   const { rows, status, retry } = useExecutionEvents(id, live || resuming);
-  const answered = new Set(
-    rows
-      .filter(([, f]) => f.type === "input_response")
-      .map(([, f]) => f.data.request_id),
-  );
+  const answered = answeredInputIDs(rows);
   const inputLabels = new Map<string, string>();
   for (const [, f] of rows) {
-    if (f.type !== "input_required" || f.data.request_id == null) continue;
-    const raw = f.data as Record<string, unknown>;
-    const toolCall =
-      raw.toolCall && typeof raw.toolCall === "object"
-        ? (raw.toolCall as Record<string, unknown>)
-        : undefined;
-    const label =
-      (typeof raw.command === "string" && raw.command) ||
-      (typeof toolCall?.title === "string" && toolCall.title) ||
-      (typeof raw.reason === "string" && raw.reason) ||
-      (typeof raw.prompt === "string" && raw.prompt) ||
-      "";
-    if (label) inputLabels.set(String(f.data.request_id), label);
+    if (f.type !== "input_required") continue;
+    const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
+    if (!reqID) continue;
+    const label = inputTargetLabel(f.data);
+    if (label) inputLabels.set(reqID, label);
   }
 
   const onResolved = (mode: string) => {
@@ -240,11 +237,14 @@ export function ExecutionActivity({
   const latestPhase = [...rows]
     .reverse()
     .find(([, f]) => f.type === "status")?.[1].data.phase;
-  const isFinished =
-    !live ||
-    ["completed", "finished", "succeeded", "failed", "cancelled"].includes(
-      (latestPhase ?? "").toLowerCase(),
-    );
+  const isFinished = isWaitingPhase(initialStatus)
+    ? isTerminalPhase(latestPhase)
+    : !live || isTerminalPhase(latestPhase);
+  const pendingInputs = rows.filter(([, f]) => {
+    if (f.type !== "input_required") return false;
+    const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
+    return Boolean(reqID) && !answered.has(reqID!);
+  });
   const firstFileChangeKey = rows.find(([, f]) => f.type === "file_change")?.[0];
   const groupedFileChanges = rows
     .filter(([, f]) => f.type === "file_change")
@@ -475,32 +475,22 @@ export function ExecutionActivity({
             );
           }
           case "input_required": {
-            if (answered.has(d.request_id)) return null;
-            if (isFinished) {
-              if (inline) return null;
-              const target =
-                d.request_id != null
-                  ? inputLabels.get(String(d.request_id))
-                  : undefined;
-              const shortTarget =
-                target && target.length > 64
-                  ? target.slice(0, 61) + "…"
-                  : target;
-              return (
-                <StatusBadge
-                  key={key}
-                  status="cancelled"
-                  label={shortTarget ? `Expired (${shortTarget})` : "Expired"}
-                />
-              );
-            }
+            const reqID = normalizeRequestID(d.request_id ?? d.requestId);
+            if (!reqID || answered.has(reqID)) return null;
+            // Active approvals/questions render in the pinned slot below so parallel
+            // tool outputs never bury them mid-timeline.
+            if (!isFinished) return null;
+            if (inline) return null;
+            const target = inputLabels.get(reqID);
+            const shortTarget =
+              target && target.length > 64
+                ? target.slice(0, 61) + "…"
+                : target;
             return (
-              <ApprovalCard
+              <StatusBadge
                 key={key}
-                executionId={id}
-                request={d}
-                resolved={answered.has(d.request_id)}
-                onResolved={onResolved}
+                status="cancelled"
+                label={shortTarget ? `Expired (${shortTarget})` : "Expired"}
               />
             );
           }
@@ -648,6 +638,15 @@ export function ExecutionActivity({
             return null;
         }
       })}
+      {!isFinished &&
+        pendingInputs.map(([key, frame]) => (
+          <ApprovalCard
+            key={`pending-${key}`}
+            executionId={id}
+            request={frame.data}
+            onResolved={onResolved}
+          />
+        ))}
       {!live &&
         fallbackResponse &&
         !rows.some(([, f]) => f.type === "message") && (

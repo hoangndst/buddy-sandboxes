@@ -38,7 +38,60 @@ const record = (v: unknown): Record<string, unknown> =>
     ? (v as Record<string, unknown>)
     : {};
 const string = (...values: unknown[]) =>
-  values.find((v) => typeof v === "string") as string | undefined;
+  values.find((v) => typeof v === "string" && v.trim() !== "") as
+    | string
+    | undefined;
+export function normalizeRequestID(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+export function isTerminalPhase(phase?: string | null): boolean {
+  return ["completed", "finished", "succeeded", "failed", "cancelled"].includes(
+    (phase ?? "").trim().toLowerCase(),
+  );
+}
+export function isWaitingPhase(phase?: string | null): boolean {
+  const normalized = (phase ?? "").trim().toLowerCase();
+  return (
+    normalized === "waiting_for_input" ||
+    normalized === "waiting_for_input_detached"
+  );
+}
+export function inputTargetLabel(data: EventData): string {
+  const toolCall = record(data.toolCall);
+  const rawInput = record(toolCall.rawInput);
+  const inputObj = record(data.input);
+  return (
+    string(
+      data.command,
+      rawInput.command,
+      rawInput.filepath,
+      rawInput.filePath,
+      rawInput.path,
+      inputObj.command,
+      typeof data.input === "string" ? data.input : undefined,
+      toolCall.title,
+      data.tool,
+      data.reason,
+      data.prompt,
+    ) ?? ""
+  );
+}
+export function answeredInputIDs(rows: [string, Frame][]): Set<string> {
+  const out = new Set<string>();
+  for (const [, f] of rows) {
+    if (f.type !== "input_response") continue;
+    const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
+    if (reqID) out.add(reqID);
+  }
+  return out;
+}
 export function eventText(value: unknown): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.map(eventText).join("\n");
@@ -115,7 +168,15 @@ export function normalizeEvent(frame: Frame): Frame {
         })
       : undefined,
     tool: string(d.tool, d.tool_name, record(d.toolCall).title, d.command),
-    prompt: string(d.prompt, d.question, d.message, d.title),
+    prompt: string(d.prompt, d.question, d.message, d.reason, d.title),
+    request_id: normalizeRequestID(d.request_id ?? d.requestId),
+    command: string(
+      d.command,
+      record(record(d.toolCall).rawInput).command,
+      record(record(d.toolCall).rawInput).filepath,
+      record(record(d.toolCall).rawInput).filePath,
+      record(record(d.toolCall).rawInput).path,
+    ),
   };
   if (
     !normalized.text &&
@@ -168,7 +229,9 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
           ? "file:" + (data.path || data.id)
           : type === "subagent" && data.id
             ? "subagent:" + data.id
-            : finalSnapshot
+            : type === "input_required" && data.request_id
+              ? "input:" + data.request_id
+              : finalSnapshot
             ? finalSnapshot[0]
             : textPart && data.id
               ? type + ":" + data.id

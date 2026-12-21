@@ -17,7 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { type EventData } from "@/lib/execution-events";
+import { inputTargetLabel, normalizeRequestID, type EventData } from "@/lib/execution-events";
 import {
   coerceElicitationAnswers,
   elicitationFields,
@@ -44,6 +44,7 @@ export function ApprovalCard({
   const [message, setMessage] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  const requestId = normalizeRequestID(request.request_id ?? request.requestId);
   const approval = [
     "approval",
     "permission",
@@ -51,10 +52,10 @@ export function ApprovalCard({
     "command_execution",
     "file",
     "file_change",
-  ].includes(request.kind ?? "");
+  ].includes((request.kind ?? "").toLowerCase());
   const fields = elicitationFields(request);
   async function submit(decision?: string) {
-    if (submitting.current || resolved || result || !request.request_id) return;
+    if (submitting.current || resolved || result || !requestId) return;
     let payloadAnswers: Record<string, unknown> | undefined;
     if (!decision) {
       const coerced = coerceElicitationAnswers(fields, answers);
@@ -74,7 +75,7 @@ export function ApprovalCard({
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            request_id: request.request_id,
+            request_id: requestId,
             ...(decision ? { decision } : { answers: payloadAnswers }),
             ...(message ? { message } : {}),
           }),
@@ -107,18 +108,9 @@ export function ApprovalCard({
       />
     );
   const isCommandApproval = ["command", "command_execution"].includes(
-    request.kind ?? "",
+    (request.kind ?? "").toLowerCase(),
   );
-  const inputObj =
-    request.input && typeof request.input === "object"
-      ? (request.input as Record<string, unknown>)
-      : undefined;
-  const rawCommand =
-    (typeof request.command === "string" && request.command) ||
-    (typeof inputObj?.command === "string" && inputObj.command) ||
-    (typeof request.input === "string" && request.input) ||
-    (typeof request.tool === "string" && request.tool) ||
-    "";
+  const rawCommand = inputTargetLabel(request);
   return (
     <Confirmation
       icon={isCommandApproval ? "command" : "permission"}
