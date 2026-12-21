@@ -86,6 +86,14 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
 
   const hasGitHubIdentity = externalIdentities?.some((identity) => identity.provider.toLowerCase() === "github");
 
+  const retryLoad = () => {
+    setTokens(undefined);
+    void refresh().catch((cause: unknown) => {
+      setTokens(null);
+      toast.add({ title: "Could not load API tokens", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    });
+  };
+
   return <div className="grid gap-8">
     <AlertDialog open={Boolean(target)} onOpenChange={(open) => { if (!open && !busy) setTarget(null); }}>
         <AlertDialogContent>
@@ -147,7 +155,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
       <header className="grid gap-1">
         <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Active sessions and tokens</h2>
       </header>
-      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <LoadError title="Could not load tokens and sessions" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : tokens.length ? <>
+      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <LoadError title="Could not load tokens and sessions" message="Check your connection or retry." onRetry={retryLoad} /> : tokens.length ? <>
         <div className="divide-y md:hidden">
           {tokens.map((token) => {
             const canRevoke = token.kind === "session" || token.kind === "cli";

@@ -221,6 +221,7 @@ function ThreadComposer({
       action={action}
       className="w-full"
       id="thread-composer"
+      noValidate
     >
       <input type="hidden" name="threadId" value={threadId} />
       <PromptInputBody>

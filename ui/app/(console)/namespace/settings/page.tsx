@@ -11,8 +11,8 @@ export const metadata = { title: "Namespace settings" };
 
 export default async function NamespaceSettingsPage() {
   await connection();
-  const session = await getSession();
-  const identity = await getConsoleIdentity() ?? session.identity;
+  const [session, freshIdentity] = await Promise.all([getSession(), getConsoleIdentity()]);
+  const identity = freshIdentity ?? session.identity;
   const namespace = identity?.activeNamespace || session.activeNamespace || identity?.namespace;
   if (!namespace) redirect("/");
   const role = identity?.activeNamespaceRole ?? "member";

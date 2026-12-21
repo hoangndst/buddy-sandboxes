@@ -157,6 +157,7 @@ export function SkillsConsole() {
       ) : !skills ? (
         <TableSkeleton label="Loading skills" />
       ) : skills.length ? (
+        <div className="min-w-0 overflow-x-auto border">
         <Table>
           <TableHeader>
             <TableRow>
@@ -265,6 +266,7 @@ export function SkillsConsole() {
             ))}
           </TableBody>
         </Table>
+        </div>
       ) : (
         <Empty>
           <EmptyHeader>

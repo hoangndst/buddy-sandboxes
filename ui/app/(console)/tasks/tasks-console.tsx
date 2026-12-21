@@ -11,7 +11,7 @@ import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
 import { StatusBadge } from "@/components/status-badge";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { resolveHarnessProvider } from "@/lib/harness-provider";
@@ -233,52 +233,80 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       setCheckingProvider(false);
     }
   }
-  const activeTasks = (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase()));
-  const finishedTasks = (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase()));
-  const canCancelTask = (task: Task) => canManageNamespace || (Boolean(userId) && task.userId === userId);
-  const columns: ColumnDef<Task>[] = [
-    {
-      id: "task",
-      header: "Task",
-      cell: ({ row: { original: task } }) => <div className="min-w-44 max-w-[32rem]"><Link className="font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`}>{task.workspaceName || "Scratch workspace"}</Link><span className="block truncate font-mono text-xs text-muted-foreground">{task.id}</span><span className="mt-1 line-clamp-2 whitespace-normal text-xs text-muted-foreground">{task.prompt}</span></div>,
-    },
-    {
-      id: "agent",
-      header: "Agent",
-      cell: ({ row: { original: task } }) => <div>{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}{task.modelName && <span className="block text-xs text-muted-foreground">{task.modelName}</span>}</div>,
-    },
-    {
-      id: "credential",
-      header: "Credential",
-      cell: ({ row: { original: task } }) => <div><CredentialName binding={task} id={task.credentialId} fallback="-"/></div>,
-    },
-    {
-      id: "usage",
-      header: "Usage",
-      cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
-    },
-    {
-      id: "status",
-      header: "Status",
-      cell: ({ row: { original: task } }) => <div><StatusBadge status={task.status}/></div>,
-    },
-    {
-      id: "submitted",
-      header: "Submitted",
-      cell: ({ row: { original: task } }) => <div className="whitespace-nowrap text-muted-foreground"><span>{new Date(task.createdAt).toLocaleString()}</span>{attributionLabel(task) && <span className="block text-xs">by {attributionLabel(task)}</span>}</div>,
-    },
-  ];
-  if (platform) columns.splice(1, 0, { accessorKey: "namespace", header: "Namespace" });
+  const activeTasks = useMemo(
+    () => (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase())),
+    [tasks],
+  );
+  const finishedTasks = useMemo(
+    () => (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase())),
+    [tasks],
+  );
+  const canCancelTask = useCallback(
+    (task: Task) => canManageNamespace || (Boolean(userId) && task.userId === userId),
+    [canManageNamespace, userId],
+  );
+  const columns = useMemo<ColumnDef<Task>[]>(() => {
+    const base: ColumnDef<Task>[] = [
+      {
+        id: "task",
+        header: "Task",
+        cell: ({ row: { original: task } }) => <div className="min-w-44 max-w-[32rem]"><Link className="font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`}>{task.workspaceName || "Scratch workspace"}</Link><span className="block truncate font-mono text-xs text-muted-foreground">{task.id}</span><span className="mt-1 line-clamp-2 whitespace-normal text-xs text-muted-foreground">{task.prompt}</span></div>,
+      },
+      {
+        id: "agent",
+        header: "Agent",
+        cell: ({ row: { original: task } }) => <div>{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}{task.modelName && <span className="block text-xs text-muted-foreground">{task.modelName}</span>}</div>,
+      },
+      {
+        id: "credential",
+        header: "Credential",
+        cell: ({ row: { original: task } }) => <div><CredentialName binding={task} id={task.credentialId} fallback="-"/></div>,
+      },
+      {
+        id: "usage",
+        header: "Usage",
+        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
+      },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row: { original: task } }) => <div><StatusBadge status={task.status}/></div>,
+      },
+      {
+        id: "submitted",
+        header: "Submitted",
+        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap text-muted-foreground"><span>{new Date(task.createdAt).toLocaleString()}</span>{attributionLabel(task) && <span className="block text-xs">by {attributionLabel(task)}</span>}</div>,
+      },
+    ];
+    if (platform) base.splice(1, 0, { accessorKey: "namespace", header: "Namespace" });
+    return base;
+  }, [platform]);
+  const activeColumns = useMemo<ColumnDef<Task>[]>(
+    () =>
+      platform
+        ? columns
+        : [
+            ...columns,
+            {
+              id: "action",
+              header: "Action",
+              cell: ({ row: { original: task } }) => (
+                <div className="text-right">
+                  {activeStatuses.has(task.status.toLowerCase()) && canCancelTask(task) && (
+                    <Button variant="outline" size="sm" disabled={busy || paging} onClick={() => setTarget(task.id)}>
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              ),
+            },
+          ],
+    [platform, columns, canCancelTask, busy, paging],
+  );
   const active = useReactTable({
     data: activeTasks,
     autoResetPageIndex: false,
-    columns: platform ? columns : [...columns,
-    {
-      id: "action",
-      header: "Action",
-      cell: ({ row: { original: task } }) => <div className="text-right">{activeStatuses.has(task.status.toLowerCase()) && canCancelTask(task) && <Button variant="outline" size="sm" disabled={busy || paging} onClick={() => setTarget(task.id)}>Cancel</Button>}</div>,
-    },
-    ],
+    columns: activeColumns,
     getRowId: task => task.id,
     getCoreRowModel: getCoreRowModel(),
   });
@@ -336,7 +364,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       return <Empty className="border-y"><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle></EmptyHeader></Empty>;
     }
     return (
-      <div className="min-w-0 border">
+      <div className="min-w-0 overflow-x-auto border">
         <Table aria-label={table === history ? "Task history" : "Active runs"}>
           <TableHeader>
             {table.getHeaderGroups().map(group => (
@@ -402,7 +430,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents?.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
     </>}
     <section className="min-w-0">
-      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : tasks.length ? <div className="grid min-w-0 gap-8">
+      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => { setTasks(undefined); void fetchTasks(0, namespace, platform, "", userFilter, limit).then(resetTasks).catch((cause: unknown) => { setTasks(null); toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }); }} /> : tasks.length ? <div className="grid min-w-0 gap-8">
         {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <h2 id="task-history-heading" className="text-sm font-medium">History</h2>

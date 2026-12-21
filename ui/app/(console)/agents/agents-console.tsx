@@ -4,7 +4,7 @@ import { ExportAgent } from "@/components/export-agent";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -62,11 +62,24 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
     } catch (cause) { toast.add({ title: "Could not delete agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
-  const agents = allAgents?.filter(agent => platform
-    ? !namespace || agent.ownerNamespace === namespace
-    : inWorkspace(agent, namespace)) ?? allAgents;
+  const agents = useMemo(
+    () =>
+      allAgents?.filter((agent) =>
+        platform
+          ? !namespace || agent.ownerNamespace === namespace
+          : inWorkspace(agent, namespace),
+      ) ?? allAgents,
+    [allAgents, platform, namespace],
+  );
   const canCreateAgent = !platform && (canManage || canManageNamespace);
   const canManageAgent = (agent: Agent) => !platform && (agent.ownerKind === "namespace" && canManageNamespace && agent.ownerNamespace === namespace);
+  const retryLoad = () => {
+    setAgents(undefined);
+    void refresh().catch((cause: unknown) => {
+      setAgents(null);
+      toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    });
+  };
   return <div className="flex min-w-0 flex-col gap-6">
     {!platform && <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-3xl font-medium tracking-tight">Agents</h1>
@@ -85,7 +98,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
       </AlertDialogContent>
     </AlertDialog>
     {exportTarget && <ExportAgent agent={exportTarget} open={Boolean(exportTarget)} onOpenChange={(open) => { if (!open) setExportTarget(null); }} />}
-    {agents === undefined ? <TableSkeleton label="Loading agents" /> : agents === null ? <LoadError title="Could not load agents" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : agents.length ? <div className="min-w-0 border"><Table className="w-full"><TableHeader><TableRow><TableHead>Agent</TableHead>{platform && <TableHead>Namespace</TableHead>}<TableHead>Runtime</TableHead><TableHead>Model</TableHead><TableHead>Credential</TableHead><TableHead>Status</TableHead>{!platform && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{agents.map((agent) => <TableRow key={agent.id}><TableCell><div className="flex items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><Link className="font-medium hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</Link><span className="block break-all font-mono text-xs text-muted-foreground">{agent.id}</span></div></div></TableCell>{platform && <TableCell>{agent.ownerNamespace || "Platform"}</TableCell>}<TableCell className="whitespace-nowrap">{harnessNames[agent.harnessId] || agent.harnessId}</TableCell><TableCell>{agent.modelName ? <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">-</span>}</TableCell><TableCell><CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/></TableCell><TableCell><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></TableCell>{!platform && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${agent.name}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setExportTarget(agent)}>Export YAML</DropdownMenuItem>{canManageAgent(agent) && <><DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`} />}>Edit</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setDeleteTarget(agent)}>Remove</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No agents configured</EmptyTitle>{canCreateAgent && <EmptyDescription>Create an agent to run tasks.</EmptyDescription>}</EmptyHeader></Empty>}
+    {agents === undefined ? <TableSkeleton label="Loading agents" /> : agents === null ? <LoadError title="Could not load agents" message="Check your connection or retry." onRetry={retryLoad} /> : agents.length ? <div className="min-w-0 overflow-x-auto border"><Table className="w-full"><TableHeader><TableRow><TableHead>Agent</TableHead>{platform && <TableHead>Namespace</TableHead>}<TableHead>Runtime</TableHead><TableHead>Model</TableHead><TableHead>Credential</TableHead><TableHead>Status</TableHead>{!platform && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{agents.map((agent) => <TableRow key={agent.id}><TableCell><div className="flex items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><Link className="font-medium hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</Link><span className="block break-all font-mono text-xs text-muted-foreground">{agent.id}</span></div></div></TableCell>{platform && <TableCell>{agent.ownerNamespace || "Platform"}</TableCell>}<TableCell className="whitespace-nowrap">{harnessNames[agent.harnessId] || agent.harnessId}</TableCell><TableCell>{agent.modelName ? <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">-</span>}</TableCell><TableCell><CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/></TableCell><TableCell><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></TableCell>{!platform && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${agent.name}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setExportTarget(agent)}>Export YAML</DropdownMenuItem>{canManageAgent(agent) && <><DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`} />}>Edit</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setDeleteTarget(agent)}>Remove</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No agents configured</EmptyTitle>{canCreateAgent && <EmptyDescription>Create an agent to run tasks.</EmptyDescription>}</EmptyHeader></Empty>}
   {platform && (nextCursor || cursors.length > 1) && <div className="flex items-center justify-end gap-2">
       <span className="text-sm text-muted-foreground">Page {cursors.length}</span>
       <Button variant="outline" size="sm" disabled={cursors.length === 1 || !allAgents} onClick={() => {setAgents(undefined); setCursors(cursors.slice(0,-1));}}>Previous</Button>

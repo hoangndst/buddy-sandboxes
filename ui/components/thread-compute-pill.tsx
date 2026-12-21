@@ -22,10 +22,25 @@ function useCountdown(expiresAt?: string | null) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!valid) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [valid, expiresAt]);
+    if (!valid || target === null) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      const remaining = target - Date.now();
+      if (remaining <= 0) {
+        setNow(Date.now());
+        return;
+      }
+      const delay = remaining <= 60_000 ? 1000 : 15_000;
+      timer = window.setTimeout(() => {
+        setNow(Date.now());
+        schedule();
+      }, delay);
+    };
+    schedule();
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [valid, target]);
 
   if (!valid || target === null) return null;
   return Math.max(0, target - now);

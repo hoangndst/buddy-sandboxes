@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { getIronSession, type SessionOptions } from "iron-session";
 
@@ -43,9 +44,9 @@ function options(): SessionOptions {
   };
 }
 
-export async function getSession() {
+export const getSession = cache(async () => {
   return getIronSession<BuddySession>(await cookies(), options());
-}
+});
 
 export type { BuddySession };
 
