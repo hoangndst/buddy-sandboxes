@@ -26,6 +26,7 @@ export { ThreadState, type Thread };
 type Turn = {
   taskId: string;
   executionId?: string;
+  executionStatus?: string;
   status: string;
   prompt: string;
   response?: string;

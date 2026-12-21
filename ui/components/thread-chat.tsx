@@ -81,6 +81,7 @@ export type ThreadTurn = {
   prompt: string;
   response?: string | null;
   status: string;
+  executionStatus?: string | null;
   executionId?: string | null;
   completedAt?: string | null;
   createdAt?: string | null;
@@ -439,7 +440,7 @@ export function ThreadChat({
                             <span className="font-medium text-foreground">
                               {assistant}
                             </span>
-                            <StatusIcon status={turn.status} />
+                            <StatusIcon status={turn.executionStatus || turn.status} />
                             <Button
                               nativeButton={false}
                               variant="ghost"
@@ -463,7 +464,7 @@ export function ThreadChat({
                                 id={turn.executionId}
                                 live={turn === busyTurn}
                                 inline
-                                initialStatus={turn.status}
+                                initialStatus={turn.executionStatus || turn.status}
                                 fallbackResponse={turn.response ?? undefined}
                                 onSuggestion={setDraft}
                               />

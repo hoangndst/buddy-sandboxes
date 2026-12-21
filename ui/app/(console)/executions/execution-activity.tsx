@@ -638,15 +638,25 @@ export function ExecutionActivity({
             return null;
         }
       })}
-      {!isFinished &&
-        pendingInputs.map(([key, frame]) => (
-          <ApprovalCard
-            key={`pending-${key}`}
-            executionId={id}
-            request={frame.data}
-            onResolved={onResolved}
-          />
-        ))}
+      {!isFinished && pendingInputs.length > 0 && (
+        <div className="grid gap-2">
+          {latestPhase === "waiting_for_input_detached" && (
+            <Alert>
+              <AlertTitle>
+                Sandbox is parked while waiting for your response. Choose an option below to resume.
+              </AlertTitle>
+            </Alert>
+          )}
+          {pendingInputs.map(([key, frame]) => (
+            <ApprovalCard
+              key={`pending-${key}`}
+              executionId={id}
+              request={frame.data}
+              onResolved={onResolved}
+            />
+          ))}
+        </div>
+      )}
       {!live &&
         fallbackResponse &&
         !rows.some(([, f]) => f.type === "message") && (

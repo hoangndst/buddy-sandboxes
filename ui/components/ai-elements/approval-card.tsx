@@ -20,6 +20,7 @@ import {
 import { inputTargetLabel, normalizeRequestID, type EventData } from "@/lib/execution-events";
 import {
   coerceElicitationAnswers,
+  elicitationChoices,
   elicitationFields,
 } from "@/lib/elicitation";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -53,11 +54,14 @@ export function ApprovalCard({
     "file",
     "file_change",
   ].includes((request.kind ?? "").toLowerCase());
+  const harnessOptions = Array.isArray(request.options)
+    ? elicitationChoices(request.options)
+    : [];
   const fields = elicitationFields(request);
-  async function submit(decision?: string) {
+  async function submit(decision?: string, optionId?: string, label?: string) {
     if (submitting.current || resolved || result || !requestId) return;
     let payloadAnswers: Record<string, unknown> | undefined;
-    if (!decision) {
+    if (!decision && !optionId) {
       const coerced = coerceElicitationAnswers(fields, answers);
       if (coerced.error) {
         setError(coerced.error);
@@ -76,7 +80,8 @@ export function ApprovalCard({
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             request_id: requestId,
-            ...(decision ? { decision } : { answers: payloadAnswers }),
+            ...(optionId ? { option_id: optionId } : {}),
+            ...(decision ? { decision } : !optionId ? { answers: payloadAnswers } : {}),
             ...(message ? { message } : {}),
           }),
         },
@@ -89,7 +94,7 @@ export function ApprovalCard({
       if (response.status !== 202)
         throw new Error(await readGatewayError(response));
       const body = (await response.json()) as { mode: string };
-      setResult(inputDecisionLabel(decision));
+      setResult(label || inputDecisionLabel(decision));
       onResolved(body.mode);
     } catch (cause) {
       setError(
@@ -134,23 +139,62 @@ export function ApprovalCard({
       actions={
         <>
           {approval ? (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void submit("deny")}
-              >
-                Deny
-              </Button>
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() => void submit("approve")}
-              >
-                Approve
-              </Button>
-            </>
+            harnessOptions.length > 0 ? (
+              harnessOptions.map((opt) => {
+                const raw =
+                  opt.rawValue && typeof opt.rawValue === "object"
+                    ? (opt.rawValue as Record<string, unknown>)
+                    : undefined;
+                const rawKind =
+                  typeof raw?.kind === "string" ? raw.kind.toLowerCase() : "";
+                const decision = rawKind.startsWith("reject")
+                  ? "deny"
+                  : rawKind.startsWith("allow")
+                    ? "approve"
+                    : undefined;
+                const isPrimary =
+                  rawKind === "allow_once" ||
+                  (!harnessOptions.some((o) => {
+                    const k =
+                      o.rawValue && typeof o.rawValue === "object"
+                        ? (o.rawValue as Record<string, unknown>).kind
+                        : undefined;
+                    return k === "allow_once";
+                  }) &&
+                    rawKind.startsWith("allow"));
+                return (
+                  <Button
+                    key={opt.value}
+                    size="sm"
+                    variant={isPrimary ? "default" : "outline"}
+                    disabled={busy}
+                    onClick={() =>
+                      void submit(decision, opt.value, opt.label)
+                    }
+                  >
+                    {opt.label}
+                  </Button>
+                );
+              })
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void submit("deny")}
+                >
+                  Deny
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void submit("approve")}
+                >
+                  Approve
+                </Button>
+              </>
+            )
           ) : (
             <Button
               size="sm"
