@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createParser } from "eventsource-parser";
 import {
@@ -72,11 +72,18 @@ function useExecutionEvents(id: string, live: boolean) {
   const [rows, setRows] = useState<[string, Frame][]>([]);
   const [status, setStatus] = useState("Loading activity…");
   const [attempt, setAttempt] = useState(0);
+  const streamRef = useRef<{
+    id: string;
+    cursor: number;
+    entries: Map<string, Frame>;
+  }>({ id, cursor: 0, entries: new Map() });
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    let cursor = 0;
-    const entries = new Map<string, Frame>();
+    if (streamRef.current.id !== id) {
+      streamRef.current = { id, cursor: 0, entries: new Map() };
+    }
+    const stream = streamRef.current;
     let timer: number | undefined;
     let paint: number | undefined;
     let failures = 0;
@@ -93,7 +100,9 @@ function useExecutionEvents(id: string, live: boolean) {
             cache: "no-store",
             headers: {
               Accept: "text/event-stream",
-              ...(cursor ? { "Last-Event-ID": String(cursor) } : {}),
+              ...(stream.cursor
+                ? { "Last-Event-ID": String(stream.cursor) }
+                : {}),
             },
           },
         );
@@ -112,7 +121,7 @@ function useExecutionEvents(id: string, live: boolean) {
                 cancelAnimationFrame(paint);
                 paint = undefined;
               }
-              setRows([...entries]);
+              setRows([...stream.entries]);
               return;
             }
             let frame: Frame;
@@ -125,18 +134,18 @@ function useExecutionEvents(id: string, live: boolean) {
               !frame ||
               !Number.isSafeInteger(frame.seq) ||
               typeof frame.data !== "object" ||
-              frame.seq <= cursor ||
+              frame.seq <= stream.cursor ||
               !frame.data
             )
               return;
-            cursor = frame.seq;
+            stream.cursor = frame.seq;
             failures = 0;
             setStatus("");
-            foldEvent(entries, frame);
+            foldEvent(stream.entries, frame);
             if (paint === undefined)
               paint = requestAnimationFrame(() => {
                 paint = undefined;
-                setRows([...entries]);
+                setRows([...stream.entries]);
               });
           },
         });
@@ -154,7 +163,7 @@ function useExecutionEvents(id: string, live: boolean) {
         }
         if (signal.aborted) return;
         if (ended || !live) {
-          setStatus(entries.size ? "" : "No recorded activity");
+          setStatus(stream.entries.size ? "" : "No recorded activity");
           if (live) router.refresh();
           return;
         }
@@ -213,7 +222,7 @@ export function ExecutionActivity({
 
   const onResolved = (mode: string) => {
     setResume({ mode, after: Math.max(0, ...rows.map(([, f]) => f.seq)) });
-    retry();
+    if (mode === "cold_resume" || !live) retry();
   };
   const waking =
     resume?.mode === "cold_resume" &&
@@ -521,7 +530,7 @@ export function ExecutionActivity({
           case "plan": {
             const entries = (d.entries ?? []).map((entry) => {
               const status =
-                !live &&
+                isFinished &&
                 !resuming &&
                 ["in_progress", "inProgress", "running"].includes(entry.status)
                   ? initialStatus === "cancelled" || initialStatus === "failed"
@@ -580,17 +589,33 @@ export function ExecutionActivity({
                 steps={activitySteps(d.steps)}
               />
             );
-          case "subagent":
+          case "subagent": {
+            const rawStatus = d.status ?? "running";
+            const status =
+              isFinished &&
+              !resuming &&
+              [
+                "running",
+                "pending",
+                "inProgress",
+                "in_progress",
+                "awaiting_approval",
+              ].includes(rawStatus)
+                ? initialStatus === "cancelled" || initialStatus === "failed"
+                  ? initialStatus
+                  : "completed"
+                : rawStatus;
             return (
               <Subagent
                 key={key}
                 name={d.name ?? "Agent"}
-                status={d.status}
+                status={status}
                 task={typeof d.task === "string" ? d.task : undefined}
                 response={typeof d.response === "string" ? d.response : d.text}
                 steps={activitySteps(d.steps)}
               />
             );
+          }
           case "sources":
             return <Sources key={key} sources={eventSources(d.sources)} />;
           case "inline_citation": {

@@ -141,12 +141,7 @@ export function ApprovalCard({
           {approval ? (
             harnessOptions.length > 0 ? (
               harnessOptions.map((opt) => {
-                const raw =
-                  opt.rawValue && typeof opt.rawValue === "object"
-                    ? (opt.rawValue as Record<string, unknown>)
-                    : undefined;
-                const rawKind =
-                  typeof raw?.kind === "string" ? raw.kind.toLowerCase() : "";
+                const rawKind = (opt.kind ?? "").toLowerCase();
                 const decision = rawKind.startsWith("reject")
                   ? "deny"
                   : rawKind.startsWith("allow")
@@ -154,13 +149,9 @@ export function ApprovalCard({
                     : undefined;
                 const isPrimary =
                   rawKind === "allow_once" ||
-                  (!harnessOptions.some((o) => {
-                    const k =
-                      o.rawValue && typeof o.rawValue === "object"
-                        ? (o.rawValue as Record<string, unknown>).kind
-                        : undefined;
-                    return k === "allow_once";
-                  }) &&
+                  (!harnessOptions.some(
+                    (o) => (o.kind ?? "").toLowerCase() === "allow_once",
+                  ) &&
                     rawKind.startsWith("allow"));
                 return (
                   <Button

@@ -6,6 +6,7 @@ export type ElicitationChoice = {
   value: string;
   label: string;
   rawValue: unknown;
+  kind?: string;
 };
 
 export type ElicitationField = {
@@ -62,7 +63,13 @@ export function elicitationChoices(values: unknown[]): ElicitationChoice[] {
           typeof v === "boolean"
         ? String(v)
         : String(i + 1);
-    return { value, label, rawValue };
+    const kind =
+      o && typeof o.kind === "string" && o.kind.trim()
+        ? o.kind.trim()
+        : undefined;
+    return kind !== undefined
+      ? { value, label, rawValue, kind }
+      : { value, label, rawValue };
   });
 }
 

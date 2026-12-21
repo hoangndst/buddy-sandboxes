@@ -112,11 +112,16 @@ export function Transcript({
   const running = turns.some(
     (turn) => !turn.completedAt && isActiveStatus(turn.status),
   );
+  const warmActive =
+    !archived &&
+    ["waking", "running_turn", "idle_warm", "suspending"].includes(
+      (thread.warmState ?? "").toLowerCase(),
+    );
   useEffect(() => {
-    if (!running && !thread.warmState) return;
+    if (!running && !warmActive) return;
     const timer = setInterval(() => router.refresh(), running ? 3000 : 30000);
     return () => clearInterval(timer);
-  }, [running, thread.warmState, router]);
+  }, [running, warmActive, router]);
   const title = thread.title?.trim() || "Untitled thread";
   return (
     <ThreadChat

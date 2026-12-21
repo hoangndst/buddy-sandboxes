@@ -106,10 +106,12 @@ test("preserves object option raw values and falls back to answer field", () => 
     elicitationChoices([
       { value: 42, label: "Forty-two" },
       { optionId: "yes", name: "Yes please" },
+      { optionId: "once", name: "Allow once", kind: "allow_once" },
     ]),
     [
       { value: "42", label: "Forty-two", rawValue: 42 },
       { value: "yes", label: "Yes please", rawValue: "yes" },
+      { value: "once", label: "Allow once", rawValue: "once", kind: "allow_once" },
     ],
   );
 
