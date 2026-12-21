@@ -674,13 +674,25 @@ func TestCancelAndBudgetExceededReleaseWarmStateAndPendingInput(t *testing.T) {
 	db, userID := newTasksTestDatabase(t)
 	ctx := t.Context()
 	ns := fmt.Sprintf("ns-cancel-release-%d", time.Now().UnixNano())
-	agentID := fmt.Sprintf("agt-cancel-release-%d", time.Now().UnixNano())
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry (name, display_name) VALUES ($1, $1)`, ns); err != nil {
 		t.Fatalf("insert namespace: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
 	})
+
+	agentID := fmt.Sprintf("agt-cancel-release-%d", time.Now().UnixNano())
+	harnessCodex := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Cancel Release Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
 
 	th, err := db.CreateThread(ctx, &Thread{
 		ID:            fmt.Sprintf("thr-cancel-release-%d", time.Now().UnixNano()),
