@@ -319,7 +319,49 @@ func ExtractFileChanges(id string, data map[string]any) []Event {
 			events = append(events, NewFileChangeEvent(id, path, op, diff, statusCompleted))
 		}
 	}
+	if len(events) > 0 {
+		return events
+	}
+	if input != nil {
+		events = append(events, extractInputFileChanges(id, input)...)
+	}
 	return events
+}
+
+func extractInputFileChanges(id string, input map[string]any) []Event {
+	path := firstNonEmptyString(input, "file_path", "path")
+	if path == "" {
+		return nil
+	}
+	if edits, ok := input["edits"].([]any); ok && len(edits) > 0 {
+		var b strings.Builder
+		for _, raw := range edits {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			oldStr, _ := m["old_string"].(string)
+			newStr, _ := m["new_string"].(string)
+			if diff := formatSimpleDiff(oldStr, newStr); diff != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(diff)
+			}
+		}
+		if b.Len() > 0 {
+			return []Event{NewFileChangeEvent(id, path, ToolKindEdit, b.String(), statusCompleted)}
+		}
+	}
+	oldStr, hasOld := input["old_string"].(string)
+	newStr, hasNew := input["new_string"].(string)
+	if hasOld || hasNew {
+		return []Event{NewFileChangeEvent(id, path, ToolKindEdit, formatSimpleDiff(oldStr, newStr), statusCompleted)}
+	}
+	if content, ok := input["content"].(string); ok && content != "" {
+		return []Event{NewFileChangeEvent(id, path, "create", formatSimpleDiff("", content), statusCompleted)}
+	}
+	return nil
 }
 
 func formatSimpleDiff(oldText, newText string) string {

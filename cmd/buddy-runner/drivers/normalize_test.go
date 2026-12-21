@@ -131,6 +131,21 @@ func TestParseApplyPatchAndExtractFileChanges(t *testing.T) {
 		}
 	}
 
+	writeEvents := ExtractFileChanges("call-3", map[string]any{
+		"input": map[string]any{"file_path": "/workspace/new.py", "content": "print(1)\n"},
+	})
+	if len(writeEvents) != 1 ||
+		writeEvents[0].Data["path"] != "/workspace/new.py" ||
+		writeEvents[0].Data["op"] != "create" {
+		t.Fatalf("unexpected write file_change events: %+v", writeEvents)
+	}
+	editEvents := ExtractFileChanges("call-4", map[string]any{
+		"input": map[string]any{"file_path": "/workspace/new.py", "old_string": "1", "new_string": "2"},
+	})
+	if len(editEvents) != 1 || editEvents[0].Data["op"] != ToolKindEdit {
+		t.Fatalf("unexpected edit file_change events: %+v", editEvents)
+	}
+
 	diffEvents := ExtractFileChanges("call-2", map[string]any{
 		"content": []any{
 			map[string]any{

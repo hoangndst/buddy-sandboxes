@@ -21,22 +21,23 @@ const (
 
 // Driver speaks Claude Code's bidirectional stream-json protocol over stdio.
 type Driver struct {
-	starter      drivers.ProcessStarter
-	proc         drivers.Process
-	stdin        io.WriteCloser
-	events       chan drivers.Event
-	done         chan struct{}
-	doneOnce     sync.Once
-	nextReqID    atomic.Int64
-	writeMu      sync.Mutex
-	mu           sync.Mutex
-	sessionID    string
-	started      bool
-	closed       bool
-	eventsClosed bool
-	eventsOnce   sync.Once
-	cancelFn     context.CancelFunc
-	wg           sync.WaitGroup
+	starter            drivers.ProcessStarter
+	proc               drivers.Process
+	stdin              io.WriteCloser
+	events             chan drivers.Event
+	done               chan struct{}
+	doneOnce           sync.Once
+	nextReqID          atomic.Int64
+	writeMu            sync.Mutex
+	mu                 sync.Mutex
+	pendingFileChanges map[string][]drivers.Event
+	sessionID          string
+	started            bool
+	closed             bool
+	eventsClosed       bool
+	eventsOnce         sync.Once
+	cancelFn           context.CancelFunc
+	wg                 sync.WaitGroup
 }
 
 // New constructs a Claude driver. If starter is nil, os/exec is used.
@@ -45,9 +46,10 @@ func New(starter drivers.ProcessStarter) *Driver {
 		starter = startOSProcess
 	}
 	return &Driver{
-		starter: starter,
-		events:  make(chan drivers.Event, 64),
-		done:    make(chan struct{}),
+		starter:            starter,
+		events:             make(chan drivers.Event, 64),
+		done:               make(chan struct{}),
+		pendingFileChanges: make(map[string][]drivers.Event),
 	}
 }
 
@@ -274,13 +276,45 @@ func (d *Driver) handleControlRequest(msg map[string]any) {
 	})
 }
 
+func (d *Driver) stashPendingFileChanges(id string, changes []drivers.Event) {
+	if id == "" || len(changes) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingFileChanges == nil {
+		d.pendingFileChanges = make(map[string][]drivers.Event)
+	}
+	d.pendingFileChanges[id] = changes
+	d.mu.Unlock()
+}
+
+func (d *Driver) takePendingFileChanges(id string) []drivers.Event {
+	if id == "" {
+		return nil
+	}
+	d.mu.Lock()
+	changes := d.pendingFileChanges[id]
+	delete(d.pendingFileChanges, id)
+	d.mu.Unlock()
+	return changes
+}
+
 func (d *Driver) handleUser(msg map[string]any) {
 	message, _ := msg["message"].(map[string]any)
 	blocks, _ := message["content"].([]any)
 	for _, b := range blocks {
 		block, _ := b.(map[string]any)
 		if block["type"] == "tool_result" {
-			d.emit(drivers.EventToolResult, drivers.NormalizeToolData(block))
+			norm := drivers.NormalizeToolData(block)
+			id := drivers.ExtractToolID(norm)
+			pending := d.takePendingFileChanges(id)
+			isErr, _ := block["is_error"].(bool)
+			if !isErr {
+				for _, ch := range pending {
+					d.emit(ch.Type, ch.Data)
+				}
+			}
+			d.emit(drivers.EventToolResult, norm)
 		}
 	}
 }
@@ -314,6 +348,9 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 				"name":  name,
 				"input": block["input"],
 			})
+			if changes := drivers.ExtractFileChanges(drivers.ExtractToolID(payload), payload); len(changes) > 0 {
+				d.stashPendingFileChanges(drivers.ExtractToolID(payload), changes)
+			}
 			d.emit(drivers.EventToolCall, payload)
 		}
 	}
