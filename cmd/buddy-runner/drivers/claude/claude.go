@@ -17,7 +17,14 @@ import (
 const (
 	defaultBinary   = "/usr/local/bin/claude"
 	kindElicitation = "elicitation"
+	statusCompleted = "completed"
+	statusFailed    = "failed"
 )
+
+type subagentMeta struct {
+	name string
+	task string
+}
 
 // Driver speaks Claude Code's bidirectional stream-json protocol over stdio.
 type Driver struct {
@@ -31,6 +38,7 @@ type Driver struct {
 	writeMu            sync.Mutex
 	mu                 sync.Mutex
 	pendingFileChanges map[string][]drivers.Event
+	pendingSubagents   map[string]subagentMeta
 	sessionID          string
 	started            bool
 	closed             bool
@@ -50,6 +58,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 		events:             make(chan drivers.Event, 64),
 		done:               make(chan struct{}),
 		pendingFileChanges: make(map[string][]drivers.Event),
+		pendingSubagents:   make(map[string]subagentMeta),
 	}
 }
 
@@ -302,6 +311,31 @@ func (d *Driver) takePendingFileChanges(id string) []drivers.Event {
 	return changes
 }
 
+func (d *Driver) stashPendingSubagent(id, name, task string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingSubagents == nil {
+		d.pendingSubagents = make(map[string]subagentMeta)
+	}
+	d.pendingSubagents[id] = subagentMeta{name: name, task: task}
+	d.mu.Unlock()
+}
+
+func (d *Driver) takePendingSubagent(id string) (subagentMeta, bool) {
+	if id == "" {
+		return subagentMeta{}, false
+	}
+	d.mu.Lock()
+	meta, ok := d.pendingSubagents[id]
+	if ok {
+		delete(d.pendingSubagents, id)
+	}
+	d.mu.Unlock()
+	return meta, ok
+}
+
 func (d *Driver) handleUser(msg map[string]any) {
 	message, _ := msg["message"].(map[string]any)
 	blocks, _ := message["content"].([]any)
@@ -310,8 +344,26 @@ func (d *Driver) handleUser(msg map[string]any) {
 		if block["type"] == "tool_result" {
 			norm := drivers.NormalizeToolData(block)
 			id := drivers.ExtractToolID(norm)
-			pending := d.takePendingFileChanges(id)
 			isErr, _ := block["is_error"].(bool)
+			if meta, ok := d.takePendingSubagent(id); ok {
+				status := statusCompleted
+				if isErr {
+					status = statusFailed
+				}
+				resp := ""
+				switch v := block["content"].(type) {
+				case string:
+					resp = v
+				default:
+					if v != nil {
+						resp = fmt.Sprint(v)
+					}
+				}
+				ev := drivers.NewSubagentEvent(id, meta.name, status, meta.task, resp)
+				d.emit(ev.Type, ev.Data)
+				continue
+			}
+			pending := d.takePendingFileChanges(id)
 			if !isErr {
 				for _, ch := range pending {
 					d.emit(ch.Type, ch.Data)
@@ -357,6 +409,7 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 				if desc, ok := input["description"].(string); ok {
 					task = desc
 				}
+				d.stashPendingSubagent(id, name, task)
 				ev := drivers.NewSubagentEvent(id, name, "running", task, "")
 				d.emit(ev.Type, ev.Data)
 				continue

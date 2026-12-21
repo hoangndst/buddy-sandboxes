@@ -649,4 +649,51 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 	if isReadOnlySkillsPermission(skillsEdit) {
 		t.Fatalf("expected edit kind to require approval even under skills path")
 	}
+
+	traversal := map[string]any{
+		"toolCall": map[string]any{
+			"kind": "read",
+			"rawInput": map[string]any{
+				"filepath": "/run/buddy/skills/../../workspace/.env",
+			},
+		},
+	}
+	if isReadOnlySkillsPermission(traversal) {
+		t.Fatalf("expected path traversal out of skills dir to require approval")
+	}
+
+	prefixTrick := map[string]any{
+		"toolCall": map[string]any{
+			"kind": "read",
+			"rawInput": map[string]any{
+				"filepath": "/run/buddy/skills-evil/secret",
+			},
+		},
+	}
+	if isReadOnlySkillsPermission(prefixTrick) {
+		t.Fatalf("expected sibling prefix path to require approval")
+	}
+
+	otherKind := map[string]any{
+		"toolCall": map[string]any{
+			"kind": "other",
+			"rawInput": map[string]any{
+				"filepath": "/run/buddy/skills/manifest.json",
+			},
+		},
+	}
+	if isReadOnlySkillsPermission(otherKind) {
+		t.Fatalf("expected kind=other to require approval")
+	}
+
+	emptyKind := map[string]any{
+		"toolCall": map[string]any{
+			"rawInput": map[string]any{
+				"filepath": "/run/buddy/skills/manifest.json",
+			},
+		},
+	}
+	if isReadOnlySkillsPermission(emptyKind) {
+		t.Fatalf("expected empty kind to require approval")
+	}
 }

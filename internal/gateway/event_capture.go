@@ -25,6 +25,7 @@ const (
 	eventTypeStatus        = "status"
 	eventTypeMessage       = "message"
 	eventTypeLog           = "log"
+	eventTypeSubagent      = "subagent"
 	eventTypeInputRequired = "input_required"
 	eventTypeInputResponse = "input_response"
 )
@@ -319,7 +320,7 @@ func (w *lineCapture) line(line []byte) {
 	}
 	switch event.Type {
 	case eventTypeStatus, "tool_call", "tool_result", eventTypeMessage, "reasoning", "usage", "plan", "file_change",
-		eventTypeInputRequired, eventTypeInputResponse, "warning", "error", eventTypeLog:
+		eventTypeSubagent, eventTypeInputRequired, eventTypeInputResponse, "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
 		w.plain(payload)

@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -565,6 +567,17 @@ func (d *Driver) handleLine(line []byte) {
 	}
 }
 
+const readOnlySkillsRoot = "/run/buddy/skills"
+
+func isUnderReadOnlySkills(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	clean := filepath.Clean(trimmed)
+	return clean == readOnlySkillsRoot || strings.HasPrefix(clean, readOnlySkillsRoot+"/")
+}
+
 func isReadOnlySkillsPermission(params map[string]any) bool {
 	tc, ok := params["toolCall"].(map[string]any)
 	if !ok {
@@ -572,7 +585,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 	}
 	kind, _ := tc["kind"].(string)
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", drivers.ToolKindRead, drivers.ToolKindSearch, drivers.ToolKindOther:
+	case drivers.ToolKindRead, drivers.ToolKindSearch:
 	default:
 		return false
 	}
@@ -580,7 +593,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 	checked := false
 	for _, k := range []string{"filepath", "filePath", "path", "parentDir"} {
 		if p, ok := rawInput[k].(string); ok && strings.TrimSpace(p) != "" {
-			if !strings.HasPrefix(strings.TrimSpace(p), "/run/buddy/skills") {
+			if !isUnderReadOnlySkills(p) {
 				return false
 			}
 			checked = true
@@ -593,7 +606,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 				continue
 			}
 			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
-				if !strings.HasPrefix(strings.TrimSpace(p), "/run/buddy/skills") {
+				if !isUnderReadOnlySkills(p) {
 					return false
 				}
 				checked = true
@@ -619,8 +632,17 @@ func (d *Driver) takeAllPendingFileChanges() map[string][]drivers.Event {
 }
 
 func (d *Driver) flushPendingFileChanges() {
-	for id, changes := range d.takeAllPendingFileChanges() {
-		for _, ch := range changes {
+	pending := d.takeAllPendingFileChanges()
+	if len(pending) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(pending))
+	for id := range pending {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		for _, ch := range pending[id] {
 			d.emit(ch.Type, ch.Data)
 		}
 		if id != "" {
