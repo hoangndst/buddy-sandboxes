@@ -92,13 +92,13 @@ export function SandboxDetail({
     }
   }
 
-  const suspended = suspensionPhase?.toLowerCase() === "suspended";
+  const suspended = suspensionPhase?.toLowerCase() === "suspended" || phase?.toLowerCase() === "suspended";
   const suspending = suspend && !suspended;
-  const resuming = suspensionPhase?.toLowerCase() === "resuming";
+  const resuming = [suspensionPhase, phase].some(v => ["resuming", "waking"].includes(v?.toLowerCase() ?? ""));
 
   return (
     <Tabs value={tab} onValueChange={changeTab}>
-      <TabsList className="w-full justify-start overflow-x-auto">
+      <TabsList className="no-scrollbar w-full justify-start overflow-x-auto">
         <TabsTrigger value="overview">Overview</TabsTrigger>
         <TabsTrigger value="runtime">Runtime</TabsTrigger>
         <TabsTrigger value="workspace">Workspace</TabsTrigger>
@@ -114,7 +114,7 @@ export function SandboxDetail({
             <div className="flex flex-wrap gap-2">
               {suspended ? (
                 <Button disabled={busy} onClick={() => void action("resume")}>
-                  Resume
+                  Wake / Resume
                 </Button>
               ) : suspending ? (
                 <Button variant="outline" disabled>
@@ -122,7 +122,7 @@ export function SandboxDetail({
                 </Button>
               ) : resuming ? (
                 <Button variant="outline" disabled>
-                  Resuming…
+                  Waking sandbox...
                 </Button>
               ) : (
                 <Button
@@ -133,14 +133,25 @@ export function SandboxDetail({
                   Suspend
                 </Button>
               )}
-              <Button
-                nativeButton={false}
-                variant="outline"
-                render={<Link href={`/sandboxes/${encodeURIComponent(name)}/terminal`} />}
-              >
-                <TerminalWindow data-icon="inline-start" aria-hidden="true" />
-                Terminal
-              </Button>
+              {suspended || suspending ? (
+                <Button
+                  variant="outline"
+                  disabled
+                  title={suspended ? "Resume the sandbox before opening a terminal." : "Sandbox is suspending."}
+                >
+                  <TerminalWindow data-icon="inline-start" aria-hidden="true" />
+                  Terminal
+                </Button>
+              ) : (
+                <Button
+                  nativeButton={false}
+                  variant="outline"
+                  render={<Link href={`/sandboxes/${encodeURIComponent(name)}/terminal`} />}
+                >
+                  <TerminalWindow data-icon="inline-start" aria-hidden="true" />
+                  Terminal
+                </Button>
+              )}
               <AlertDialog
                 open={Boolean(suspendOpen)}
                 onOpenChange={(open) => {

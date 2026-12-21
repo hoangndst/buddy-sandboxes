@@ -206,7 +206,7 @@ export function AuditLog({ namespace, namespaces }: {
         <Input
           type="search"
           aria-label="Search audit events on this page"
-          placeholder="Search this page by actor, action, or resource"
+          placeholder="Filter this page by actor, action, or resource"
           className="w-full sm:max-w-sm"
           value={search}
           onChange={(event) => setSearch(event.target.value)}

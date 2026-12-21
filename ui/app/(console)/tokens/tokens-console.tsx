@@ -3,6 +3,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 
 
 import { TableSkeleton } from "@/components/loading-content";
+import { LoadError } from "@/components/load-error";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -146,10 +147,40 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
       <header className="grid gap-1">
         <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Active sessions and tokens</h2>
       </header>
-      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tokens</Button> : tokens.length ? <div className="overflow-x-auto"><Table className="min-w-[640px]"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{tokens.map((token) => {
-      const canRevoke = token.kind === "session" || token.kind === "cli";
-      return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setTarget(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
-    })}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No active tokens or sessions</EmptyTitle></EmptyHeader></Empty>}</CardContent></Card>
+      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <LoadError title="Could not load tokens and sessions" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : tokens.length ? <>
+        <div className="divide-y md:hidden">
+          {tokens.map((token) => {
+            const canRevoke = token.kind === "session" || token.kind === "cli";
+            return (
+              <div key={token.id} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline">{token.kind}</Badge>
+                  {token.current && <Badge variant="secondary">Current</Badge>}
+                  {token.clientLabel && <span className="truncate text-sm text-foreground">{token.clientLabel}</span>}
+                </div>
+                <span className="break-all font-mono text-xs text-muted-foreground">{token.id}</span>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>Created {new Date(token.createdAt).toLocaleDateString()}</span>
+                  <span>Last used {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</span>
+                </div>
+                <div className="pt-1">
+                  {canRevoke ? (
+                    <Button size="sm" variant="outline" className="w-full" disabled={busy !== ""} onClick={() => setTarget(token)}>
+                      {busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Revoke via CLI</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="hidden overflow-x-auto md:block"><Table className="w-full"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{tokens.map((token) => {
+          const canRevoke = token.kind === "session" || token.kind === "cli";
+          return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setTarget(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
+        })}</TableBody></Table></div>
+      </> : <Empty><EmptyHeader><EmptyTitle>No active tokens or sessions</EmptyTitle></EmptyHeader></Empty>}</CardContent></Card>
     </section>
   </div>;
 }

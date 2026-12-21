@@ -27,7 +27,7 @@ export default async function AdminAuditPage({
     <ConsoleLayout>
       <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
         <h1 className="text-3xl font-medium tracking-tight">Administration audit log</h1>
-        {unavailable && <p role="status">Could not load namespaces from user accounts.</p>}
+        {unavailable && <p role="status">Could not load namespaces.</p>}
         {namespace ? (
           <AuditLog key={namespace} namespace={namespace} namespaces={options} />
         ) : (

@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import { ConsoleLoading } from "@/app/console-loading";
+import { LoadError } from "@/components/load-error";
 import { StatusBadge } from "@/components/status-badge";
+import { sandboxDisplayStatus } from "@/lib/sandbox-status";
 export const instant = false;
 
 import Link from "next/link";
@@ -13,9 +15,8 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ToastOnMount } from "@/components/toast-on-mount";
 
-type Sandbox = { name: string; phase?: string; image?: string; createdAt?: string; namespace?: string; credentialId?: string | null; credentialName?: string | null; credentialService?: string | null };
+type Sandbox = { name: string; phase?: string; suspensionPhase?: string; suspend?: boolean; image?: string; createdAt?: string; namespace?: string; credentialId?: string | null; credentialName?: string | null; credentialService?: string | null };
 type OverviewData = {
   namespace: string;
   sandboxesTotal: number;
@@ -46,7 +47,12 @@ async function Overview() {
     if (!overview) redirect("/login");
     sandboxes = overview.recentSandboxes ?? [];
     sandboxesTotal = overview.sandboxesTotal ?? sandboxes.length;
-    running = overview.sandboxesRunning ?? 0;
+    running =
+      sandboxesTotal <= sandboxes.length
+        ? sandboxes.filter(
+            (s) => sandboxDisplayStatus(s).toLowerCase() === "running",
+          ).length
+        : (overview.sandboxesRunning ?? 0);
     taskCount = overview.tasksTotal ?? 0;
     tasksActive = overview.tasksActive ?? 0;
   } catch (error) {
@@ -62,6 +68,6 @@ async function Overview() {
       {[["Sandboxes", failed ? "-" : sandboxesTotal], ["Running", failed ? "-" : running], ["Tasks", failed ? "-" : taskCount, tasksActive ? `${tasksActive} active` : null]].map(([label, value, note]) => <Card key={label}><CardContent className="grid gap-2"><span className="text-sm text-muted-foreground">{label}</span><strong className="font-mono text-3xl font-normal tabular-nums">{value}</strong>{note && <span className="text-xs text-muted-foreground">{note}</span>}</CardContent></Card>)}
     </section>
     <div className="mb-3 mt-8 flex items-baseline justify-between gap-4"><h2 className="text-base font-medium">Recent sandboxes</h2><Link href="/sandboxes" className="text-sm text-primary hover:underline">View all <ArrowRight className="ml-1 inline" size={16} aria-hidden="true"/></Link></div>
-    {failed ? <ToastOnMount title="Workspace data is unavailable" description="Refresh the page to try again."/> : sandboxes.length ? <Card className="overflow-x-auto"><CardContent className="p-0"><Table className="min-w-[620px]"><TableHeader><TableRow><TableHead>Sandbox</TableHead><TableHead>Image</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Namespace</TableHead></TableRow></TableHeader><TableBody>{sandboxes.slice(0, 8).map((sandbox) => <TableRow key={sandbox.name}><TableCell><Link className="font-medium hover:text-primary hover:underline" href={`/sandboxes/${encodeURIComponent(sandbox.name)}`}>{sandbox.name}</Link></TableCell><TableCell className="max-w-72 truncate text-muted-foreground">{sandbox.image || "-"}</TableCell><TableCell><StatusBadge status={sandbox.phase}/></TableCell><TableCell className="text-right text-muted-foreground">{sandbox.namespace || "-"}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card> : <Card><CardContent><Empty><EmptyHeader><EmptyTitle>No sandboxes yet</EmptyTitle><EmptyDescription>Start with a container image or Git repository.</EmptyDescription></EmptyHeader><Link className={buttonVariants()} href="/sandboxes/new"><Plus data-icon="inline-start" aria-hidden="true"/>Create sandbox</Link></Empty></CardContent></Card>}
+    {failed ? <LoadError title="Workspace data is unavailable" message="Refresh the page to try again." /> : sandboxes.length ? <Card><CardContent className="p-0"><Table className="w-full"><TableHeader><TableRow><TableHead>Sandbox</TableHead><TableHead className="hidden md:table-cell">Image</TableHead><TableHead className="whitespace-nowrap">Phase</TableHead><TableHead className="hidden text-right sm:table-cell">Created</TableHead></TableRow></TableHeader><TableBody>{sandboxes.slice(0, 8).map((sandbox) => <TableRow key={sandbox.name}><TableCell className="min-w-0"><Link prefetch={false} className="block truncate font-medium hover:text-primary hover:underline" href={`/sandboxes/${encodeURIComponent(sandbox.name)}`} title={sandbox.name}>{sandbox.name}</Link>{sandbox.namespace && <span className="block truncate text-xs text-muted-foreground">{sandbox.namespace}</span>}</TableCell><TableCell className="hidden max-w-64 truncate text-muted-foreground md:table-cell" title={sandbox.image || undefined}>{sandbox.image || "-"}</TableCell><TableCell className="whitespace-nowrap"><StatusBadge status={sandboxDisplayStatus(sandbox)}/></TableCell><TableCell className="hidden whitespace-nowrap text-right text-muted-foreground sm:table-cell">{sandbox.createdAt ? new Date(sandbox.createdAt).toLocaleDateString() : "-"}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card> : <Card><CardContent><Empty><EmptyHeader><EmptyTitle>No sandboxes yet</EmptyTitle><EmptyDescription>Start with a container image or Git repository.</EmptyDescription></EmptyHeader><Link className={buttonVariants()} href="/sandboxes/new"><Plus data-icon="inline-start" aria-hidden="true"/>Create sandbox</Link></Empty></CardContent></Card>}
   </div></ConsoleLayout>;
 }

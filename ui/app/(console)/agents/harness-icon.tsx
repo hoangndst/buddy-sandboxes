@@ -9,9 +9,25 @@ const logos: Record<string, string> = {
   "claude-code": "/claude.svg",
   opencode: "/opencode.svg",
   hermes: "/hermes.svg",
+  antigravity: "/antigravity.svg",
+  agy: "/antigravity.svg",
 };
 
+const colorIcons = new Set(["claude", "claude-code", "antigravity", "agy"]);
+
 export function HarnessIcon({ id }: { id: string }) {
-  const src = logos[id.toLowerCase()];
-  return src ? <Image src={src} alt="" width={18} height={18} unoptimized className={id === "claude-code" ? "" : "dark:invert"}/> : <Cube aria-hidden="true"/>;
+  const key = id.toLowerCase();
+  const src = logos[key];
+  return src ? (
+    <Image
+      src={src}
+      alt=""
+      width={18}
+      height={18}
+      unoptimized
+      className={colorIcons.has(key) ? "" : "dark:invert"}
+    />
+  ) : (
+    <Cube aria-hidden="true" />
+  );
 }

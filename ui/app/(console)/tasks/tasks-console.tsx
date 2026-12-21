@@ -7,6 +7,7 @@ import { inWorkspace } from "../agents/agent-types";
 import { CredentialSelect } from "@/components/credential-select";
 import { attributionLabel, credentialLabel, type Attribution, type CredentialBinding, type ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton, TableSkeleton } from "@/components/loading-content";
+import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
 import { StatusBadge } from "@/components/status-badge";
 
@@ -50,13 +51,16 @@ type Agent = CredentialBinding & { id: string; name: string; harnessId?: string;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 const batchSize = 100;
 
-async function fetchTasks(offset: number, namespace: string) {
-  const query = new URLSearchParams({ limit: String(batchSize), offset: String(offset) });
+async function fetchTasks(offset: number, namespace: string, platform: boolean, cursor = "", userFilter = "", limit = "50") {
+  const query = new URLSearchParams({ limit: platform ? limit : String(batchSize) });
+  if (!platform) query.set("offset", String(offset));
+  if (cursor) query.set("cursor", cursor);
+  if (platform && userFilter) query.set("user", userFilter);
   if (namespace) query.set("namespace", namespace);
-  const response = await gatewayClientFetch(`/api/gateway/tasks?${query}`, { cache: "no-store" });
+  const response = await gatewayClientFetch(`/api/gateway/${platform ? "admin/" : ""}tasks?${query}`, { cache: "no-store" });
   if (!response.ok) throw new Error(await readGatewayError(response));
-  const data = await response.json() as { tasks?: Task[] };
-  return data.tasks ?? [];
+  const data = await response.json() as { tasks?: Task[]; nextCursor?: string };
+  return { rows: data.tasks ?? [], cursor: data.nextCursor ?? "" };
 }
 
 const activeStatuses = new Set(["pending", "running", "queued"]);
@@ -69,12 +73,13 @@ function formatTaskTokens(task: Task): string {
 
 function formatTaskCost(task: Task): string {
   const used = task.usedCostCents ?? 0;
-  if (used === 0 && !task.maxCostCents) return "-";
-  const usedStr = `$${(used / 100).toFixed(4)}`;
+  const totalTokens = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
+  if (used === 0 && !task.maxCostCents) return totalTokens > 0 ? "Not tracked" : "-";
+  const usedStr = used === 0 ? "Not tracked" : `$${(used / 100).toFixed(4)}`;
   return task.maxCostCents ? `${usedStr} / $${(task.maxCostCents / 100).toFixed(2)}` : usedStr;
 }
 
-export function TasksConsole({ namespace, platform = false, userId = "", canManageNamespace = false }: { namespace: string; platform?: boolean; userId?: string; canManageNamespace?: boolean }) {
+export function TasksConsole({ namespace, platform = false, userId = "", canManageNamespace = false, userFilter = "", limit = "50" }: { namespace: string; platform?: boolean; userId?: string; canManageNamespace?: boolean; userFilter?: string; limit?: string }) {
   const [tasks, setTasks] = useState<Task[] | null>();
   const [agents, setAgents] = useState<Agent[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
@@ -101,15 +106,17 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [paging, setPaging] = useState(false);
   const { pageIndex, pageSize } = pagination;
 
-  const resetTasks = useCallback((rows: Task[]) => {
+  const [nextCursor, setNextCursor] = useState("");
+  const resetTasks = useCallback(({ rows, cursor }: Awaited<ReturnType<typeof fetchTasks>>) => {
+    setNextCursor(cursor);
     setTasks(rows);
-    setHasMore(rows.length === batchSize);
+    setHasMore(platform ? Boolean(cursor) : rows.length === batchSize);
     setPagination(current => ({ ...current, pageIndex: 0 }));
-  }, []);
+  }, [platform]);
 
   useEffect(() => {
     let current = true;
-    fetchTasks(0, namespace).then(rows => {
+    fetchTasks(0, namespace, platform, "", userFilter, limit).then(rows => {
       if (current) resetTasks(rows);
     }).catch((cause: unknown) => {
       if (!current) return;
@@ -117,7 +124,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
     return () => { current = false; };
-  }, [resetTasks, namespace]);
+  }, [resetTasks, namespace, platform, userFilter, limit]);
   useEffect(() => {
     if (!createOpen) return;
     let current = true;
@@ -180,7 +187,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
       if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      resetTasks(await fetchTasks(0, namespace)); toast.add({ title: "Task cancellation requested", type: "success" });
+      resetTasks(await fetchTasks(0, namespace, platform, "", userFilter, limit)); toast.add({ title: "Task cancellation requested", type: "success" });
     } catch (cause) { toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -265,7 +272,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const active = useReactTable({
     data: activeTasks,
     autoResetPageIndex: false,
-    columns: [...columns,
+    columns: platform ? columns : [...columns,
     {
       id: "action",
       header: "Action",
@@ -295,11 +302,13 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         const rows = new Map(tasks.map(task => [task.id, task]));
         let count = finishedTasks.length;
         let offset = tasks.length;
+        let cursor = nextCursor;
         let more = true;
         while (more && count <= end) {
-          const batch = await fetchTasks(offset, namespace);
+          const {rows: batch, cursor: next} = await fetchTasks(offset, namespace, platform, cursor, userFilter, limit);
+          cursor = next;
           offset += batch.length;
-          more = batch.length === batchSize;
+          more = platform ? Boolean(cursor) : batch.length === batchSize;
           const before = rows.size;
           for (const task of batch) {
             if (rows.has(task.id)) continue;
@@ -309,6 +318,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           if (rows.size === before) more = false;
         }
         setTasks([...rows.values()]);
+        setNextCursor(cursor);
         setHasMore(more);
         index = Math.min(index, Math.max(0, Math.ceil(count / size) - 1));
       } catch (cause) {
@@ -392,10 +402,10 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents?.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
     </>}
     <section className="min-w-0">
-      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <Button variant="outline" onClick={() => window.location.reload()}>Retry loading tasks</Button> : tasks.length ? <div className="grid min-w-0 gap-8">
-        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h3 id="active-tasks-heading" className="text-sm font-medium">Active runs</h3><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
+      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => window.location.reload()} /> : tasks.length ? <div className="grid min-w-0 gap-8">
+        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
-          <h3 id="task-history-heading" className="text-sm font-medium">History</h3>
+          <h2 id="task-history-heading" className="text-sm font-medium">History</h2>
           {taskTable(history, "No finished runs")}
           {(finishedTasks.length > 0 || hasMore) && (
             <div className="flex flex-wrap items-center justify-between gap-3">
