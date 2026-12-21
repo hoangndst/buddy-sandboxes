@@ -246,3 +246,25 @@ test("replaces plan and file_change entries in place by canonical key", () => {
   assert.equal(rows.get("file:calc.py")?.data.op, "edit");
   assert.equal(rows.get("file:calc.py")?.data.diff, "+add\n+mul");
 });
+
+test("folds canonical subagent events by id and omits absent token counts", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, {
+    seq: 1,
+    type: "subagent",
+    data: { id: "sa-1", name: "Audit ops.py", status: "running", task: "Check edge cases" },
+  });
+  foldEvent(rows, {
+    seq: 2,
+    type: "subagent",
+    data: { id: "sa-1", name: "Audit ops.py", status: "completed", response: "All clear" },
+  });
+  assert.equal(rows.size, 1);
+  const sa = rows.get("subagent:sa-1");
+  assert.equal(sa?.data.status, "completed");
+  assert.equal(sa?.data.task, "Check edge cases");
+  assert.equal(sa?.data.response, "All clear");
+  assert.equal(sa?.data.inputTokens, undefined);
+  assert.equal(sa?.data.outputTokens, undefined);
+  assert.equal(sa?.data.cachedTokens, undefined);
+});

@@ -82,15 +82,26 @@ export function normalizeEvent(frame: Frame): Frame {
       d.isError === true ||
       d.status === "failed" ||
       (typeof d.exitCode === "number" && d.exitCode !== 0),
-    inputTokens: Number(usage.inputTokens ?? usage.input_tokens ?? 0),
-    outputTokens: Number(usage.outputTokens ?? usage.output_tokens ?? 0),
-    cachedTokens: Number(
-      usage.cachedTokens ??
-        usage.cache_read_input_tokens ??
-        usage.cached_input_tokens ??
-        record(usage.inputTokenDetails).cachedTokens ??
-        0,
-    ),
+    inputTokens:
+      usage.inputTokens != null || usage.input_tokens != null
+        ? Number(usage.inputTokens ?? usage.input_tokens)
+        : undefined,
+    outputTokens:
+      usage.outputTokens != null || usage.output_tokens != null
+        ? Number(usage.outputTokens ?? usage.output_tokens)
+        : undefined,
+    cachedTokens:
+      usage.cachedTokens != null ||
+      usage.cache_read_input_tokens != null ||
+      usage.cached_input_tokens != null ||
+      record(usage.inputTokenDetails).cachedTokens != null
+        ? Number(
+            usage.cachedTokens ??
+              usage.cache_read_input_tokens ??
+              usage.cached_input_tokens ??
+              record(usage.inputTokenDetails).cachedTokens,
+          )
+        : undefined,
     costMicrocents:
       d.costMicrocents ??
       (typeof usage.cost === "number" ? usage.cost * 1e8 : undefined),
@@ -151,7 +162,9 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
         ? "tool:" + data.id
         : type === "file_change" && (data.path || data.id)
           ? "file:" + (data.path || data.id)
-          : finalSnapshot
+          : type === "subagent" && data.id
+            ? "subagent:" + data.id
+            : finalSnapshot
             ? finalSnapshot[0]
             : textPart && data.id
               ? type + ":" + data.id
@@ -177,6 +190,11 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
       merged.is_error = previous.is_error || data.is_error;
     }
     rows.set(key, { ...frame, type: "tool_call", data: merged });
+  } else if (previous && type === "subagent") {
+    const merged = { ...previous };
+    for (const [k, value] of Object.entries(data))
+      if (value !== undefined) merged[k] = value;
+    rows.set(key, { ...frame, data: merged });
   } else if (previous && textPart) {
     rows.set(key, {
       ...frame,
