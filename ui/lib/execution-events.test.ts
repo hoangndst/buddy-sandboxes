@@ -279,3 +279,21 @@ test("keeps streaming message chunks joined across interleaved log events", () =
   assert.equal(msgs.length, 1);
   assert.equal(msgs[0].data.text, "Created `math_util.py` with `double(x)`.");
 });
+
+test("preserves tool_call seq across parallel tool_result and detached input_required", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, { seq: 162, type: "tool_call", data: { id: "t1", name: "read" } });
+  foldEvent(rows, { seq: 166, type: "tool_call", data: { id: "t2", name: "grep" } });
+  foldEvent(rows, {
+    seq: 168,
+    type: "input_required",
+    data: { request_id: "0", kind: "permission", toolCall: { title: "/run/buddy/skills" } },
+  });
+  foldEvent(rows, { seq: 169, type: "tool_result", data: { id: "t1", status: "completed", output: "ok" } });
+  foldEvent(rows, { seq: 173, type: "status", data: { phase: "waiting_for_input_detached", request_id: "0" } });
+
+  assert.equal(rows.get("tool:t1")?.seq, 162);
+  assert.equal(rows.get("tool:t1")?.data.status, "completed");
+  assert.equal(rows.get("168")?.type, "input_required");
+  assert.equal(rows.get("status")?.data.phase, "waiting_for_input_detached");
+});

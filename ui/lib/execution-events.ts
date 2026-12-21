@@ -180,7 +180,8 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
                 : ["plan", "usage", "status"].includes(type)
                   ? type
                   : String(seq);
-  const previous = rows.get(key)?.data;
+  const previousFrame = rows.get(key);
+  const previous = previousFrame?.data;
   if (previous && tool) {
     const merged = { ...previous };
     for (const [k, value] of Object.entries(data))
@@ -193,7 +194,12 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
       merged.status = data.status ?? (data.delta ? "running" : "completed");
       merged.is_error = previous.is_error || data.is_error;
     }
-    rows.set(key, { ...frame, type: "tool_call", data: merged });
+    rows.set(key, {
+      ...frame,
+      seq: previousFrame ? previousFrame.seq : frame.seq,
+      type: "tool_call",
+      data: merged,
+    });
   } else if (previous && type === "subagent") {
     const merged = { ...previous };
     for (const [k, value] of Object.entries(data))

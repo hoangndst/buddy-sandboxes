@@ -478,7 +478,21 @@ export function ExecutionActivity({
             if (answered.has(d.request_id)) return null;
             if (isFinished) {
               if (inline) return null;
-              return <StatusBadge key={key} status="cancelled" label="Expired" />;
+              const target =
+                d.request_id != null
+                  ? inputLabels.get(String(d.request_id))
+                  : undefined;
+              const shortTarget =
+                target && target.length > 64
+                  ? target.slice(0, 61) + "…"
+                  : target;
+              return (
+                <StatusBadge
+                  key={key}
+                  status="cancelled"
+                  label={shortTarget ? `Expired (${shortTarget})` : "Expired"}
+                />
+              );
             }
             return (
               <ApprovalCard
