@@ -418,7 +418,8 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var currentStatus string
-	err = tx.QueryRow(ctx, "SELECT status FROM tasks WHERE id = $1 FOR UPDATE", id).Scan(&currentStatus)
+	var threadID *string
+	err = tx.QueryRow(ctx, "SELECT status, thread_id FROM tasks WHERE id = $1 FOR UPDATE", id).Scan(&currentStatus, &threadID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -441,11 +442,15 @@ func (p *Postgres) CancelTask(ctx context.Context, id string) error {
 
 	_, err = tx.Exec(ctx, `
 		UPDATE executions
-		SET status = 'cancelled', completed_at = NOW()
+		SET status = 'cancelled', pending_input_request_id = '', completed_at = NOW()
 		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying', 'waiting_for_input')
 	`, id)
 	if err != nil {
 		return fmt.Errorf("cancel executions: %w", err)
+	}
+
+	if err := releaseThreadWarmStateOnCompletion(ctx, tx, threadID, "", ExecutionResult{Status: statusCancelled}); err != nil {
+		return err
 	}
 
 	return tx.Commit(ctx)
@@ -827,6 +832,7 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 	updateExecQuery := `
 		UPDATE executions
 		SET status = CASE WHEN status IN ('cancelled', 'BudgetExceeded') THEN status ELSE $2 END,
+		    pending_input_request_id = '',
 		    exit_code = $3,
 		    verification_passed = $4,
 		    verification_output = $5,
@@ -1035,6 +1041,7 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 		_, _ = tx.Exec(ctx, `
 			UPDATE executions
 			SET status = CASE WHEN status IN ('cancelled', 'BudgetExceeded') THEN status ELSE 'failed' END,
+			    pending_input_request_id = '',
 			    error_message = $2,
 			    completed_at = NOW()
 			WHERE id = $1
@@ -1066,6 +1073,25 @@ func (p *Postgres) ReapOrphanExecutions(ctx context.Context, orphanTimeout time.
 				WHERE id = $1 AND warm_state IN ('waking', 'running_turn')
 			`, *orphan.ThreadID, orphanSandboxName)
 		}
+	}
+
+	// Self-heal any thread left stuck in waking/running_turn with no active execution.
+	if _, err := tx.Exec(ctx, `
+		UPDATE threads
+		SET warm_state = CASE WHEN warm_sandbox_name <> '' THEN 'idle_warm' ELSE 'none' END,
+		    idle_expires_at = CASE WHEN warm_sandbox_name <> '' THEN NOW() + interval '5 minutes' ELSE NULL END,
+		    updated_at = NOW()
+		WHERE warm_state IN ('waking', 'running_turn')
+		  AND updated_at < NOW() - interval '30 seconds'
+		  AND NOT EXISTS (
+			  SELECT 1
+			  FROM executions e
+			  JOIN tasks t ON t.id = e.task_id
+			  WHERE t.thread_id = threads.id
+			    AND e.status IN ('running', 'verifying', 'waiting_for_input')
+		  )
+	`); err != nil {
+		return nil, fmt.Errorf("heal stuck thread warm_state: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -1228,12 +1254,17 @@ func (p *Postgres) MarkTaskBudgetExceeded(ctx context.Context, taskID, reason st
 	_, err = tx.Exec(ctx, `
 		UPDATE executions
 		SET status = 'BudgetExceeded',
+		    pending_input_request_id = '',
 		    error_message = COALESCE(NULLIF($2, ''), error_message, 'task budget exceeded'),
 		    completed_at = COALESCE(completed_at, NOW())
 		WHERE task_id = $1 AND status IN ('scheduled', 'running', 'verifying', 'waiting_for_input')
 	`, taskID, reason)
 	if err != nil {
 		return nil, fmt.Errorf("mark executions budget exceeded: %w", err)
+	}
+
+	if err := releaseThreadWarmStateOnCompletion(ctx, tx, t.ThreadID, "", ExecutionResult{Status: statusBudgetExceeded}); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
