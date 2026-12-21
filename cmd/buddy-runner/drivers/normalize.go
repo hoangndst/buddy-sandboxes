@@ -9,6 +9,7 @@ import (
 const (
 	statusCompleted  = "completed"
 	statusInProgress = "in_progress"
+	fileOpCreate     = "create"
 )
 
 // NewPlanEvent returns a canonical plan replacement event keyed to "plan".
@@ -127,9 +128,9 @@ func NormalizeToolKind(rawKind, name string, input map[string]any) string {
 		return ToolKindRead
 	case "edit", "write", "write_file", "apply_patch", "patch", "multiedit", "multi_edit", "filechange", "file_change":
 		return ToolKindEdit
-	case "delete", "remove", "rm", "delete_file":
+	case ToolKindDelete, "remove", "rm", "delete_file":
 		return ToolKindDelete
-	case "move", "rename", "mv":
+	case ToolKindMove, "rename", "mv":
 		return ToolKindMove
 	case "glob", "grep", "search", "find", "ripgrep":
 		return ToolKindSearch
@@ -248,7 +249,7 @@ func ParseApplyPatch(patch string) []Event {
 		case strings.HasPrefix(line, "*** Add File:"):
 			flush()
 			curPath = strings.TrimSpace(strings.TrimPrefix(line, "*** Add File:"))
-			curOp = "create"
+			curOp = fileOpCreate
 		case strings.HasPrefix(line, "*** Update File:"):
 			flush()
 			curPath = strings.TrimSpace(strings.TrimPrefix(line, "*** Update File:"))
@@ -256,10 +257,10 @@ func ParseApplyPatch(patch string) []Event {
 		case strings.HasPrefix(line, "*** Delete File:"):
 			flush()
 			curPath = strings.TrimSpace(strings.TrimPrefix(line, "*** Delete File:"))
-			curOp = "delete"
+			curOp = ToolKindDelete
 		case strings.HasPrefix(line, "*** Move to:"):
 			if curPath != "" {
-				curOp = "move"
+				curOp = ToolKindMove
 				buf.WriteString(line)
 				buf.WriteByte('\n')
 			}
@@ -278,26 +279,12 @@ func ParseApplyPatch(patch string) []Event {
 	return events
 }
 
-// ExtractFileChanges builds canonical file_change events from ACP diff content blocks,
-// apply_patch inputs, or Edit/Write/MultiEdit tool payloads.
+// ExtractFileChanges builds canonical file_change events from structured output
+// file metadata, ACP diff content blocks, apply_patch inputs, or Edit/Write/MultiEdit payloads.
 func ExtractFileChanges(id string, data map[string]any) []Event {
 	var events []Event
-	input := ExtractToolInput(data)
-	if input != nil {
-		if patchText, ok := input["patchText"].(string); ok && patchText != "" {
-			events = append(events, ParseApplyPatch(patchText)...)
-		}
-		if patch, ok := input["patch"].(string); ok && patch != "" {
-			events = append(events, ParseApplyPatch(patch)...)
-		}
-	}
-	if len(events) > 0 {
-		if id != "" {
-			for i := range events {
-				events[i].Data["id"] = id
-			}
-		}
-		return events
+	if metaEvents := extractMetadataFileChanges(id, data); len(metaEvents) > 0 {
+		return metaEvents
 	}
 	if content, ok := data["content"].([]any); ok {
 		for _, item := range content {
@@ -305,22 +292,39 @@ func ExtractFileChanges(id string, data map[string]any) []Event {
 			if !ok || m["type"] != "diff" {
 				continue
 			}
-			path := firstNonEmptyString(m, "path")
-			diff := firstNonEmptyString(m, "diff")
+			path := firstNonEmptyString(m, "path", "file_path", "filePath", "relativePath")
+			diff := firstNonEmptyString(m, "diff", "patch")
 			if diff == "" {
 				oldText, _ := m["oldText"].(string)
 				newText, _ := m["newText"].(string)
 				diff = formatSimpleDiff(oldText, newText)
 			}
-			op := firstNonEmptyString(m, "op")
-			if op == "" {
-				op = ToolKindEdit
-			}
+			op := normalizeFileOp(firstNonEmptyString(m, "op", "type", "kind"))
 			events = append(events, NewFileChangeEvent(id, path, op, diff, statusCompleted))
 		}
 	}
 	if len(events) > 0 {
 		return events
+	}
+	input := ExtractToolInput(data)
+	for _, src := range []map[string]any{input, mapField(data, "rawOutput"), mapField(data, "output")} {
+		if src == nil {
+			continue
+		}
+		if patchText, ok := src["patchText"].(string); ok && patchText != "" {
+			events = append(events, ParseApplyPatch(patchText)...)
+		}
+		if patch, ok := src["patch"].(string); ok && patch != "" {
+			events = append(events, ParseApplyPatch(patch)...)
+		}
+		if len(events) > 0 {
+			if id != "" {
+				for i := range events {
+					events[i].Data["id"] = id
+				}
+			}
+			return events
+		}
 	}
 	if input != nil {
 		events = append(events, extractInputFileChanges(id, input)...)
@@ -328,8 +332,66 @@ func ExtractFileChanges(id string, data map[string]any) []Event {
 	return events
 }
 
+func mapField(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out, _ := m[key].(map[string]any)
+	return out
+}
+
+func normalizeFileOp(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "add", fileOpCreate, "created", "new":
+		return fileOpCreate
+	case ToolKindDelete, "deleted", "remove", "removed":
+		return ToolKindDelete
+	case ToolKindMove, "moved", "rename", "renamed":
+		return ToolKindMove
+	default:
+		return ToolKindEdit
+	}
+}
+
+func extractMetadataFileChanges(id string, data map[string]any) []Event {
+	candidates := []map[string]any{
+		mapField(mapField(data, "rawOutput"), "metadata"),
+		mapField(mapField(data, "output"), "metadata"),
+		mapField(data, "metadata"),
+	}
+	for _, meta := range candidates {
+		files, ok := meta["files"].([]any)
+		if !ok || len(files) == 0 {
+			continue
+		}
+		var events []Event
+		for _, raw := range files {
+			f, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			path := firstNonEmptyString(f, "path", "relativePath", "filePath", "file_path")
+			if path == "" {
+				continue
+			}
+			diff := firstNonEmptyString(f, "diff", "patch")
+			if diff == "" {
+				oldText, _ := f["oldText"].(string)
+				newText, _ := f["newText"].(string)
+				diff = formatSimpleDiff(oldText, newText)
+			}
+			op := normalizeFileOp(firstNonEmptyString(f, "type", "kind", "op"))
+			events = append(events, NewFileChangeEvent(id, path, op, diff, statusCompleted))
+		}
+		if len(events) > 0 {
+			return events
+		}
+	}
+	return nil
+}
+
 func extractInputFileChanges(id string, input map[string]any) []Event {
-	path := firstNonEmptyString(input, "file_path", "path")
+	path := firstNonEmptyString(input, "file_path", "path", "filePath", "relativePath")
 	if path == "" {
 		return nil
 	}
@@ -359,7 +421,7 @@ func extractInputFileChanges(id string, input map[string]any) []Event {
 		return []Event{NewFileChangeEvent(id, path, ToolKindEdit, formatSimpleDiff(oldStr, newStr), statusCompleted)}
 	}
 	if content, ok := input["content"].(string); ok && content != "" {
-		return []Event{NewFileChangeEvent(id, path, "create", formatSimpleDiff("", content), statusCompleted)}
+		return []Event{NewFileChangeEvent(id, path, fileOpCreate, formatSimpleDiff("", content), statusCompleted)}
 	}
 	return nil
 }
@@ -368,14 +430,14 @@ func formatSimpleDiff(oldText, newText string) string {
 	var b strings.Builder
 	if oldText != "" {
 		for line := range strings.SplitSeq(oldText, "\n") {
-			b.WriteString("- ")
+			b.WriteByte('-')
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
 	}
 	if newText != "" {
 		for line := range strings.SplitSeq(newText, "\n") {
-			b.WriteString("+ ")
+			b.WriteByte('+')
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}

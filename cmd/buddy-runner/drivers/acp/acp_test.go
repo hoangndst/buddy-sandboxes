@@ -484,8 +484,99 @@ func TestACPFileChangeEmittedOnlyOnCompletedUpdate(t *testing.T) {
 	evResult = <-d.Events()
 	if evResult.Type != drivers.EventToolResult ||
 		evResult.Data["id"] != "tc-3" ||
-		evResult.Data["status"] != "completed" {
+		evResult.Data["status"] != statusCompleted {
 		t.Fatalf("expected closing tool_result for tc-3, got %+v", evResult)
+	}
+}
+
+func TestACPFileChangeFlushAndInProgressStash(t *testing.T) {
+	d := New(nil)
+	d.mu.Lock()
+	d.promptID = 1
+	d.mu.Unlock()
+	patch := "*** Begin Patch\n*** Update File: calc.py\n-a\n+b\n*** End Patch"
+
+	// Non-terminal in_progress tool_call_update stashes patch until completed update arrives.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-4",
+			"kind":          "edit",
+			"title":         "apply_patch",
+			"status":        "in_progress",
+			"rawInput":      map[string]any{"patchText": patch},
+		},
+	})
+	ev := <-d.Events()
+	if ev.Type != drivers.EventToolResult {
+		t.Fatalf("expected tool_result for in_progress tc-4, got %q", ev.Type)
+	}
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-4",
+			"status":        statusCompleted,
+		},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventFileChange || ev.Data["path"] != "calc.py" || ev.Data["id"] != "tc-4" {
+		t.Fatalf("expected stashed file_change for tc-4 on completed update, got %+v", ev)
+	}
+	evResult := <-d.Events()
+	if evResult.Type != drivers.EventToolResult || evResult.Data["id"] != "tc-4" {
+		t.Fatalf("expected closing tool_result for tc-4, got %+v", evResult)
+	}
+
+	// Clean prompt completion flushes unfailed stashed file_change + closing tool_result.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-5",
+			"kind":          "edit",
+			"content": []any{
+				map[string]any{"type": "diff", "path": "hello.py", "newText": "print('hi')"},
+			},
+		},
+	})
+	<-d.Events() // initial tool_call
+	d.handleResponse(map[string]any{
+		"id":     float64(1),
+		"result": map[string]any{"stopReason": "end_turn"},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventFileChange || ev.Data["path"] != "hello.py" || ev.Data["id"] != "tc-5" {
+		t.Fatalf("expected flushed file_change for tc-5 on end_turn, got %+v", ev)
+	}
+	evResult = <-d.Events()
+	if evResult.Type != drivers.EventToolResult ||
+		evResult.Data["id"] != "tc-5" ||
+		evResult.Data["status"] != statusCompleted {
+		t.Fatalf("expected closing tool_result for flushed tc-5, got %+v", evResult)
+	}
+	evStatus := <-d.Events()
+	if evStatus.Type != drivers.EventStatus || evStatus.Data["phase"] != statusCompleted {
+		t.Fatalf("expected completed status after flush, got %+v", evStatus)
+	}
+
+	// Cancelled stopReason does NOT flush pending file_change and emits cancelled phase.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-6",
+			"kind":          "edit",
+			"content": []any{
+				map[string]any{"type": "diff", "path": "skip.py", "newText": "x = 1"},
+			},
+		},
+	})
+	<-d.Events() // initial tool_call
+	d.handleResponse(map[string]any{
+		"id":     float64(1),
+		"result": map[string]any{"stopReason": statusCancelled},
+	})
+	evStatus = <-d.Events()
+	if evStatus.Type != drivers.EventStatus || evStatus.Data["phase"] != statusCancelled {
+		t.Fatalf("expected cancelled status with no flushed file_change, got %+v", evStatus)
 	}
 }
 

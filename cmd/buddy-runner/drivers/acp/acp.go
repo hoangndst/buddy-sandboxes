@@ -547,6 +547,35 @@ func (d *Driver) handleLine(line []byte) {
 	}
 }
 
+func (d *Driver) takeAllPendingFileChanges() map[string][]drivers.Event {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.pendingFileChanges) == 0 || len(d.rawIDs) > 0 || len(d.permOptions) > 0 {
+		clear(d.pendingFileChanges)
+		return nil
+	}
+	out := make(map[string][]drivers.Event, len(d.pendingFileChanges))
+	for k, v := range d.pendingFileChanges {
+		out[k] = v
+	}
+	clear(d.pendingFileChanges)
+	return out
+}
+
+func (d *Driver) flushPendingFileChanges() {
+	for id, changes := range d.takeAllPendingFileChanges() {
+		for _, ch := range changes {
+			d.emit(ch.Type, ch.Data)
+		}
+		if id != "" {
+			d.emit(drivers.EventToolResult, map[string]any{
+				"id":     id,
+				"status": statusCompleted,
+			})
+		}
+	}
+}
+
 func (d *Driver) handleResponse(msg map[string]any) {
 	idFloat, ok := msg["id"].(float64)
 	if res, hasRes := msg["result"].(map[string]any); hasRes {
@@ -559,12 +588,18 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		d.mu.Unlock()
 		_, hasStopReason := res["stopReason"]
 		if isPrompt || hasStopReason {
-			d.clearPendingInputs()
 			phase := statusCompleted
 			sr, _ := res["stopReason"].(string)
-			if sr == "error" || sr == drivers.PhaseFailed || sr == "refusal" {
+			switch strings.ToLower(strings.TrimSpace(sr)) {
+			case statusError, drivers.PhaseFailed, "refusal":
 				phase = drivers.PhaseFailed
+			case statusCancelled, "canceled":
+				phase = statusCancelled
 			}
+			if phase == statusCompleted {
+				d.flushPendingFileChanges()
+			}
+			d.clearPendingInputs()
 			statusData := map[string]any{"phase": phase}
 			if sr != "" {
 				statusData["stop_reason"] = sr
@@ -645,13 +680,9 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 		return
 	}
 	id := drivers.ExtractToolID(update)
-	if eventType == drivers.EventToolCall {
-		if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
-			d.stashPendingFileChanges(id, changes)
-		}
-	} else if eventType == drivers.EventToolResult && !isDelta {
-		pending := d.takePendingFileChanges(id)
+	if !isDelta {
 		if isTerminalToolSuccess(eventType, update, isDelta) {
+			pending := d.takePendingFileChanges(id)
 			changes := drivers.ExtractFileChanges(id, update)
 			if len(changes) == 0 {
 				changes = pending
@@ -659,6 +690,10 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 			for _, ch := range changes {
 				d.emit(ch.Type, ch.Data)
 			}
+		} else if isTerminalToolFailure(update) {
+			_ = d.takePendingFileChanges(id)
+		} else if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
+			d.stashPendingFileChanges(id, changes)
 		}
 	}
 	norm := drivers.NormalizeToolData(update)
@@ -668,16 +703,33 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 	d.emit(eventType, norm)
 }
 
-const statusCompleted = "completed"
+const (
+	statusCompleted = "completed"
+	statusCancelled = "cancelled"
+	statusError     = "error"
+)
 
-func isTerminalToolSuccess(eventType string, update map[string]any, isDelta bool) bool {
-	if eventType != drivers.EventToolResult || isDelta {
-		return false
-	}
+func isTerminalToolFailure(update map[string]any) bool {
 	if isErr, _ := update["is_error"].(bool); isErr {
-		return false
+		return true
 	}
 	if errVal, hasErr := update["error"]; hasErr && errVal != nil {
+		return true
+	}
+	status, _ := update["status"].(string)
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case drivers.PhaseFailed, statusError, statusCancelled, "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTerminalToolSuccess(_ string, update map[string]any, isDelta bool) bool {
+	if isDelta {
+		return false
+	}
+	if isTerminalToolFailure(update) {
 		return false
 	}
 	status, _ := update["status"].(string)

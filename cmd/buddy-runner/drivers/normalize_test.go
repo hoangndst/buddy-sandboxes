@@ -145,6 +145,28 @@ func TestParseApplyPatchAndExtractFileChanges(t *testing.T) {
 	if len(editEvents) != 1 || editEvents[0].Data["op"] != ToolKindEdit {
 		t.Fatalf("unexpected edit file_change events: %+v", editEvents)
 	}
+	if editEvents[0].Data["diff"] != "-1\n+2" {
+		t.Fatalf("expected standard unified diff '-1\\n+2', got %q", editEvents[0].Data["diff"])
+	}
+	metaEvents := ExtractFileChanges("call-5", map[string]any{
+		"rawOutput": map[string]any{
+			"metadata": map[string]any{
+				"files": []any{
+					map[string]any{
+						"relativePath": "smoke_fc/hello.py",
+						"type":         "update",
+						"patch":        "@@ -1 +1 @@\n-a\n+b",
+					},
+				},
+			},
+		},
+	})
+	if len(metaEvents) != 1 ||
+		metaEvents[0].Data["path"] != "smoke_fc/hello.py" ||
+		metaEvents[0].Data["op"] != ToolKindEdit ||
+		metaEvents[0].Data["diff"] != "@@ -1 +1 @@\n-a\n+b" {
+		t.Fatalf("unexpected metadata.files events: %+v", metaEvents)
+	}
 
 	diffEvents := ExtractFileChanges("call-2", map[string]any{
 		"content": []any{
@@ -156,7 +178,7 @@ func TestParseApplyPatchAndExtractFileChanges(t *testing.T) {
 			},
 		},
 	})
-	if len(diffEvents) != 1 || diffEvents[0].Data["diff"] != "- old()\n+ new()" {
+	if len(diffEvents) != 1 || diffEvents[0].Data["diff"] != "-old()\n+new()" {
 		t.Fatalf("unexpected ACP diff event: %+v", diffEvents)
 	}
 }
