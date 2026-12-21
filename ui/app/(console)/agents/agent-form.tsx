@@ -3,7 +3,7 @@
 import { CredentialSelect } from "@/components/credential-select";
 import type { ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton } from "@/components/loading-content";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -78,18 +78,32 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   const choices = curated.map(id => [id, harnessNames[id]] as const);
   if (agent && !choices.some(([id]) => id === agent.harnessId)) choices.push([agent.harnessId, harnessNames[agent.harnessId] || agent.harnessId]);
   const credentialService = resolveHarnessProvider(harnessId, harnesses);
-  const compatibleCredentials = (credentials ?? []).filter((item) => ownerKind !== "platform" && ["openai", "anthropic"].includes(item.service) && (!credentialService || item.service === credentialService) && item.scope === "namespace");
+  const compatibleCredentials = useMemo(
+    () =>
+      (credentials ?? []).filter(
+        (item) =>
+          ownerKind !== "platform" &&
+          ["openai", "anthropic"].includes(item.service) &&
+          (!credentialService || item.service === credentialService) &&
+          item.scope === "namespace",
+      ),
+    [credentials, ownerKind, credentialService],
+  );
   const selectedHarness = harnesses?.find((item) => item.id === harnessId);
   const selectedCredential = credentials?.find((item) => item.id === credentialId);
-  const apiModeCompat = selectedCredential?.service === "openai"
-    ? resolveApiModeCompatibility({
-        harnessSupported: selectedHarness?.supportedApiModes,
-        harnessPreferred: selectedHarness?.preferredApiMode,
-        credentialApiMode: selectedCredential.apiMode,
-        credentialDiscovered: selectedCredential.discoveredCapabilities?.supportedApiModes,
-        credentialBaseUrl: selectedCredential.baseUrl,
-      })
-    : null;
+  const apiModeCompat = useMemo(
+    () =>
+      selectedCredential?.service === "openai"
+        ? resolveApiModeCompatibility({
+            harnessSupported: selectedHarness?.supportedApiModes,
+            harnessPreferred: selectedHarness?.preferredApiMode,
+            credentialApiMode: selectedCredential.apiMode,
+            credentialDiscovered: selectedCredential.discoveredCapabilities?.supportedApiModes,
+            credentialBaseUrl: selectedCredential.baseUrl,
+          })
+        : null,
+    [selectedCredential, selectedHarness],
+  );
   const ownerChoices = !agent && canManage && namespace ? ["platform", "namespace"] : [];
   return <form className="grid grid-cols-1 gap-8" onSubmit={save}>
     <FieldGroup>

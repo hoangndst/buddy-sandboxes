@@ -60,6 +60,17 @@ function date(value?: string) {
   return value ? new Date(value).toLocaleString() : "-";
 }
 
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  try {
+    const task = await gatewayGet<Task>(`tasks/${encodeURIComponent(id)}`);
+    if (task?.workspaceName) return { title: task.workspaceName };
+  } catch {
+    // Let the page handle auth/error redirects.
+  }
+  return { title: `Task ${id}` };
+}
+
 export default async function TaskDetailPage({ params }: { params: Promise<{ id: string }> }) {
   await connection();
   const { id } = await params;

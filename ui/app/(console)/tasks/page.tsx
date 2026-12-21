@@ -11,8 +11,8 @@ export const metadata = { title: "Tasks" };
 
 export default async function TasksPage() {
   await connection();
-  const session = await getSession();
-  const identity = await getConsoleIdentity() ?? session.identity;
+  const [session, freshIdentity] = await Promise.all([getSession(), getConsoleIdentity()]);
+  const identity = freshIdentity ?? session.identity;
   const namespace = identity?.activeNamespace || session.activeNamespace || identity?.namespace;
   if (!namespace) redirect("/");
   const role = identity?.activeNamespaceRole ?? "member";

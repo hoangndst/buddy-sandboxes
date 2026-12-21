@@ -13,11 +13,13 @@ export const metadata = { title: "Create agent" };
 
 export default async function NewAgentPage() {
   await connection();
-  const identity = await getConsoleIdentity() ?? (await getSession()).identity;
+  const [session, freshIdentity] = await Promise.all([getSession(), getConsoleIdentity()]);
+  const identity = freshIdentity ?? session.identity;
   const namespace = identity?.activeNamespace || identity?.namespace || "";
   const active = identity?.namespaces?.find((item) => item.name === namespace);
   const namespaceRole = identity?.activeNamespaceRole ?? active?.role ?? "member";
-  const members = namespace
+  const needsMembers = Boolean(namespace) && active?.isShared === undefined && active?.memberCount === undefined;
+  const members = needsMembers
     ? await gatewayGet<{ items?: unknown[] }>(`namespaces/${encodeURIComponent(namespace)}/members`)
     : null;
   const sharedNamespace = active?.isShared ?? (active?.memberCount !== undefined

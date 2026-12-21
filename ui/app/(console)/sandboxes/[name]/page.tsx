@@ -61,6 +61,13 @@ type Sandbox = {
   mcpServers?: Array<{ name: string; image: string; port?: number }>;
 };
 
+export async function generateMetadata({
+  params,
+}: PageProps<"/sandboxes/[name]">) {
+  const { name } = await params;
+  return { title: name };
+}
+
 export default async function SandboxPage({
   params,
 }: PageProps<"/sandboxes/[name]">) {
