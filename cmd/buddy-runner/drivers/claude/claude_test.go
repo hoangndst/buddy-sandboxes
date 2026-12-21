@@ -136,3 +136,71 @@ func TestClaudeDriverContract(t *testing.T) {
 		t.Fatal("expected cancel to kill subprocess")
 	}
 }
+
+func TestClaudeSubagentLifecycle(t *testing.T) {
+	d := New(nil)
+	d.handleAssistant(map[string]any{
+		"message": map[string]any{
+			"content": []any{
+				map[string]any{
+					"type":  "tool_use",
+					"id":    "sa-ok",
+					"name":  "Task",
+					"input": map[string]any{"description": "Audit ops.py"},
+				},
+			},
+		},
+	})
+	start := <-d.Events()
+	if start.Type != drivers.EventSubagent || start.Data["status"] != "running" || start.Data["task"] != "Audit ops.py" {
+		t.Fatalf("unexpected subagent start event: %+v", start)
+	}
+	d.handleUser(map[string]any{
+		"message": map[string]any{
+			"content": []any{
+				map[string]any{
+					"type":        "tool_result",
+					"tool_use_id": "sa-ok",
+					"content":     "All edge cases covered",
+					"is_error":    false,
+				},
+			},
+		},
+	})
+	done := <-d.Events()
+	if done.Type != drivers.EventSubagent ||
+		done.Data["status"] != "completed" ||
+		done.Data["response"] != "All edge cases covered" {
+		t.Fatalf("unexpected subagent completed event: %+v", done)
+	}
+
+	d.handleAssistant(map[string]any{
+		"message": map[string]any{
+			"content": []any{
+				map[string]any{
+					"type":  "tool_use",
+					"id":    "sa-err",
+					"name":  "Task",
+					"input": map[string]any{"description": "Broken subagent"},
+				},
+			},
+		},
+	})
+	<-d.Events()
+	d.handleUser(map[string]any{
+		"message": map[string]any{
+			"content": []any{
+				map[string]any{
+					"type":        "tool_result",
+					"tool_use_id": "sa-err",
+					"content":     "boom",
+					"is_error":    true,
+				},
+			},
+		},
+	})
+	failed := <-d.Events()
+	if failed.Type != drivers.EventSubagent || failed.Data["status"] != "failed" || failed.Data["response"] != "boom" {
+		t.Fatalf("unexpected subagent failed event: %+v", failed)
+	}
+}

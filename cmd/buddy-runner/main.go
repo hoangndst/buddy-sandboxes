@@ -380,6 +380,30 @@ func (s *supervisorSession) startChild() (*exec.Cmd, error) {
 	return childCmd, nil
 }
 
+func (s *supervisorSession) forwardParentStdin(r io.Reader) {
+	if r == nil {
+		return
+	}
+	buf := make([]byte, 4096)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			s.stdinMu.Lock()
+			writer := s.stdinWriter
+			if writer != nil {
+				_, _ = writer.Write(buf[:n])
+			}
+			s.stdinMu.Unlock()
+			if writer == nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 func (s *supervisorSession) closeStdinWriter() {
 	s.stdinMu.Lock()
 	defer s.stdinMu.Unlock()
@@ -644,6 +668,9 @@ func runStart(args []string) error {
 		apiv1.ChannelStderr, session.stderrLogFile, &session.stderrLogSize,
 	)
 
+	if !session.useTTY {
+		go session.forwardParentStdin(os.Stdin)
+	}
 	go session.runAcceptLoop()
 
 	waitErr := childCmd.Wait()

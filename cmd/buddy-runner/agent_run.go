@@ -162,12 +162,24 @@ func executeDriverRun(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	sysPrompt := strings.TrimSpace(taskSpec.SystemPrompt)
+	if sysPrompt == "" {
+		sysPath := strings.TrimSpace(taskSpec.SystemPromptFile)
+		if sysPath == "" {
+			sysPath = agents.DefaultSystemPromptFile
+		}
+		if raw, err := os.ReadFile(sysPath); err == nil {
+			sysPrompt = strings.TrimSpace(string(raw))
+		}
+	}
+
 	cfg := drivers.RunConfig{
-		Binary:    bin,
-		WorkDir:   workDir,
-		Env:       os.Environ(),
-		Model:     strings.TrimSpace(taskSpec.Model),
-		SessionID: strings.TrimSpace(taskSpec.HarnessSessionID),
+		Binary:       bin,
+		WorkDir:      workDir,
+		Env:          os.Environ(),
+		Model:        strings.TrimSpace(taskSpec.Model),
+		SessionID:    strings.TrimSpace(taskSpec.HarnessSessionID),
+		SystemPrompt: sysPrompt,
 	}
 	if err := drv.Start(ctx, cfg); err != nil {
 		return 1, "", "", false, err
@@ -427,8 +439,14 @@ func setupAgentRunEnv(taskFile, resultFile, responseFile, pristineDir string, ta
 	if _, err := os.Stat(sysPromptPath); err == nil {
 		_ = os.Setenv("BUDDY_SYSTEM_PROMPT_FILE", sysPromptPath)
 	}
-	if taskSpec.Model != "" {
-		_ = os.Setenv("BUDDY_MODEL", taskSpec.Model)
+	if model := strings.TrimSpace(taskSpec.Model); model != "" {
+		_ = os.Setenv("BUDDY_MODEL", model)
+		if os.Getenv("OPENAI_BASE_URL") != "" {
+			_ = os.Setenv("OPENAI_MODEL", model)
+		}
+		if os.Getenv("ANTHROPIC_BASE_URL") != "" {
+			_ = os.Setenv("ANTHROPIC_MODEL", model)
+		}
 	}
 	if taskSpec.MaxSteps > 0 {
 		_ = os.Setenv("BUDDY_MAX_STEPS", fmt.Sprintf("%d", taskSpec.MaxSteps))

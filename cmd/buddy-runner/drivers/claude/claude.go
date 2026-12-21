@@ -17,26 +17,35 @@ import (
 const (
 	defaultBinary   = "/usr/local/bin/claude"
 	kindElicitation = "elicitation"
+	statusCompleted = "completed"
+	statusFailed    = "failed"
 )
+
+type subagentMeta struct {
+	name string
+	task string
+}
 
 // Driver speaks Claude Code's bidirectional stream-json protocol over stdio.
 type Driver struct {
-	starter      drivers.ProcessStarter
-	proc         drivers.Process
-	stdin        io.WriteCloser
-	events       chan drivers.Event
-	done         chan struct{}
-	doneOnce     sync.Once
-	nextReqID    atomic.Int64
-	writeMu      sync.Mutex
-	mu           sync.Mutex
-	sessionID    string
-	started      bool
-	closed       bool
-	eventsClosed bool
-	eventsOnce   sync.Once
-	cancelFn     context.CancelFunc
-	wg           sync.WaitGroup
+	starter            drivers.ProcessStarter
+	proc               drivers.Process
+	stdin              io.WriteCloser
+	events             chan drivers.Event
+	done               chan struct{}
+	doneOnce           sync.Once
+	nextReqID          atomic.Int64
+	writeMu            sync.Mutex
+	mu                 sync.Mutex
+	pendingFileChanges map[string][]drivers.Event
+	pendingSubagents   map[string]subagentMeta
+	sessionID          string
+	started            bool
+	closed             bool
+	eventsClosed       bool
+	eventsOnce         sync.Once
+	cancelFn           context.CancelFunc
+	wg                 sync.WaitGroup
 }
 
 // New constructs a Claude driver. If starter is nil, os/exec is used.
@@ -45,9 +54,11 @@ func New(starter drivers.ProcessStarter) *Driver {
 		starter = startOSProcess
 	}
 	return &Driver{
-		starter: starter,
-		events:  make(chan drivers.Event, 64),
-		done:    make(chan struct{}),
+		starter:            starter,
+		events:             make(chan drivers.Event, 64),
+		done:               make(chan struct{}),
+		pendingFileChanges: make(map[string][]drivers.Event),
+		pendingSubagents:   make(map[string]subagentMeta),
 	}
 }
 
@@ -65,6 +76,9 @@ func BuildArgs(cfg drivers.RunConfig) []string {
 	}
 	if cfg.Model != "" {
 		args = append(args, "--model", cfg.Model)
+	}
+	if cfg.SystemPrompt != "" {
+		args = append(args, "--append-system-prompt", cfg.SystemPrompt)
 	}
 	return append(args, cfg.Args...)
 }
@@ -244,7 +258,7 @@ func (d *Driver) handleLine(line []byte) {
 	case "user":
 		d.handleUser(msg)
 	case "tool_result":
-		d.emit(drivers.EventToolResult, msg)
+		d.emit(drivers.EventToolResult, drivers.NormalizeToolData(msg))
 	case "control_request":
 		d.handleControlRequest(msg)
 	case "result":
@@ -261,14 +275,65 @@ func (d *Driver) handleControlRequest(msg map[string]any) {
 	if subtype == kindElicitation {
 		kind = kindElicitation
 	}
-	d.emit(drivers.EventInputRequired, map[string]any{
-		"request_id": msg["request_id"],
-		"kind":       kind,
-		"subtype":    subtype,
-		"tool":       req["tool_name"],
-		"input":      req["input"],
-		"prompt":     req["prompt"],
+	reqID := ""
+	if msg["request_id"] != nil {
+		reqID = fmt.Sprint(msg["request_id"])
+	}
+	ev := drivers.NewInputRequiredEvent(reqID, kind, map[string]any{
+		"subtype": subtype,
+		"tool":    req["tool_name"],
+		"input":   req["input"],
+		"prompt":  req["prompt"],
 	})
+	d.emit(ev.Type, ev.Data)
+}
+
+func (d *Driver) stashPendingFileChanges(id string, changes []drivers.Event) {
+	if id == "" || len(changes) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingFileChanges == nil {
+		d.pendingFileChanges = make(map[string][]drivers.Event)
+	}
+	d.pendingFileChanges[id] = changes
+	d.mu.Unlock()
+}
+
+func (d *Driver) takePendingFileChanges(id string) []drivers.Event {
+	if id == "" {
+		return nil
+	}
+	d.mu.Lock()
+	changes := d.pendingFileChanges[id]
+	delete(d.pendingFileChanges, id)
+	d.mu.Unlock()
+	return changes
+}
+
+func (d *Driver) stashPendingSubagent(id, name, task string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingSubagents == nil {
+		d.pendingSubagents = make(map[string]subagentMeta)
+	}
+	d.pendingSubagents[id] = subagentMeta{name: name, task: task}
+	d.mu.Unlock()
+}
+
+func (d *Driver) takePendingSubagent(id string) (subagentMeta, bool) {
+	if id == "" {
+		return subagentMeta{}, false
+	}
+	d.mu.Lock()
+	meta, ok := d.pendingSubagents[id]
+	if ok {
+		delete(d.pendingSubagents, id)
+	}
+	d.mu.Unlock()
+	return meta, ok
 }
 
 func (d *Driver) handleUser(msg map[string]any) {
@@ -277,7 +342,34 @@ func (d *Driver) handleUser(msg map[string]any) {
 	for _, b := range blocks {
 		block, _ := b.(map[string]any)
 		if block["type"] == "tool_result" {
-			d.emit(drivers.EventToolResult, block)
+			norm := drivers.NormalizeToolData(block)
+			id := drivers.ExtractToolID(norm)
+			isErr, _ := block["is_error"].(bool)
+			if meta, ok := d.takePendingSubagent(id); ok {
+				status := statusCompleted
+				if isErr {
+					status = statusFailed
+				}
+				resp := ""
+				switch v := block["content"].(type) {
+				case string:
+					resp = v
+				default:
+					if v != nil {
+						resp = fmt.Sprint(v)
+					}
+				}
+				ev := drivers.NewSubagentEvent(id, meta.name, status, meta.task, resp)
+				d.emit(ev.Type, ev.Data)
+				continue
+			}
+			pending := d.takePendingFileChanges(id)
+			if !isErr {
+				for _, ch := range pending {
+					d.emit(ch.Type, ch.Data)
+				}
+			}
+			d.emit(drivers.EventToolResult, norm)
 		}
 	}
 }
@@ -297,11 +389,35 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 				d.emit(drivers.EventMessage, map[string]any{"text": txt})
 			}
 		case "tool_use":
-			d.emit(drivers.EventToolCall, map[string]any{
+			name, _ := block["name"].(string)
+			input, _ := block["input"].(map[string]any)
+			if name == "TodoWrite" {
+				if entries, ok := drivers.ExtractPlanEntries(input); ok && len(entries) > 0 {
+					ev := drivers.NewPlanEvent(entries)
+					d.emit(ev.Type, ev.Data)
+					continue
+				}
+			}
+			payload := drivers.NormalizeToolData(map[string]any{
 				"id":    block["id"],
-				"name":  block["name"],
+				"name":  name,
 				"input": block["input"],
 			})
+			if payload["kind"] == drivers.ToolKindSubagent {
+				id := drivers.ExtractToolID(payload)
+				task := ""
+				if desc, ok := input["description"].(string); ok {
+					task = desc
+				}
+				d.stashPendingSubagent(id, name, task)
+				ev := drivers.NewSubagentEvent(id, name, "running", task, "")
+				d.emit(ev.Type, ev.Data)
+				continue
+			}
+			if changes := drivers.ExtractFileChanges(drivers.ExtractToolID(payload), payload); len(changes) > 0 {
+				d.stashPendingFileChanges(drivers.ExtractToolID(payload), changes)
+			}
+			d.emit(drivers.EventToolCall, payload)
 		}
 	}
 }

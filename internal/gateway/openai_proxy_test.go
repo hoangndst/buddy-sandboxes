@@ -664,6 +664,137 @@ func TestOpenAIProxyCustomEndpointAPIKeyAuthOverride(t *testing.T) {
 	}
 }
 
+func TestOpenAIProxyReasoningEffortRetry(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+	secret := bytes.Repeat([]byte("r"), 32)
+
+	var attempts int
+	var gotBodies []string
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   secret,
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			raw, _ := io.ReadAll(r.Body)
+			gotBodies = append(gotBodies, string(raw))
+			if attempts == 1 {
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"reasoning_effort","code":null}}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"ok","usage":{"prompt_tokens":5,"completion_tokens":2}}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := credentials.Record{
+		Key:          "sk-test",
+		BaseURL:      "https://" + testOpenRouterHost + "/openai/v1",
+		DefaultModel: "gpt-6-luna",
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"ping"}}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	rw := httptest.NewRecorder()
+	handler.ServeHTTP(rw, req)
+
+	if rw.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rw.Code, rw.Body.String())
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if rw.Header().Get("X-Buddy-Compat-Rewrite") != "reasoning_effort=none" {
+		t.Fatalf("X-Buddy-Compat-Rewrite = %q", rw.Header().Get("X-Buddy-Compat-Rewrite"))
+	}
+	if !strings.Contains(gotBodies[1], `"reasoning_effort":"none"`) {
+		t.Fatalf("retry body missing reasoning_effort=none: %s", gotBodies[1])
+	}
+}
+
+func TestOpenAIProxyChainedTokenAndReasoningEffortRetry(t *testing.T) {
+	store := NewCredentialSessionStore()
+	session := &credentialSession{
+		key:       credentialSessionKey{namespace: "default", sandbox: "work", creationID: encodedToken(1)},
+		expiresAt: time.Now().Add(time.Hour),
+	}
+	store.byKey[session.key] = session
+	secret := bytes.Repeat([]byte("c"), 32)
+
+	var attempts int
+	var gotBodies []string
+	handler, err := NewOpenAIProxy(OpenAIProxyConfig{
+		HMACSecret:   secret,
+		Store:        store,
+		SandboxState: staticSandboxAuthorizer{allowed: true},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			raw, _ := io.ReadAll(r.Body)
+			gotBodies = append(gotBodies, string(raw))
+			switch attempts {
+			case 1:
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","param":"max_tokens","code":"unsupported_parameter"}}`)),
+				}, nil
+			case 2:
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","param":"reasoning_effort"}}`)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"ok","usage":{"prompt_tokens":5,"completion_tokens":2}}`)),
+				}, nil
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := credentials.Record{
+		Key:          "sk-test",
+		BaseURL:      "https://" + testOpenRouterHost + "/openai/v1",
+		DefaultModel: "gpt-6-luna",
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/provider/openai/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-6-luna","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"ping"}}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = withTestProviderRecordContext(req, session, rec)
+	rw := httptest.NewRecorder()
+	handler.ServeHTTP(rw, req)
+
+	if rw.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rw.Code, rw.Body.String())
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+	if !strings.Contains(gotBodies[2], `"max_completion_tokens"`) || !strings.Contains(gotBodies[2], `"reasoning_effort":"none"`) {
+		t.Fatalf("final retry body missing both rewrites: %s", gotBodies[2])
+	}
+}
+
 func TestOpenAIProxyChatCompletionsAndEmbeddings(t *testing.T) {
 	store := NewCredentialSessionStore()
 	session := &credentialSession{

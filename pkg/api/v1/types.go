@@ -201,22 +201,34 @@ type Attribution struct {
 	UpdatedByDisplayName string `json:"updatedByDisplayName,omitempty"`
 }
 
+// DiscoveredCapabilities captures server-probed wire-protocol support for an
+// OpenAI-compatible credential endpoint.
+type DiscoveredCapabilities struct {
+	ChatCompletions    string    `json:"chatCompletions,omitempty"`
+	ResponsesAPI       string    `json:"responsesApi,omitempty"`
+	SupportedAPIModes  []string  `json:"supportedApiModes,omitempty"`
+	RecommendedAPIMode string    `json:"recommendedApiMode,omitempty"`
+	ProbedAt           time.Time `json:"probedAt,omitempty"`
+}
+
 // CredentialMetadata describes a stored provider key without revealing its value.
 type CredentialMetadata struct {
-	ID                string    `json:"id"`
-	Service           string    `json:"service"`
-	Name              string    `json:"name,omitempty"`
-	Scope             string    `json:"scope"`
-	Namespace         string    `json:"namespace,omitempty"`
-	SandboxName       string    `json:"sandboxName,omitempty"`
-	BaseURL           string    `json:"baseUrl,omitempty"`
-	DefaultModel      string    `json:"defaultModel,omitempty"`
-	AuthType          string    `json:"authType,omitempty"`
-	Repository        string    `json:"repository,omitempty"`
-	RequestsPerMinute int       `json:"requestsPerMinute,omitempty"`
-	MaxConcurrent     int       `json:"maxConcurrent,omitempty"`
-	TokensPerMinute   int64     `json:"tokensPerMinute,omitempty"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	ID                     string                  `json:"id"`
+	Service                string                  `json:"service"`
+	Name                   string                  `json:"name,omitempty"`
+	Scope                  string                  `json:"scope"`
+	Namespace              string                  `json:"namespace,omitempty"`
+	SandboxName            string                  `json:"sandboxName,omitempty"`
+	BaseURL                string                  `json:"baseUrl,omitempty"`
+	DefaultModel           string                  `json:"defaultModel,omitempty"`
+	AuthType               string                  `json:"authType,omitempty"`
+	APIMode                string                  `json:"apiMode,omitempty"`
+	DiscoveredCapabilities *DiscoveredCapabilities `json:"discoveredCapabilities,omitempty"`
+	Repository             string                  `json:"repository,omitempty"`
+	RequestsPerMinute      int                     `json:"requestsPerMinute,omitempty"`
+	MaxConcurrent          int                     `json:"maxConcurrent,omitempty"`
+	TokensPerMinute        int64                   `json:"tokensPerMinute,omitempty"`
+	UpdatedAt              time.Time               `json:"updatedAt"`
 	Attribution
 }
 
@@ -232,6 +244,7 @@ type SetCredentialRequest struct {
 	BaseURL           string `json:"baseUrl,omitempty"`
 	DefaultModel      string `json:"defaultModel,omitempty"`
 	AuthType          string `json:"authType,omitempty"`
+	APIMode           string `json:"apiMode,omitempty"`
 	RequestsPerMinute int    `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent     int    `json:"maxConcurrent,omitempty"`
 	TokensPerMinute   int64  `json:"tokensPerMinute,omitempty"`
@@ -244,6 +257,7 @@ type UpdateCredentialRequest struct {
 	BaseURL           *string `json:"baseUrl,omitempty"`
 	DefaultModel      *string `json:"defaultModel,omitempty"`
 	AuthType          *string `json:"authType,omitempty"`
+	APIMode           *string `json:"apiMode,omitempty"`
 	RequestsPerMinute *int    `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent     *int    `json:"maxConcurrent,omitempty"`
 	TokensPerMinute   *int64  `json:"tokensPerMinute,omitempty"`
@@ -487,13 +501,14 @@ type ThreadResponse struct {
 
 // ThreadTurnResponse summarizes one task turn inside a thread.
 type ThreadTurnResponse struct {
-	TaskID      string     `json:"taskId"`
-	ExecutionID string     `json:"executionId,omitempty"`
-	Prompt      string     `json:"prompt"`
-	Response    string     `json:"response,omitempty"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	TaskID          string     `json:"taskId"`
+	ExecutionID     string     `json:"executionId,omitempty"`
+	ExecutionStatus string     `json:"executionStatus,omitempty"`
+	Prompt          string     `json:"prompt"`
+	Response        string     `json:"response,omitempty"`
+	Status          string     `json:"status"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	CompletedAt     *time.Time `json:"completedAt,omitempty"`
 }
 
 // GetThreadResponse returns a thread and its ordered conversation turns.

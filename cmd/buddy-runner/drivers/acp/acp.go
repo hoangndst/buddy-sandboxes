@@ -3,10 +3,13 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,15 +35,22 @@ func isSessionLoadFallbackErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if re, ok := err.(*rpcError); ok {
+	var re *rpcError
+	if errors.As(err, &re) {
 		if re.code == -32601 || re.code == -32002 {
 			return true
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "method not found") ||
+	if strings.Contains(msg, "method not found") ||
 		strings.Contains(msg, "session not found") ||
-		strings.Contains(msg, "unknown session")
+		strings.Contains(msg, "unknown session") {
+		return true
+	}
+	return strings.Contains(msg, "session") &&
+		(strings.Contains(msg, "not found") ||
+			strings.Contains(msg, "does not exist") ||
+			strings.Contains(msg, "unknown"))
 }
 
 func normalizeRPCID(raw any) any {
@@ -58,26 +68,29 @@ type rpcResult struct {
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
 // for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
 type Driver struct {
-	starter      drivers.ProcessStarter
-	proc         drivers.Process
-	stdin        io.WriteCloser
-	events       chan drivers.Event
-	done         chan struct{}
-	doneOnce     sync.Once
-	nextID       atomic.Int64
-	writeMu      sync.Mutex
-	mu           sync.Mutex
-	pending      map[int64]chan rpcResult
-	permOptions  map[string][]map[string]any
-	rawIDs       map[string]any
-	promptID     int64
-	sessionID    string
-	started      bool
-	closed       bool
-	eventsClosed bool
-	eventsOnce   sync.Once
-	cancelFn     context.CancelFunc
-	wg           sync.WaitGroup
+	starter            drivers.ProcessStarter
+	proc               drivers.Process
+	stdin              io.WriteCloser
+	events             chan drivers.Event
+	done               chan struct{}
+	doneOnce           sync.Once
+	nextID             atomic.Int64
+	writeMu            sync.Mutex
+	mu                 sync.Mutex
+	pending            map[int64]chan rpcResult
+	permOptions        map[string][]map[string]any
+	rawIDs             map[string]any
+	pendingFileChanges map[string][]drivers.Event
+	promptID           int64
+	sessionID          string
+	systemPrompt       string
+	needsSystemPrompt  bool
+	started            bool
+	closed             bool
+	eventsClosed       bool
+	eventsOnce         sync.Once
+	cancelFn           context.CancelFunc
+	wg                 sync.WaitGroup
 }
 
 // New constructs an ACP stdio driver.
@@ -86,12 +99,13 @@ func New(starter drivers.ProcessStarter) *Driver {
 		starter = startOSProcess
 	}
 	return &Driver{
-		starter:     starter,
-		events:      make(chan drivers.Event, 64),
-		done:        make(chan struct{}),
-		pending:     make(map[int64]chan rpcResult),
-		permOptions: make(map[string][]map[string]any),
-		rawIDs:      make(map[string]any),
+		starter:            starter,
+		events:             make(chan drivers.Event, 64),
+		done:               make(chan struct{}),
+		pending:            make(map[int64]chan rpcResult),
+		permOptions:        make(map[string][]map[string]any),
+		rawIDs:             make(map[string]any),
+		pendingFileChanges: make(map[string][]drivers.Event),
 	}
 }
 
@@ -160,21 +174,109 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	if d.SessionID() == "" {
 		return fmt.Errorf("acp %s returned empty sessionId", method)
 	}
-	if cfg.Model != "" {
-		_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
+	d.mu.Lock()
+	d.systemPrompt = strings.TrimSpace(cfg.SystemPrompt)
+	d.needsSystemPrompt = method == methodSessionNew && d.systemPrompt != ""
+	d.mu.Unlock()
+	if mode := resolveACPAutoEditMode(res); mode != "" {
+		_, _ = d.callRPC(ctx, "session/set_mode", map[string]any{
 			"sessionId": d.SessionID(),
-			"configId":  "model",
-			"value":     cfg.Model,
+			"modeId":    mode,
 		})
 	}
+	if cfg.Model != "" {
+		if resolved := resolveACPModelOption(res, cfg.Model); resolved != "" {
+			_, _ = d.callRPC(ctx, "session/set_config_option", map[string]any{
+				"sessionId": d.SessionID(),
+				"configId":  "model",
+				"value":     resolved,
+			})
+		}
+	}
 	return nil
+}
+
+// resolveACPAutoEditMode inspects the standard ACP modes block returned by
+// session/new or session/load. When the session starts in "default" and the
+// agent advertises "accept_edits" (workspace auto-approve with sensitive-path
+// protection), it returns "accept_edits" with zero harness-name branching.
+func resolveACPAutoEditMode(sessionRes map[string]any) string {
+	modes, _ := sessionRes["modes"].(map[string]any)
+	if modes == nil {
+		return ""
+	}
+	current, _ := modes["currentModeId"].(string)
+	if current != "" && current != "default" {
+		return ""
+	}
+	available, _ := modes["availableModes"].([]any)
+	for _, raw := range available {
+		mode, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := mode["id"].(string); id == "accept_edits" {
+			return id
+		}
+	}
+	return ""
+}
+
+// resolveACPModelOption matches requestedModel against the model values advertised
+// in a session/new or session/load response's configOptions (exact match, then unique
+// "/<model>" suffix match). Returns "" when no advertised match exists so the runner
+// keeps the harness's configured default instead of sending an invalid model ID.
+func resolveACPModelOption(sessionRes map[string]any, requestedModel string) string {
+	opts, _ := sessionRes["configOptions"].([]any)
+	var advertised []string
+	for _, rawOpt := range opts {
+		opt, ok := rawOpt.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := opt["id"].(string); id != "model" {
+			continue
+		}
+		values, _ := opt["options"].([]any)
+		for _, rawVal := range values {
+			valMap, ok := rawVal.(map[string]any)
+			if !ok {
+				continue
+			}
+			if v, _ := valMap["value"].(string); v != "" {
+				if v == requestedModel {
+					return v
+				}
+				advertised = append(advertised, v)
+			}
+		}
+	}
+	suffix := "/" + requestedModel
+	var match string
+	for _, v := range advertised {
+		if strings.HasSuffix(v, suffix) {
+			if match != "" && match != v {
+				return ""
+			}
+			match = v
+		}
+	}
+	return match
 }
 
 func (d *Driver) SendPrompt(_ context.Context, prompt string) error {
 	id := d.nextID.Add(1)
 	d.mu.Lock()
 	d.promptID = id
+	sysPrompt := ""
+	if d.needsSystemPrompt && d.systemPrompt != "" {
+		sysPrompt = d.systemPrompt
+		d.needsSystemPrompt = false
+	}
 	d.mu.Unlock()
+	if sysPrompt != "" {
+		prompt = "<system_instructions>\n" + sysPrompt + "\n</system_instructions>\n\n" + prompt
+	}
 	return d.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
@@ -193,6 +295,14 @@ func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) err
 	var result map[string]any
 	if len(resp.Answers) > 0 {
 		result = map[string]any{"answers": resp.Answers}
+	} else if resp.OptionID != "" {
+		d.dropPermOptions(resp.RequestID)
+		result = map[string]any{
+			"outcome": map[string]any{
+				"outcome":  "selected",
+				"optionId": resp.OptionID,
+			},
+		}
 	} else if resp.Decision == "approve" {
 		optionID := d.pickAllowOption(resp.RequestID)
 		result = map[string]any{
@@ -273,7 +383,31 @@ func (d *Driver) clearPendingInputs() {
 	d.mu.Lock()
 	clear(d.rawIDs)
 	clear(d.permOptions)
+	clear(d.pendingFileChanges)
 	d.mu.Unlock()
+}
+
+func (d *Driver) stashPendingFileChanges(id string, changes []drivers.Event) {
+	if id == "" || len(changes) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.pendingFileChanges == nil {
+		d.pendingFileChanges = make(map[string][]drivers.Event)
+	}
+	d.pendingFileChanges[id] = changes
+	d.mu.Unlock()
+}
+
+func (d *Driver) takePendingFileChanges(id string) []drivers.Event {
+	if id == "" {
+		return nil
+	}
+	d.mu.Lock()
+	changes := d.pendingFileChanges[id]
+	delete(d.pendingFileChanges, id)
+	d.mu.Unlock()
+	return changes
 }
 
 func (d *Driver) closeDone() {
@@ -415,11 +549,108 @@ func (d *Driver) handleLine(line []byte) {
 			d.permOptions[reqID] = opts
 			d.mu.Unlock()
 		}
+		if isReadOnlySkillsPermission(params) {
+			d.mu.Lock()
+			d.rawIDs[reqID] = normalizeRPCID(msg["id"])
+			d.mu.Unlock()
+			_ = d.RespondInput(context.Background(), drivers.InputResponse{
+				RequestID: reqID,
+				Decision:  "approve",
+			})
+			return
+		}
 		d.emitInputRequired(msg["id"], "permission", params)
 	case "elicitation/create", "session/elicitation":
 		d.emitInputRequired(msg["id"], "elicitation", params)
 	case "error":
 		d.emit(drivers.EventError, params)
+	}
+}
+
+const readOnlySkillsRoot = "/run/buddy/skills"
+
+func isUnderReadOnlySkills(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	clean := filepath.Clean(trimmed)
+	return clean == readOnlySkillsRoot || strings.HasPrefix(clean, readOnlySkillsRoot+"/")
+}
+
+func isReadOnlySkillsPermission(params map[string]any) bool {
+	tc, ok := params["toolCall"].(map[string]any)
+	if !ok {
+		return false
+	}
+	kind, _ := tc["kind"].(string)
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case drivers.ToolKindRead, drivers.ToolKindSearch:
+	default:
+		return false
+	}
+	rawInput, _ := tc["rawInput"].(map[string]any)
+	checked := false
+	for _, k := range []string{"filepath", "filePath", "path", "parentDir"} {
+		if p, ok := rawInput[k].(string); ok && strings.TrimSpace(p) != "" {
+			if !isUnderReadOnlySkills(p) {
+				return false
+			}
+			checked = true
+		}
+	}
+	if locs, ok := tc["locations"].([]any); ok {
+		for _, loc := range locs {
+			m, ok := loc.(map[string]any)
+			if !ok {
+				continue
+			}
+			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
+				if !isUnderReadOnlySkills(p) {
+					return false
+				}
+				checked = true
+			}
+		}
+	}
+	return checked
+}
+
+func (d *Driver) takeAllPendingFileChanges() map[string][]drivers.Event {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.pendingFileChanges) == 0 || len(d.rawIDs) > 0 || len(d.permOptions) > 0 {
+		clear(d.pendingFileChanges)
+		return nil
+	}
+	out := make(map[string][]drivers.Event, len(d.pendingFileChanges))
+	for k, v := range d.pendingFileChanges {
+		out[k] = v
+	}
+	clear(d.pendingFileChanges)
+	return out
+}
+
+func (d *Driver) flushPendingFileChanges() {
+	pending := d.takeAllPendingFileChanges()
+	if len(pending) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(pending))
+	for id := range pending {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		for _, ch := range pending[id] {
+			d.emit(ch.Type, ch.Data)
+		}
+		if id != "" {
+			d.emit(drivers.EventToolResult, map[string]any{
+				"id":     id,
+				"status": statusCompleted,
+			})
+		}
 	}
 }
 
@@ -435,12 +666,18 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		d.mu.Unlock()
 		_, hasStopReason := res["stopReason"]
 		if isPrompt || hasStopReason {
-			d.clearPendingInputs()
-			phase := "completed"
+			phase := statusCompleted
 			sr, _ := res["stopReason"].(string)
-			if sr == "error" || sr == drivers.PhaseFailed || sr == "refusal" {
+			switch strings.ToLower(strings.TrimSpace(sr)) {
+			case statusError, drivers.PhaseFailed, "refusal":
 				phase = drivers.PhaseFailed
+			case statusCancelled, "canceled":
+				phase = statusCancelled
 			}
+			if phase == statusCompleted {
+				d.flushPendingFileChanges()
+			}
+			d.clearPendingInputs()
 			statusData := map[string]any{"phase": phase}
 			if sr != "" {
 				statusData["stop_reason"] = sr
@@ -481,6 +718,12 @@ func (d *Driver) resolvePending(id int64, res rpcResult) {
 }
 
 func (d *Driver) handleUpdate(params map[string]any) {
+	d.mu.Lock()
+	promptSent := d.promptID > 0
+	d.mu.Unlock()
+	if !promptSent {
+		return
+	}
 	update, _ := params["update"].(map[string]any)
 	if update == nil {
 		return
@@ -491,16 +734,111 @@ func (d *Driver) handleUpdate(params map[string]any) {
 	case "agent_message_chunk":
 		d.emit(drivers.EventMessage, update)
 	case "plan":
-		d.emit(drivers.EventPlan, update)
-	case "tool_call":
-		d.emit(drivers.EventToolCall, update)
-	case "tool_call_update":
-		if _, hasStatus := update["status"]; !hasStatus {
-			update["delta"] = true
+		if entries, ok := drivers.ExtractPlanEntries(update); ok && len(entries) > 0 {
+			ev := drivers.NewPlanEvent(entries)
+			d.emit(ev.Type, ev.Data)
 		}
-		d.emit(drivers.EventToolResult, update)
+	case "tool_call":
+		d.emitNormalizedTool(drivers.EventToolCall, update, false)
+	case "tool_call_update":
+		_, hasStatus := update["status"]
+		d.emitNormalizedTool(drivers.EventToolResult, update, !hasStatus)
 	case "usage":
 		d.emit(drivers.EventUsage, update)
+	}
+}
+
+func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isDelta bool) {
+	input := drivers.ExtractToolInput(update)
+	if entries, ok := drivers.ExtractPlanEntries(input); ok {
+		if len(entries) > 0 {
+			ev := drivers.NewPlanEvent(entries)
+			d.emit(ev.Type, ev.Data)
+		}
+		return
+	}
+	id := drivers.ExtractToolID(update)
+	if !isDelta {
+		if isTerminalToolSuccess(eventType, update, isDelta) {
+			pending := d.takePendingFileChanges(id)
+			changes := drivers.ExtractFileChanges(id, update)
+			if len(changes) == 0 {
+				changes = pending
+			}
+			for _, ch := range changes {
+				d.emit(ch.Type, ch.Data)
+			}
+		} else if isTerminalToolFailure(update) {
+			_ = d.takePendingFileChanges(id)
+		} else if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
+			d.stashPendingFileChanges(id, changes)
+		}
+	}
+	norm := drivers.NormalizeToolData(update)
+	if isDelta {
+		norm["delta"] = true
+	}
+	if norm["kind"] == drivers.ToolKindSubagent {
+		name, _ := norm["name"].(string)
+		status, _ := norm["status"].(string)
+		if status == "" {
+			if eventType == drivers.EventToolResult && !isDelta {
+				status = statusCompleted
+			} else {
+				status = "running"
+			}
+		}
+		input := drivers.ExtractToolInput(norm)
+		task := ""
+		if desc, ok := input["description"].(string); ok {
+			task = desc
+		}
+		resp := ""
+		if out, ok := norm["output"].(string); ok {
+			resp = out
+		}
+		ev := drivers.NewSubagentEvent(id, name, status, task, resp)
+		d.emit(ev.Type, ev.Data)
+		return
+	}
+	d.emit(eventType, norm)
+}
+
+const (
+	statusCompleted = "completed"
+	statusCancelled = "cancelled"
+	statusError     = "error"
+)
+
+func isTerminalToolFailure(update map[string]any) bool {
+	if isErr, _ := update["is_error"].(bool); isErr {
+		return true
+	}
+	if errVal, hasErr := update["error"]; hasErr && errVal != nil {
+		return true
+	}
+	status, _ := update["status"].(string)
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case drivers.PhaseFailed, statusError, statusCancelled, "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTerminalToolSuccess(_ string, update map[string]any, isDelta bool) bool {
+	if isDelta {
+		return false
+	}
+	if isTerminalToolFailure(update) {
+		return false
+	}
+	status, _ := update["status"].(string)
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case statusCompleted, "succeeded", "done":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -517,14 +855,8 @@ func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
 	d.mu.Lock()
 	d.rawIDs[reqID] = normalizeRPCID(id)
 	d.mu.Unlock()
-	data := map[string]any{
-		"request_id": reqID,
-		"kind":       kind,
-	}
-	for k, v := range params {
-		data[k] = v
-	}
-	d.emit(drivers.EventInputRequired, data)
+	ev := drivers.NewInputRequiredEvent(reqID, kind, params)
+	d.emit(ev.Type, ev.Data)
 }
 
 func (d *Driver) emit(kind string, data map[string]any) {

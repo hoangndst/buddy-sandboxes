@@ -845,16 +845,18 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
 
 	hash, err := BuildProviderBinding(ctx, d.providerCredentials, d.brokerCapabilities, ProviderBindingParams{
-		UserID:       task.UserID,
-		Namespace:    task.Namespace,
-		SandboxName:  sbxName,
-		CreationID:   creationID,
-		Provider:     provider,
-		CredentialID: credID,
-		Model:        model,
-		ExpiresAt:    expiresAt,
-		TaskID:       task.ID,
-		ExecutionID:  exec.ID,
+		UserID:                   task.UserID,
+		Namespace:                task.Namespace,
+		SandboxName:              sbxName,
+		CreationID:               creationID,
+		Provider:                 provider,
+		CredentialID:             credID,
+		Model:                    model,
+		ExpiresAt:                expiresAt,
+		TaskID:                   task.ID,
+		ExecutionID:              exec.ID,
+		HarnessSupportedAPIModes: plan.SupportedAPIModes,
+		HarnessPreferredAPIMode:  plan.PreferredAPIMode,
 	}, sbx)
 	if err != nil {
 		var pErr *ProviderBindingError
@@ -1075,6 +1077,8 @@ func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *s
 		RequiresWorkspace:    h.RequiresWorkspace,
 		ModelAllowlist:       h.ModelAllowlist,
 		AllowedNamespaces:    h.AllowedNamespaces,
+		SupportedAPIModes:    h.SupportedAPIModes,
+		PreferredAPIMode:     h.PreferredAPIMode,
 		Builtin:              h.Builtin,
 		SpecVersion:          h.SpecVersion,
 		RequirePinnedDigests: customCfg.RequirePinnedDigests,

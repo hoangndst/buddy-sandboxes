@@ -18,6 +18,7 @@ const (
 	EventToolCall      = "tool_call"
 	EventToolResult    = "tool_result"
 	EventFileChange    = "file_change"
+	EventSubagent      = "subagent"
 	EventUsage         = "usage"
 	EventWarning       = "warning"
 	EventError         = "error"
@@ -34,6 +35,27 @@ const (
 	PhaseFailed          = "failed"
 )
 
+// Canonical ACP-aligned tool kinds emitted on tool_call and tool_result events.
+const (
+	ToolKindRead     = "read"
+	ToolKindEdit     = "edit"
+	ToolKindDelete   = "delete"
+	ToolKindMove     = "move"
+	ToolKindSearch   = "search"
+	ToolKindExecute  = "execute"
+	ToolKindThink    = "think"
+	ToolKindFetch    = "fetch"
+	ToolKindSubagent = "subagent"
+	ToolKindOther    = "other"
+)
+
+// PlanEntry represents one step inside a canonical plan snapshot event.
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status"`
+	Priority string `json:"priority,omitempty"`
+}
+
 // Event is a normalized event produced by any driver.
 // Incremental output chunks (for example long-running tool commands) carry data["delta"] = true.
 type Event struct {
@@ -43,18 +65,20 @@ type Event struct {
 
 // RunConfig configures a driver session.
 type RunConfig struct {
-	Binary    string
-	Args      []string
-	WorkDir   string
-	Env       []string
-	SessionID string
-	Model     string
+	Binary       string
+	Args         []string
+	WorkDir      string
+	Env          []string
+	SessionID    string
+	Model        string
+	SystemPrompt string
 }
 
 // InputResponse carries a user decision or elicitation answer back to the driver.
 type InputResponse struct {
 	RequestID string         `json:"request_id"`
-	Decision  string         `json:"decision,omitempty"` // "approve" | "deny"
+	Decision  string         `json:"decision,omitempty"`  // "approve" | "deny"
+	OptionID  string         `json:"option_id,omitempty"` // opaque harness option identifier
 	Answers   map[string]any `json:"answers,omitempty"`
 	Message   string         `json:"message,omitempty"`
 }
@@ -64,6 +88,7 @@ type ControlFrame struct {
 	Type      string         `json:"type"`
 	RequestID string         `json:"request_id,omitempty"`
 	Decision  string         `json:"decision,omitempty"`
+	OptionID  string         `json:"option_id,omitempty"`
 	Answers   map[string]any `json:"answers,omitempty"`
 	Message   string         `json:"message,omitempty"`
 }

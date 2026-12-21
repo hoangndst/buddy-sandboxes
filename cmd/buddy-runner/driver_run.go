@@ -51,6 +51,7 @@ func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
 			_ = d.RespondInput(ctx, drivers.InputResponse{
 				RequestID: frame.RequestID,
 				Decision:  frame.Decision,
+				OptionID:  frame.OptionID,
 				Answers:   frame.Answers,
 				Message:   frame.Message,
 			})

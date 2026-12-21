@@ -37,6 +37,8 @@ type HarnessSpec struct {
 	RequiresWorkspace    bool     `json:"requires_workspace,omitempty"`
 	ModelAllowlist       []string `json:"model_allowlist,omitempty"`
 	AllowedNamespaces    []string `json:"allowed_namespaces,omitempty"`
+	SupportedAPIModes    []string `json:"supported_api_modes,omitempty"`
+	PreferredAPIMode     string   `json:"preferred_api_mode,omitempty"`
 	Builtin              bool     `json:"builtin,omitempty"`
 	SpecVersion          string   `json:"spec_version"`
 	RequirePinnedDigests bool     `json:"-"`
@@ -228,5 +230,6 @@ func HarnessFromEnv(harnessType string) *HarnessSpec {
 func cloneHarnessSpec(spec HarnessSpec) HarnessSpec {
 	spec.ModelAllowlist = slices.Clone(spec.ModelAllowlist)
 	spec.AllowedNamespaces = slices.Clone(spec.AllowedNamespaces)
+	spec.SupportedAPIModes = slices.Clone(spec.SupportedAPIModes)
 	return spec
 }

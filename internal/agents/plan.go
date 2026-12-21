@@ -144,6 +144,8 @@ type RunPlan struct {
 	SessionFingerprint         string
 	Image                      string
 	Provider                   string
+	SupportedAPIModes          []string
+	PreferredAPIMode           string
 	Command                    []string
 	TaskJSON                   []byte
 	PromptText                 []byte
@@ -566,11 +568,13 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 	}
 
 	return RunPlan{
-		Image:      image,
-		Provider:   provider,
-		Command:    command,
-		TaskJSON:   taskJSON,
-		PromptText: promptBytes, HistoryPrompt: historyPrompt, SessionFingerprint: fingerprint,
+		Image:             image,
+		Provider:          provider,
+		SupportedAPIModes: append([]string(nil), spec.SupportedAPIModes...),
+		PreferredAPIMode:  spec.PreferredAPIMode,
+		Command:           command,
+		TaskJSON:          taskJSON,
+		PromptText:        promptBytes, HistoryPrompt: historyPrompt, SessionFingerprint: fingerprint,
 		SystemPromptText:           sysPromptBytes,
 		MemoryText:                 memoryBytes,
 		RequiresWorkspace:          requiresWorkspace,

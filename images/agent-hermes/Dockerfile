@@ -18,7 +18,7 @@ RUN mkdir -p /opt/hermes \
     && rm /tmp/hermes-agent.tar.gz \
     && printf 'pillow==13.0.0\n' > /opt/hermes/dependency-overrides.txt \
     && /opt/hermes/bootstrap/bin/uv pip install --python /opt/hermes/venv/bin/python \
-       --override /opt/hermes/dependency-overrides.txt -e '/opt/hermes[acp]' \
+       --override /opt/hermes/dependency-overrides.txt pyyaml -e '/opt/hermes[acp]' \
     && chown -R sandbox:sandbox /opt/hermes /home/sandbox
 
 COPY images/agent-hermes/hermes-wrapper.sh /usr/local/bin/hermes

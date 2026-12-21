@@ -27,11 +27,36 @@ func (p *Postgres) ExecutionEventTotals(ctx context.Context, id string) (EventTo
 }
 
 func (p *Postgres) AppendExecutionEvents(ctx context.Context, id string, events []ExecutionEvent) error {
-	_, err := p.Pool.CopyFrom(ctx, pgx.Identifier{"execution_events"}, []string{"execution_id", "seq", "type", "data", "created_at"}, pgx.CopyFromSlice(len(events), func(i int) ([]any, error) {
-		e := events[i]
-		return []any{id, e.Seq, e.Type, e.Data, e.TS}, nil
-	}))
-	return err
+	if len(events) == 0 {
+		return nil
+	}
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var exists int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM executions WHERE id = $1 FOR UPDATE`, id).Scan(&exists); err != nil {
+		return err
+	}
+	var baseSeq int
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM execution_events WHERE execution_id = $1`, id).Scan(&baseSeq); err != nil {
+		return err
+	}
+	_, err = tx.CopyFrom(
+		ctx,
+		pgx.Identifier{"execution_events"},
+		[]string{"execution_id", "seq", "type", "data", "created_at"},
+		pgx.CopyFromSlice(len(events), func(i int) ([]any, error) {
+			e := events[i]
+			return []any{id, baseSeq + 1 + i, e.Type, e.Data, e.TS}, nil
+		}),
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *Postgres) ExecutionEvents(ctx context.Context, id string, after int) ([]ExecutionEvent, error) {

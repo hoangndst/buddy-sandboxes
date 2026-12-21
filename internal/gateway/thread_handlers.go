@@ -248,13 +248,14 @@ func (h *TaskHandlers) GetThreadHandler(w http.ResponseWriter, r *http.Request, 
 	respTurns := make([]apiv1.ThreadTurnResponse, 0, len(turns))
 	for _, turn := range turns {
 		respTurns = append(respTurns, apiv1.ThreadTurnResponse{
-			TaskID:      turn.TaskID,
-			ExecutionID: turn.ExecutionID,
-			Prompt:      turn.Prompt,
-			Response:    turn.Response,
-			Status:      turn.Status,
-			CreatedAt:   turn.CreatedAt,
-			CompletedAt: turn.CompletedAt,
+			TaskID:          turn.TaskID,
+			ExecutionID:     turn.ExecutionID,
+			ExecutionStatus: turn.ExecutionStatus,
+			Prompt:          turn.Prompt,
+			Response:        turn.Response,
+			Status:          turn.Status,
+			CreatedAt:       turn.CreatedAt,
+			CompletedAt:     turn.CompletedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, apiv1.GetThreadResponse{

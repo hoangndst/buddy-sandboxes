@@ -669,3 +669,125 @@ func TestRecoverStuckSuspendingThreadsExclusiveClaimPostgres(t *testing.T) {
 		t.Fatalf("expected 0 claimed threads on immediate second call, got %+v", second)
 	}
 }
+
+func TestCancelAndBudgetExceededReleaseWarmStateAndPendingInput(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ctx := t.Context()
+	ns := fmt.Sprintf("ns-cancel-release-%d", time.Now().UnixNano())
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry (name, display_name) VALUES ($1, $1)`, ns); err != nil {
+		t.Fatalf("insert namespace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	agentID := fmt.Sprintf("agt-cancel-release-%d", time.Now().UnixNano())
+	harnessCodex := testHarnessCodex
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:             agentID,
+		Name:           "Cancel Release Agent",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	th, err := db.CreateThread(ctx, &Thread{
+		ID:            fmt.Sprintf("thr-cancel-release-%d", time.Now().UnixNano()),
+		Namespace:     ns,
+		UserID:        &userID,
+		AgentID:       &agentID,
+		WorkspaceName: "ws-cancel-release",
+		Status:        ThreadStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	task1 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 1", 1)
+	claim1 := mustClaimExecution(t, db, "worker-1")
+	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-cancel-release"); err != nil {
+		t.Fatalf("SetThreadRunningTurn: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		UPDATE executions
+		SET status = 'waiting_for_input', pending_input_request_id = 'req-0'
+		WHERE id = $1
+	`, claim1.ID); err != nil {
+		t.Fatalf("set waiting_for_input: %v", err)
+	}
+
+	// CancelTask alone (without CompleteExecution, as happens after detach) must unblock the thread.
+	if err := db.CancelTask(ctx, task1.ID); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	gotExec, err := db.GetExecution(ctx, claim1.ID)
+	if err != nil {
+		t.Fatalf("GetExecution: %v", err)
+	}
+	if gotExec.PendingInputRequestID != "" {
+		t.Fatalf("expected cleared pending_input_request_id after cancel, got %q", gotExec.PendingInputRequestID)
+	}
+	gotTh, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	if gotTh.WarmState != ThreadWarmStateIdleWarm || gotTh.IdleExpiresAt == nil {
+		t.Fatalf("expected idle_warm immediately after CancelTask, got %+v", gotTh)
+	}
+
+	// Follow-up turn must be claimable immediately, and MarkTaskBudgetExceeded must also release it.
+	task2 := mustCreateThreadTask(t, db, userID, ns, th.ID, agentID, "Turn 2", 2)
+	claim2 := mustClaimExecution(t, db, "worker-2")
+	if claim2.TaskID != task2.ID {
+		t.Fatalf("expected follow-up task %s to be claimed, got %s", task2.ID, claim2.TaskID)
+	}
+	if err := db.SetThreadRunningTurn(ctx, th.ID, "sbx-cancel-release"); err != nil {
+		t.Fatalf("SetThreadRunningTurn (turn 2): %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		UPDATE executions
+		SET status = 'waiting_for_input', pending_input_request_id = 'req-1'
+		WHERE id = $1
+	`, claim2.ID); err != nil {
+		t.Fatalf("set waiting_for_input (turn 2): %v", err)
+	}
+	if _, err := db.MarkTaskBudgetExceeded(ctx, task2.ID, "cost limit exceeded"); err != nil {
+		t.Fatalf("MarkTaskBudgetExceeded: %v", err)
+	}
+	gotExec2, err := db.GetExecution(ctx, claim2.ID)
+	if err != nil {
+		t.Fatalf("GetExecution (turn 2): %v", err)
+	}
+	if gotExec2.PendingInputRequestID != "" {
+		t.Fatalf("expected cleared pending_input_request_id after budget exceeded, got %q", gotExec2.PendingInputRequestID)
+	}
+	gotTh2, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread (turn 2): %v", err)
+	}
+	if gotTh2.WarmState != ThreadWarmStateIdleWarm || gotTh2.IdleExpiresAt == nil {
+		t.Fatalf("expected idle_warm immediately after MarkTaskBudgetExceeded, got %+v", gotTh2)
+	}
+
+	// ReapOrphanExecutions must self-heal a thread stuck in running_turn with no active execution.
+	if _, err := db.Pool.Exec(ctx, `
+		UPDATE threads
+		SET warm_state = 'running_turn', idle_expires_at = NULL, updated_at = NOW() - interval '2 minutes'
+		WHERE id = $1
+	`, th.ID); err != nil {
+		t.Fatalf("simulate stuck running_turn: %v", err)
+	}
+	if _, err := db.ReapOrphanExecutions(ctx, 5*time.Minute); err != nil {
+		t.Fatalf("ReapOrphanExecutions: %v", err)
+	}
+	healed, err := db.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after reap: %v", err)
+	}
+	if healed.WarmState != ThreadWarmStateIdleWarm || healed.IdleExpiresAt == nil {
+		t.Fatalf("expected ReapOrphanExecutions to heal stuck running_turn to idle_warm, got %+v", healed)
+	}
+}
