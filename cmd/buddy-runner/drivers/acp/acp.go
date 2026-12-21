@@ -700,6 +700,29 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 	if isDelta {
 		norm["delta"] = true
 	}
+	if norm["kind"] == drivers.ToolKindSubagent {
+		name, _ := norm["name"].(string)
+		status, _ := norm["status"].(string)
+		if status == "" {
+			if eventType == drivers.EventToolResult && !isDelta {
+				status = statusCompleted
+			} else {
+				status = "running"
+			}
+		}
+		input := drivers.ExtractToolInput(norm)
+		task := ""
+		if desc, ok := input["description"].(string); ok {
+			task = desc
+		}
+		resp := ""
+		if out, ok := norm["output"].(string); ok {
+			resp = out
+		}
+		ev := drivers.NewSubagentEvent(id, name, status, task, resp)
+		d.emit(ev.Type, ev.Data)
+		return
+	}
 	d.emit(eventType, norm)
 }
 

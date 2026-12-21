@@ -51,6 +51,33 @@ func NewFileChangeEvent(id, path, op, diff, status string) Event {
 	}
 }
 
+// NewSubagentEvent returns a canonical subagent event keyed by invocation id.
+func NewSubagentEvent(id, name, status, task, response string) Event {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		cleanID = strings.TrimSpace(name)
+	}
+	if status == "" {
+		status = statusInProgress
+	}
+	data := map[string]any{
+		"key":    "subagent:" + cleanID,
+		"id":     cleanID,
+		"name":   strings.TrimSpace(name),
+		"status": status,
+	}
+	if strings.TrimSpace(task) != "" {
+		data["task"] = strings.TrimSpace(task)
+	}
+	if response != "" {
+		data["response"] = response
+	}
+	return Event{
+		Type: EventSubagent,
+		Data: data,
+	}
+}
+
 // ExtractToolID resolves a stable tool invocation identifier from harness payloads.
 func ExtractToolID(data map[string]any) string {
 	for _, key := range []string{"id", "toolCallId", "tool_call_id", "tool_use_id", "itemId", "call_id"} {

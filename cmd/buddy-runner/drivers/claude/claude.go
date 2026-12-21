@@ -348,6 +348,16 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 				"name":  name,
 				"input": block["input"],
 			})
+			if payload["kind"] == drivers.ToolKindSubagent {
+				id := drivers.ExtractToolID(payload)
+				task := ""
+				if desc, ok := input["description"].(string); ok {
+					task = desc
+				}
+				ev := drivers.NewSubagentEvent(id, name, "running", task, "")
+				d.emit(ev.Type, ev.Data)
+				continue
+			}
 			if changes := drivers.ExtractFileChanges(drivers.ExtractToolID(payload), payload); len(changes) > 0 {
 				d.stashPendingFileChanges(drivers.ExtractToolID(payload), changes)
 			}

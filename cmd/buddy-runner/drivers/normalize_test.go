@@ -168,6 +168,15 @@ func TestParseApplyPatchAndExtractFileChanges(t *testing.T) {
 		t.Fatalf("unexpected metadata.files events: %+v", metaEvents)
 	}
 
+	sub := NewSubagentEvent("sa-1", "Audit", statusCompleted, "Check edge cases", "All clear")
+	if sub.Type != EventSubagent ||
+		sub.Data["key"] != "subagent:sa-1" ||
+		sub.Data["status"] != statusCompleted ||
+		sub.Data["task"] != "Check edge cases" ||
+		sub.Data["response"] != "All clear" {
+		t.Fatalf("unexpected subagent event: %+v", sub)
+	}
+
 	diffEvents := ExtractFileChanges("call-2", map[string]any{
 		"content": []any{
 			map[string]any{

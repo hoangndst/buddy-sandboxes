@@ -18,6 +18,7 @@ const (
 	EventToolCall      = "tool_call"
 	EventToolResult    = "tool_result"
 	EventFileChange    = "file_change"
+	EventSubagent      = "subagent"
 	EventUsage         = "usage"
 	EventWarning       = "warning"
 	EventError         = "error"
