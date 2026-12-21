@@ -476,12 +476,7 @@ export function ExecutionActivity({
           }
           case "input_required": {
             if (answered.has(d.request_id)) return null;
-            const superseded = rows.some(
-              ([, f]) =>
-                f.seq > seq &&
-                (f.type === "tool_call" || f.type === "input_required"),
-            );
-            if (isFinished || superseded) {
+            if (isFinished) {
               if (inline) return null;
               return <StatusBadge key={key} status="cancelled" label="Expired" />;
             }
