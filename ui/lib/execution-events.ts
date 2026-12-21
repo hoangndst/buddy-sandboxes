@@ -136,7 +136,11 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
   const frame = normalizeEvent(raw);
   const { seq, type, data } = frame;
   const tool = type === "tool_call" || type === "tool_result";
-  const last = [...rows.entries()].at(-1);
+  const lastVisibleText = [...rows.entries()]
+    .reverse()
+    .find(
+      ([, f]) => f.type !== "log" && f.type !== "status" && f.type !== "usage",
+    );
   const textPart = ["message", "reasoning"].includes(type);
   const lastInputResponse = Math.max(
     0,
@@ -169,10 +173,10 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
             : textPart && data.id
               ? type + ":" + data.id
               : textPart &&
-                  last?.[1].type === type &&
-                  !last[1].data.id &&
-                  !last[1].data.final
-                ? last[0]
+                  lastVisibleText?.[1].type === type &&
+                  !lastVisibleText[1].data.id &&
+                  !lastVisibleText[1].data.final
+                ? lastVisibleText[0]
                 : ["plan", "usage", "status"].includes(type)
                   ? type
                   : String(seq);

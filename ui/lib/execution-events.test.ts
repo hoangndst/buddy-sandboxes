@@ -268,3 +268,14 @@ test("folds canonical subagent events by id and omits absent token counts", () =
   assert.equal(sa?.data.outputTokens, undefined);
   assert.equal(sa?.data.cachedTokens, undefined);
 });
+
+test("keeps streaming message chunks joined across interleaved log events", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, { seq: 1, type: "message", data: { text: "Created `math" } });
+  foldEvent(rows, { seq: 2, type: "message", data: { text: "_util" } });
+  foldEvent(rows, { seq: 3, type: "log", data: { stream: "stderr", text: "debug line" } });
+  foldEvent(rows, { seq: 4, type: "message", data: { text: ".py` with `double(x)`." } });
+  const msgs = [...rows.values()].filter((f) => f.type === "message");
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].data.text, "Created `math_util.py` with `double(x)`.");
+});
