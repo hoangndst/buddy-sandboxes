@@ -4,8 +4,10 @@ import {
   answeredInputIDs,
   foldEvent,
   inputTargetLabel,
+  isInputAnswered,
   isTerminalPhase,
   isWaitingPhase,
+  lastInputResponseSeqs,
   normalizeEvent,
   type Frame,
 } from "./execution-events.ts";
@@ -335,4 +337,20 @@ test("normalizes numeric request_id, deduplicates input_required, and extracts n
   );
   foldEvent(rows, { seq: 12, type: "input_response", data: { request_id: "7", decision: "approve" } });
   assert.equal(answeredInputIDs([...rows.entries()]).has("7"), true);
+});
+
+test("re-emitted request_id after cold resume stays unanswered until a newer response arrives", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, { seq: 43, type: "input_required", data: { request_id: "0", kind: "permission" } });
+  assert.equal(isInputAnswered(rows.get("input:0")!, lastInputResponseSeqs([...rows.entries()])), false);
+
+  foldEvent(rows, { seq: 48, type: "input_response", data: { request_id: "0", option_id: "always" } });
+  assert.equal(isInputAnswered(rows.get("input:0")!, lastInputResponseSeqs([...rows.entries()])), true);
+
+  // Cold resume restarts RPC counter at "0" -> seq 56 must be treated as a new unanswered prompt.
+  foldEvent(rows, { seq: 56, type: "input_required", data: { request_id: "0", kind: "permission" } });
+  assert.equal(isInputAnswered(rows.get("input:0")!, lastInputResponseSeqs([...rows.entries()])), false);
+
+  foldEvent(rows, { seq: 62, type: "input_response", data: { request_id: "0", decision: "approve" } });
+  assert.equal(isInputAnswered(rows.get("input:0")!, lastInputResponseSeqs([...rows.entries()])), true);
 });

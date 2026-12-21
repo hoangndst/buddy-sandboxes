@@ -83,13 +83,32 @@ export function inputTargetLabel(data: EventData): string {
     ) ?? ""
   );
 }
-export function answeredInputIDs(rows: [string, Frame][]): Set<string> {
-  const out = new Set<string>();
+export function lastInputResponseSeqs(rows: [string, Frame][]): Map<string, number> {
+  const out = new Map<string, number>();
   for (const [, f] of rows) {
     if (f.type !== "input_response") continue;
     const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
-    if (reqID) out.add(reqID);
+    if (!reqID) continue;
+    const prev = out.get(reqID) ?? -1;
+    if (f.seq > prev) out.set(reqID, f.seq);
   }
+  return out;
+}
+export function isInputAnswered(
+  frame: Frame,
+  responseSeqs: Map<string, number>,
+): boolean {
+  const reqID = normalizeRequestID(
+    frame.data.request_id ?? frame.data.requestId,
+  );
+  if (!reqID) return false;
+  const respSeq = responseSeqs.get(reqID);
+  return respSeq !== undefined && respSeq > frame.seq;
+}
+export function answeredInputIDs(rows: [string, Frame][]): Set<string> {
+  const out = new Set<string>();
+  const responseSeqs = lastInputResponseSeqs(rows);
+  for (const [id] of responseSeqs) out.add(id);
   return out;
 }
 export function eventText(value: unknown): string {

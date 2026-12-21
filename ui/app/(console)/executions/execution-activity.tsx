@@ -29,12 +29,13 @@ import {
 } from "@/components/ui/collapsible";
 
 import {
-  answeredInputIDs,
   eventText,
   foldEvent,
   inputTargetLabel,
+  isInputAnswered,
   isTerminalPhase,
   isWaitingPhase,
+  lastInputResponseSeqs,
   normalizeRequestID,
   type Frame,
 } from "@/lib/execution-events";
@@ -200,7 +201,7 @@ export function ExecutionActivity({
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
   const { rows, status, retry } = useExecutionEvents(id, live || resuming);
-  const answered = answeredInputIDs(rows);
+  const responseSeqs = lastInputResponseSeqs(rows);
   const inputLabels = new Map<string, string>();
   for (const [, f] of rows) {
     if (f.type !== "input_required") continue;
@@ -243,7 +244,7 @@ export function ExecutionActivity({
   const pendingInputs = rows.filter(([, f]) => {
     if (f.type !== "input_required") return false;
     const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
-    return Boolean(reqID) && !answered.has(reqID!);
+    return Boolean(reqID) && !isInputAnswered(f, responseSeqs);
   });
   const firstFileChangeKey = rows.find(([, f]) => f.type === "file_change")?.[0];
   const groupedFileChanges = rows
@@ -476,7 +477,11 @@ export function ExecutionActivity({
           }
           case "input_required": {
             const reqID = normalizeRequestID(d.request_id ?? d.requestId);
-            if (!reqID || answered.has(reqID)) return null;
+            if (
+              !reqID ||
+              isInputAnswered({ seq, type, data: d }, responseSeqs)
+            )
+              return null;
             // Active approvals/questions render in the pinned slot below so parallel
             // tool outputs never bury them mid-timeline.
             if (!isFinished) return null;
