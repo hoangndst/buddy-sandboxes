@@ -21,7 +21,6 @@ import {
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import {
   Collapsible,
   CollapsibleContent,
@@ -46,7 +45,7 @@ import {
 import { Plan } from "@/components/ai-elements/plan";
 import { StatusBadge } from "@/components/status-badge";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
-import { Trace } from "@/components/ui/trace";
+import { Trace, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { Context } from "@/components/ai-elements/context";
 import { FileTree } from "@/components/ai-elements/file-tree";
 import { Terminal } from "@/components/ai-elements/terminal";
@@ -316,10 +315,9 @@ export function ExecutionActivity({
         />
       )}
       {inline && (live || resuming) && !hasVisibleContent && !waking && (
-        <p className="inline-flex items-center gap-2 text-xs text-muted-foreground animate-pulse">
-          <Spinner />
-          {workingLabel}
-        </p>
+        <TraceLine status="running">
+          <TraceTitle>{workingLabel}</TraceTitle>
+        </TraceLine>
       )}
       {!rows.length && initialStatus && !inline && (
         <StatusBadge status={initialStatus} />
