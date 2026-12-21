@@ -716,6 +716,9 @@
           "defaultModel": {
             "type": "string"
           },
+          "discoveredCapabilities": {
+            "$ref": "#/components/schemas/DiscoveredCapabilities"
+          },
           "id": {
             "type": "string"
           },
@@ -810,6 +813,34 @@
         "required": [
           "userCode"
         ],
+        "type": "object"
+      },
+      "DiscoveredCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "chatCompletions": {
+            "type": "string"
+          },
+          "probedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recommendedApiMode": {
+            "type": "string"
+          },
+          "responsesApi": {
+            "type": "string"
+          },
+          "supportedApiModes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "EffectiveWorkspace": {
@@ -2902,6 +2933,9 @@
             "type": "string"
           },
           "executionId": {
+            "type": "string"
+          },
+          "executionStatus": {
             "type": "string"
           },
           "prompt": {
