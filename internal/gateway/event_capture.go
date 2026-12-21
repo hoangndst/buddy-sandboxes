@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"strings"
@@ -21,9 +22,11 @@ type eventWriter interface {
 }
 
 const (
-	eventTypeStatus  = "status"
-	eventTypeMessage = "message"
-	eventTypeLog     = "log"
+	eventTypeStatus        = "status"
+	eventTypeMessage       = "message"
+	eventTypeLog           = "log"
+	eventTypeInputRequired = "input_required"
+	eventTypeInputResponse = "input_response"
 )
 
 type capture struct {
@@ -316,7 +319,7 @@ func (w *lineCapture) line(line []byte) {
 	}
 	switch event.Type {
 	case eventTypeStatus, "tool_call", "tool_result", eventTypeMessage, "reasoning", "usage", "plan", "file_change",
-		"input_required", "input_response", "warning", "error", eventTypeLog:
+		eventTypeInputRequired, eventTypeInputResponse, "warning", "error", eventTypeLog:
 	default:
 		w.warn("Unknown runner event")
 		w.plain(payload)
@@ -338,10 +341,38 @@ func (w *lineCapture) line(line []byte) {
 			event.Data[key] = strings.ReplaceAll(s, "\x00", "�")
 		}
 	}
+	if event.Type == eventTypeInputRequired || event.Type == eventTypeInputResponse {
+		if reqID := normalizeRequestID(event.Data["request_id"]); reqID != "" {
+			event.Data["request_id"] = reqID
+			if event.Type == eventTypeInputRequired {
+				event.Data["key"] = "input:" + reqID
+			}
+		}
+	}
 	w.sink.emit(event.Type, event.Data)
-	if event.Type == "input_required" && w.onInputRequired != nil {
-		if reqID, ok := event.Data["request_id"].(string); ok && reqID != "" {
+	if event.Type == eventTypeInputRequired && w.onInputRequired != nil {
+		if reqID := normalizeRequestID(event.Data["request_id"]); reqID != "" {
 			w.onInputRequired(reqID)
 		}
+	}
+}
+
+func normalizeRequestID(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(val)
+	case float64:
+		if val == float64(int64(val)) {
+			return fmt.Sprintf("%d", int64(val))
+		}
+		return fmt.Sprintf("%g", val)
+	default:
+		s := strings.TrimSpace(fmt.Sprint(val))
+		if s == "<nil>" {
+			return ""
+		}
+		return s
 	}
 }

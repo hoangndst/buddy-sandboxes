@@ -205,3 +205,35 @@ func TestNormalizeToolData(t *testing.T) {
 		t.Fatalf("command = %v, want python3 -m unittest -v", got["command"])
 	}
 }
+
+func TestNewInputRequiredEvent(t *testing.T) {
+	ev := NewInputRequiredEvent("42", "permission", map[string]any{
+		"request_id": "evil-override",
+		"kind":       "other",
+		"toolCall": map[string]any{
+			"title": "/run/buddy/skills",
+			"rawInput": map[string]any{
+				"filepath": "/run/buddy/skills/manifest.json",
+			},
+		},
+		"reason": "Need access to skills manifest",
+	})
+	if ev.Type != EventInputRequired {
+		t.Fatalf("type = %q, want %q", ev.Type, EventInputRequired)
+	}
+	if ev.Data["request_id"] != "42" || ev.Data["key"] != "input:42" {
+		t.Fatalf("canonical request_id/key overwritten: %+v", ev.Data)
+	}
+	if ev.Data["kind"] != "permission" || ev.Data["raw_kind"] != "other" {
+		t.Fatalf("canonical kind overwritten: %+v", ev.Data)
+	}
+	if ev.Data["command"] != "/run/buddy/skills/manifest.json" {
+		t.Fatalf("command = %v, want /run/buddy/skills/manifest.json", ev.Data["command"])
+	}
+	if ev.Data["tool"] != "/run/buddy/skills" {
+		t.Fatalf("tool = %v, want /run/buddy/skills", ev.Data["tool"])
+	}
+	if ev.Data["prompt"] != "Need access to skills manifest" {
+		t.Fatalf("prompt = %v, want Need access to skills manifest", ev.Data["prompt"])
+	}
+}

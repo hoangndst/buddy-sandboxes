@@ -544,14 +544,8 @@ func (d *Driver) emitInputRequired(id any, kind string, params map[string]any) {
 	d.mu.Lock()
 	d.rawIDs[reqID] = normalizeRPCID(id)
 	d.mu.Unlock()
-	data := map[string]any{
-		"request_id": reqID,
-		"kind":       kind,
-	}
-	for k, v := range params {
-		data[k] = v
-	}
-	d.emit(drivers.EventInputRequired, data)
+	ev := drivers.NewInputRequiredEvent(reqID, kind, params)
+	d.emit(ev.Type, ev.Data)
 }
 
 func (d *Driver) emit(kind string, data map[string]any) {

@@ -78,6 +78,71 @@ func NewSubagentEvent(id, name, status, task, response string) Event {
 	}
 }
 
+// NewInputRequiredEvent returns a canonical input_required event keyed by request_id.
+// Harness params are copied first so canonical request_id and kind can never be overwritten.
+func NewInputRequiredEvent(reqID, kind string, params map[string]any) Event {
+	cleanID := strings.TrimSpace(reqID)
+	cleanKind := strings.TrimSpace(kind)
+	if cleanKind == "" {
+		cleanKind = "permission"
+	}
+	data := make(map[string]any, len(params)+4)
+	maps.Copy(data, params)
+	if rawKind, ok := data["kind"].(string); ok && rawKind != "" && rawKind != cleanKind {
+		data["raw_kind"] = rawKind
+	}
+	if _, hasCmd := data["command"]; !hasCmd {
+		if cmd := extractInputCommand(params); cmd != "" {
+			data["command"] = cmd
+		}
+	}
+	if _, hasTool := data["tool"]; !hasTool {
+		if tc, ok := params["toolCall"].(map[string]any); ok {
+			if title, ok := tc["title"].(string); ok && strings.TrimSpace(title) != "" {
+				data["tool"] = strings.TrimSpace(title)
+			}
+		}
+	}
+	if _, hasPrompt := data["prompt"]; !hasPrompt {
+		for _, k := range []string{"question", "message", "reason"} {
+			if s, ok := params[k].(string); ok && strings.TrimSpace(s) != "" {
+				data["prompt"] = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	data["key"] = "input:" + cleanID
+	data["request_id"] = cleanID
+	data["kind"] = cleanKind
+	return Event{
+		Type: EventInputRequired,
+		Data: data,
+	}
+}
+
+func extractInputCommand(params map[string]any) string {
+	for _, k := range []string{"command", "filepath", "filePath", "path"} {
+		if s, ok := params[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	tc, ok := params["toolCall"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if rawInput, ok := tc["rawInput"].(map[string]any); ok {
+		for _, k := range []string{"command", "filepath", "filePath", "path"} {
+			if s, ok := rawInput[k].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	if title, ok := tc["title"].(string); ok && strings.TrimSpace(title) != "" {
+		return strings.TrimSpace(title)
+	}
+	return ""
+}
+
 // ExtractToolID resolves a stable tool invocation identifier from harness payloads.
 func ExtractToolID(data map[string]any) string {
 	for _, key := range []string{"id", "toolCallId", "tool_call_id", "tool_use_id", "itemId", "call_id"} {

@@ -266,14 +266,17 @@ func (d *Driver) handleControlRequest(msg map[string]any) {
 	if subtype == kindElicitation {
 		kind = kindElicitation
 	}
-	d.emit(drivers.EventInputRequired, map[string]any{
-		"request_id": msg["request_id"],
-		"kind":       kind,
-		"subtype":    subtype,
-		"tool":       req["tool_name"],
-		"input":      req["input"],
-		"prompt":     req["prompt"],
+	reqID := ""
+	if msg["request_id"] != nil {
+		reqID = fmt.Sprint(msg["request_id"])
+	}
+	ev := drivers.NewInputRequiredEvent(reqID, kind, map[string]any{
+		"subtype": subtype,
+		"tool":    req["tool_name"],
+		"input":   req["input"],
+		"prompt":  req["prompt"],
 	})
+	d.emit(ev.Type, ev.Data)
 }
 
 func (d *Driver) stashPendingFileChanges(id string, changes []drivers.Event) {
