@@ -106,6 +106,7 @@ func (r *execInputRouter) send(execID string, frame drivers.ControlFrame) bool {
 type executionInputRequest struct {
 	RequestID string         `json:"request_id"`
 	Decision  string         `json:"decision,omitempty"`
+	OptionID  string         `json:"option_id,omitempty"`
 	Answers   map[string]any `json:"answers,omitempty"`
 	Message   string         `json:"message,omitempty"`
 }
@@ -154,6 +155,9 @@ func buildInputContinuationPrompt(req executionInputRequest, orig map[string]any
 	if req.Decision != "" {
 		fmt.Fprintf(&b, "Decision: %s\n", req.Decision)
 	}
+	if req.OptionID != "" {
+		fmt.Fprintf(&b, "Selected option: %s\n", req.OptionID)
+	}
 	if len(req.Answers) > 0 {
 		if raw, err := json.Marshal(req.Answers); err == nil {
 			fmt.Fprintf(&b, "Answers: %s\n", raw)
@@ -190,6 +194,7 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	}
 	req.RequestID = strings.TrimSpace(req.RequestID)
 	req.Decision = strings.TrimSpace(req.Decision)
+	req.OptionID = strings.TrimSpace(req.OptionID)
 	if req.RequestID == "" {
 		writeJSONError(w, http.StatusBadRequest, "request_id is required")
 		return
@@ -235,6 +240,7 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		Type:      drivers.ControlInputResponse,
 		RequestID: req.RequestID,
 		Decision:  req.Decision,
+		OptionID:  req.OptionID,
 		Answers:   req.Answers,
 		Message:   req.Message,
 	}

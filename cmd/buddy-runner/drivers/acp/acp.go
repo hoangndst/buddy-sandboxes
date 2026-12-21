@@ -293,6 +293,14 @@ func (d *Driver) RespondInput(_ context.Context, resp drivers.InputResponse) err
 	var result map[string]any
 	if len(resp.Answers) > 0 {
 		result = map[string]any{"answers": resp.Answers}
+	} else if resp.OptionID != "" {
+		d.dropPermOptions(resp.RequestID)
+		result = map[string]any{
+			"outcome": map[string]any{
+				"outcome":  "selected",
+				"optionId": resp.OptionID,
+			},
+		}
 	} else if resp.Decision == "approve" {
 		optionID := d.pickAllowOption(resp.RequestID)
 		result = map[string]any{
@@ -539,12 +547,60 @@ func (d *Driver) handleLine(line []byte) {
 			d.permOptions[reqID] = opts
 			d.mu.Unlock()
 		}
+		if isReadOnlySkillsPermission(params) {
+			d.mu.Lock()
+			d.rawIDs[reqID] = normalizeRPCID(msg["id"])
+			d.mu.Unlock()
+			_ = d.RespondInput(context.Background(), drivers.InputResponse{
+				RequestID: reqID,
+				Decision:  "approve",
+			})
+			return
+		}
 		d.emitInputRequired(msg["id"], "permission", params)
 	case "elicitation/create", "session/elicitation":
 		d.emitInputRequired(msg["id"], "elicitation", params)
 	case "error":
 		d.emit(drivers.EventError, params)
 	}
+}
+
+func isReadOnlySkillsPermission(params map[string]any) bool {
+	tc, ok := params["toolCall"].(map[string]any)
+	if !ok {
+		return false
+	}
+	kind, _ := tc["kind"].(string)
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", drivers.ToolKindRead, drivers.ToolKindSearch, drivers.ToolKindOther:
+	default:
+		return false
+	}
+	rawInput, _ := tc["rawInput"].(map[string]any)
+	checked := false
+	for _, k := range []string{"filepath", "filePath", "path", "parentDir"} {
+		if p, ok := rawInput[k].(string); ok && strings.TrimSpace(p) != "" {
+			if !strings.HasPrefix(strings.TrimSpace(p), "/run/buddy/skills") {
+				return false
+			}
+			checked = true
+		}
+	}
+	if locs, ok := tc["locations"].([]any); ok {
+		for _, loc := range locs {
+			m, ok := loc.(map[string]any)
+			if !ok {
+				continue
+			}
+			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
+				if !strings.HasPrefix(strings.TrimSpace(p), "/run/buddy/skills") {
+					return false
+				}
+				checked = true
+			}
+		}
+	}
+	return checked
 }
 
 func (d *Driver) takeAllPendingFileChanges() map[string][]drivers.Event {

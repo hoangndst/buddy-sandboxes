@@ -501,13 +501,14 @@ type ThreadResponse struct {
 
 // ThreadTurnResponse summarizes one task turn inside a thread.
 type ThreadTurnResponse struct {
-	TaskID      string     `json:"taskId"`
-	ExecutionID string     `json:"executionId,omitempty"`
-	Prompt      string     `json:"prompt"`
-	Response    string     `json:"response,omitempty"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	TaskID          string     `json:"taskId"`
+	ExecutionID     string     `json:"executionId,omitempty"`
+	ExecutionStatus string     `json:"executionStatus,omitempty"`
+	Prompt          string     `json:"prompt"`
+	Response        string     `json:"response,omitempty"`
+	Status          string     `json:"status"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	CompletedAt     *time.Time `json:"completedAt,omitempty"`
 }
 
 // GetThreadResponse returns a thread and its ordered conversation turns.

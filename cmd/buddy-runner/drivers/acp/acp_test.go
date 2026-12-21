@@ -608,3 +608,45 @@ func TestResolveACPAutoEditMode(t *testing.T) {
 		t.Fatalf("expected empty when modes absent, got %q", got)
 	}
 }
+
+func TestIsReadOnlySkillsPermission(t *testing.T) {
+	skillsRead := map[string]any{
+		"toolCall": map[string]any{
+			"kind": "read",
+			"rawInput": map[string]any{
+				"filepath":  "/run/buddy/skills/manifest.json",
+				"parentDir": "/run/buddy/skills",
+			},
+			"locations": []any{
+				map[string]any{"path": "/run/buddy/skills/manifest.json"},
+			},
+		},
+	}
+	if !isReadOnlySkillsPermission(skillsRead) {
+		t.Fatalf("expected /run/buddy/skills read to be auto-allowed")
+	}
+
+	mixedPath := map[string]any{
+		"toolCall": map[string]any{
+			"kind": "read",
+			"rawInput": map[string]any{
+				"filepath": "/workspace/.env",
+			},
+		},
+	}
+	if isReadOnlySkillsPermission(mixedPath) {
+		t.Fatalf("expected non-skills read to require approval")
+	}
+
+	skillsEdit := map[string]any{
+		"toolCall": map[string]any{
+			"kind": "edit",
+			"rawInput": map[string]any{
+				"filepath": "/run/buddy/skills/manifest.json",
+			},
+		},
+	}
+	if isReadOnlySkillsPermission(skillsEdit) {
+		t.Fatalf("expected edit kind to require approval even under skills path")
+	}
+}

@@ -77,7 +77,8 @@ type RunConfig struct {
 // InputResponse carries a user decision or elicitation answer back to the driver.
 type InputResponse struct {
 	RequestID string         `json:"request_id"`
-	Decision  string         `json:"decision,omitempty"` // "approve" | "deny"
+	Decision  string         `json:"decision,omitempty"`  // "approve" | "deny"
+	OptionID  string         `json:"option_id,omitempty"` // opaque harness option identifier
 	Answers   map[string]any `json:"answers,omitempty"`
 	Message   string         `json:"message,omitempty"`
 }
@@ -87,6 +88,7 @@ type ControlFrame struct {
 	Type      string         `json:"type"`
 	RequestID string         `json:"request_id,omitempty"`
 	Decision  string         `json:"decision,omitempty"`
+	OptionID  string         `json:"option_id,omitempty"`
 	Answers   map[string]any `json:"answers,omitempty"`
 	Message   string         `json:"message,omitempty"`
 }

@@ -54,13 +54,14 @@ type ThreadFilter struct {
 
 // ThreadTurn summarizes a single task turn and its latest execution output.
 type ThreadTurn struct {
-	TaskID      string     `json:"taskId"`
-	ExecutionID string     `json:"executionId,omitempty"`
-	Prompt      string     `json:"prompt"`
-	Response    string     `json:"response,omitempty"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	TaskID          string     `json:"taskId"`
+	ExecutionID     string     `json:"executionId,omitempty"`
+	ExecutionStatus string     `json:"executionStatus,omitempty"`
+	Prompt          string     `json:"prompt"`
+	Response        string     `json:"response,omitempty"`
+	Status          string     `json:"status"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	CompletedAt     *time.Time `json:"completedAt,omitempty"`
 }
 
 const threadSelectColumns = `
@@ -443,13 +444,14 @@ func (p *Postgres) ListThreadTurns(ctx context.Context, threadID string, limit i
 		limit = 50
 	}
 	rows, err := p.Pool.Query(ctx, `
-		SELECT task_id, execution_id, prompt, response, status, created_at, completed_at
+		SELECT task_id, execution_id, execution_status, prompt, response, status, created_at, completed_at
 		FROM (
-			SELECT t.id AS task_id, COALESCE(le.id, '') AS execution_id, t.prompt,
+			SELECT t.id AS task_id, COALESCE(le.id, '') AS execution_id,
+			       COALESCE(le.status, '') AS execution_status, t.prompt,
 			       COALESCE(le.response, '') AS response, t.status, t.created_at, t.completed_at
 			FROM tasks t
 			LEFT JOIN LATERAL (
-				SELECT e.id, e.response
+				SELECT e.id, e.status, e.response
 				FROM executions e
 				WHERE e.task_id = t.id
 				ORDER BY e.attempt_number DESC
@@ -470,7 +472,7 @@ func (p *Postgres) ListThreadTurns(ctx context.Context, threadID string, limit i
 	for rows.Next() {
 		var turn ThreadTurn
 		if err := rows.Scan(
-			&turn.TaskID, &turn.ExecutionID, &turn.Prompt, &turn.Response,
+			&turn.TaskID, &turn.ExecutionID, &turn.ExecutionStatus, &turn.Prompt, &turn.Response,
 			&turn.Status, &turn.CreatedAt, &turn.CompletedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan thread turn: %w", err)
