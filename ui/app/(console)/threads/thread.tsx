@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -97,7 +98,11 @@ export function NewThread({ agentId }: { agentId: string }) {
     </Dialog>
   );
 }
-export function Transcript({ thread, turns }: ThreadData) {
+export function Transcript({
+  thread,
+  turns,
+  agentHarnessId,
+}: ThreadData & { agentHarnessId?: string }) {
   const router = useRouter();
   const [busyAction, setBusyAction] = useState<"archive" | "delete" | null>(
     null,
@@ -121,12 +126,18 @@ export function Transcript({ thread, turns }: ThreadData) {
       turns={turns}
       header={
         <div className="flex min-w-0 items-center gap-2">
-          <Avatar>
-            <AvatarImage src="/buddy-favicon-180.png" alt="" />
-            <AvatarFallback>
-              {(thread.agentName || "Assistant").slice(0, 1)}
-            </AvatarFallback>
-          </Avatar>
+          {agentHarnessId ? (
+            <span className="inline-flex shrink-0 items-center">
+              <HarnessIcon id={agentHarnessId} />
+            </span>
+          ) : (
+            <Avatar>
+              <AvatarImage src="/buddy-favicon-180.png" alt="" />
+              <AvatarFallback>
+                {(thread.agentName || "Assistant").slice(0, 1)}
+              </AvatarFallback>
+            </Avatar>
+          )}
           <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
           <ThreadComputePill
             warmState={thread.warmState}

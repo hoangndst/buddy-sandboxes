@@ -25,6 +25,17 @@ export default async function ThreadPage({
     "threads/" + encodeURIComponent(id),
   );
   if (!data) redirect("/login");
+  let agentHarnessId: string | undefined;
+  if (data.thread.agentId) {
+    try {
+      const agent = await gatewayGet<{ harnessId?: string }>(
+        "agents/" + encodeURIComponent(data.thread.agentId),
+      );
+      agentHarnessId = agent?.harnessId;
+    } catch {
+      agentHarnessId = undefined;
+    }
+  }
   return (
     <ConsoleLayout
       fullWidth
@@ -67,7 +78,7 @@ export default async function ThreadPage({
         </Breadcrumb>
       }
     >
-      <Transcript key={id} {...data} />
+      <Transcript key={id} {...data} agentHarnessId={agentHarnessId} />
     </ConsoleLayout>
   );
 }

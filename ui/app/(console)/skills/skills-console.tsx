@@ -29,6 +29,16 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
+import { DotsThreeIcon } from "@phosphor-icons/react";
+import { MarkdownContent } from "@/components/markdown-content";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FieldGroup, Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -64,6 +74,7 @@ export function SkillsConsole() {
   const [editing, setEditing] = useState<Skill>();
   const [draft, setDraft] = useState<Draft>(blank);
   const [formError, setFormError] = useState("");
+  const [contentTab, setContentTab] = useState<"write" | "preview">("write");
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState<Skill>();
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -87,8 +98,9 @@ export function SkillsConsole() {
       });
     return () => c.abort();
   }, [refresh]);
-  function edit(skill?: Skill) {
+  function edit(skill?: Skill, initialTab: "write" | "preview" = "write") {
     setEditing(skill);
+    setContentTab(initialTab);
     setDraft(
       skill
         ? {
@@ -152,13 +164,23 @@ export function SkillsConsole() {
               <TableHead>Description</TableHead>
               <TableHead>Enabled</TableHead>
               <TableHead>Updated</TableHead>
-              <TableHead>Actions</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">Actions</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {skills.map((skill) => (
               <TableRow key={skill.id}>
-                <TableCell>{skill.name}</TableCell>
+                <TableCell>
+                  <button
+                    type="button"
+                    className="font-medium hover:text-primary hover:underline"
+                    onClick={() => edit(skill, "preview")}
+                  >
+                    {skill.name}
+                  </button>
+                </TableCell>
                 <TableCell className="max-w-96 whitespace-normal wrap-anywhere">
                   {skill.description || "-"}
                 </TableCell>
@@ -187,47 +209,57 @@ export function SkillsConsole() {
                 <TableCell>
                   {new Date(skill.updatedAt).toLocaleString()}
                 </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => edit(skill)}
+                <TableCell className="text-right">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Actions for ${skill.name}`}
+                        />
+                      }
                     >
-                      Edit
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(
-                            resourceYaml("Skill", skill.name, {
-                              description: skill.description,
-                              content: skill.content,
-                              enabled: skill.enabled,
-                            }),
-                          );
-                          toast.add({ title: "YAML copied", type: "success" });
-                        } catch {
-                          toast.add({
-                            title: "Could not copy YAML",
-                            type: "error",
-                          });
-                        }
-                      }}
-                    >
-                      Copy YAML
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      disabled={busy}
-                      onClick={() => setTarget(skill)}
-                    >
-                      Delete
-                    </Button>
-                  </div>
+                      <DotsThreeIcon weight="bold" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => edit(skill, "preview")}>
+                        Preview
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => edit(skill, "write")}>
+                        Edit
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              resourceYaml("Skill", skill.name, {
+                                description: skill.description,
+                                content: skill.content,
+                                enabled: skill.enabled,
+                              }),
+                            );
+                            toast.add({ title: "YAML copied", type: "success" });
+                          } catch {
+                            toast.add({
+                              title: "Could not copy YAML",
+                              type: "error",
+                            });
+                          }
+                        }}
+                      >
+                        Copy YAML
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={busy}
+                        onClick={() => setTarget(skill)}
+                      >
+                        Delete
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </TableCell>
               </TableRow>
             ))}
@@ -301,14 +333,38 @@ export function SkillsConsole() {
                 <FieldLabel htmlFor="skill-content">
                   Instructions (Markdown)
                 </FieldLabel>
-                <Textarea
-                  id="skill-content"
-                  className="min-h-64 font-mono"
-                  value={draft.content}
-                  onChange={(e) =>
-                    setDraft({ ...draft, content: e.target.value })
+                <Tabs
+                  value={contentTab}
+                  onValueChange={(v) =>
+                    setContentTab(v === "preview" ? "preview" : "write")
                   }
-                />
+                >
+                  <TabsList>
+                    <TabsTrigger value="write">Write</TabsTrigger>
+                    <TabsTrigger value="preview">Preview</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="write">
+                    <Textarea
+                      id="skill-content"
+                      className="min-h-64 font-mono"
+                      value={draft.content}
+                      onChange={(e) =>
+                        setDraft({ ...draft, content: e.target.value })
+                      }
+                    />
+                  </TabsContent>
+                  <TabsContent value="preview">
+                    <div className="min-h-64 max-h-96 overflow-auto border bg-muted/40 p-4">
+                      {draft.content.trim() ? (
+                        <MarkdownContent content={draft.content} />
+                      ) : (
+                        <p className="text-sm text-muted-foreground">
+                          Nothing to preview yet.
+                        </p>
+                      )}
+                    </div>
+                  </TabsContent>
+                </Tabs>
               </Field>
               <Field orientation="horizontal">
                 <Switch
