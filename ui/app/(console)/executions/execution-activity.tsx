@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createParser } from "eventsource-parser";
 import {
@@ -210,15 +210,79 @@ export function ExecutionActivity({
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
   const { rows, status, retry } = useExecutionEvents(id, live || resuming);
-  const responseSeqs = lastInputResponseSeqs(rows);
-  const inputLabels = new Map<string, string>();
-  for (const [, f] of rows) {
-    if (f.type !== "input_required") continue;
-    const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
-    if (!reqID) continue;
-    const label = inputTargetLabel(f.data);
-    if (label) inputLabels.set(reqID, label);
-  }
+  const {
+    responseSeqs,
+    inputLabels,
+    hasVisibleContent,
+    hasMessage,
+    latestPhase,
+    lastFinalMessageSeq,
+    firstFileChangeKey,
+    groupedFileChanges,
+    pendingInputs,
+  } = useMemo(() => {
+    const respSeqs = lastInputResponseSeqs(rows);
+    const labels = new Map<string, string>();
+    const pending: [string, Frame][] = [];
+    const fileChanges: { path: string; operation?: string; diff?: string }[] = [];
+    let firstFileKey: string | undefined;
+    let visible = false;
+    let sawMessage = false;
+    let phase: string | undefined;
+    let finalMsgSeq = -1;
+
+    for (const entry of rows) {
+      const [key, f] = entry;
+      const t = f.type;
+      if (
+        !visible &&
+        (t === "message" ||
+          t === "reasoning" ||
+          t === "tool_call" ||
+          t === "input_required" ||
+          t === "plan" ||
+          t === "subagent" ||
+          t === "error" ||
+          t === "warning")
+      ) {
+        visible = true;
+      }
+      if (t === "message") {
+        sawMessage = true;
+        if ((f.data.final || f.data.done) && f.seq > finalMsgSeq) {
+          finalMsgSeq = f.seq;
+        }
+      } else if (t === "status") {
+        phase = f.data.phase;
+      } else if (t === "file_change") {
+        if (!firstFileKey) firstFileKey = key;
+        fileChanges.push({
+          path: f.data.path || "Changed file",
+          operation: f.data.op,
+          diff: f.data.diff,
+        });
+      } else if (t === "input_required") {
+        const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
+        if (reqID) {
+          const label = inputTargetLabel(f.data);
+          if (label) labels.set(reqID, label);
+          if (!isInputAnswered(f, respSeqs)) pending.push(entry);
+        }
+      }
+    }
+
+    return {
+      responseSeqs: respSeqs,
+      inputLabels: labels,
+      hasVisibleContent: visible,
+      hasMessage: sawMessage,
+      latestPhase: phase,
+      lastFinalMessageSeq: finalMsgSeq,
+      firstFileChangeKey: firstFileKey,
+      groupedFileChanges: fileChanges,
+      pendingInputs: pending,
+    };
+  }, [rows]);
 
   const onResolved = (mode: string) => {
     setResume({ mode, after: Math.max(0, ...rows.map(([, f]) => f.seq)) });
@@ -232,37 +296,9 @@ export function ExecutionActivity({
         f.type === "status" &&
         !["waking", "waiting_for_input_detached"].includes(f.data.phase ?? ""),
     );
-  const hasVisibleContent = rows.some(([, f]) =>
-    [
-      "message",
-      "reasoning",
-      "tool_call",
-      "input_required",
-      "plan",
-      "subagent",
-      "error",
-      "warning",
-    ].includes(f.type),
-  );
-  const latestPhase = [...rows]
-    .reverse()
-    .find(([, f]) => f.type === "status")?.[1].data.phase;
   const isFinished = isWaitingPhase(initialStatus)
     ? isTerminalPhase(latestPhase)
     : !live || isTerminalPhase(latestPhase);
-  const pendingInputs = rows.filter(([, f]) => {
-    if (f.type !== "input_required") return false;
-    const reqID = normalizeRequestID(f.data.request_id ?? f.data.requestId);
-    return Boolean(reqID) && !isInputAnswered(f, responseSeqs);
-  });
-  const firstFileChangeKey = rows.find(([, f]) => f.type === "file_change")?.[0];
-  const groupedFileChanges = rows
-    .filter(([, f]) => f.type === "file_change")
-    .map(([, f]) => ({
-      path: f.data.path || "Changed file",
-      operation: f.data.op,
-      diff: f.data.diff,
-    }));
   const workingLabel =
     latestPhase === "waking"
       ? "Waking sandbox…"
@@ -318,21 +354,21 @@ export function ExecutionActivity({
         </Collapsible>
       )}
       {rows.map(([key, { data: d, type, seq }]) => {
-        const finalMessage = rows.some(
-          ([, f]) =>
-            f.seq > seq &&
-            f.type === "message" &&
-            (f.data.final || f.data.done),
-        );
+        const finalMessage = lastFinalMessageSeq > seq;
         switch (type) {
           case "status": {
             const phase = d.phase ?? d.status;
             if (
               inline &&
               phase &&
-              ["finished", "completed", "succeeded", "running", "starting"].includes(
-                phase,
-              )
+              [
+                "finished",
+                "completed",
+                "succeeded",
+                "running",
+                "starting",
+                "waking",
+              ].includes(phase)
             )
               return null;
             return <StatusBadge key={key} status={phase} />;
@@ -687,9 +723,7 @@ export function ExecutionActivity({
           ))}
         </div>
       )}
-      {!live &&
-        fallbackResponse &&
-        !rows.some(([, f]) => f.type === "message") && (
+      {!live && fallbackResponse && !hasMessage && (
           <Message from="assistant">
             <MessageContent>
               <MessageResponse>{fallbackResponse}</MessageResponse>

@@ -29,9 +29,19 @@ export default async function Threads({
   const page = Math.max(1, Number.parseInt(query.page ?? "", 10) || 1);
   const offset = (page - 1) * 20;
 
-  const [agentsRes, recentRes] = await Promise.all([
+  const [agentsRes, recentRes, prefetchedThreadsRes] = await Promise.all([
     gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents"),
     gatewayGet<{ threads: Thread[] }>("threads?limit=100"),
+    requestedAgent
+      ? gatewayGet<{ threads: Thread[]; total: number }>(
+          "threads?" +
+            new URLSearchParams({
+              agentId: requestedAgent,
+              limit: "20",
+              offset: String(offset),
+            }),
+        )
+      : Promise.resolve(undefined),
   ]);
   if (!agentsRes) redirect("/login");
   const rawAgents = agentsRes.agents ?? agentsRes.items ?? [];
@@ -54,16 +64,19 @@ export default async function Threads({
     agents[0];
   const agent = activeAgent?.id ?? "";
 
-  const threadsRes = agent
-    ? await gatewayGet<{ threads: Thread[]; total: number }>(
-        "threads?" +
-          new URLSearchParams({
-            agentId: agent,
-            limit: "20",
-            offset: String(offset),
-          }),
-      )
-    : { threads: [] as Thread[], total: 0 };
+  const threadsRes =
+    agent && agent === requestedAgent && prefetchedThreadsRes !== undefined
+      ? prefetchedThreadsRes
+      : agent
+        ? await gatewayGet<{ threads: Thread[]; total: number }>(
+            "threads?" +
+              new URLSearchParams({
+                agentId: agent,
+                limit: "20",
+                offset: String(offset),
+              }),
+          )
+        : { threads: [] as Thread[], total: 0 };
   if (!threadsRes) redirect("/login");
 
   return (

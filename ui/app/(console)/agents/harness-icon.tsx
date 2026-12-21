@@ -25,7 +25,11 @@ export function HarnessIcon({ id }: { id: string }) {
       width={18}
       height={18}
       unoptimized
-      className={colorIcons.has(key) ? "" : "dark:invert"}
+      className={
+        colorIcons.has(key)
+          ? "size-[18px] shrink-0 object-contain"
+          : "size-[18px] shrink-0 object-contain dark:invert"
+      }
     />
   ) : (
     <Cube aria-hidden="true" />
