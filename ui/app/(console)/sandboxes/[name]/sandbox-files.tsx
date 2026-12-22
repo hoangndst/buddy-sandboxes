@@ -12,7 +12,21 @@ import {
 } from "@phosphor-icons/react";
 import { FileIcon, FolderIcon } from "@/lib/file-icons";
 import { Badge } from "@/components/ui/badge";
-import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import {
+  Breadcrumb,
+  BreadcrumbEllipsis,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -101,6 +115,8 @@ export function SandboxFiles({
   const root = directories["."];
   const loading = active && enabled && !root;
   const pathSegments = activeDirectory === "." ? [] : activeDirectory.split("/");
+  const collapsedSegments = pathSegments.length > 2 ? pathSegments.slice(0, -2) : [];
+  const visibleSegments = pathSegments.length > 2 ? pathSegments.slice(-2) : pathSegments;
   const currentWorkspacePath = activeDirectory === "."
     ? displayRoot
     : `${displayRoot === "/" ? "" : displayRoot}/${activeDirectory}`;
@@ -465,24 +481,58 @@ export function SandboxFiles({
             onDrop={(event) => handleFileDrop(event, activeDirectory)}
           >
             <div className="flex h-10 shrink-0 items-center overflow-hidden border-b px-3">
-              <Breadcrumb className="min-w-0 overflow-hidden">
-                <BreadcrumbList className="flex-nowrap overflow-x-auto">
-                  <BreadcrumbItem>
+              <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
+                <BreadcrumbList className="flex-nowrap overflow-hidden">
+                  <BreadcrumbItem className="min-w-0">
                     {pathSegments.length ? (
-                      <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(".")} />} className="max-w-40 truncate">
+                      <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(".")} />} className="max-w-36 truncate whitespace-nowrap">
                         {displayRoot}
                       </BreadcrumbLink>
-                    ) : <BreadcrumbPage className="max-w-40 truncate">{displayRoot}</BreadcrumbPage>}
+                    ) : <BreadcrumbPage className="max-w-40 truncate whitespace-nowrap">{displayRoot}</BreadcrumbPage>}
                   </BreadcrumbItem>
-                  {pathSegments.map((segment, index) => {
-                    const path = pathSegments.slice(0, index + 1).join("/");
-                    const current = index === pathSegments.length - 1;
+                  {collapsedSegments.length > 0 && (
+                    <>
+                      <BreadcrumbSeparator className="shrink-0" />
+                      <BreadcrumbItem className="shrink-0">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            aria-label="Show parent folders"
+                            className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                          >
+                            <BreadcrumbEllipsis className="size-4" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="start">
+                            {collapsedSegments.map((segment, index) => {
+                              const segPath = pathSegments.slice(0, index + 1).join("/");
+                              return (
+                                <DropdownMenuItem
+                                  key={segPath}
+                                  onClick={() => openDirectory(segPath)}
+                                >
+                                  <FolderIcon name={segment} className="size-3.5" />
+                                  <span className="font-mono text-xs">{segment}</span>
+                                </DropdownMenuItem>
+                              );
+                            })}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </BreadcrumbItem>
+                    </>
+                  )}
+                  {visibleSegments.map((segment, index) => {
+                    const absoluteIndex = collapsedSegments.length + index;
+                    const path = pathSegments.slice(0, absoluteIndex + 1).join("/");
+                    const current = absoluteIndex === pathSegments.length - 1;
                     return (
                       <Fragment key={path}>
-                        <BreadcrumbSeparator />
-                        <BreadcrumbItem>
-                          {current ? <BreadcrumbPage>{segment}</BreadcrumbPage> : (
-                            <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(path)} />}>{segment}</BreadcrumbLink>
+                        <BreadcrumbSeparator className="shrink-0" />
+                        <BreadcrumbItem className={current ? "shrink-0" : "min-w-0"}>
+                          {current ? (
+                            <BreadcrumbPage className="whitespace-nowrap">{segment}</BreadcrumbPage>
+                          ) : (
+                            <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(path)} />} className="max-w-32 truncate whitespace-nowrap">
+                              {segment}
+                            </BreadcrumbLink>
                           )}
                         </BreadcrumbItem>
                       </Fragment>
@@ -511,7 +561,7 @@ export function SandboxFiles({
         </section>
 
         <section aria-label="File preview" className="min-w-0">
-          <div className="flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border bg-background">
+          <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden border bg-background">
             {selected?.type === "file" && (
               <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -533,7 +583,7 @@ export function SandboxFiles({
                 <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType}</EmptyDescription></EmptyHeader>
               </Empty>
             ) : preview ? (
-              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
                 {highlightedLines.map((line, index) => (
                   <div key={index} className="flex min-w-0 items-start gap-3 px-3">
                     <span
