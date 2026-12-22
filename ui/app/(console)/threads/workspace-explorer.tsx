@@ -17,6 +17,7 @@ import { FileIcon, FolderIcon } from "@/lib/file-icons";
 import { Badge } from "@/components/ui/badge";
 import {
   Breadcrumb,
+  BreadcrumbEllipsis,
   BreadcrumbItem,
   BreadcrumbLink,
   BreadcrumbList,
@@ -179,7 +180,6 @@ export function WorkspaceExplorer({
   const [filterText, setFilterText] = useState("");
   const [sandboxSleeping, setSandboxSleeping] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const breadcrumbListRef = useRef<HTMLOListElement>(null);
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   const resolvedSandbox = sandboxName?.trim() || "";
@@ -368,10 +368,10 @@ export function WorkspaceExplorer({
     return [];
   }, [selected, activeDirectory]);
 
-  useEffect(() => {
-    const el = breadcrumbListRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
-  }, [breadcrumbSegments]);
+  const collapsedSegments =
+    breadcrumbSegments.length > 2 ? breadcrumbSegments.slice(0, -2) : [];
+  const visibleSegments =
+    breadcrumbSegments.length > 2 ? breadcrumbSegments.slice(-2) : breadcrumbSegments;
 
   function reload() {
     abortAllDirectories();
@@ -720,11 +720,8 @@ export function WorkspaceExplorer({
           </Button>
         )}
         <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
-          <BreadcrumbList
-            ref={breadcrumbListRef}
-            className="flex-nowrap overflow-x-auto text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            <BreadcrumbItem>
+          <BreadcrumbList className="flex-nowrap overflow-hidden text-xs">
+            <BreadcrumbItem className="min-w-0">
               {breadcrumbSegments.length ? (
                 <BreadcrumbLink
                   render={
@@ -743,13 +740,43 @@ export function WorkspaceExplorer({
                 </BreadcrumbPage>
               )}
             </BreadcrumbItem>
-            {breadcrumbSegments.map((segment, index) => {
-              const isLast = index === breadcrumbSegments.length - 1;
-              const segPath = breadcrumbSegments.slice(0, index + 1).join("/");
+            {collapsedSegments.length > 0 && (
+              <>
+                <BreadcrumbSeparator className="shrink-0" />
+                <BreadcrumbItem className="shrink-0">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      aria-label="Show parent folders"
+                      className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <BreadcrumbEllipsis className="size-4" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      {collapsedSegments.map((segment, index) => {
+                        const segPath = breadcrumbSegments.slice(0, index + 1).join("/");
+                        return (
+                          <DropdownMenuItem
+                            key={segPath}
+                            onClick={() => openBreadcrumbDirectory(segPath)}
+                          >
+                            <FolderIcon name={segment} className="size-3.5" />
+                            <span className="font-mono text-xs">{segment}</span>
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </BreadcrumbItem>
+              </>
+            )}
+            {visibleSegments.map((segment, index) => {
+              const absoluteIndex = collapsedSegments.length + index;
+              const isLast = absoluteIndex === breadcrumbSegments.length - 1;
+              const segPath = breadcrumbSegments.slice(0, absoluteIndex + 1).join("/");
               const isFileSegment = isLast && selected?.type === "file";
               return (
                 <Fragment key={segPath}>
-                  <BreadcrumbSeparator />
+                  <BreadcrumbSeparator className="shrink-0" />
                   <BreadcrumbItem className={isLast ? "shrink-0" : "min-w-0"}>
                     {isLast ? (
                       <BreadcrumbPage className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono">
