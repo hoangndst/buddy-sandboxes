@@ -651,6 +651,7 @@ export function SandboxFiles({
                   <MarkdownContent
                     content={preview.content ?? ""}
                     className="mx-0 max-w-none text-sm"
+                    allowSafeHtml
                     onOpenRelativeLink={(href) => {
                       const target = selected ? resolveWorkspacePath(selected.path, href) : null;
                       if (!target) return;

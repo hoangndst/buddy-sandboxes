@@ -4,18 +4,34 @@ import { normalizeLatexDelimiters } from "@/lib/latex";
 import { createMathPlugin } from "@streamdown/math";
 import "katex/dist/katex.min.css";
 import ReactMarkdown from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
 const mathPlugin = createMathPlugin({ singleDollarTextMath: true });
 
+const safeHtmlSchema = {
+  ...defaultSchema,
+  tagNames: Array.from(
+    new Set([...(defaultSchema.tagNames ?? []), "details", "summary"]),
+  ),
+  attributes: {
+    ...defaultSchema.attributes,
+    "*": [...(defaultSchema.attributes?.["*"] ?? []), "align"],
+    img: [...(defaultSchema.attributes?.img ?? []), "width", "height", "align"],
+  },
+};
+
 export function MarkdownContent({
   content,
   className,
+  allowSafeHtml = false,
   onOpenRelativeLink,
   renderRelativeImage,
 }: {
   content: string;
   className?: string;
+  allowSafeHtml?: boolean;
   onOpenRelativeLink?: (href: string) => void;
   renderRelativeImage?: (src: string, alt?: string) => ReactNode;
 }) {
@@ -31,7 +47,11 @@ export function MarkdownContent({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, mathPlugin.remarkPlugin]}
-        rehypePlugins={[mathPlugin.rehypePlugin]}
+        rehypePlugins={
+          allowSafeHtml
+            ? [rehypeRaw, [rehypeSanitize, safeHtmlSchema], mathPlugin.rehypePlugin]
+            : [mathPlugin.rehypePlugin]
+        }
         components={{
           table: ({ children }) => (
             <div className="typeset-scroll">
