@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/resizable";
 import { TextSkeleton } from "@/components/loading-content";
 import { MarkdownContent } from "@/components/markdown-content";
+import { resolveWorkspacePath } from "@/lib/workspace-path";
 import { toast } from "@/components/ui/toast";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -631,6 +632,52 @@ export function WorkspaceExplorer({
               <MarkdownContent
                 content={preview.content ?? ""}
                 className="mx-0 max-w-none text-sm"
+                onOpenRelativeLink={(href) => {
+                  const target = selected ? resolveWorkspacePath(selected.path, href) : null;
+                  if (!target) return;
+                  const name = target.split("/").pop() ?? target;
+                  const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : ".";
+                  setSelected({
+                    name,
+                    path: target,
+                    type: "file",
+                    size: 0,
+                    mode: "",
+                    modTime: "",
+                  });
+                  setActiveDirectory(parent);
+                  setMarkdownMode("preview");
+                }}
+                renderRelativeImage={(src, alt) => {
+                  const target = selected ? resolveWorkspacePath(selected.path, src) : null;
+                  const label = alt?.trim() || (target?.split("/").pop() ?? src);
+                  if (!target) {
+                    return <span className="text-xs text-muted-foreground">{label}</span>;
+                  }
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const name = target.split("/").pop() ?? target;
+                        const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : ".";
+                        setSelected({
+                          name,
+                          path: target,
+                          type: "file",
+                          size: 0,
+                          mode: "",
+                          modTime: "",
+                        });
+                        setActiveDirectory(parent);
+                        setMarkdownMode("preview");
+                      }}
+                      className="my-1 inline-flex items-center gap-1.5 border bg-muted/40 px-2 py-1 text-xs font-mono text-foreground transition-colors hover:bg-muted"
+                    >
+                      <FileIcon name={target} className="size-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                }}
               />
             </div>
           ) : (

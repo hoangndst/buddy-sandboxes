@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { normalizeLatexDelimiters } from "@/lib/latex";
 import { createMathPlugin } from "@streamdown/math";
@@ -10,9 +11,13 @@ const mathPlugin = createMathPlugin({ singleDollarTextMath: true });
 export function MarkdownContent({
   content,
   className,
+  onOpenRelativeLink,
+  renderRelativeImage,
 }: {
   content: string;
   className?: string;
+  onOpenRelativeLink?: (href: string) => void;
+  renderRelativeImage?: (src: string, alt?: string) => ReactNode;
 }) {
   if (!content.trim())
     return <p className="text-sm text-muted-foreground">Nothing to preview.</p>;
@@ -33,6 +38,50 @@ export function MarkdownContent({
               <table>{children}</table>
             </div>
           ),
+          ...(onOpenRelativeLink
+            ? {
+                a: ({ href, children, ...props }) => {
+                  const raw = typeof href === "string" ? href.trim() : "";
+                  const isExternalOrAnchor =
+                    !raw ||
+                    raw.startsWith("#") ||
+                    raw.startsWith("//") ||
+                    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
+                  if (isExternalOrAnchor) {
+                    return (
+                      <a href={href} {...props}>
+                        {children}
+                      </a>
+                    );
+                  }
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRelativeLink(raw)}
+                      className="cursor-pointer text-left underline underline-offset-4 hover:text-foreground"
+                    >
+                      {children}
+                    </button>
+                  );
+                },
+              }
+            : {}),
+          ...(renderRelativeImage
+            ? {
+                img: ({ src, alt, ...props }) => {
+                  const raw = typeof src === "string" ? src.trim() : "";
+                  const isExternal =
+                    !raw ||
+                    raw.startsWith("//") ||
+                    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
+                  if (isExternal) {
+                    // eslint-disable-next-line @next/next/no-img-element
+                    return <img src={src} alt={alt ?? ""} {...props} />;
+                  }
+                  return <>{renderRelativeImage(raw, alt)}</>;
+                },
+              }
+            : {}),
         }}
       >
         {normalizeLatexDelimiters(content)}

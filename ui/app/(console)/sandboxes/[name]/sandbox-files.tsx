@@ -6,11 +6,13 @@ import { useSearchParams } from "next/navigation";
 import {
   Archive,
   ArrowClockwise,
+  ArrowLeft,
   CaretRight,
   DownloadSimple,
   UploadSimple,
 } from "@phosphor-icons/react";
 import { FileIcon, FolderIcon } from "@/lib/file-icons";
+import { resolveWorkspacePath } from "@/lib/workspace-path";
 import { Badge } from "@/components/ui/badge";
 import {
   Breadcrumb,
@@ -481,7 +483,10 @@ export function SandboxFiles({
         </div>
       </CardHeader>
       <CardContent className="grid min-w-0 gap-4 pt-0 md:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.4fr)]">
-        <section aria-label="Workspace file tree" className="min-w-0">
+        <section
+          aria-label="Workspace file tree"
+          className={cn("min-w-0", selected?.type === "file" && "hidden md:block")}
+        >
           <div
             className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border", dropTarget === activeDirectory && "ring-1 ring-primary")}
             onDragOver={(event) => handleFileDragOver(event, activeDirectory)}
@@ -568,13 +573,27 @@ export function SandboxFiles({
           </div>
         </section>
 
-        <section aria-label="File preview" className="min-w-0">
+        <section
+          aria-label="File preview"
+          className={cn("min-w-0", selected?.type !== "file" && "hidden md:block")}
+        >
           <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden border bg-background">
             {selected?.type === "file" && (
               <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="shrink-0 md:hidden"
+                    aria-label="Back to file tree"
+                    title="Back to files"
+                    onClick={() => setSelected(null)}
+                  >
+                    <ArrowLeft aria-hidden="true" />
+                  </Button>
                   <span className="max-w-[min(50vw,24rem)] truncate font-medium text-foreground">{selected.name}</span>
-                  <span>{formatSize(preview?.size ?? selected.size)}</span>
+                  <span className="shrink-0">{formatSize(preview?.size ?? selected.size)}</span>
                   {preview?.truncated && <Badge variant="outline">Preview limited to 1 MiB</Badge>}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -632,6 +651,52 @@ export function SandboxFiles({
                   <MarkdownContent
                     content={preview.content ?? ""}
                     className="mx-0 max-w-none text-sm"
+                    onOpenRelativeLink={(href) => {
+                      const target = selected ? resolveWorkspacePath(selected.path, href) : null;
+                      if (!target) return;
+                      const name = target.split("/").pop() ?? target;
+                      const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : ".";
+                      setSelected({
+                        name,
+                        path: target,
+                        type: "file",
+                        size: 0,
+                        mode: "",
+                        modTime: "",
+                      });
+                      setActiveDirectory(parent);
+                      setMarkdownMode("preview");
+                    }}
+                    renderRelativeImage={(src, alt) => {
+                      const target = selected ? resolveWorkspacePath(selected.path, src) : null;
+                      const label = alt?.trim() || (target?.split("/").pop() ?? src);
+                      if (!target) {
+                        return <span className="text-xs text-muted-foreground">{label}</span>;
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const name = target.split("/").pop() ?? target;
+                            const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : ".";
+                            setSelected({
+                              name,
+                              path: target,
+                              type: "file",
+                              size: 0,
+                              mode: "",
+                              modTime: "",
+                            });
+                            setActiveDirectory(parent);
+                            setMarkdownMode("preview");
+                          }}
+                          className="my-1 inline-flex items-center gap-1.5 border bg-muted/40 px-2 py-1 text-xs font-mono text-foreground transition-colors hover:bg-muted"
+                        >
+                          <FileIcon name={target} className="size-3.5" />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    }}
                   />
                 </div>
               ) : (
