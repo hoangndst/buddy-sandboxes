@@ -355,7 +355,11 @@ export function Transcript({
       )}
       {!isDesktop && (
         <Sheet open={filesOpen} onOpenChange={setFilesOpen}>
-          <SheetContent className="inset-0 h-dvh w-full max-w-none rounded-none border-l-0 p-0 sm:max-w-none [&>button]:hidden">
+          <SheetContent
+            side="bottom"
+            showCloseButton={false}
+            className="inset-0 w-full max-w-none rounded-none border-0 p-0 sm:max-w-none data-[side=bottom]:inset-0 data-[side=bottom]:h-dvh data-[side=bottom]:border-t-0"
+          >
             <SheetTitle className="sr-only">Workspace files</SheetTitle>
             <WorkspaceExplorer
               key={`${thread.id}:${sandboxName}:mobile`}
