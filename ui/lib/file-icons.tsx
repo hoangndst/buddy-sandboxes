@@ -226,7 +226,7 @@ const NAMED_FOLDERS: Record<string, SvgIcon> = {
 function resolveFileIcon(name: string): SvgIcon | null {
   const base = (name.split("/").pop() ?? name).toLowerCase();
   if (!base) return null;
-  if (EXACT_FILES[base]) return EXACT_FILES[base];
+  if (Object.hasOwn(EXACT_FILES, base)) return EXACT_FILES[base];
   if (base.startsWith(".env")) return Gear;
   if (base.startsWith("next.config.")) return Next;
   if (base.startsWith("vite.config.")) return Vite;
@@ -238,10 +238,17 @@ function resolveFileIcon(name: string): SvgIcon | null {
   const dot = base.lastIndexOf(".");
   if (dot > 0 && dot < base.length - 1) {
     const ext = base.slice(dot + 1);
-    if (EXT_FILES[ext]) return EXT_FILES[ext];
+    if (Object.hasOwn(EXT_FILES, ext)) return EXT_FILES[ext];
   }
   return null;
 }
+
+export function resolveFolderIcon(name: string): SvgIcon | null {
+  const base = (name.split("/").pop() ?? name).toLowerCase();
+  return Object.hasOwn(NAMED_FOLDERS, base) ? NAMED_FOLDERS[base] : null;
+}
+
+export { resolveFileIcon };
 
 export function FileIcon({
   name,
@@ -275,8 +282,7 @@ export function FolderIcon({
   className?: string;
 }) {
   if (!open) {
-    const base = (name.split("/").pop() ?? name).toLowerCase();
-    const Named = NAMED_FOLDERS[base];
+    const Named = resolveFolderIcon(name);
     if (Named) {
       return createElement(Named, {
         "aria-hidden": true,

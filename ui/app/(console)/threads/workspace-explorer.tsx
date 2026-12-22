@@ -116,8 +116,13 @@ function codeLanguage(name: string) {
   return languages[extension] ?? "text";
 }
 
-function isUnavailableError(status: number | undefined, message: string): boolean {
-  if (status === 404 || status === 409 || status === 502 || status === 503) return true;
+function isUnavailableError(
+  status: number | undefined,
+  message: string,
+  isFilePreview = false,
+): boolean {
+  if (!isFilePreview && status === 404) return true;
+  if (status === 409 || status === 502 || status === 503) return true;
   const lower = message.toLowerCase();
   return (
     lower.includes("not running") ||
@@ -151,7 +156,7 @@ export function WorkspaceExplorer({
   sandboxName,
   warmState,
   workspaceLabel = "workspace",
-  rootPath = "/workspace",
+  rootPath,
   mobile = false,
   onClose,
 }: {
@@ -178,7 +183,7 @@ export function WorkspaceExplorer({
   const [mobileView, setMobileView] = useState<"tree" | "viewer">("tree");
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterText, setFilterText] = useState("");
-  const [sandboxSleeping, setSandboxSleeping] = useState(false);
+  const [sleepingCycle, setSleepingCycle] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
 
@@ -186,11 +191,12 @@ export function WorkspaceExplorer({
   const sandboxPath = resolvedSandbox
     ? `/api/gateway/sandboxes/${encodeURIComponent(resolvedSandbox)}/files`
     : "";
-  const displayRoot = rootPath.replace(/\/+$/, "") || "/";
+  const normalizedWarmState = (warmState ?? "").trim().toLowerCase();
+  const displayRoot = (rootPath ?? "/workspace").replace(/\/+$/, "") || "/";
+  const cycleKey = `${resolvedSandbox}:${normalizedWarmState}:${refreshKey}`;
   const isWarmSleeping =
-    !resolvedSandbox ||
-    SLEEPING_STATES.has((warmState ?? "").trim().toLowerCase());
-  const sleeping = isWarmSleeping || sandboxSleeping;
+    !resolvedSandbox || SLEEPING_STATES.has(normalizedWarmState);
+  const sleeping = isWarmSleeping || sleepingCycle === cycleKey;
 
   const root = directories["."];
   const loadingRoot = !sleeping && !root;
@@ -241,7 +247,7 @@ export function WorkspaceExplorer({
       void fetchDirectory(sandboxPath, path, controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
-          setSandboxSleeping(false);
+          setSleepingCycle((current) => (current === cycleKey ? null : current));
           setDirectories((current) => ({
             ...current,
             [path]: {
@@ -257,7 +263,7 @@ export function WorkspaceExplorer({
           const message =
             cause instanceof Error ? cause.message : "Could not load folder.";
           if (path === "." && isUnavailableError(status, message)) {
-            setSandboxSleeping(true);
+            setSleepingCycle(cycleKey);
           }
           setDirectories((current) => ({
             ...current,
@@ -275,7 +281,7 @@ export function WorkspaceExplorer({
           }
         });
     },
-    [sandboxPath],
+    [sandboxPath, cycleKey],
   );
 
   useEffect(() => {
@@ -284,7 +290,7 @@ export function WorkspaceExplorer({
     void fetchDirectory(sandboxPath, ".", controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
-        setSandboxSleeping(false);
+        setSleepingCycle((current) => (current === cycleKey ? null : current));
         setDirectories((current) => ({
           ...current,
           ".": {
@@ -302,7 +308,7 @@ export function WorkspaceExplorer({
             ? cause.message
             : "Could not load workspace files.";
         if (isUnavailableError(status, message)) {
-          setSandboxSleeping(true);
+          setSleepingCycle(cycleKey);
         }
         setDirectories((current) => ({
           ...current,
@@ -310,7 +316,7 @@ export function WorkspaceExplorer({
         }));
       });
     return () => controller.abort();
-  }, [isWarmSleeping, sandboxPath, refreshKey]);
+  }, [isWarmSleeping, sandboxPath, cycleKey]);
 
   useEffect(() => {
     if (isWarmSleeping || !sandboxPath || !selected || selected.type !== "file") return;
@@ -331,18 +337,20 @@ export function WorkspaceExplorer({
       })
       .then((value) => {
         if (controller.signal.aborted) return;
-        setSandboxSleeping(false);
+        setSleepingCycle((current) => (current === cycleKey ? null : current));
         setPreviewState({ key: previewKey, value });
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
         const status = (cause as { status?: number })?.status;
-        const message =
+        const rawMessage =
           cause instanceof Error
             ? cause.message
             : "Could not preview this file.";
-        const unavailable = isUnavailableError(status, message);
-        if (unavailable) setSandboxSleeping(true);
+        const unavailable = isUnavailableError(status, rawMessage, true);
+        if (unavailable) setSleepingCycle(cycleKey);
+        const message =
+          status === 404 ? "File not found or was deleted." : rawMessage;
         setPreviewState({
           key: previewKey,
           error: message,
@@ -350,7 +358,7 @@ export function WorkspaceExplorer({
         });
       });
     return () => controller.abort();
-  }, [isWarmSleeping, previewKey, sandboxPath, selected]);
+  }, [isWarmSleeping, previewKey, sandboxPath, selected, cycleKey]);
 
   useEffect(() => {
     if (searchOpen && sidebarOpen) {
@@ -375,7 +383,7 @@ export function WorkspaceExplorer({
 
   function reload() {
     abortAllDirectories();
-    setSandboxSleeping(false);
+    setSleepingCycle(null);
     setDirectories({});
     for (const path of expanded) {
       if (path !== ".") loadDirectory(path, true);
@@ -416,7 +424,15 @@ export function WorkspaceExplorer({
     if (!preview?.content) return;
     try {
       await navigator.clipboard.writeText(preview.content);
-      toast.add({ title: "Copied file content", type: "success" });
+      toast.add(
+        preview.truncated
+          ? {
+              title: "Copied truncated preview",
+              description: "Download the file for full contents.",
+              type: "success",
+            }
+          : { title: "Copied file content", type: "success" },
+      );
     } catch {
       toast.add({ title: "Could not copy content", type: "error" });
     }
@@ -424,7 +440,10 @@ export function WorkspaceExplorer({
 
   async function copyPath() {
     if (!selected) return;
-    const fullPath = `${displayRoot === "/" ? "" : displayRoot}/${selected.path}`;
+    const fullPath =
+      rootPath !== undefined
+        ? `${displayRoot === "/" ? "" : displayRoot}/${selected.path}`
+        : selected.path;
     try {
       await navigator.clipboard.writeText(fullPath);
       toast.add({ title: "Copied file path", type: "success" });
@@ -593,20 +612,27 @@ export function WorkspaceExplorer({
           </Button>
         </Empty>
       ) : preview ? (
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
-          {highlightedLines.map((line, index) => (
-            <div key={index} className="flex min-w-0 items-start gap-3 px-3">
-              <span
-                aria-hidden="true"
-                className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
-              >
-                {index + 1}
-              </span>
-              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
-                {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
-              </span>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {preview.truncated && (
+            <div className="shrink-0 border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+              Preview truncated. Download the file for full contents.
             </div>
-          ))}
+          )}
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
+            {highlightedLines.map((line, index) => (
+              <div key={index} className="flex min-w-0 items-start gap-3 px-3">
+                <span
+                  aria-hidden="true"
+                  className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
+                >
+                  {index + 1}
+                </span>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
+                  {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       ) : (
         <Empty className="min-h-0 flex-1 border-0">
