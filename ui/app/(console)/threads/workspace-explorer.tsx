@@ -179,6 +179,7 @@ export function WorkspaceExplorer({
   const [filterText, setFilterText] = useState("");
   const [sandboxSleeping, setSandboxSleeping] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const breadcrumbListRef = useRef<HTMLOListElement>(null);
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   const resolvedSandbox = sandboxName?.trim() || "";
@@ -366,6 +367,11 @@ export function WorkspaceExplorer({
     }
     return [];
   }, [selected, activeDirectory]);
+
+  useEffect(() => {
+    const el = breadcrumbListRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [breadcrumbSegments]);
 
   function reload() {
     abortAllDirectories();
@@ -714,7 +720,10 @@ export function WorkspaceExplorer({
           </Button>
         )}
         <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
-          <BreadcrumbList className="flex-nowrap overflow-x-auto text-xs">
+          <BreadcrumbList
+            ref={breadcrumbListRef}
+            className="flex-nowrap overflow-x-auto text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             <BreadcrumbItem>
               {breadcrumbSegments.length ? (
                 <BreadcrumbLink
@@ -741,11 +750,11 @@ export function WorkspaceExplorer({
               return (
                 <Fragment key={segPath}>
                   <BreadcrumbSeparator />
-                  <BreadcrumbItem>
+                  <BreadcrumbItem className={isLast ? "shrink-0" : "min-w-0"}>
                     {isLast ? (
-                      <BreadcrumbPage className="inline-flex max-w-44 items-center gap-1.5 font-mono">
+                      <BreadcrumbPage className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono">
                         {isFileSegment && <FileIcon name={segment} className="size-3.5" />}
-                        <span className="truncate">{segment}</span>
+                        <span>{segment}</span>
                       </BreadcrumbPage>
                     ) : (
                       <BreadcrumbLink
