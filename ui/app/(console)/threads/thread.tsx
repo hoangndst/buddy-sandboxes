@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { FolderOpenIcon } from "@phosphor-icons/react";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
@@ -16,12 +17,33 @@ import {
   DialogTrigger,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Table, TableBody, TableRow, TableCell } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 import { isActiveStatus } from "@/lib/status";
 import { ThreadState, type Thread } from "./thread-state";
+import { WorkspaceExplorer } from "./workspace-explorer";
+
+function subscribeDesktopMedia(callback: () => void) {
+  const media = window.matchMedia("(min-width: 768px)");
+  media.addEventListener("change", callback);
+  return () => media.removeEventListener("change", callback);
+}
+
+function getDesktopSnapshot() {
+  return window.matchMedia("(min-width: 768px)").matches;
+}
+
+function getServerDesktopSnapshot() {
+  return true;
+}
 
 export { ThreadState, type Thread };
 type Turn = {
@@ -108,6 +130,12 @@ export function Transcript({
     null,
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const isDesktop = useSyncExternalStore(
+    subscribeDesktopMedia,
+    getDesktopSnapshot,
+    getServerDesktopSnapshot,
+  );
   const archived = thread.status === "archived";
   const running = turns.some(
     (turn) => !turn.completedAt && isActiveStatus(turn.status),
@@ -123,12 +151,29 @@ export function Transcript({
     return () => clearInterval(timer);
   }, [running, warmActive, router]);
   const title = thread.title?.trim() || "Untitled thread";
-  return (
+  const sandboxName = thread.workspaceName?.trim() || "";
+  const chat = (
     <ThreadChat
       threadId={thread.id}
       agentName={thread.agentName}
       archived={thread.status === "archived"}
       turns={turns}
+      headerActions={
+        sandboxName ? (
+          <Button
+            type="button"
+            variant={filesOpen ? "secondary" : "outline"}
+            size="sm"
+            className="shrink-0"
+            aria-label="Workspace files"
+            aria-pressed={filesOpen}
+            onClick={() => setFilesOpen((open) => !open)}
+          >
+            <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
+            Files
+          </Button>
+        ) : null
+      }
       header={
         <div className="flex min-w-0 items-center gap-2">
           {agentHarnessId ? (
@@ -285,5 +330,45 @@ export function Transcript({
         </div>
       }
     />
+  );
+
+  if (!sandboxName) {
+    return chat;
+  }
+
+  return (
+    <>
+      {filesOpen && isDesktop ? (
+        <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0 flex-1">
+          <ResizablePanel defaultSize="58%" minSize="35%">
+            {chat}
+          </ResizablePanel>
+          <ResizableHandle />
+          <ResizablePanel defaultSize="42%" minSize="22%">
+            <WorkspaceExplorer
+              key={`${thread.id}:${sandboxName}`}
+              sandboxName={sandboxName}
+              warmState={thread.warmState}
+              onClose={() => setFilesOpen(false)}
+            />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      ) : (
+        chat
+      )}
+      {!isDesktop && (
+        <Sheet open={filesOpen} onOpenChange={setFilesOpen}>
+          <SheetContent className="w-full max-w-none p-0 sm:max-w-lg [&>button]:hidden">
+            <SheetTitle className="sr-only">Workspace files</SheetTitle>
+            <WorkspaceExplorer
+              key={`${thread.id}:${sandboxName}:mobile`}
+              sandboxName={sandboxName}
+              warmState={thread.warmState}
+              onClose={() => setFilesOpen(false)}
+            />
+          </SheetContent>
+        </Sheet>
+      )}
+    </>
   );
 }

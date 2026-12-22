@@ -1,0 +1,824 @@
+"use client";
+
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowsClockwise,
+  CaretRight,
+  Copy,
+  DotsThree,
+  DownloadSimple,
+  File,
+  Folder,
+  FolderOpen,
+  MagnifyingGlass,
+  SidebarSimple,
+  X,
+} from "@phosphor-icons/react";
+import { Badge } from "@/components/ui/badge";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+import { Button } from "@/components/ui/button";
+import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
+import { TextSkeleton } from "@/components/loading-content";
+import { toast } from "@/components/ui/toast";
+import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
+import { cn } from "@/lib/utils";
+
+type FileEntry = {
+  name: string;
+  path: string;
+  type: "file" | "dir" | "symlink";
+  size: number;
+  mode: string;
+  modTime: string;
+  isSymlink?: boolean;
+};
+
+type ListFilesResponse = { path: string; entries: FileEntry[]; truncated?: boolean };
+type DirectoryState = { entries: FileEntry[]; truncated: boolean; loading: boolean; error?: string };
+type ReadFileResponse = {
+  path: string;
+  size: number;
+  mimeType: string;
+  isBinary: boolean;
+  truncated?: boolean;
+  content?: string;
+};
+
+const SLEEPING_STATES = new Set(["idle_cold", "suspended", "sleeping"]);
+
+function formatSize(size: number) {
+  if (size < 1024) return `${size} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = size / 1024;
+  let unit = units[0];
+  for (let index = 1; value >= 1024 && index < units.length; index += 1) {
+    value /= 1024;
+    unit = units[index];
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${unit}`;
+}
+
+function codeLanguage(name: string) {
+  const basename = name.split("/").pop()?.toLowerCase() ?? "";
+  if (basename === "dockerfile") return "docker";
+  const extension = basename.split(".").pop() ?? "";
+  const languages: Record<string, string> = {
+    bash: "bash",
+    c: "c",
+    cc: "cpp",
+    cpp: "cpp",
+    css: "css",
+    diff: "diff",
+    go: "go",
+    h: "c",
+    hpp: "cpp",
+    html: "html",
+    ini: "ini",
+    js: "javascript",
+    jsx: "jsx",
+    json: "json",
+    md: "markdown",
+    mjs: "javascript",
+    py: "python",
+    rs: "rust",
+    sh: "bash",
+    sql: "sql",
+    toml: "toml",
+    ts: "typescript",
+    tsx: "tsx",
+    yml: "yaml",
+    yaml: "yaml",
+  };
+  return languages[extension] ?? "text";
+}
+
+function isUnavailableError(status: number | undefined, message: string): boolean {
+  if (status === 404 || status === 409 || status === 502 || status === 503) return true;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("not running") ||
+    lower.includes("sleeping") ||
+    lower.includes("suspended") ||
+    lower.includes("unavailable") ||
+    lower.includes("no pod")
+  );
+}
+
+async function fetchDirectory(
+  url: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<ListFilesResponse> {
+  const params = new URLSearchParams({ path });
+  const response = await gatewayClientFetch(`${url}?${params}`, {
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    const message = await readGatewayError(response);
+    const err = new Error(message) as Error & { status?: number };
+    err.status = response.status;
+    throw err;
+  }
+  return response.json() as Promise<ListFilesResponse>;
+}
+
+export function WorkspaceExplorer({
+  sandboxName,
+  warmState,
+  rootPath = "/workspace",
+  onClose,
+}: {
+  sandboxName: string;
+  warmState?: string;
+  rootPath?: string;
+  onClose?: () => void;
+}) {
+  const [directories, setDirectories] = useState<Record<string, DirectoryState>>({});
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["."]));
+  const [activeDirectory, setActiveDirectory] = useState(".");
+  const [selected, setSelected] = useState<FileEntry | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    key: string;
+    value?: ReadFileResponse;
+    error?: string;
+    sleeping?: boolean;
+  } | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filterText, setFilterText] = useState("");
+  const [sandboxSleeping, setSandboxSleeping] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
+
+  const sandboxPath = `/api/gateway/sandboxes/${encodeURIComponent(sandboxName)}/files`;
+  const displayRoot = rootPath.replace(/\/+$/, "") || "/";
+  const isWarmSleeping = SLEEPING_STATES.has((warmState ?? "").trim().toLowerCase());
+  const sleeping = isWarmSleeping || sandboxSleeping;
+
+  const root = directories["."];
+  const loadingRoot = !sleeping && !root;
+  const previewKey = selected ? `${sandboxName}:${selected.path}:${refreshKey}` : "";
+  const currentPreview = previewState?.key === previewKey ? previewState : null;
+  const preview = currentPreview?.value ?? null;
+  const previewError = currentPreview?.error ?? "";
+  const previewLoading =
+    !sleeping && selected?.type === "file" && !currentPreview;
+  const highlightedLines = useHighlightedCode(
+    preview?.content ?? "",
+    codeLanguage(selected?.name ?? ""),
+  );
+
+  const normalizedFilter = filterText.trim().toLowerCase();
+
+  const abortAllDirectories = useCallback(() => {
+    for (const controller of dirControllersRef.current.values()) {
+      controller.abort();
+    }
+    dirControllersRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      abortAllDirectories();
+    };
+  }, [abortAllDirectories, sandboxName]);
+
+  const loadDirectory = useCallback(
+    (path: string, force = false) => {
+      if (!path) return;
+      if (!force && dirControllersRef.current.has(path)) return;
+      const existing = dirControllersRef.current.get(path);
+      if (existing) existing.abort();
+
+      const controller = new AbortController();
+      dirControllersRef.current.set(path, controller);
+      setDirectories((current) => ({
+        ...current,
+        [path]: {
+          entries: current[path]?.entries ?? [],
+          truncated: current[path]?.truncated ?? false,
+          loading: true,
+        },
+      }));
+
+      void fetchDirectory(sandboxPath, path, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          setSandboxSleeping(false);
+          setDirectories((current) => ({
+            ...current,
+            [path]: {
+              entries: result.entries ?? [],
+              truncated: Boolean(result.truncated),
+              loading: false,
+            },
+          }));
+        })
+        .catch((cause: unknown) => {
+          if (controller.signal.aborted) return;
+          const status = (cause as { status?: number })?.status;
+          const message =
+            cause instanceof Error ? cause.message : "Could not load folder.";
+          if (path === "." && isUnavailableError(status, message)) {
+            setSandboxSleeping(true);
+          }
+          setDirectories((current) => ({
+            ...current,
+            [path]: {
+              entries: current[path]?.entries ?? [],
+              truncated: current[path]?.truncated ?? false,
+              loading: false,
+              error: message,
+            },
+          }));
+        })
+        .finally(() => {
+          if (dirControllersRef.current.get(path) === controller) {
+            dirControllersRef.current.delete(path);
+          }
+        });
+    },
+    [sandboxPath],
+  );
+
+  useEffect(() => {
+    if (isWarmSleeping) return;
+    const controller = new AbortController();
+    void fetchDirectory(sandboxPath, ".", controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setSandboxSleeping(false);
+        setDirectories((current) => ({
+          ...current,
+          ".": {
+            entries: result.entries ?? [],
+            truncated: Boolean(result.truncated),
+            loading: false,
+          },
+        }));
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const status = (cause as { status?: number })?.status;
+        const message =
+          cause instanceof Error
+            ? cause.message
+            : "Could not load workspace files.";
+        if (isUnavailableError(status, message)) {
+          setSandboxSleeping(true);
+        }
+        setDirectories((current) => ({
+          ...current,
+          ".": { entries: [], truncated: false, loading: false, error: message },
+        }));
+      });
+    return () => controller.abort();
+  }, [isWarmSleeping, sandboxPath, refreshKey]);
+
+  useEffect(() => {
+    if (isWarmSleeping || !selected || selected.type !== "file") return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ path: selected.path });
+    void gatewayClientFetch(`${sandboxPath}/content?${params}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          const message = await readGatewayError(response);
+          const err = new Error(message) as Error & { status?: number };
+          err.status = response.status;
+          throw err;
+        }
+        return response.json() as Promise<ReadFileResponse>;
+      })
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        setSandboxSleeping(false);
+        setPreviewState({ key: previewKey, value });
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const status = (cause as { status?: number })?.status;
+        const message =
+          cause instanceof Error
+            ? cause.message
+            : "Could not preview this file.";
+        const unavailable = isUnavailableError(status, message);
+        if (unavailable) setSandboxSleeping(true);
+        setPreviewState({
+          key: previewKey,
+          error: message,
+          sleeping: unavailable,
+        });
+      });
+    return () => controller.abort();
+  }, [isWarmSleeping, previewKey, sandboxPath, selected]);
+
+  useEffect(() => {
+    if (searchOpen && sidebarOpen) {
+      searchInputRef.current?.focus();
+    }
+  }, [searchOpen, sidebarOpen]);
+
+  const breadcrumbSegments = useMemo(() => {
+    if (selected?.path) {
+      return selected.path.split("/").filter(Boolean);
+    }
+    if (activeDirectory !== ".") {
+      return activeDirectory.split("/").filter(Boolean);
+    }
+    return [];
+  }, [selected, activeDirectory]);
+
+  function reload() {
+    abortAllDirectories();
+    setSandboxSleeping(false);
+    setDirectories({});
+    for (const path of expanded) {
+      if (path !== ".") loadDirectory(path, true);
+    }
+    setRefreshKey((key) => key + 1);
+  }
+
+  function setFolderOpen(path: string, open: boolean) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+    if (open) {
+      setActiveDirectory(path);
+      if (!directories[path] || directories[path].error) {
+        loadDirectory(path);
+      }
+    }
+  }
+
+  function openBreadcrumbDirectory(dirPath: string) {
+    setActiveDirectory(dirPath);
+    setSelected(null);
+    setExpanded((current) => {
+      const next = new Set(current);
+      next.add(dirPath);
+      return next;
+    });
+    if (dirPath !== "." && (!directories[dirPath] || directories[dirPath].error)) {
+      loadDirectory(dirPath);
+    }
+  }
+
+  async function copyContent() {
+    if (!preview?.content) return;
+    try {
+      await navigator.clipboard.writeText(preview.content);
+      toast.add({ title: "Copied file content", type: "success" });
+    } catch {
+      toast.add({ title: "Could not copy content", type: "error" });
+    }
+  }
+
+  async function copyPath() {
+    if (!selected) return;
+    const fullPath = `${displayRoot === "/" ? "" : displayRoot}/${selected.path}`;
+    try {
+      await navigator.clipboard.writeText(fullPath);
+      toast.add({ title: "Copied file path", type: "success" });
+    } catch {
+      toast.add({ title: "Could not copy path", type: "error" });
+    }
+  }
+
+  function downloadFile() {
+    if (!selected) return;
+    const params = new URLSearchParams({ path: selected.path, download: "true" });
+    const anchor = document.createElement("a");
+    anchor.href = `${sandboxPath}/content?${params}`;
+    anchor.download = selected.name;
+    anchor.click();
+  }
+
+  function openSearch() {
+    setSidebarOpen(true);
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  }
+
+  function renderTree(path: string): React.ReactNode {
+    const entries = (directories[path]?.entries ?? []).filter((entry) => {
+      if (!normalizedFilter) return true;
+      if (entry.type === "dir") return true;
+      return entry.name.toLowerCase().includes(normalizedFilter) ||
+        entry.path.toLowerCase().includes(normalizedFilter);
+    });
+    if (entries.length === 0) {
+      return (
+        <p className="px-3 py-2 text-xs text-muted-foreground">
+          {normalizedFilter ? "No matching files." : "Empty folder."}
+        </p>
+      );
+    }
+    return (
+      <ul className="flex flex-col">
+        {entries.map((entry) => {
+          const isDirectory = entry.type === "dir";
+          const isExpanded = expanded.has(entry.path);
+          const isSelected = selected?.path === entry.path;
+          const isUnavailable = entry.type === "symlink";
+
+          if (!isDirectory) {
+            return (
+              <li key={entry.path}>
+                <button
+                  type="button"
+                  disabled={isUnavailable}
+                  title={isUnavailable ? "Symbolic links cannot be opened" : entry.path}
+                  aria-current={isSelected ? "true" : undefined}
+                  onClick={() => {
+                    setSelected(entry);
+                    setActiveDirectory(path);
+                  }}
+                  className={cn(
+                    "flex w-full min-w-0 items-center gap-1.5 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/70 disabled:opacity-50",
+                    isSelected && "bg-muted font-medium text-foreground",
+                  )}
+                >
+                  <span className="size-3 shrink-0" aria-hidden="true" />
+                  <File className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  {isUnavailable ? (
+                    <Badge variant="outline" className="shrink-0">Link</Badge>
+                  ) : (
+                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                      {formatSize(entry.size)}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          }
+
+          const dirState = directories[entry.path];
+          return (
+            <li key={entry.path}>
+              <Collapsible
+                open={isExpanded}
+                onOpenChange={(open) => setFolderOpen(entry.path, open)}
+              >
+                <CollapsibleTrigger
+                  className={cn(
+                    "flex w-full min-w-0 items-center gap-1.5 px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/70",
+                    activeDirectory === entry.path && !selected && "bg-muted font-medium text-foreground",
+                  )}
+                >
+                  <CaretRight
+                    aria-hidden="true"
+                    className={cn(
+                      "size-3 shrink-0 text-muted-foreground transition-transform",
+                      isExpanded && "rotate-90",
+                    )}
+                  />
+                  {isExpanded ? (
+                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  ) : (
+                    <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <div className="ml-3 border-l pl-1">
+                    {dirState?.error ? (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-muted-foreground">
+                        <span className="truncate">Unavailable</span>
+                        <button
+                          type="button"
+                          className="shrink-0 underline hover:text-foreground"
+                          onClick={() => loadDirectory(entry.path, true)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : dirState?.loading && !dirState.entries.length ? (
+                      <div className="px-2 py-1.5">
+                        <TextSkeleton label="Loading folder" />
+                      </div>
+                    ) : (
+                      renderTree(entry.path)
+                    )}
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  return (
+    <div
+      className="flex h-full min-h-0 w-full min-w-0 flex-col border-l bg-background"
+      aria-label="Workspace file explorer"
+    >
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
+        <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
+          <BreadcrumbList className="flex-nowrap overflow-x-auto text-xs">
+            <BreadcrumbItem>
+              {breadcrumbSegments.length ? (
+                <BreadcrumbLink
+                  render={
+                    <button
+                      type="button"
+                      onClick={() => openBreadcrumbDirectory(".")}
+                    />
+                  }
+                  className="max-w-32 truncate font-mono"
+                >
+                  workspace
+                </BreadcrumbLink>
+              ) : (
+                <BreadcrumbPage className="max-w-32 truncate font-mono">
+                  workspace
+                </BreadcrumbPage>
+              )}
+            </BreadcrumbItem>
+            {breadcrumbSegments.map((segment, index) => {
+              const isLast = index === breadcrumbSegments.length - 1;
+              const segPath = breadcrumbSegments.slice(0, index + 1).join("/");
+              const isFileSegment = isLast && selected?.type === "file";
+              return (
+                <Fragment key={segPath}>
+                  <BreadcrumbSeparator />
+                  <BreadcrumbItem>
+                    {isLast ? (
+                      <BreadcrumbPage className="max-w-44 truncate font-mono">
+                        {segment}
+                      </BreadcrumbPage>
+                    ) : (
+                      <BreadcrumbLink
+                        render={
+                          <button
+                            type="button"
+                            onClick={() =>
+                              !isFileSegment && openBreadcrumbDirectory(segPath)
+                            }
+                          />
+                        }
+                        className="max-w-32 truncate font-mono"
+                      >
+                        {segment}
+                      </BreadcrumbLink>
+                    )}
+                  </BreadcrumbItem>
+                </Fragment>
+              );
+            })}
+          </BreadcrumbList>
+        </Breadcrumb>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="File actions"
+                />
+              }
+            >
+              <DotsThree weight="bold" aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={!preview?.content}
+                onClick={() => void copyContent()}
+              >
+                <Copy aria-hidden="true" />
+                Copy content
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected || selected.type !== "file"}
+                onClick={downloadFile}
+              >
+                <DownloadSimple aria-hidden="true" />
+                Download file
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected}
+                onClick={() => void copyPath()}
+              >
+                <Copy aria-hidden="true" />
+                Copy path
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={openSearch}>
+                <MagnifyingGlass aria-hidden="true" />
+                Search
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Reload workspace files"
+            title="Reload"
+            onClick={reload}
+          >
+            <ArrowsClockwise aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={sidebarOpen ? "Hide file tree" : "Show file tree"}
+            title={sidebarOpen ? "Hide file tree" : "Show file tree"}
+            aria-pressed={sidebarOpen}
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            <SidebarSimple aria-hidden="true" />
+          </Button>
+          {onClose && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Close workspace explorer"
+              title="Close"
+              onClick={onClose}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {sleeping ? (
+        <Empty className="min-h-0 flex-1 border-0">
+          <EmptyHeader>
+            <EmptyTitle>Sandbox is sleeping</EmptyTitle>
+            <EmptyDescription>
+              Sandbox is sleeping. Send a message or wake it to browse files.
+            </EmptyDescription>
+          </EmptyHeader>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>
+            Retry
+          </Button>
+        </Empty>
+      ) : (
+        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+          <ResizablePanel defaultSize={sidebarOpen ? "66%" : "100%"} minSize="30%">
+            <div className="flex h-full min-h-0 flex-col overflow-hidden">
+              {selected?.type === "file" && (preview?.truncated || preview?.size != null) && (
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+                  <span className="truncate font-mono">{selected.path}</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="tabular-nums">
+                      {formatSize(preview?.size ?? selected.size)}
+                    </span>
+                    {preview?.truncated && (
+                      <Badge variant="outline">Preview limited to 1 MiB</Badge>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {previewError ? (
+                <Empty className="min-h-0 flex-1 border-0">
+                  <EmptyHeader>
+                    <EmptyTitle>Preview unavailable</EmptyTitle>
+                    <EmptyDescription>{previewError}</EmptyDescription>
+                  </EmptyHeader>
+                  <Button type="button" variant="outline" size="sm" onClick={reload}>
+                    Retry
+                  </Button>
+                </Empty>
+              ) : previewLoading ? (
+                <div className="p-4">
+                  <TextSkeleton label="Loading file" />
+                </div>
+              ) : preview?.isBinary ? (
+                <Empty className="min-h-0 flex-1 border-0">
+                  <EmptyHeader>
+                    <EmptyTitle>Binary file</EmptyTitle>
+                    <EmptyDescription>{preview.mimeType}</EmptyDescription>
+                  </EmptyHeader>
+                  <Button type="button" variant="outline" size="sm" onClick={downloadFile}>
+                    <DownloadSimple data-icon="inline-start" aria-hidden="true" />
+                    Download
+                  </Button>
+                </Empty>
+              ) : preview ? (
+                <div className="min-h-0 flex-1 overflow-auto">
+                  <CodeBlock size="sm" className="min-h-full border-0 bg-transparent">
+                    <CodeBlockContent lineNumbers className="min-h-full whitespace-pre px-0 py-2">
+                      {highlightedLines.map((line, index) => (
+                        <CodeBlockLine key={index}>{line}</CodeBlockLine>
+                      ))}
+                    </CodeBlockContent>
+                  </CodeBlock>
+                </div>
+              ) : (
+                <Empty className="min-h-0 flex-1 border-0">
+                  <EmptyHeader>
+                    <EmptyTitle>No file selected</EmptyTitle>
+                    <EmptyDescription>
+                      Choose a file from the tree to inspect its contents.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              )}
+            </div>
+          </ResizablePanel>
+
+          {sidebarOpen && (
+            <>
+              <ResizableHandle />
+              <ResizablePanel defaultSize="34%" minSize="18%" maxSize="60%">
+                <div className="flex h-full min-h-0 flex-col border-l bg-background">
+                  <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-[11px] font-medium text-muted-foreground">
+                    <span className="truncate font-mono">{displayRoot}</span>
+                    {root?.truncated && (
+                      <span className="shrink-0 tabular-nums">1,000+</span>
+                    )}
+                  </div>
+                  {searchOpen && (
+                    <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
+                      <Input
+                        ref={searchInputRef}
+                        type="search"
+                        value={filterText}
+                        onChange={(event) => setFilterText(event.target.value)}
+                        placeholder="Filter files…"
+                        aria-label="Filter workspace files"
+                        className="h-7 text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Close file search"
+                        onClick={() => {
+                          setFilterText("");
+                          setSearchOpen(false);
+                        }}
+                      >
+                        <X aria-hidden="true" />
+                      </Button>
+                    </div>
+                  )}
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    {root?.error ? (
+                      <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
+                        <span>{root.error}</span>
+                        <Button type="button" variant="outline" size="xs" onClick={reload}>
+                          Retry
+                        </Button>
+                      </div>
+                    ) : loadingRoot ? (
+                      <div className="p-3">
+                        <TextSkeleton label="Loading files" />
+                      </div>
+                    ) : (
+                      renderTree(".")
+                    )}
+                  </div>
+                </div>
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
+      )}
+    </div>
+  );
+}
