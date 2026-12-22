@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +40,7 @@ type AuditPage = {
   items?: NamespaceAuditEvent[];
   nextCursor?: string;
   hasMore?: boolean;
+  total?: number;
 };
 
 const ALL_VALUE = "__all__";
@@ -111,9 +112,27 @@ export function AuditLog({ namespace, namespaces }: {
   const [pageSize, setPageSize] = useState(25);
   const [resourceType, setResourceType] = useState("");
   const [outcome, setOutcome] = useState("");
+  const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [total, setTotal] = useState<number | null>(null);
   const [retry, setRetry] = useState(0);
   const pageIndex = cursors.length - 1;
   const cursor = cursors[pageIndex];
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) return;
+    const timer = setTimeout(() => {
+      setAppliedSearch((current) => {
+        if (current !== trimmed) {
+          setPage(undefined);
+          setCursors([""]);
+        }
+        return trimmed;
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   function navigate(history: string[]) {
     setPage(undefined);
@@ -125,7 +144,12 @@ export function AuditLog({ namespace, namespaces }: {
     const query = new URLSearchParams({ limit: String(pageSize) });
     if (resourceType) query.set("resourceType", resourceType);
     if (outcome) query.set("outcome", outcome);
-    if (cursor) query.set("cursor", cursor);
+    if (appliedSearch) query.set("q", appliedSearch);
+    if (cursor) {
+      query.set("cursor", cursor);
+    } else {
+      query.set("includeTotal", "true");
+    }
     gatewayClientFetch(`/api/gateway/namespaces/${encodeURIComponent(namespace)}/audit?${query}`, {
       cache: "no-store",
       signal: controller.signal,
@@ -135,7 +159,13 @@ export function AuditLog({ namespace, namespaces }: {
         return (await response.json()) as AuditPage;
       })
       .then((data) => {
-        if (!controller.signal.aborted) setPage(data);
+        if (controller.signal.aborted) return;
+        setPage(data);
+        if (typeof data.total === "number") {
+          setTotal(data.total);
+        } else if (!cursor) {
+          setTotal(null);
+        }
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -147,31 +177,10 @@ export function AuditLog({ namespace, namespaces }: {
         });
       });
     return () => controller.abort();
-  }, [namespace, resourceType, outcome, pageSize, cursor, retry]);
+  }, [namespace, resourceType, outcome, appliedSearch, pageSize, cursor, retry]);
 
-  const items = page?.items;
-  const [search, setSearch] = useState("");
-  const term = search.trim().toLowerCase();
-  const matches = useMemo(
-    () =>
-      items?.filter((event) =>
-        [
-          event.actorDisplayName,
-          event.actorEmail,
-          event.actorUserId,
-          event.actorType,
-          event.action,
-          event.resourceType,
-          event.resourceName,
-          event.resourceId,
-          event.outcome,
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(term),
-      ) ?? [],
-    [items, term],
-  );
+  const matches = page?.items ?? [];
+  const hasActiveFilter = Boolean(appliedSearch || search.trim() || resourceType || outcome);
 
   const table = useReactTable({
     data: matches,
@@ -206,14 +215,33 @@ export function AuditLog({ namespace, namespaces }: {
             </SelectContent>
           </Select>
         )}
-        <Input
-          type="search"
-          aria-label="Search audit events on this page"
-          placeholder="Filter this page by actor, action, or resource"
+        <form
           className="w-full sm:max-w-sm"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmed = search.trim();
+            if (trimmed !== appliedSearch) {
+              navigate([""]);
+              setAppliedSearch(trimmed);
+            }
+          }}
+        >
+          <Input
+            type="search"
+            aria-label="Search audit events"
+            placeholder="Filter by actor, action, or resource"
+            className="w-full"
+            value={search}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSearch(next);
+              if (!next.trim() && appliedSearch) {
+                navigate([""]);
+                setAppliedSearch("");
+              }
+            }}
+          />
+        </form>
         <Select
           items={resourceLabels}
           value={resourceType || ALL_VALUE}
@@ -270,10 +298,10 @@ export function AuditLog({ namespace, namespaces }: {
         <Empty>
           <EmptyHeader>
             <EmptyTitle>
-              {term || resourceType || outcome ? "No matching events on this page" : "No audit events"}
+              {hasActiveFilter ? "No matching audit events" : "No audit events"}
             </EmptyTitle>
             <EmptyDescription>
-              {term || resourceType || outcome
+              {hasActiveFilter
                 ? "Try another search or change the filters."
                 : "New namespace activity will appear here."}
             </EmptyDescription>
@@ -335,7 +363,7 @@ export function AuditLog({ namespace, namespaces }: {
         </div>
         <div className="flex items-center gap-2">
           <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
-            Page {pageIndex + 1}
+            Page {pageIndex + 1}{total !== null ? ` · ${total.toLocaleString()} total` : ""}
           </span>
           <Button
             variant="outline"
