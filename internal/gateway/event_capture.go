@@ -42,8 +42,11 @@ func extractStreamText(data json.RawMessage) (string, bool) {
 		return "", false
 	}
 	for _, marker := range []string{"id", "key", "final", "done"} {
-		if v, ok := raw[marker]; ok && string(bytes.TrimSpace(v)) != "null" && string(bytes.TrimSpace(v)) != "false" && string(bytes.TrimSpace(v)) != `""` {
-			return "", false
+		if v, ok := raw[marker]; ok {
+			val := string(bytes.TrimSpace(v))
+			if val != "null" && val != queryFalse && val != `""` {
+				return "", false
+			}
 		}
 	}
 	if t, ok := raw["text"]; ok {
@@ -54,7 +57,7 @@ func extractStreamText(data json.RawMessage) (string, bool) {
 	}
 	if c, ok := raw["content"]; ok {
 		var block struct {
-			Type string `json:"type"`
+			Type string  `json:"type"`
 			Text *string `json:"text"`
 		}
 		if err := json.Unmarshal(c, &block); err == nil && (block.Type == "" || block.Type == "text") && block.Text != nil {
@@ -62,6 +65,47 @@ func extractStreamText(data json.RawMessage) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+type textCoalescer struct {
+	kind string
+	buf  strings.Builder
+	ts   time.Time
+}
+
+func (tc *textCoalescer) flush(emit func(store.ExecutionEvent)) {
+	if tc.kind == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"text": tc.buf.String()})
+	kind, ts := tc.kind, tc.ts
+	tc.kind = ""
+	tc.buf.Reset()
+	if err == nil {
+		emit(store.ExecutionEvent{Type: kind, Data: payload, TS: ts})
+	}
+}
+
+func (tc *textCoalescer) tryAppend(e store.ExecutionEvent, emit func(store.ExecutionEvent)) bool {
+	if e.Type != eventTypeMessage && e.Type != eventTypeReasoning {
+		return false
+	}
+	chunk, ok := extractStreamText(e.Data)
+	if !ok {
+		return false
+	}
+	if tc.kind != "" && tc.kind != e.Type {
+		tc.flush(emit)
+	}
+	if tc.kind == "" {
+		tc.kind = e.Type
+		tc.ts = e.TS
+	}
+	tc.buf.WriteString(chunk)
+	if tc.buf.Len() >= maxCoalescedTextBytes {
+		tc.flush(emit)
+	}
+	return true
 }
 
 type capture struct {
@@ -188,9 +232,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 	var warned bool
 	var plan, usage json.RawMessage
 	var lastUsage time.Time
-	var pendingType string
-	var pendingText strings.Builder
-	var pendingTS time.Time
+	var coalescer textCoalescer
 	appendEvent := func(e store.ExecutionEvent) {
 		t.Last++
 		e.Seq = t.Last
@@ -214,19 +256,6 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 		t.Bytes += size
 		appendEvent(e)
 	}
-	flushPending := func() {
-		if pendingType == "" {
-			return
-		}
-		payload, err := json.Marshal(map[string]string{"text": pendingText.String()})
-		kind := pendingType
-		ts := pendingTS
-		pendingType = ""
-		pendingText.Reset()
-		if err == nil {
-			emitCounted(store.ExecutionEvent{Type: kind, Data: payload, TS: ts})
-		}
-	}
 	process := func(e store.ExecutionEvent) {
 		size := len(e.Data) + 64
 		if e.Type == eventTypeLog {
@@ -237,23 +266,10 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 			appendEvent(e)
 			return
 		}
-		if e.Type == eventTypeMessage || e.Type == eventTypeReasoning {
-			if chunk, ok := extractStreamText(e.Data); ok {
-				if pendingType != "" && pendingType != e.Type {
-					flushPending()
-				}
-				if pendingType == "" {
-					pendingType = e.Type
-					pendingTS = e.TS
-				}
-				pendingText.WriteString(chunk)
-				if pendingText.Len() >= maxCoalescedTextBytes {
-					flushPending()
-				}
-				return
-			}
+		if coalescer.tryAppend(e, emitCounted) {
+			return
 		}
-		flushPending()
+		coalescer.flush(emitCounted)
 		if e.Type == eventTypeStatus && bytes.Equal(e.Data, []byte(`{"phase":"finished"}`)) {
 			if usage != nil {
 				appendEvent(store.ExecutionEvent{Type: "usage", Data: usage, TS: e.TS})
@@ -285,7 +301,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				case e := <-c.queue:
 					process(e)
 				default:
-					flushPending()
+					coalescer.flush(emitCounted)
 					c.mu.Lock()
 					isDetached := c.detached
 					c.mu.Unlock()
@@ -298,7 +314,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				}
 			}
 		case <-tick.C:
-			flushPending()
+			coalescer.flush(emitCounted)
 			flush()
 		case e := <-c.queue:
 			process(e)
