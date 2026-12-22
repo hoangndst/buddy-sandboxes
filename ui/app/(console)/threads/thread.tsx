@@ -334,25 +334,27 @@ export function Transcript({
 
   return (
     <>
-      {filesOpen && isDesktop ? (
-        <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0 flex-1">
-          <ResizablePanel defaultSize="58%" minSize="35%">
-            <div className="h-full min-h-0 min-w-0 pr-4">{chat}</div>
-          </ResizablePanel>
-          <ResizableHandle />
-          <ResizablePanel defaultSize="42%" minSize="22%">
-            <WorkspaceExplorer
-              key={`${thread.id}:${sandboxName}`}
-              sandboxName={sandboxName}
-              warmState={thread.warmState}
-              workspaceLabel={workspaceLabel}
-              onClose={() => setFilesOpen(false)}
-            />
-          </ResizablePanel>
-        </ResizablePanelGroup>
-      ) : (
-        chat
-      )}
+      <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0 flex-1">
+        <ResizablePanel id="thread-chat" minSize="35%">
+          <div className={filesOpen && isDesktop ? "h-full min-h-0 min-w-0 pr-4" : "h-full min-h-0 min-w-0"}>
+            {chat}
+          </div>
+        </ResizablePanel>
+        {filesOpen && isDesktop && (
+          <>
+            <ResizableHandle />
+            <ResizablePanel id="workspace-explorer" defaultSize="42%" minSize="22%">
+              <WorkspaceExplorer
+                key={`${thread.id}:${sandboxName}`}
+                sandboxName={sandboxName}
+                warmState={thread.warmState}
+                workspaceLabel={workspaceLabel}
+                onClose={() => setFilesOpen(false)}
+              />
+            </ResizablePanel>
+          </>
+        )}
+      </ResizablePanelGroup>
       {!isDesktop && (
         <Sheet open={filesOpen} onOpenChange={setFilesOpen}>
           <SheetContent
