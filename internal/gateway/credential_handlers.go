@@ -118,15 +118,26 @@ func providerResultToCapabilities(result ProviderConnectionResult) credentials.D
 
 const providerStatusReachable = "reachable"
 
-func (h *CredentialHandlers) persistDiscoveredCapabilities(ctx context.Context, credID string, result ProviderConnectionResult) {
+type baseURLCapabilityPersister interface {
+	SaveDiscoveredCapabilitiesForBaseURL(context.Context, string, string, credentials.DiscoveredCapabilities) error
+}
+
+func (h *CredentialHandlers) persistDiscoveredCapabilities(ctx context.Context, credID, expectedBaseURL string, result ProviderConnectionResult) {
 	if result.Connection != providerStatusReachable {
+		return
+	}
+	caps := providerResultToCapabilities(result)
+	if guarded, ok := h.store.(baseURLCapabilityPersister); ok {
+		if err := guarded.SaveDiscoveredCapabilitiesForBaseURL(ctx, credID, expectedBaseURL, caps); err != nil {
+			slog.Warn("failed to persist discovered credential capabilities", "credential_id", credID, "err", err)
+		}
 		return
 	}
 	persister, ok := h.store.(capabilityPersister)
 	if !ok {
 		return
 	}
-	if err := persister.SaveDiscoveredCapabilities(ctx, credID, providerResultToCapabilities(result)); err != nil {
+	if err := persister.SaveDiscoveredCapabilities(ctx, credID, caps); err != nil {
 		slog.Warn("failed to persist discovered credential capabilities", "credential_id", credID, "err", err)
 	}
 }
@@ -135,6 +146,7 @@ func (h *CredentialHandlers) discoverCredentialCapabilitiesAsync(credID string, 
 	if h.tester == nil || strings.TrimSpace(credID) == "" || strings.TrimSpace(cred.Key) == "" {
 		return
 	}
+	expectedBaseURL := strings.TrimSpace(cred.BaseURL)
 	go func() {
 		probeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -143,7 +155,7 @@ func (h *CredentialHandlers) discoverCredentialCapabilitiesAsync(credID string, 
 			slog.Warn("background credential discovery failed", "credential_id", credID, "err", err)
 			return
 		}
-		h.persistDiscoveredCapabilities(probeCtx, credID, result)
+		h.persistDiscoveredCapabilities(probeCtx, credID, expectedBaseURL, result)
 	}()
 }
 
@@ -191,7 +203,7 @@ func (h *CredentialHandlers) TestProviderConnectionHandler(w http.ResponseWriter
 		http.Error(w, "Unable to test provider connection", http.StatusBadGateway)
 		return
 	}
-	h.persistDiscoveredCapabilities(r.Context(), metadata.ID, result)
+	h.persistDiscoveredCapabilities(r.Context(), metadata.ID, credential.BaseURL, result)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -452,7 +464,7 @@ func (h *CredentialHandlers) SetCredentialHandler(w http.ResponseWriter, r *http
 		if lister, ok := h.store.(namespaceCredentialLister); ok {
 			if list, lerr := lister.ListInNamespace(r.Context(), principal.ID, activeNS); lerr == nil {
 				for _, item := range list {
-					if item.Service == service && item.Name == request.Name {
+					if item.Service == service && strings.TrimSpace(item.Name) == strings.TrimSpace(request.Name) {
 						if getter, ok := h.store.(providerCredentialRecordGetter); ok {
 							if rec, _, gerr := getter.GetRecordByIDInNamespace(r.Context(), item.ID, principal.ID, activeNS, ""); gerr == nil {
 								h.discoverCredentialCapabilitiesAsync(item.ID, rec)

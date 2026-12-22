@@ -24,11 +24,89 @@ type eventWriter interface {
 const (
 	eventTypeStatus        = "status"
 	eventTypeMessage       = "message"
+	eventTypeReasoning     = "reasoning"
 	eventTypeLog           = "log"
 	eventTypeSubagent      = "subagent"
 	eventTypeInputRequired = "input_required"
 	eventTypeInputResponse = "input_response"
+
+	maxCoalescedTextBytes = 512
 )
+
+// extractStreamText extracts text from a plain streaming message or reasoning
+// chunk so adjacent deltas can be coalesced without losing order or whitespace.
+// Returns ("", false) for events carrying id, key, final, or done markers.
+func extractStreamText(data json.RawMessage) (string, bool) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return "", false
+	}
+	for _, marker := range []string{"id", "key", "final", "done"} {
+		if v, ok := raw[marker]; ok {
+			val := string(bytes.TrimSpace(v))
+			if val != "null" && val != queryFalse && val != `""` {
+				return "", false
+			}
+		}
+	}
+	if t, ok := raw["text"]; ok {
+		var s string
+		if err := json.Unmarshal(t, &s); err == nil {
+			return s, true
+		}
+	}
+	if c, ok := raw["content"]; ok {
+		var block struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		}
+		if err := json.Unmarshal(c, &block); err == nil && (block.Type == "" || block.Type == "text") && block.Text != nil {
+			return *block.Text, true
+		}
+	}
+	return "", false
+}
+
+type textCoalescer struct {
+	kind string
+	buf  strings.Builder
+	ts   time.Time
+}
+
+func (tc *textCoalescer) flush(emit func(store.ExecutionEvent)) {
+	if tc.kind == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"text": tc.buf.String()})
+	kind, ts := tc.kind, tc.ts
+	tc.kind = ""
+	tc.buf.Reset()
+	if err == nil {
+		emit(store.ExecutionEvent{Type: kind, Data: payload, TS: ts})
+	}
+}
+
+func (tc *textCoalescer) tryAppend(e store.ExecutionEvent, emit func(store.ExecutionEvent)) bool {
+	if e.Type != eventTypeMessage && e.Type != eventTypeReasoning {
+		return false
+	}
+	chunk, ok := extractStreamText(e.Data)
+	if !ok {
+		return false
+	}
+	if tc.kind != "" && tc.kind != e.Type {
+		tc.flush(emit)
+	}
+	if tc.kind == "" {
+		tc.kind = e.Type
+		tc.ts = e.TS
+	}
+	tc.buf.WriteString(chunk)
+	if tc.buf.Len() >= maxCoalescedTextBytes {
+		tc.flush(emit)
+	}
+	return true
+}
 
 type capture struct {
 	mu         sync.Mutex
@@ -154,6 +232,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 	var warned bool
 	var plan, usage json.RawMessage
 	var lastUsage time.Time
+	var coalescer textCoalescer
 	appendEvent := func(e store.ExecutionEvent) {
 		t.Last++
 		e.Seq = t.Last
@@ -161,6 +240,21 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 		if len(batch) >= 64 {
 			flush()
 		}
+	}
+	emitCounted := func(e store.ExecutionEvent) {
+		size := len(e.Data) + 64
+		if t.Count >= 19996 || t.Bytes+size > 8<<20-128<<10 {
+			if !warned {
+				warned = true
+				appendEvent(store.ExecutionEvent{Type: "warning", Data: json.RawMessage(`{"message":"Event limit reached"}`), TS: e.TS})
+			}
+			if e.Type != eventTypeMessage || t.Count >= 19997 || t.Bytes+size > 8<<20-4096 {
+				return
+			}
+		}
+		t.Count++
+		t.Bytes += size
+		appendEvent(e)
 	}
 	process := func(e store.ExecutionEvent) {
 		size := len(e.Data) + 64
@@ -172,6 +266,10 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 			appendEvent(e)
 			return
 		}
+		if coalescer.tryAppend(e, emitCounted) {
+			return
+		}
+		coalescer.flush(emitCounted)
 		if e.Type == eventTypeStatus && bytes.Equal(e.Data, []byte(`{"phase":"finished"}`)) {
 			if usage != nil {
 				appendEvent(store.ExecutionEvent{Type: "usage", Data: usage, TS: e.TS})
@@ -193,18 +291,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 			usage = nil
 			lastUsage = e.TS
 		}
-		if t.Count >= 19996 || t.Bytes+size > 8<<20-128<<10 {
-			if !warned {
-				warned = true
-				appendEvent(store.ExecutionEvent{Type: "warning", Data: json.RawMessage(`{"message":"Event limit reached"}`), TS: e.TS})
-			}
-			if e.Type != eventTypeMessage || t.Count >= 19997 || t.Bytes+size > 8<<20-4096 {
-				return
-			}
-		}
-		t.Count++
-		t.Bytes += size
-		appendEvent(e)
+		emitCounted(e)
 	}
 	for {
 		select {
@@ -214,6 +301,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				case e := <-c.queue:
 					process(e)
 				default:
+					coalescer.flush(emitCounted)
 					c.mu.Lock()
 					isDetached := c.detached
 					c.mu.Unlock()
@@ -226,6 +314,7 @@ func (c *capture) run(ctx context.Context, sink eventWriter, id string, t store.
 				}
 			}
 		case <-tick.C:
+			coalescer.flush(emitCounted)
 			flush()
 		case e := <-c.queue:
 			process(e)
