@@ -151,7 +151,9 @@ export function Transcript({
     return () => clearInterval(timer);
   }, [running, warmActive, router]);
   const title = thread.title?.trim() || "Untitled thread";
-  const sandboxName = thread.workspaceName?.trim() || "";
+  const sandboxName =
+    thread.warmSandboxName?.trim() || thread.workspaceName?.trim() || "";
+  const workspaceLabel = thread.workspaceName?.trim() || "workspace";
   const chat = (
     <ThreadChat
       threadId={thread.id}
@@ -159,20 +161,18 @@ export function Transcript({
       archived={thread.status === "archived"}
       turns={turns}
       headerActions={
-        sandboxName ? (
-          <Button
-            type="button"
-            variant={filesOpen ? "secondary" : "outline"}
-            size="sm"
-            className="shrink-0"
-            aria-label="Workspace files"
-            aria-pressed={filesOpen}
-            onClick={() => setFilesOpen((open) => !open)}
-          >
-            <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
-            Files
-          </Button>
-        ) : null
+        <Button
+          type="button"
+          variant={filesOpen ? "secondary" : "outline"}
+          size="sm"
+          className="shrink-0"
+          aria-label="Workspace files"
+          aria-pressed={filesOpen}
+          onClick={() => setFilesOpen((open) => !open)}
+        >
+          <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
+          Files
+        </Button>
       }
       header={
         <div className="flex min-w-0 items-center gap-2">
@@ -332,10 +332,6 @@ export function Transcript({
     />
   );
 
-  if (!sandboxName) {
-    return chat;
-  }
-
   return (
     <>
       {filesOpen && isDesktop ? (
@@ -349,6 +345,7 @@ export function Transcript({
               key={`${thread.id}:${sandboxName}`}
               sandboxName={sandboxName}
               warmState={thread.warmState}
+              workspaceLabel={workspaceLabel}
               onClose={() => setFilesOpen(false)}
             />
           </ResizablePanel>
@@ -364,6 +361,7 @@ export function Transcript({
               key={`${thread.id}:${sandboxName}:mobile`}
               sandboxName={sandboxName}
               warmState={thread.warmState}
+              workspaceLabel={workspaceLabel}
               onClose={() => setFilesOpen(false)}
             />
           </SheetContent>

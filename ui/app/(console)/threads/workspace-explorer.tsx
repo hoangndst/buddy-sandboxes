@@ -68,7 +68,7 @@ type ReadFileResponse = {
   content?: string;
 };
 
-const SLEEPING_STATES = new Set(["idle_cold", "suspended", "sleeping"]);
+const SLEEPING_STATES = new Set(["idle_cold", "suspended", "sleeping", "none"]);
 
 function formatSize(size: number) {
   if (size < 1024) return `${size} B`;
@@ -150,11 +150,13 @@ async function fetchDirectory(
 export function WorkspaceExplorer({
   sandboxName,
   warmState,
+  workspaceLabel = "workspace",
   rootPath = "/workspace",
   onClose,
 }: {
-  sandboxName: string;
+  sandboxName?: string;
   warmState?: string;
+  workspaceLabel?: string;
   rootPath?: string;
   onClose?: () => void;
 }) {
@@ -176,9 +178,14 @@ export function WorkspaceExplorer({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
 
-  const sandboxPath = `/api/gateway/sandboxes/${encodeURIComponent(sandboxName)}/files`;
+  const resolvedSandbox = sandboxName?.trim() || "";
+  const sandboxPath = resolvedSandbox
+    ? `/api/gateway/sandboxes/${encodeURIComponent(resolvedSandbox)}/files`
+    : "";
   const displayRoot = rootPath.replace(/\/+$/, "") || "/";
-  const isWarmSleeping = SLEEPING_STATES.has((warmState ?? "").trim().toLowerCase());
+  const isWarmSleeping =
+    !resolvedSandbox ||
+    SLEEPING_STATES.has((warmState ?? "").trim().toLowerCase());
   const sleeping = isWarmSleeping || sandboxSleeping;
 
   const root = directories["."];
@@ -268,7 +275,7 @@ export function WorkspaceExplorer({
   );
 
   useEffect(() => {
-    if (isWarmSleeping) return;
+    if (isWarmSleeping || !sandboxPath) return;
     const controller = new AbortController();
     void fetchDirectory(sandboxPath, ".", controller.signal)
       .then((result) => {
@@ -302,7 +309,7 @@ export function WorkspaceExplorer({
   }, [isWarmSleeping, sandboxPath, refreshKey]);
 
   useEffect(() => {
-    if (isWarmSleeping || !selected || selected.type !== "file") return;
+    if (isWarmSleeping || !sandboxPath || !selected || selected.type !== "file") return;
     const controller = new AbortController();
     const params = new URLSearchParams({ path: selected.path });
     void gatewayClientFetch(`${sandboxPath}/content?${params}`, {
@@ -561,11 +568,11 @@ export function WorkspaceExplorer({
                   }
                   className="max-w-32 truncate font-mono"
                 >
-                  workspace
+                  {workspaceLabel}
                 </BreadcrumbLink>
               ) : (
                 <BreadcrumbPage className="max-w-32 truncate font-mono">
-                  workspace
+                  {workspaceLabel}
                 </BreadcrumbPage>
               )}
             </BreadcrumbItem>
@@ -691,9 +698,11 @@ export function WorkspaceExplorer({
               Sandbox is sleeping. Send a message or wake it to browse files.
             </EmptyDescription>
           </EmptyHeader>
-          <Button type="button" variant="outline" size="sm" onClick={reload}>
-            Retry
-          </Button>
+          {resolvedSandbox && (
+            <Button type="button" variant="outline" size="sm" onClick={reload}>
+              Retry
+            </Button>
+          )}
         </Empty>
       ) : (
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
