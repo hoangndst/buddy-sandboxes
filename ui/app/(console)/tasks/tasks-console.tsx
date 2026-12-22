@@ -226,12 +226,17 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
 
   async function cancel(id: string, method: "DELETE" | "POST") {
     setBusy(true);
+    const gen = requestGenRef.current;
     try {
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
       if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      resetTasks(await fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter)); toast.add({ title: "Task cancellation requested", type: "success" });
-    } catch (cause) { toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
+      const refreshed = await fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter);
+      if (requestGenRef.current === gen) resetTasks(refreshed);
+      toast.add({ title: "Task cancellation requested", type: "success" });
+    } catch (cause) {
+      toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    }
     finally { setBusy(false); }
   }
 
@@ -572,7 +577,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           )}
         </form>
       )}
-      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => { setTasks(undefined); void fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter).then(resetTasks).catch((cause: unknown) => { setTasks(null); toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }); }} /> : tasks.length ? <div className="grid min-w-0 gap-8">
+      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => { const gen = ++requestGenRef.current; setTasks(undefined); void fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter).then((rows) => { if (requestGenRef.current === gen) resetTasks(rows); }).catch((cause: unknown) => { if (requestGenRef.current !== gen) return; setTasks(null); toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }); }} /> : tasks.length ? <div className="grid min-w-0 gap-8">
         {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
