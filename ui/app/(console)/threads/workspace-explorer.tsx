@@ -9,13 +9,11 @@ import {
   Copy,
   DotsThree,
   DownloadSimple,
-  File,
-  Folder,
-  FolderOpen,
   MagnifyingGlass,
   SidebarSimple,
   X,
 } from "@phosphor-icons/react";
+import { FileIcon, FolderIcon } from "@/lib/file-icons";
 import { Badge } from "@/components/ui/badge";
 import {
   Breadcrumb,
@@ -486,7 +484,7 @@ export function WorkspaceExplorer({
                   )}
                 >
                   <span className="size-3 shrink-0" aria-hidden="true" />
-                  <File className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <FileIcon name={entry.name} />
                   <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   {isUnavailable ? (
                     <Badge variant="outline" className="shrink-0">Link</Badge>
@@ -526,11 +524,7 @@ export function WorkspaceExplorer({
                       isExpanded && "rotate-90",
                     )}
                   />
-                  {isExpanded ? (
-                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  ) : (
-                    <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
+                  <FolderIcon name={entry.name} open={isExpanded} />
                   <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
@@ -749,8 +743,9 @@ export function WorkspaceExplorer({
                   <BreadcrumbSeparator />
                   <BreadcrumbItem>
                     {isLast ? (
-                      <BreadcrumbPage className="max-w-44 truncate font-mono">
-                        {segment}
+                      <BreadcrumbPage className="inline-flex max-w-44 items-center gap-1.5 font-mono">
+                        {isFileSegment && <FileIcon name={segment} className="size-3.5" />}
+                        <span className="truncate">{segment}</span>
                       </BreadcrumbPage>
                     ) : (
                       <BreadcrumbLink

@@ -8,10 +8,9 @@ import {
   ArrowClockwise,
   CaretRight,
   DownloadSimple,
-  File,
-  Folder,
   UploadSimple,
 } from "@phosphor-icons/react";
+import { FileIcon, FolderIcon } from "@/lib/file-icons";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
@@ -231,7 +230,7 @@ export function SandboxFiles({
                   className={cn("h-7 w-full min-w-0 justify-start gap-2 rounded-none pl-3 text-left", isSelected && "bg-muted")}
                 >
                   <span className="w-4 shrink-0" aria-hidden="true" />
-                  <File data-icon="inline-start" aria-hidden="true" className="text-muted-foreground" />
+                  <FileIcon name={entry.name} />
                   <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   {isUnavailable ? <Badge variant="outline">Link</Badge> : <span className="shrink-0 text-muted-foreground">{formatSize(entry.size)}</span>}
                 </Button>
@@ -258,7 +257,7 @@ export function SandboxFiles({
                   className="w-full"
                 >
                   <CaretRight aria-hidden="true" className={`shrink-0 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
-                  <Folder data-icon="inline-start" aria-hidden="true" className="text-muted-foreground" />
+                  <FolderIcon name={entry.name} open={isExpanded} />
                   <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   {dropTarget === entry.path && <span className="text-[10px] text-primary">Drop here</span>}
                 </CollapsibleTrigger>
