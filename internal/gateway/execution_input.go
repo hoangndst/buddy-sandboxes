@@ -266,6 +266,166 @@ func buildInputContinuationPrompt(req executionInputRequest, orig map[string]any
 	return b.String()
 }
 
+const (
+	inputModeWarm       = "warm"
+	inputModeQueued     = "queued"
+	inputModeColdResume = "cold_resume"
+)
+
+type recordedInput struct {
+	eventSeq     int
+	ownerID      string
+	hasOwnerInfo bool
+}
+
+func decodeExecutionInputRequest(w http.ResponseWriter, r *http.Request) (executionInputRequest, bool) {
+	var req executionInputRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err := dec.Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return req, false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return req, false
+	}
+	req.RequestID = strings.TrimSpace(req.RequestID)
+	req.Decision = strings.TrimSpace(req.Decision)
+	req.OptionID = strings.TrimSpace(req.OptionID)
+	if req.RequestID == "" {
+		writeJSONError(w, http.StatusBadRequest, "request_id is required")
+		return req, false
+	}
+	if req.Decision != "" && req.Decision != "approve" && req.Decision != "deny" {
+		writeJSONError(w, http.StatusBadRequest, "decision must be approve or deny")
+		return req, false
+	}
+	return req, true
+}
+
+func (h *TaskHandlers) recordExecutionInput(
+	ctx context.Context,
+	w http.ResponseWriter,
+	execID string,
+	req executionInputRequest,
+	ev store.ExecutionEvent,
+	ownerStore executionInputOwnerStore,
+	hasOwnerStore bool,
+) (recordedInput, bool) {
+	if atomicStore, ok := h.store.(atomicExecutionInputStore); ok {
+		res, err := atomicStore.ConsumeAndNotifyExecutionInput(ctx, execID, req.RequestID, ev)
+		if err != nil {
+			if errors.Is(err, store.ErrInputNotWaiting) {
+				writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
+				return recordedInput{}, false
+			}
+			writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
+			return recordedInput{}, false
+		}
+		return recordedInput{
+			eventSeq:     res.Event.Seq,
+			ownerID:      res.InputOwnerID,
+			hasOwnerInfo: true,
+		}, true
+	}
+
+	inputStore, ok := h.store.(executionInputStore)
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "Execution input unavailable")
+		return recordedInput{}, false
+	}
+
+	// Atomically verify execution is waiting_for_input with matching request_id.
+	if err := inputStore.ConsumeExecutionInput(ctx, execID, req.RequestID); err != nil {
+		if errors.Is(err, store.ErrInputNotWaiting) {
+			writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
+			return recordedInput{}, false
+		}
+		writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
+		return recordedInput{}, false
+	}
+
+	// Persist response event before forwarding or waking.
+	persisted, err := inputStore.AppendExecutionEvent(ctx, execID, ev)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to persist input response event")
+		return recordedInput{}, false
+	}
+	rec := recordedInput{eventSeq: persisted.Seq}
+	if hasOwnerStore {
+		if curOwner, _, getErr := ownerStore.GetExecutionInputStatus(ctx, execID); getErr == nil {
+			rec.ownerID = curOwner
+			rec.hasOwnerInfo = true
+		}
+	}
+	return rec, true
+}
+
+func (h *TaskHandlers) deliverExecutionInput(
+	ctx context.Context,
+	w http.ResponseWriter,
+	exec *store.Execution,
+	task *store.Task,
+	req executionInputRequest,
+	rec recordedInput,
+	ownerStore executionInputOwnerStore,
+	hasOwnerStore bool,
+) (string, bool) {
+	id := exec.ID
+	frame := drivers.ControlFrame{
+		Type:      drivers.ControlInputResponse,
+		RequestID: req.RequestID,
+		Decision:  req.Decision,
+		OptionID:  req.OptionID,
+		Answers:   req.Answers,
+		Message:   req.Message,
+	}
+
+	mode := ""
+	if h.inputs.has(id) {
+		written, alreadyDelivered := h.inputs.sendOnce(id, frame)
+		if written {
+			if hasOwnerStore && rec.eventSeq > 0 {
+				if err := ownerStore.MarkExecutionInputDelivered(ctx, id, rec.eventSeq); err != nil {
+					slog.Warn("failed to mark input delivered", "execution_id", id, "seq", rec.eventSeq, "err", err)
+				}
+			}
+			mode = inputModeWarm
+		} else if alreadyDelivered {
+			mode = inputModeWarm
+		}
+	}
+
+	if mode == "" && rec.hasOwnerInfo && rec.ownerID != "" && hasOwnerStore {
+		ackMode, err := h.waitRemoteInputDelivery(ctx, ownerStore, id, rec.eventSeq)
+		if err != nil {
+			// Treat lookup error conservatively as queued so we do not trigger split-brain cold_resume.
+			mode = inputModeQueued
+		} else if ackMode == inputModeWarm || ackMode == inputModeQueued {
+			mode = ackMode
+		}
+	}
+
+	if mode == "" {
+		mode = inputModeColdResume
+		orig := findInputRequiredEvent(ctx, h.store, id, req.RequestID)
+		contPrompt := buildInputContinuationPrompt(req, orig)
+		sessionID := ""
+		if exec.ThreadID != nil && *exec.ThreadID != "" {
+			if ws, ok := h.store.(warmThreadStore); ok {
+				if th, thErr := ws.GetThread(ctx, *exec.ThreadID); thErr == nil && th != nil {
+					sessionID = th.HarnessSessionID
+				}
+			}
+		}
+		if err := h.dispatchColdResume(ctx, exec, task, sessionID, contPrompt); err != nil {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to resume execution: %v", err))
+			return "", false
+		}
+	}
+	return mode, true
+}
+
 func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	ctx := r.Context()
@@ -283,25 +443,8 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req executionInputRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
-	if err := dec.Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
-		return
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
-		return
-	}
-	req.RequestID = strings.TrimSpace(req.RequestID)
-	req.Decision = strings.TrimSpace(req.Decision)
-	req.OptionID = strings.TrimSpace(req.OptionID)
-	if req.RequestID == "" {
-		writeJSONError(w, http.StatusBadRequest, "request_id is required")
-		return
-	}
-	if req.Decision != "" && req.Decision != "approve" && req.Decision != "deny" {
-		writeJSONError(w, http.StatusBadRequest, "decision must be approve or deny")
+	req, ok := decodeExecutionInputRequest(w, r)
+	if !ok {
 		return
 	}
 
@@ -317,109 +460,14 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ownerStore, hasOwnerStore := h.store.(executionInputOwnerStore)
-	var (
-		eventSeq     int
-		ownerID      string
-		hasOwnerInfo bool
-	)
-
-	if atomicStore, ok := h.store.(atomicExecutionInputStore); ok {
-		res, err := atomicStore.ConsumeAndNotifyExecutionInput(ctx, id, req.RequestID, ev)
-		if err != nil {
-			if errors.Is(err, store.ErrInputNotWaiting) {
-				writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
-				return
-			}
-			writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
-			return
-		}
-		eventSeq = res.Event.Seq
-		ownerID = res.InputOwnerID
-		hasOwnerInfo = true
-	} else {
-		inputStore, ok := h.store.(executionInputStore)
-		if !ok {
-			writeJSONError(w, http.StatusServiceUnavailable, "Execution input unavailable")
-			return
-		}
-
-		// Atomically verify execution is waiting_for_input with matching request_id.
-		if err := inputStore.ConsumeExecutionInput(ctx, id, req.RequestID); err != nil {
-			if errors.Is(err, store.ErrInputNotWaiting) {
-				writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
-				return
-			}
-			writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
-			return
-		}
-
-		// Persist response event before forwarding or waking.
-		persisted, err := inputStore.AppendExecutionEvent(ctx, id, ev)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "Failed to persist input response event")
-			return
-		}
-		eventSeq = persisted.Seq
-		if hasOwnerStore {
-			if curOwner, _, getErr := ownerStore.GetExecutionInputStatus(ctx, id); getErr == nil {
-				ownerID = curOwner
-				hasOwnerInfo = true
-			}
-		}
+	rec, ok := h.recordExecutionInput(ctx, w, id, req, ev, ownerStore, hasOwnerStore)
+	if !ok {
+		return
 	}
 
-	frame := drivers.ControlFrame{
-		Type:      drivers.ControlInputResponse,
-		RequestID: req.RequestID,
-		Decision:  req.Decision,
-		OptionID:  req.OptionID,
-		Answers:   req.Answers,
-		Message:   req.Message,
-	}
-
-	mode := ""
-	if h.inputs.has(id) {
-		written, alreadyDelivered := h.inputs.sendOnce(id, frame)
-		if written {
-			if hasOwnerStore && eventSeq > 0 {
-				if err := ownerStore.MarkExecutionInputDelivered(ctx, id, eventSeq); err != nil {
-					slog.Warn("failed to mark input delivered", "execution_id", id, "seq", eventSeq, "err", err)
-				}
-			}
-			mode = "warm"
-		} else if alreadyDelivered {
-			mode = "warm"
-		}
-	}
-
-	if mode == "" {
-		if hasOwnerInfo && ownerID != "" && hasOwnerStore {
-			ackMode, err := h.waitRemoteInputDelivery(ctx, ownerStore, id, eventSeq)
-			if err != nil {
-				// Treat lookup error conservatively as queued so we do not trigger split-brain cold_resume.
-				mode = "queued"
-			} else if ackMode == "warm" || ackMode == "queued" {
-				mode = ackMode
-			}
-		}
-	}
-
-	if mode == "" {
-		mode = "cold_resume"
-		orig := findInputRequiredEvent(ctx, h.store, id, req.RequestID)
-		contPrompt := buildInputContinuationPrompt(req, orig)
-		sessionID := ""
-		if exec.ThreadID != nil && *exec.ThreadID != "" {
-			if ws, ok := h.store.(warmThreadStore); ok {
-				if th, thErr := ws.GetThread(ctx, *exec.ThreadID); thErr == nil && th != nil {
-					sessionID = th.HarnessSessionID
-				}
-			}
-		}
-		if err := h.dispatchColdResume(ctx, exec, task, sessionID, contPrompt); err != nil {
-			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to resume execution: %v", err))
-			return
-		}
+	mode, ok := h.deliverExecutionInput(ctx, w, exec, task, req, rec, ownerStore, hasOwnerStore)
+	if !ok {
+		return
 	}
 
 	if h.activity != nil && exec.SandboxName != nil && *exec.SandboxName != "" {
@@ -455,14 +503,14 @@ func (h *TaskHandlers) waitRemoteInputDelivery(
 			return "", err
 		}
 		if eventSeq > 0 && deliveredSeq >= eventSeq {
-			return "warm", nil
+			return inputModeWarm, nil
 		}
 		if ownerID == "" {
-			return "cold_resume", nil
+			return inputModeColdResume, nil
 		}
 		select {
 		case <-waitCtx.Done():
-			return "queued", nil
+			return inputModeQueued, nil
 		case <-ticker.C:
 		}
 	}

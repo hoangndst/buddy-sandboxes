@@ -175,7 +175,7 @@ func TestListPublicHarnesses_RedactionAndVisibility(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode typed: %v", err)
 	}
-	if resp.Items[0].ID != "codex" || resp.Items[0].Name != "Codex" {
+	if resp.Items[0].ID != testHarnessCodex || resp.Items[0].Name != "Codex" {
 		t.Errorf("unexpected first item: %+v", resp.Items[0])
 	}
 	if resp.Items[1].ID != "claude-code" || resp.Items[1].Name != "Claude Code" || resp.Items[1].SupportedAPIModes == nil {
@@ -188,7 +188,7 @@ func TestListPublicHarnesses_RedactionAndVisibility(t *testing.T) {
 
 func TestListPublicHarnesses_EmptyNamespaceFailClosedAndAdminFilter(t *testing.T) {
 	hs := &stubHarnessStore{items: []store.Harness{
-		{ID: "codex", Builtin: true, Enabled: true},
+		{ID: testHarnessCodex, Builtin: true, Enabled: true},
 		{ID: "antigravity", Builtin: true, Enabled: true, AllowedNamespaces: []string{"ns-a"}},
 	}}
 	h := NewHarnessHandlers(hs)
@@ -200,7 +200,7 @@ func TestListPublicHarnesses_EmptyNamespaceFailClosedAndAdminFilter(t *testing.T
 	h.ListPublicHarnesses(rec, req.WithContext(ctx))
 	var resp apiv1.ListHarnessesResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	if len(resp.Items) != 1 || resp.Items[0].ID != "codex" {
+	if len(resp.Items) != 1 || resp.Items[0].ID != testHarnessCodex {
 		t.Fatalf("empty ns non-admin got %+v, want [codex]", resp.Items)
 	}
 
@@ -221,7 +221,7 @@ func TestListPublicHarnesses_EmptyNamespaceFailClosedAndAdminFilter(t *testing.T
 	h.ListPublicHarnesses(rec, req.WithContext(ctx))
 	resp = apiv1.ListHarnessesResponse{}
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	if len(resp.Items) != 1 || resp.Items[0].ID != "codex" {
+	if len(resp.Items) != 1 || resp.Items[0].ID != testHarnessCodex {
 		t.Fatalf("admin ?namespace=ns-b got %+v, want [codex]", resp.Items)
 	}
 }

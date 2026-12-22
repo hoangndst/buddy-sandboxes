@@ -12,29 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestExecutionInputRoutingPostgres(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-
-	ctx := t.Context()
-	db, err := Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(db.Close)
-
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
+func seedInputRoutingFixture(t *testing.T, ctx context.Context, db *Postgres) (taskID, execID, reqID string) {
+	t.Helper()
 	suffix := time.Now().UTC().Format("20060102150405.000000")
 	userID := "user-in-" + suffix
 	ns := "tenant-in-" + suffix
-	taskID := "task-in-" + suffix
-	execID := "exec-in-" + suffix
-	reqID := "req-in-" + suffix
+	taskID = "task-in-" + suffix
+	execID = "exec-in-" + suffix
+	reqID = "req-in-" + suffix
 
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO users(id, namespace) VALUES ($1, $2) ON CONFLICT DO NOTHING`, userID, ns); err != nil {
 		t.Fatalf("seed user: %v", err)
@@ -52,8 +37,11 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 		_, _ = db.Pool.Exec(bg, `DELETE FROM tasks WHERE id = $1`, taskID)
 		_, _ = db.Pool.Exec(bg, `DELETE FROM users WHERE id = $1`, userID)
 	})
+	return taskID, execID, reqID
+}
 
-	// Set and conditional clear owner.
+func assertInputOwnerOps(t *testing.T, ctx context.Context, db *Postgres, execID string) {
+	t.Helper()
 	if err := db.SetExecutionInputOwner(ctx, execID, "worker-a"); err != nil {
 		t.Fatalf("set owner: %v", err)
 	}
@@ -67,18 +55,10 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 	if owner != "worker-a" {
 		t.Fatalf("expected worker-a to remain owner, got %q", owner)
 	}
+}
 
-	// Set up dedicated listener.
-	listener, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect listener: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := listener.Exec(ctx, "LISTEN "+InputNotifyChannel); err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	// Stale request_id must fail with ErrInputNotWaiting.
+func assertInputRollbackNoNotify(t *testing.T, ctx context.Context, db *Postgres, listener *pgx.Conn, execID, reqID string) {
+	t.Helper()
 	if _, err := db.ConsumeAndNotifyExecutionInput(ctx, execID, "wrong-req", ExecutionEvent{
 		Type: "input_response",
 		Data: json.RawMessage(`{"request_id":"wrong-req"}`),
@@ -86,7 +66,6 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 		t.Fatalf("expected ErrInputNotWaiting, got %v", err)
 	}
 
-	// Atomic rollback: invalid JSONB data must leave status waiting_for_input and send no NOTIFY.
 	if _, err := db.ConsumeAndNotifyExecutionInput(ctx, execID, reqID, ExecutionEvent{
 		Type: "input_response",
 		Data: json.RawMessage(`{not-valid-json`),
@@ -106,8 +85,10 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 	if !errors.Is(waitErr, context.DeadlineExceeded) {
 		t.Fatalf("expected no notification on rollback, got err=%v", waitErr)
 	}
+}
 
-	// Large > 8KB payload succeeds because NOTIFY carries only a small pointer.
+func assertLargeInputNotifyAndLookup(t *testing.T, ctx context.Context, db *Postgres, listener *pgx.Conn, execID, reqID string) {
+	t.Helper()
 	largeMsg := strings.Repeat("x", 32*1024)
 	largeData, err := json.Marshal(map[string]any{
 		"request_id": reqID,
@@ -145,7 +126,6 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 		t.Fatalf("unexpected notification pointer: %+v", ptr)
 	}
 
-	// MarkExecutionInputDelivered is monotonic.
 	if err := db.MarkExecutionInputDelivered(ctx, execID, 5); err != nil {
 		t.Fatalf("mark delivered 5: %v", err)
 	}
@@ -160,7 +140,6 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 		t.Fatalf("expected monotonic delivered_seq=5, got %d", deliveredSeq)
 	}
 
-	// Verify full 32KB event persisted and retrievable by seq and request_id.
 	evBySeq, err := db.GetExecutionEventBySeq(ctx, execID, res.Event.Seq)
 	if err != nil {
 		t.Fatalf("GetExecutionEventBySeq: %v", err)
@@ -175,4 +154,37 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 	if evByReq.Seq != res.Event.Seq {
 		t.Fatalf("expected seq=%d, got %d", res.Event.Seq, evByReq.Seq)
 	}
+}
+
+func TestExecutionInputRoutingPostgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+
+	ctx := t.Context()
+	db, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(db.Close)
+
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	_, execID, reqID := seedInputRoutingFixture(t, ctx, db)
+	assertInputOwnerOps(t, ctx, db, execID)
+
+	listener, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect listener: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close(context.Background()) })
+	if _, err := listener.Exec(ctx, "LISTEN "+InputNotifyChannel); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	assertInputRollbackNoNotify(t, ctx, db, listener, execID, reqID)
+	assertLargeInputNotifyAndLookup(t, ctx, db, listener, execID, reqID)
 }

@@ -34,13 +34,16 @@ func (m *listFilterMockTaskStore) CountTasks(_ context.Context, filter store.Tas
 func (m *listFilterMockTaskStore) ListAgents(_ context.Context) ([]store.Agent, error) {
 	return m.agents, nil
 }
+
+const testOwnerKindNamespace = "namespace"
+
 func (m *listFilterMockTaskStore) ListAgentsFiltered(_ context.Context, filter store.AgentFilter) ([]store.Agent, error) {
 	m.lastAgentFilter = filter
-	var out []store.Agent
+	out := make([]store.Agent, 0, len(m.agents))
 	for _, a := range m.agents {
 		if filter.IncludePlatformGlobal {
 			ownerOK := (a.OwnerKind == "platform" && (a.OwnerNamespace == "" || (filter.OwnerNamespace != "" && a.OwnerNamespace == filter.OwnerNamespace))) ||
-				(a.OwnerKind == "namespace" && filter.OwnerNamespace != "" && a.OwnerNamespace == filter.OwnerNamespace)
+				(a.OwnerKind == testOwnerKindNamespace && filter.OwnerNamespace != "" && a.OwnerNamespace == filter.OwnerNamespace)
 			if !ownerOK {
 				continue
 			}
@@ -59,9 +62,9 @@ func (m *listFilterMockTaskStore) CountAgentsFiltered(ctx context.Context, filte
 	return len(rows), err
 }
 
-func withPrincipalAndNS(r *http.Request, p identity.Principal, ns string) *http.Request {
+func withPrincipalAndNS(r *http.Request, p identity.Principal) *http.Request {
 	ctx := WithPrincipal(r.Context(), p)
-	ctx = WithTenantNamespace(ctx, ns)
+	ctx = WithTenantNamespace(ctx, "ns-a")
 	return r.WithContext(ctx)
 }
 
@@ -72,7 +75,7 @@ func TestListTasksHandler_ValidationAndTotalZero(t *testing.T) {
 
 	// q > 128 returns 400.
 	longQ := strings.Repeat("a", 129)
-	req := withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?q="+longQ, nil), p, "ns-a")
+	req := withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?q="+longQ, nil), p)
 	rec := httptest.NewRecorder()
 	h.ListTasksHandler(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -80,7 +83,7 @@ func TestListTasksHandler_ValidationAndTotalZero(t *testing.T) {
 	}
 
 	// Malformed limit returns 400.
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?limit=abc", nil), p, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?limit=abc", nil), p)
 	rec = httptest.NewRecorder()
 	h.ListTasksHandler(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -88,7 +91,7 @@ func TestListTasksHandler_ValidationAndTotalZero(t *testing.T) {
 	}
 
 	// Invalid status returns 400.
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?status=bogus", nil), p, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?status=bogus", nil), p)
 	rec = httptest.NewRecorder()
 	h.ListTasksHandler(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -96,7 +99,7 @@ func TestListTasksHandler_ValidationAndTotalZero(t *testing.T) {
 	}
 
 	// Empty result explicitly includes "total":0.
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?q=none&status=running", nil), p, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/tasks?q=none&status=running", nil), p)
 	rec = httptest.NewRecorder()
 	h.ListTasksHandler(rec, req)
 	if rec.Code != http.StatusOK {
@@ -113,16 +116,16 @@ func TestListAgentsHandler_StatusFilterAndRBACParity(t *testing.T) {
 	ms := &listFilterMockTaskStore{
 		agents: []store.Agent{
 			{ID: "a-plat", Name: "Platform", HarnessID: &hid, OwnerKind: "platform", OwnerNamespace: "", Enabled: true, CreatedAt: now},
-			{ID: "a-own-on", Name: "Own On", HarnessID: &hid, OwnerKind: "namespace", OwnerNamespace: "ns-a", Enabled: true, CreatedAt: now},
-			{ID: "a-own-off", Name: "Own Off", HarnessID: &hid, OwnerKind: "namespace", OwnerNamespace: "ns-a", Enabled: false, CreatedAt: now},
-			{ID: "a-foreign", Name: "Foreign", HarnessID: &hid, OwnerKind: "namespace", OwnerNamespace: "ns-b", Enabled: true, CreatedAt: now},
+			{ID: "a-own-on", Name: "Own On", HarnessID: &hid, OwnerKind: testOwnerKindNamespace, OwnerNamespace: "ns-a", Enabled: true, CreatedAt: now},
+			{ID: "a-own-off", Name: "Own Off", HarnessID: &hid, OwnerKind: testOwnerKindNamespace, OwnerNamespace: "ns-a", Enabled: false, CreatedAt: now},
+			{ID: "a-foreign", Name: "Foreign", HarnessID: &hid, OwnerKind: testOwnerKindNamespace, OwnerNamespace: "ns-b", Enabled: true, CreatedAt: now},
 		},
 	}
 	h := NewTaskHandlers(nil, ms, nil)
 	p := identity.Principal{ID: "u1", Role: identity.RoleUser, Namespace: "ns-a"}
 
 	// Invalid status returns 400.
-	req := withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents?status=running", nil), p, "ns-a")
+	req := withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents?status=running", nil), p)
 	rec := httptest.NewRecorder()
 	h.ListAgentsHandler(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -130,7 +133,7 @@ func TestListAgentsHandler_StatusFilterAndRBACParity(t *testing.T) {
 	}
 
 	// q > 128 returns 400.
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents?q="+strings.Repeat("x", 129), nil), p, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents?q="+strings.Repeat("x", 129), nil), p)
 	rec = httptest.NewRecorder()
 	h.ListAgentsHandler(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -138,7 +141,7 @@ func TestListAgentsHandler_StatusFilterAndRBACParity(t *testing.T) {
 	}
 
 	// Non-admin sees platform + own ns only (3 total, foreign excluded).
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), p, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), p)
 	rec = httptest.NewRecorder()
 	h.ListAgentsHandler(rec, req)
 	if rec.Code != http.StatusOK {
@@ -153,7 +156,7 @@ func TestListAgentsHandler_StatusFilterAndRBACParity(t *testing.T) {
 	}
 
 	// status=disabled returns only a-own-off.
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents?status=disabled", nil), p, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/agents?status=disabled", nil), p)
 	rec = httptest.NewRecorder()
 	h.ListAgentsHandler(rec, req)
 	resp = apiv1.ListAgentsResponse{}
@@ -185,7 +188,7 @@ func TestListAuditEvents_SearchAndIncludeTotal(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/api/v1/namespaces/{namespace}/audit", h.ListAuditEvents)
 
-	req := withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/ns-a/audit?q="+strings.Repeat("z", 129), nil), admin, "ns-a")
+	req := withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/ns-a/audit?q="+strings.Repeat("z", 129), nil), admin)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -193,7 +196,7 @@ func TestListAuditEvents_SearchAndIncludeTotal(t *testing.T) {
 	}
 
 	// Valid search + includeTotal=true forwarded to store; nil total omitted in JSON.
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/ns-a/audit?q=login&cursor=abc&includeTotal=true", nil), admin, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/ns-a/audit?q=login&cursor=abc&includeTotal=true", nil), admin)
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -209,7 +212,7 @@ func TestListAuditEvents_SearchAndIncludeTotal(t *testing.T) {
 	// Explicit zero total is serialized.
 	zero := 0
 	ms.page.Total = &zero
-	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/ns-a/audit", nil), admin, "ns-a")
+	req = withPrincipalAndNS(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/ns-a/audit", nil), admin)
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if !strings.Contains(rec.Body.String(), `"total":0`) {

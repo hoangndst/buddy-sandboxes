@@ -279,28 +279,29 @@ func (h *TaskHandlers) GetAgentHandler(w http.ResponseWriter, r *http.Request, i
 	writeJSON(w, http.StatusOK, agentToResponse(agent))
 }
 
-// ListAgentsHandler returns all agents visible to the caller.
-func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request) {
-	principal, _ := PrincipalFromContext(r.Context())
-	ns, _ := TenantNamespaceFromContext(r.Context())
+type listAgentsQuery struct {
+	search        string
+	enabledFilter *bool
+	limit         int
+	offset        int
+	namespace     string
+}
 
+func parseListAgentsQuery(r *http.Request) (listAgentsQuery, error) {
 	q := r.URL.Query()
 	search, err := parseSearchQuery(q.Get("q"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return listAgentsQuery{}, err
 	}
 	enabledFilter, err := parseAgentStatusFilter(q.Get("status"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return listAgentsQuery{}, err
 	}
 	limit := 0
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 100 {
-			http.Error(w, "limit must be between 1 and 100", http.StatusBadRequest)
-			return
+			return listAgentsQuery{}, fmt.Errorf("limit must be between 1 and 100")
 		}
 		limit = n
 	}
@@ -308,33 +309,70 @@ func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request)
 	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 {
-			http.Error(w, "offset must be a non-negative integer", http.StatusBadRequest)
-			return
+			return listAgentsQuery{}, fmt.Errorf("offset must be a non-negative integer")
 		}
 		offset = n
+	}
+	return listAgentsQuery{
+		search:        search,
+		enabledFilter: enabledFilter,
+		limit:         limit,
+		offset:        offset,
+		namespace:     strings.TrimSpace(q.Get("namespace")),
+	}, nil
+}
+
+func agentMatchesSearch(a *store.Agent, searchLower string) bool {
+	if searchLower == "" {
+		return true
+	}
+	hid := a.HarnessType
+	if a.HarnessID != nil && *a.HarnessID != "" {
+		hid = *a.HarnessID
+	}
+	return strings.Contains(strings.ToLower(a.ID), searchLower) ||
+		strings.Contains(strings.ToLower(a.Name), searchLower) ||
+		strings.Contains(strings.ToLower(a.Description), searchLower) ||
+		strings.Contains(strings.ToLower(hid), searchLower) ||
+		strings.Contains(strings.ToLower(a.ModelName), searchLower)
+}
+
+func buildAgentFilter(principal identity.Principal, ns string, params listAgentsQuery) store.AgentFilter {
+	filter := store.AgentFilter{
+		Enabled: params.enabledFilter,
+		Search:  params.search,
+		Limit:   params.limit,
+		Offset:  params.offset,
+	}
+	if principal.Role == roleAdmin {
+		filter.Namespace = params.namespace
+		return filter
+	}
+	effNS := strings.TrimSpace(ns)
+	if effNS == "" {
+		effNS = strings.TrimSpace(principal.Namespace)
+	}
+	filter.OwnerNamespace = effNS
+	filter.IncludePlatformGlobal = true
+	return filter
+}
+
+// ListAgentsHandler returns all agents visible to the caller.
+func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request) {
+	principal, _ := PrincipalFromContext(r.Context())
+	ns, _ := TenantNamespaceFromContext(r.Context())
+
+	params, err := parseListAgentsQuery(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	if filteredStore, ok := h.store.(interface {
 		ListAgentsFiltered(context.Context, store.AgentFilter) ([]store.Agent, error)
 		CountAgentsFiltered(context.Context, store.AgentFilter) (int, error)
 	}); ok {
-		filter := store.AgentFilter{
-			Enabled: enabledFilter,
-			Search:  search,
-			Limit:   limit,
-			Offset:  offset,
-		}
-		if principal.Role == roleAdmin {
-			filter.Namespace = strings.TrimSpace(q.Get("namespace"))
-		} else {
-			effNS := strings.TrimSpace(ns)
-			if effNS == "" {
-				effNS = strings.TrimSpace(principal.Namespace)
-			}
-			filter.OwnerNamespace = effNS
-			filter.IncludePlatformGlobal = true
-		}
-
+		filter := buildAgentFilter(principal, ns, params)
 		rows, err := filteredStore.ListAgentsFiltered(r.Context(), filter)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("List agents: %v", err), http.StatusInternalServerError)
@@ -359,39 +397,29 @@ func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	searchLower := strings.ToLower(search)
+	searchLower := strings.ToLower(params.search)
 	matched := make([]apiv1.AgentResponse, 0, len(all))
 	for i := range all {
 		a := &all[i]
 		if !agents.CanViewAgent(principal, ns, a) {
 			continue
 		}
-		if enabledFilter != nil && a.Enabled != *enabledFilter {
+		if params.enabledFilter != nil && a.Enabled != *params.enabledFilter {
 			continue
 		}
-		if searchLower != "" {
-			hid := a.HarnessType
-			if a.HarnessID != nil && *a.HarnessID != "" {
-				hid = *a.HarnessID
-			}
-			if !strings.Contains(strings.ToLower(a.ID), searchLower) &&
-				!strings.Contains(strings.ToLower(a.Name), searchLower) &&
-				!strings.Contains(strings.ToLower(a.Description), searchLower) &&
-				!strings.Contains(strings.ToLower(hid), searchLower) &&
-				!strings.Contains(strings.ToLower(a.ModelName), searchLower) {
-				continue
-			}
+		if !agentMatchesSearch(a, searchLower) {
+			continue
 		}
 		matched = append(matched, agentToResponse(a))
 	}
 
 	total := len(matched)
-	if offset >= len(matched) {
+	if params.offset >= len(matched) {
 		matched = []apiv1.AgentResponse{}
 	} else {
-		matched = matched[offset:]
-		if limit > 0 && len(matched) > limit {
-			matched = matched[:limit]
+		matched = matched[params.offset:]
+		if params.limit > 0 && len(matched) > params.limit {
+			matched = matched[:params.limit]
 		}
 	}
 

@@ -280,31 +280,11 @@ func sessionTaskRouteAllowed(method, path string) bool {
 	}
 	switch parts[2] {
 	case "tasks":
-		switch {
-		case len(parts) == 3:
-			return method == http.MethodGet || method == http.MethodPost
-		case len(parts) == 4:
-			return method == http.MethodGet || method == http.MethodDelete
-		case len(parts) == 5 && parts[4] == "cancel":
-			return method == http.MethodPost
-		case len(parts) == 5 && parts[4] == "executions":
-			return method == http.MethodGet
-		}
+		return sessionTasksCollectionAllowed(method, parts)
 	case "executions":
-		if len(parts) == 4 && method == http.MethodGet {
-			return true
-		}
-		if len(parts) == 5 && (parts[4] == "logs" || parts[4] == "events") && method == http.MethodGet {
-			return true
-		}
-		return len(parts) == 5 && parts[4] == "input" && method == http.MethodPost
+		return sessionExecutionRouteAllowed(method, parts)
 	case "skills":
-		switch len(parts) {
-		case 3:
-			return method == http.MethodGet || method == http.MethodPost
-		case 4:
-			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
-		}
+		return sessionSkillRouteAllowed(method, parts)
 	case "agents":
 		return sessionAgentRouteAllowed(method, parts)
 	case "harnesses":
@@ -313,6 +293,42 @@ func sessionTaskRouteAllowed(method, path string) bool {
 		return sessionThreadRouteAllowed(method, parts)
 	}
 	return false
+}
+
+func sessionTasksCollectionAllowed(method string, parts []string) bool {
+	switch {
+	case len(parts) == 3:
+		return method == http.MethodGet || method == http.MethodPost
+	case len(parts) == 4:
+		return method == http.MethodGet || method == http.MethodDelete
+	case len(parts) == 5 && parts[4] == "cancel":
+		return method == http.MethodPost
+	case len(parts) == 5 && parts[4] == "executions":
+		return method == http.MethodGet
+	default:
+		return false
+	}
+}
+
+func sessionExecutionRouteAllowed(method string, parts []string) bool {
+	if len(parts) == 4 && method == http.MethodGet {
+		return true
+	}
+	if len(parts) == 5 && (parts[4] == "logs" || parts[4] == "events") && method == http.MethodGet {
+		return true
+	}
+	return len(parts) == 5 && parts[4] == "input" && method == http.MethodPost
+}
+
+func sessionSkillRouteAllowed(method string, parts []string) bool {
+	switch len(parts) {
+	case 3:
+		return method == http.MethodGet || method == http.MethodPost
+	case 4:
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+	default:
+		return false
+	}
 }
 
 func sessionAgentRouteAllowed(method string, parts []string) bool {

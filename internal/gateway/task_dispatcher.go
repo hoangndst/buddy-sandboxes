@@ -1420,6 +1420,67 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	return result, err
 }
 
+func (d *TaskDispatcher) registerExecutionInputOwner(ctx context.Context, execID string) func() {
+	ownerStore, ok := d.store.(executionInputOwnerStore)
+	if !ok || d.workerID == "" {
+		return func() {}
+	}
+	if err := ownerStore.SetExecutionInputOwner(ctx, execID, d.workerID); err != nil {
+		slog.Warn("failed to set execution input owner", "execution_id", execID, "worker_id", d.workerID, "err", err)
+	}
+	return func() {
+		clearCtx, clearCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer clearCancel()
+		if err := ownerStore.ClearExecutionInputOwner(clearCtx, execID, d.workerID); err != nil {
+			slog.Warn("failed to clear execution input owner", "execution_id", execID, "worker_id", d.workerID, "err", err)
+		}
+	}
+}
+
+func (d *TaskDispatcher) persistWaitingForInput(ctx context.Context, execID, reqID string, events *capture) {
+	is, ok := d.store.(executionInputStore)
+	if !ok {
+		return
+	}
+	var setErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if setErr = is.SetExecutionWaitingForInput(ctx, execID, reqID); setErr == nil {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+	}
+	if setErr != nil {
+		slog.Error("failed to set waiting_for_input",
+			"execution_id", execID,
+			"request_id", reqID,
+			"err", setErr,
+		)
+		events.emit("error", map[string]string{
+			"message": fmt.Sprintf("failed to persist waiting_for_input state: %v", setErr),
+		})
+	}
+}
+
+func (d *TaskDispatcher) startInputReconcileLoop(parent context.Context, execID, reqID string, interval time.Duration) context.CancelFunc {
+	if _, ok := d.store.(executionInputEventLookup); !ok {
+		return nil
+	}
+	pollCtx, cancel := context.WithCancel(parent)
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				d.reconcileWaitingInput(execID, reqID)
+			}
+		}
+	}()
+	return cancel
+}
+
 func (d *TaskDispatcher) streamHarnessExec(
 	ctx, harnessCtx context.Context,
 	execID string,
@@ -1486,18 +1547,7 @@ func (d *TaskDispatcher) streamHarnessExec(
 	})
 	defer unreg()
 
-	if ownerStore, ok := d.store.(executionInputOwnerStore); ok && d.workerID != "" {
-		if err := ownerStore.SetExecutionInputOwner(ctx, execID, d.workerID); err != nil {
-			slog.Warn("failed to set execution input owner", "execution_id", execID, "worker_id", d.workerID, "err", err)
-		}
-		defer func() {
-			clearCtx, clearCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer clearCancel()
-			if err := ownerStore.ClearExecutionInputOwner(clearCtx, execID, d.workerID); err != nil {
-				slog.Warn("failed to clear execution input owner", "execution_id", execID, "worker_id", d.workerID, "err", err)
-			}
-		}()
-	}
+	defer d.registerExecutionInputOwner(ctx, execID)()
 
 	stdout.sink = events
 	stdout.logs = logWriter
@@ -1507,25 +1557,7 @@ func (d *TaskDispatcher) streamHarnessExec(
 		if reqID == "" {
 			return
 		}
-		if is, ok := d.store.(executionInputStore); ok {
-			var setErr error
-			for attempt := 0; attempt < 3; attempt++ {
-				if setErr = is.SetExecutionWaitingForInput(ctx, execID, reqID); setErr == nil {
-					break
-				}
-				time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
-			}
-			if setErr != nil {
-				slog.Error("failed to set waiting_for_input",
-					"execution_id", execID,
-					"request_id", reqID,
-					"err", setErr,
-				)
-				events.emit("error", map[string]string{
-					"message": fmt.Sprintf("failed to persist waiting_for_input state: %v", setErr),
-				})
-			}
-		}
+		d.persistWaitingForInput(ctx, execID, reqID, events)
 		if d.activity != nil {
 			d.activity.BeginInputWait(runner.Namespace(), runner.SandboxName())
 		}
@@ -1533,24 +1565,7 @@ func (d *TaskDispatcher) streamHarnessExec(
 		stopWaitLocked()
 		waitingReqID = reqID
 		d.inputs.setWaiting(execID, reqID)
-
-		if _, ok := d.store.(executionInputEventLookup); ok {
-			pollCtx, cancel := context.WithCancel(streamCtx)
-			pollCancel = cancel
-			go func(rID string) {
-				ticker := time.NewTicker(pollInterval)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-pollCtx.Done():
-						return
-					case <-ticker.C:
-						d.reconcileWaitingInput(execID, rID)
-					}
-				}
-			}(reqID)
-		}
-
+		pollCancel = d.startInputReconcileLoop(streamCtx, execID, reqID, pollInterval)
 		waitTimer = time.AfterFunc(warmTimeout, func() {
 			waitMu.Lock()
 			stillWaiting := waitingReqID == reqID

@@ -35,7 +35,7 @@ func (f *routingFakeStore) ConsumeAndNotifyExecutionInput(_ context.Context, id,
 	f.waitingExecID = ""
 	f.pendingReqID = ""
 	if ex, ok := f.executions[id]; ok {
-		ex.Status = "running"
+		ex.Status = testStatusRunning
 		ex.PendingInputRequestID = ""
 	}
 	event.Seq = len(f.appendedEvents) + 1
@@ -141,7 +141,8 @@ func newRoutingTestHandler(t *testing.T, ownerID string) (*TaskHandlers, *routin
 	return h, fs, &coldCalls
 }
 
-func postExecutionInput(h *TaskHandlers, execID, body string) *httptest.ResponseRecorder {
+func postExecutionInput(h *TaskHandlers, body string) *httptest.ResponseRecorder {
+	const execID = "exec-r1"
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/executions/"+execID+"/input", strings.NewReader(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", execID)
@@ -161,7 +162,7 @@ func TestExecutionInputRejectsTrailingJSON(t *testing.T) {
 		`{"request_id":"req-r1","decision":"approve"}{"extra":true}`,
 		`{"request_id":"req-r1","decision":"approve"} trailing`,
 	} {
-		rec := postExecutionInput(h, "exec-r1", body)
+		rec := postExecutionInput(h, body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body %q: expected 400, got %d (%s)", body, rec.Code, rec.Body.String())
 		}
@@ -183,7 +184,7 @@ func TestExecutionInputRemoteOwnerAckWarm(t *testing.T) {
 		_ = fs.MarkExecutionInputDelivered(context.Background(), "exec-r1", 1)
 	}()
 
-	rec := postExecutionInput(h, "exec-r1", `{"request_id":"req-r1","decision":"approve"}`)
+	rec := postExecutionInput(h, `{"request_id":"req-r1","decision":"approve"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -209,7 +210,7 @@ func TestExecutionInputRemoteOwnerTimeoutQueued(t *testing.T) {
 	})
 
 	h, _, coldCalls := newRoutingTestHandler(t, "replica-a")
-	rec := postExecutionInput(h, "exec-r1", `{"request_id":"req-r1","decision":"approve"}`)
+	rec := postExecutionInput(h, `{"request_id":"req-r1","decision":"approve"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -232,7 +233,7 @@ func TestExecutionInputDetachedColdResumeImmediate(t *testing.T) {
 
 	h, _, coldCalls := newRoutingTestHandler(t, "")
 	start := time.Now()
-	rec := postExecutionInput(h, "exec-r1", `{"request_id":"req-r1","decision":"approve"}`)
+	rec := postExecutionInput(h, `{"request_id":"req-r1","decision":"approve"}`)
 	elapsed := time.Since(start)
 
 	if rec.Code != http.StatusAccepted {
@@ -321,7 +322,7 @@ func TestExecutionInputSingleDeliveryDedup(t *testing.T) {
 
 func TestExecutionInputStaleRequestIDConflict(t *testing.T) {
 	h, _, coldCalls := newRoutingTestHandler(t, "replica-a")
-	rec := postExecutionInput(h, "exec-r1", `{"request_id":"stale-req","decision":"approve"}`)
+	rec := postExecutionInput(h, `{"request_id":"stale-req","decision":"approve"}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict, got %d (%s)", rec.Code, rec.Body.String())
 	}

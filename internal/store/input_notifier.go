@@ -178,7 +178,6 @@ func (n *InputNotifier) run(ctx context.Context) {
 			continue
 		}
 
-		attempt = 0
 		if n.onReconnect != nil {
 			n.onReconnect()
 		}
