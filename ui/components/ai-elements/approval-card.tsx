@@ -122,7 +122,7 @@ export function ApprovalCard({
       title={
         approval ? (
           rawCommand ? (
-            <span className="font-mono text-xs">{`Run ${rawCommand}?`}</span>
+            <span className="min-w-0 font-mono text-xs break-all whitespace-pre-wrap">{`Run ${rawCommand}?`}</span>
           ) : (
             "Permission required"
           )

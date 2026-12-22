@@ -277,7 +277,9 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
         data.delta === true
           ? eventText(previous.output ?? "") + eventText(data.output ?? "")
           : (data.output ?? previous.output);
-      merged.status = data.status ?? (data.delta ? "running" : "completed");
+      merged.status =
+        (typeof data.status === "string" && data.status.trim()) ||
+        (data.delta ? "running" : "completed");
       merged.is_error = previous.is_error || data.is_error;
     }
     rows.set(key, {

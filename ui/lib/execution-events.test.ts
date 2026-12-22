@@ -366,3 +366,14 @@ test("preserves whitespace-only text chunks instead of stringifying JSON", () =>
   assert.equal(msgs.length, 1);
   assert.equal(msgs[0].data.text, "Checks run\n\npassed for 18 posts");
 });
+
+test("treats empty-string tool_result status as completed unless delta is set", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, { seq: 1, type: "tool_call", data: { id: "w1", name: "write", status: "in_progress" } });
+  foldEvent(rows, { seq: 2, type: "tool_result", data: { id: "w1", status: "", output: "ok" } });
+  assert.equal(rows.get("tool:w1")?.data.status, "completed");
+
+  foldEvent(rows, { seq: 3, type: "tool_call", data: { id: "w2", name: "write", status: "in_progress" } });
+  foldEvent(rows, { seq: 4, type: "tool_result", data: { id: "w2", status: "", delta: true, output: "part" } });
+  assert.equal(rows.get("tool:w2")?.data.status, "running");
+});

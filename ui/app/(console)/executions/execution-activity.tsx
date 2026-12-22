@@ -712,7 +712,7 @@ export function ExecutionActivity({
         }
       })}
       {!isFinished && pendingInputs.length > 0 && (
-        <div className="grid gap-2">
+        <div className="grid min-w-0 max-w-full gap-2">
           {latestPhase === "waiting_for_input_detached" && (
             <Alert>
               <AlertTitle>
@@ -753,7 +753,7 @@ export function ExecutionActivity({
     </Trace>
   );
   return inline ? (
-    <div className="grid min-w-0 gap-2 wrap-anywhere">{content}</div>
+    <div className="grid min-w-0 max-w-full gap-2 wrap-anywhere">{content}</div>
   ) : (
     <Conversation className="min-h-0 border">
       <ConversationContent className="gap-2 wrap-anywhere">
