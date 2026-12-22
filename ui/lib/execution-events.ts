@@ -115,10 +115,8 @@ export function eventText(value: unknown): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.map(eventText).join("\n");
   const v = record(value);
-  return (
-    string(v.text) ??
-    (v.content ? eventText(v.content) : (JSON.stringify(value, null, 2) ?? ""))
-  );
+  if (typeof v.text === "string") return v.text;
+  return v.content ? eventText(v.content) : (JSON.stringify(value, null, 2) ?? "");
 }
 export function normalizeEvent(frame: Frame): Frame {
   const d = frame.data;
@@ -138,11 +136,17 @@ export function normalizeEvent(frame: Frame): Frame {
       item.id,
     ),
     name: string(d.name, d.title, d.tool, item.name, d.command),
-    text: string(
-      d.text,
-      typeof d.delta === "string" ? d.delta : undefined,
-      content.text,
-    ),
+    text: ["message", "reasoning"].includes(frame.type)
+      ? ([
+          d.text,
+          typeof d.delta === "string" ? d.delta : undefined,
+          content.text,
+        ].find((v) => typeof v === "string") as string | undefined)
+      : string(
+          d.text,
+          typeof d.delta === "string" ? d.delta : undefined,
+          content.text,
+        ),
     input: d.input ?? d.rawInput ?? item.input ?? d.command,
     output:
       d.output ??
