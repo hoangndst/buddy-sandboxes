@@ -354,3 +354,15 @@ test("re-emitted request_id after cold resume stays unanswered until a newer res
   foldEvent(rows, { seq: 62, type: "input_response", data: { request_id: "0", decision: "approve" } });
   assert.equal(isInputAnswered(rows.get("input:0")!, lastInputResponseSeqs([...rows.entries()])), true);
 });
+
+test("preserves whitespace-only text chunks instead of stringifying JSON", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, { seq: 1, type: "message", data: { content: { type: "text", text: "Checks run" } } });
+  foldEvent(rows, { seq: 2, type: "message", data: { content: { type: "text", text: "\n\n" } } });
+  foldEvent(rows, { seq: 3, type: "message", data: { content: { type: "text", text: "passed for" } } });
+  foldEvent(rows, { seq: 4, type: "message", data: { content: { type: "text", text: " " } } });
+  foldEvent(rows, { seq: 5, type: "message", data: { content: { type: "text", text: "18 posts" } } });
+  const msgs = [...rows.values()].filter((f) => f.type === "message");
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].data.text, "Checks run\n\npassed for 18 posts");
+});
