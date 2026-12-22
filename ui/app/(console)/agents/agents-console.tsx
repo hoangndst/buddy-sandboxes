@@ -51,14 +51,16 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
     return () => clearTimeout(timer);
   }, [search]);
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const query = new URLSearchParams({ limit });
-    if (namespace) query.set("namespace", namespace);
+    const query = new URLSearchParams();
+    if (platform) query.set("limit", limit);
+    if (platform && namespace) query.set("namespace", namespace);
     if (platform && userFilter) query.set("user", userFilter);
     if (cursor) query.set("cursor", cursor);
     if (appliedSearch) query.set("q", appliedSearch);
     if (statusFilter !== "all") query.set("status", statusFilter);
     if (platform && !cursor) query.set("includeTotal", "true");
-    const path = `${platform ? "admin/agents" : "agents"}?${query}`;
+    const qs = query.toString();
+    const path = `${platform ? "admin/agents" : "agents"}${qs ? `?${qs}` : ""}`;
     const response = await gatewayClientFetch(`/api/gateway/${path}`, { cache: "no-store", signal });
     if (!response.ok) throw new Error(await readGatewayError(response));
     const data = await response.json() as { agents?: Agent[]; items?: Agent[]; nextCursor?: string; total?: number };
@@ -184,11 +186,12 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
             variant="ghost"
             size="sm"
             onClick={() => {
+              const willRefetch = Boolean(appliedSearch || statusFilter !== "all" || cursor);
               setSearch("");
               setAppliedSearch("");
               setStatusFilter("all");
               setCursors([""]);
-              setAgents(undefined);
+              if (willRefetch) setAgents(undefined);
             }}
           >
             Clear

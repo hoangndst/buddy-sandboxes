@@ -79,7 +79,7 @@ async function fetchTasks(
   };
 }
 
-const activeStatuses = new Set(["pending", "running", "queued"]);
+const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_input", "verifying"]);
 
 function formatTaskTokens(task: Task): string {
   const total = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
@@ -483,7 +483,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           <Input
             type="search"
             aria-label="Search tasks"
-            placeholder="Filter by workspace, ID, prompt, agent, or model"
+            placeholder="Filter by workspace, ID, prompt, or agent"
             className="w-full sm:max-w-sm"
             value={search}
             onChange={(event) => {
@@ -542,10 +542,11 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
               variant="ghost"
               size="sm"
               onClick={() => {
+                const willRefetch = Boolean(appliedSearch || statusFilter !== "all");
                 setSearch("");
                 setAppliedSearch("");
                 setStatusFilter("all");
-                setTasks(undefined);
+                if (willRefetch) setTasks(undefined);
                 setPagination((current) => ({ ...current, pageIndex: 0 }));
               }}
             >
