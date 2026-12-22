@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowsClockwise,
   CaretRight,
   Copy,
@@ -24,7 +25,6 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
-import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
@@ -152,12 +152,14 @@ export function WorkspaceExplorer({
   warmState,
   workspaceLabel = "workspace",
   rootPath = "/workspace",
+  mobile = false,
   onClose,
 }: {
   sandboxName?: string;
   warmState?: string;
   workspaceLabel?: string;
   rootPath?: string;
+  mobile?: boolean;
   onClose?: () => void;
 }) {
   const [directories, setDirectories] = useState<Record<string, DirectoryState>>({});
@@ -172,6 +174,7 @@ export function WorkspaceExplorer({
   } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileView, setMobileView] = useState<"tree" | "viewer">("tree");
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterText, setFilterText] = useState("");
   const [sandboxSleeping, setSandboxSleeping] = useState(false);
@@ -392,6 +395,7 @@ export function WorkspaceExplorer({
   function openBreadcrumbDirectory(dirPath: string) {
     setActiveDirectory(dirPath);
     setSelected(null);
+    if (mobile) setMobileView("tree");
     setExpanded((current) => {
       const next = new Set(current);
       next.add(dirPath);
@@ -434,6 +438,7 @@ export function WorkspaceExplorer({
 
   function openSearch() {
     setSidebarOpen(true);
+    if (mobile) setMobileView("tree");
     setSearchOpen(true);
     window.setTimeout(() => searchInputRef.current?.focus(), 0);
   }
@@ -471,6 +476,7 @@ export function WorkspaceExplorer({
                   onClick={() => {
                     setSelected(entry);
                     setActiveDirectory(path);
+                    if (mobile) setMobileView("viewer");
                   }}
                   className={cn(
                     "flex w-full min-w-0 items-center gap-1.5 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/70 disabled:opacity-50",
@@ -549,12 +555,152 @@ export function WorkspaceExplorer({
     );
   }
 
+  const showingMobileViewer = mobile && mobileView === "viewer" && Boolean(selected);
+
+  const viewerPane = (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      {selected?.type === "file" && (preview?.truncated || preview?.size != null) && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+          <span className="truncate font-mono">{selected.path}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="tabular-nums">
+              {formatSize(preview?.size ?? selected.size)}
+            </span>
+            {preview?.truncated && (
+              <Badge variant="outline">Preview limited to 1 MiB</Badge>
+            )}
+          </div>
+        </div>
+      )}
+
+      {previewError ? (
+        <Empty className="min-h-0 flex-1 border-0">
+          <EmptyHeader>
+            <EmptyTitle>Preview unavailable</EmptyTitle>
+            <EmptyDescription>{previewError}</EmptyDescription>
+          </EmptyHeader>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>
+            Retry
+          </Button>
+        </Empty>
+      ) : previewLoading ? (
+        <div className="p-4">
+          <TextSkeleton label="Loading file" />
+        </div>
+      ) : preview?.isBinary ? (
+        <Empty className="min-h-0 flex-1 border-0">
+          <EmptyHeader>
+            <EmptyTitle>Binary file</EmptyTitle>
+            <EmptyDescription>{preview.mimeType}</EmptyDescription>
+          </EmptyHeader>
+          <Button type="button" variant="outline" size="sm" onClick={downloadFile}>
+            <DownloadSimple data-icon="inline-start" aria-hidden="true" />
+            Download
+          </Button>
+        </Empty>
+      ) : preview ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
+          {highlightedLines.map((line, index) => (
+            <div key={index} className="flex min-w-0 items-start gap-3 px-3">
+              <span
+                aria-hidden="true"
+                className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
+              >
+                {index + 1}
+              </span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
+                {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty className="min-h-0 flex-1 border-0">
+          <EmptyHeader>
+            <EmptyTitle>No file selected</EmptyTitle>
+            <EmptyDescription>
+              Choose a file from the tree to inspect its contents.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
+    </div>
+  );
+
+  const treePane = (
+    <div className={cn("flex h-full min-h-0 flex-col bg-background", !mobile && "border-l")}>
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-[11px] font-medium text-muted-foreground">
+        <span className="truncate font-mono">{displayRoot}</span>
+        {root?.truncated && (
+          <span className="shrink-0 tabular-nums">1,000+</span>
+        )}
+      </div>
+      {searchOpen && (
+        <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
+          <Input
+            ref={searchInputRef}
+            type="search"
+            value={filterText}
+            onChange={(event) => setFilterText(event.target.value)}
+            placeholder="Filter files…"
+            aria-label="Filter workspace files"
+            className="h-7 text-xs"
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Close file search"
+            onClick={() => {
+              setFilterText("");
+              setSearchOpen(false);
+            }}
+          >
+            <X aria-hidden="true" />
+          </Button>
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-auto">
+        {root?.error ? (
+          <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
+            <span>{root.error}</span>
+            <Button type="button" variant="outline" size="xs" onClick={reload}>
+              Retry
+            </Button>
+          </div>
+        ) : loadingRoot ? (
+          <div className="p-3">
+            <TextSkeleton label="Loading files" />
+          </div>
+        ) : (
+          renderTree(".")
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div
-      className="flex h-full min-h-0 w-full min-w-0 flex-col border-l bg-background"
+      className={cn(
+        "flex h-full min-h-0 w-full min-w-0 flex-col bg-background",
+        !mobile && "border-l",
+      )}
       aria-label="Workspace file explorer"
     >
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
+        {showingMobileViewer && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Back to file tree"
+            title="Back to files"
+            className="shrink-0"
+            onClick={() => setMobileView("tree")}
+          >
+            <ArrowLeft aria-hidden="true" />
+          </Button>
+        )}
         <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
           <BreadcrumbList className="flex-nowrap overflow-x-auto text-xs">
             <BreadcrumbItem>
@@ -668,10 +814,33 @@ export function WorkspaceExplorer({
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label={sidebarOpen ? "Hide file tree" : "Show file tree"}
-            title={sidebarOpen ? "Hide file tree" : "Show file tree"}
-            aria-pressed={sidebarOpen}
-            onClick={() => setSidebarOpen((open) => !open)}
+            aria-label={
+              mobile
+                ? showingMobileViewer
+                  ? "Show file tree"
+                  : "Show file viewer"
+                : sidebarOpen
+                  ? "Hide file tree"
+                  : "Show file tree"
+            }
+            title={
+              mobile
+                ? showingMobileViewer
+                  ? "Show file tree"
+                  : "Show file viewer"
+                : sidebarOpen
+                  ? "Hide file tree"
+                  : "Show file tree"
+            }
+            aria-pressed={mobile ? !showingMobileViewer : sidebarOpen}
+            disabled={mobile && !selected}
+            onClick={() => {
+              if (mobile) {
+                setMobileView((view) => (view === "tree" ? "viewer" : "tree"));
+              } else {
+                setSidebarOpen((open) => !open);
+              }
+            }}
           >
             <SidebarSimple aria-hidden="true" />
           </Button>
@@ -704,125 +873,21 @@ export function WorkspaceExplorer({
             </Button>
           )}
         </Empty>
+      ) : mobile ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {showingMobileViewer ? viewerPane : treePane}
+        </div>
       ) : (
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
           <ResizablePanel defaultSize={sidebarOpen ? "66%" : "100%"} minSize="30%">
-            <div className="flex h-full min-h-0 flex-col overflow-hidden">
-              {selected?.type === "file" && (preview?.truncated || preview?.size != null) && (
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
-                  <span className="truncate font-mono">{selected.path}</span>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span className="tabular-nums">
-                      {formatSize(preview?.size ?? selected.size)}
-                    </span>
-                    {preview?.truncated && (
-                      <Badge variant="outline">Preview limited to 1 MiB</Badge>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {previewError ? (
-                <Empty className="min-h-0 flex-1 border-0">
-                  <EmptyHeader>
-                    <EmptyTitle>Preview unavailable</EmptyTitle>
-                    <EmptyDescription>{previewError}</EmptyDescription>
-                  </EmptyHeader>
-                  <Button type="button" variant="outline" size="sm" onClick={reload}>
-                    Retry
-                  </Button>
-                </Empty>
-              ) : previewLoading ? (
-                <div className="p-4">
-                  <TextSkeleton label="Loading file" />
-                </div>
-              ) : preview?.isBinary ? (
-                <Empty className="min-h-0 flex-1 border-0">
-                  <EmptyHeader>
-                    <EmptyTitle>Binary file</EmptyTitle>
-                    <EmptyDescription>{preview.mimeType}</EmptyDescription>
-                  </EmptyHeader>
-                  <Button type="button" variant="outline" size="sm" onClick={downloadFile}>
-                    <DownloadSimple data-icon="inline-start" aria-hidden="true" />
-                    Download
-                  </Button>
-                </Empty>
-              ) : preview ? (
-                <div className="min-h-0 flex-1 overflow-auto">
-                  <CodeBlock size="sm" className="min-h-full border-0 bg-transparent">
-                    <CodeBlockContent lineNumbers className="min-h-full whitespace-pre px-0 py-2">
-                      {highlightedLines.map((line, index) => (
-                        <CodeBlockLine key={index}>{line}</CodeBlockLine>
-                      ))}
-                    </CodeBlockContent>
-                  </CodeBlock>
-                </div>
-              ) : (
-                <Empty className="min-h-0 flex-1 border-0">
-                  <EmptyHeader>
-                    <EmptyTitle>No file selected</EmptyTitle>
-                    <EmptyDescription>
-                      Choose a file from the tree to inspect its contents.
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-            </div>
+            {viewerPane}
           </ResizablePanel>
 
           {sidebarOpen && (
             <>
               <ResizableHandle />
               <ResizablePanel defaultSize="34%" minSize="18%" maxSize="60%">
-                <div className="flex h-full min-h-0 flex-col border-l bg-background">
-                  <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-[11px] font-medium text-muted-foreground">
-                    <span className="truncate font-mono">{displayRoot}</span>
-                    {root?.truncated && (
-                      <span className="shrink-0 tabular-nums">1,000+</span>
-                    )}
-                  </div>
-                  {searchOpen && (
-                    <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
-                      <Input
-                        ref={searchInputRef}
-                        type="search"
-                        value={filterText}
-                        onChange={(event) => setFilterText(event.target.value)}
-                        placeholder="Filter files…"
-                        aria-label="Filter workspace files"
-                        className="h-7 text-xs"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label="Close file search"
-                        onClick={() => {
-                          setFilterText("");
-                          setSearchOpen(false);
-                        }}
-                      >
-                        <X aria-hidden="true" />
-                      </Button>
-                    </div>
-                  )}
-                  <div className="min-h-0 flex-1 overflow-auto">
-                    {root?.error ? (
-                      <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
-                        <span>{root.error}</span>
-                        <Button type="button" variant="outline" size="xs" onClick={reload}>
-                          Retry
-                        </Button>
-                      </div>
-                    ) : loadingRoot ? (
-                      <div className="p-3">
-                        <TextSkeleton label="Loading files" />
-                      </div>
-                    ) : (
-                      renderTree(".")
-                    )}
-                  </div>
-                </div>
+                {treePane}
               </ResizablePanel>
             </>
           )}

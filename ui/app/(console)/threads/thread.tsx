@@ -337,7 +337,7 @@ export function Transcript({
       {filesOpen && isDesktop ? (
         <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0 flex-1">
           <ResizablePanel defaultSize="58%" minSize="35%">
-            {chat}
+            <div className="h-full min-h-0 min-w-0 pr-4">{chat}</div>
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel defaultSize="42%" minSize="22%">
@@ -355,13 +355,14 @@ export function Transcript({
       )}
       {!isDesktop && (
         <Sheet open={filesOpen} onOpenChange={setFilesOpen}>
-          <SheetContent className="w-full max-w-none p-0 sm:max-w-lg [&>button]:hidden">
+          <SheetContent className="inset-0 h-dvh w-full max-w-none rounded-none border-l-0 p-0 sm:max-w-none [&>button]:hidden">
             <SheetTitle className="sr-only">Workspace files</SheetTitle>
             <WorkspaceExplorer
               key={`${thread.id}:${sandboxName}:mobile`}
               sandboxName={sandboxName}
               warmState={thread.warmState}
               workspaceLabel={workspaceLabel}
+              mobile
               onClose={() => setFilesOpen(false)}
             />
           </SheetContent>
