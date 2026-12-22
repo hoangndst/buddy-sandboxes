@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import {
   ArrowLeft,
   ArrowsClockwise,
+  CaretDown,
   CaretRight,
   Copy,
   DotsThree,
@@ -174,6 +175,7 @@ export function WorkspaceExplorer({
   } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [rootExpanded, setRootExpanded] = useState(true);
   const [mobileView, setMobileView] = useState<"tree" | "viewer">("tree");
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterText, setFilterText] = useState("");
@@ -443,7 +445,7 @@ export function WorkspaceExplorer({
     window.setTimeout(() => searchInputRef.current?.focus(), 0);
   }
 
-  function renderTree(path: string): React.ReactNode {
+  function renderTree(path: string, depth = 0): React.ReactNode {
     const entries = (directories[path]?.entries ?? []).filter((entry) => {
       if (!normalizedFilter) return true;
       if (entry.type === "dir") return true;
@@ -479,7 +481,7 @@ export function WorkspaceExplorer({
                     if (mobile) setMobileView("viewer");
                   }}
                   className={cn(
-                    "flex w-full min-w-0 items-center gap-1.5 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/70 disabled:opacity-50",
+                    "flex h-7 w-full min-w-0 items-center gap-1.5 px-2.5 text-left text-xs transition-colors hover:bg-muted/70 disabled:opacity-50",
                     isSelected && "bg-muted font-medium text-foreground",
                   )}
                 >
@@ -506,8 +508,14 @@ export function WorkspaceExplorer({
                 onOpenChange={(open) => setFolderOpen(entry.path, open)}
               >
                 <CollapsibleTrigger
+                  style={
+                    isExpanded
+                      ? { top: depth * 28, zIndex: Math.max(1, 20 - depth) }
+                      : undefined
+                  }
                   className={cn(
-                    "flex w-full min-w-0 items-center gap-1.5 px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/70",
+                    "flex h-7 w-full min-w-0 items-center gap-1.5 bg-background px-2 text-left text-xs transition-colors hover:bg-muted/70",
+                    isExpanded && "sticky border-b border-border/60",
                     activeDirectory === entry.path && !selected && "bg-muted font-medium text-foreground",
                   )}
                 >
@@ -543,7 +551,7 @@ export function WorkspaceExplorer({
                         <TextSkeleton label="Loading folder" />
                       </div>
                     ) : (
-                      renderTree(entry.path)
+                      renderTree(entry.path, depth + 1)
                     )}
                   </div>
                 </CollapsibleContent>
@@ -559,20 +567,6 @@ export function WorkspaceExplorer({
 
   const viewerPane = (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      {selected?.type === "file" && (preview?.truncated || preview?.size != null) && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
-          <span className="truncate font-mono">{selected.path}</span>
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="tabular-nums">
-              {formatSize(preview?.size ?? selected.size)}
-            </span>
-            {preview?.truncated && (
-              <Badge variant="outline">Preview limited to 1 MiB</Badge>
-            )}
-          </div>
-        </div>
-      )}
-
       {previewError ? (
         <Empty className="min-h-0 flex-1 border-0">
           <EmptyHeader>
@@ -629,11 +623,33 @@ export function WorkspaceExplorer({
 
   const treePane = (
     <div className={cn("flex h-full min-h-0 flex-col bg-background", !mobile && "border-l")}>
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-[11px] font-medium text-muted-foreground">
-        <span className="truncate font-mono">{displayRoot}</span>
-        {root?.truncated && (
-          <span className="shrink-0 tabular-nums">1,000+</span>
-        )}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b px-2">
+        <button
+          type="button"
+          onClick={() => setRootExpanded((open) => !open)}
+          aria-expanded={rootExpanded}
+          className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 text-left text-xs font-medium text-foreground transition-colors hover:text-foreground/80"
+        >
+          {rootExpanded ? (
+            <CaretDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          ) : (
+            <CaretRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
+          <span className="truncate">{workspaceLabel === "workspace" ? "Workspace" : workspaceLabel}</span>
+          {root?.truncated && (
+            <span className="shrink-0 font-normal tabular-nums text-muted-foreground">1,000+</span>
+          )}
+        </button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Refresh file tree"
+          title="Refresh"
+          onClick={reload}
+        >
+          <ArrowsClockwise aria-hidden="true" />
+        </Button>
       </div>
       {searchOpen && (
         <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
@@ -660,22 +676,24 @@ export function WorkspaceExplorer({
           </Button>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto">
-        {root?.error ? (
-          <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
-            <span>{root.error}</span>
-            <Button type="button" variant="outline" size="xs" onClick={reload}>
-              Retry
-            </Button>
-          </div>
-        ) : loadingRoot ? (
-          <div className="p-3">
-            <TextSkeleton label="Loading files" />
-          </div>
-        ) : (
-          renderTree(".")
-        )}
-      </div>
+      {rootExpanded && (
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          {root?.error ? (
+            <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
+              <span>{root.error}</span>
+              <Button type="button" variant="outline" size="xs" onClick={reload}>
+                Retry
+              </Button>
+            </div>
+          ) : loadingRoot ? (
+            <div className="p-3">
+              <TextSkeleton label="Loading files" />
+            </div>
+          ) : (
+            renderTree(".")
+          )}
+        </div>
+      )}
     </div>
   );
 

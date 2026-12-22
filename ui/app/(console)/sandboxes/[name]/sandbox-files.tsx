@@ -18,7 +18,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { readGatewayError } from "@/lib/gateway-error";
 import { cn } from "@/lib/utils";
@@ -206,7 +205,7 @@ export function SandboxFiles({
     setRefreshKey((key) => key + 1);
   }
 
-  function renderTree(path: string): React.ReactNode {
+  function renderTree(path: string, depth = 0): React.ReactNode {
     const entries = directories[path]?.entries ?? [];
     return (
       <ul className="flex flex-col">
@@ -229,7 +228,7 @@ export function SandboxFiles({
                     setSelected(entry);
                     setActiveDirectory(path);
                   }}
-                  className={cn("w-full min-w-0 justify-start gap-2 rounded-none pl-3 text-left", isSelected && "bg-muted")}
+                  className={cn("h-7 w-full min-w-0 justify-start gap-2 rounded-none pl-3 text-left", isSelected && "bg-muted")}
                 >
                   <span className="w-4 shrink-0" aria-hidden="true" />
                   <File data-icon="inline-start" aria-hidden="true" className="text-muted-foreground" />
@@ -249,7 +248,12 @@ export function SandboxFiles({
             >
               <Collapsible open={isExpanded} onOpenChange={(open) => setFolderOpen(entry.path, open)}>
                 <CollapsibleTrigger
-                  render={<Button variant="ghost" size="sm" className={cn("w-full justify-start gap-2 rounded-none text-left", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
+                  style={
+                    isExpanded
+                      ? { top: depth * 28, zIndex: Math.max(1, 20 - depth) }
+                      : undefined
+                  }
+                  render={<Button variant="ghost" size="sm" className={cn("h-7 w-full justify-start gap-2 rounded-none bg-background text-left", isExpanded && "sticky border-b border-border/60", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
                   aria-current={isSelected ? "true" : undefined}
                   className="w-full"
                 >
@@ -263,7 +267,7 @@ export function SandboxFiles({
                     {directories[entry.path]?.error ? null : directories[entry.path]?.loading && !directories[entry.path]?.entries.length ? (
                       <TextSkeleton label="Loading folder" />
                     ) : directories[entry.path]?.entries.length ? (
-                      renderTree(entry.path)
+                      renderTree(entry.path, depth + 1)
                     ) : (
                       <p className="px-3 py-2 text-xs text-muted-foreground">This folder is empty.</p>
                     )}
@@ -530,12 +534,20 @@ export function SandboxFiles({
                 <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType}</EmptyDescription></EmptyHeader>
               </Empty>
             ) : preview ? (
-              <div className="min-h-0 flex-1 overflow-auto">
-                  <CodeBlock size="sm" className="min-h-full border-0 bg-transparent">
-                    <CodeBlockContent lineNumbers className="min-h-full px-0 py-2">
-                      {highlightedLines.map((line, index) => <CodeBlockLine key={index}>{line}</CodeBlockLine>)}
-                    </CodeBlockContent>
-                  </CodeBlock>
+              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
+                {highlightedLines.map((line, index) => (
+                  <div key={index} className="flex min-w-0 items-start gap-3 px-3">
+                    <span
+                      aria-hidden="true"
+                      className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
+                    >
+                      {index + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
+                      {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
+                    </span>
+                  </div>
+                ))}
               </div>
             ) : (
               <Empty className="h-full min-h-40">
