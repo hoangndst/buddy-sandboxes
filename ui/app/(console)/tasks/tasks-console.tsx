@@ -104,6 +104,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [hasMore, setHasMore] = useState(false);
   const [paging, setPaging] = useState(false);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
   const { pageIndex, pageSize } = pagination;
 
   const [nextCursor, setNextCursor] = useState("");
@@ -237,10 +239,20 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     () => (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase())),
     [tasks],
   );
-  const finishedTasks = useMemo(
-    () => (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase())),
-    [tasks],
-  );
+  const finishedTasks = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return (tasks ?? []).filter((task) => {
+      const status = task.status.toLowerCase();
+      if (activeStatuses.has(status)) return false;
+      if (statusFilter !== "all" && status !== statusFilter) return false;
+      if (!term) return true;
+      return [task.workspaceName, task.id, task.prompt, task.agentName, task.modelName]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(term);
+    });
+  }, [tasks, search, statusFilter]);
   const canCancelTask = useCallback(
     (task: Task) => canManageNamespace || (Boolean(userId) && task.userId === userId),
     [canManageNamespace, userId],
@@ -433,8 +445,45 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => { setTasks(undefined); void fetchTasks(0, namespace, platform, "", userFilter, limit).then(resetTasks).catch((cause: unknown) => { setTasks(null); toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }); }} /> : tasks.length ? <div className="grid min-w-0 gap-8">
         {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
-          <h2 id="task-history-heading" className="text-sm font-medium">History</h2>
-          {taskTable(history, "No finished runs")}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="task-history-heading" className="text-sm font-medium">History<span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{finishedTasks.length}{hasMore ? "+" : ""}</span></h2>
+            <div className="flex min-w-0 flex-wrap gap-2">
+              <Input
+                type="search"
+                aria-label="Filter loaded task history"
+                placeholder="Filter loaded tasks"
+                className="w-full sm:w-56"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPagination((current) => ({ ...current, pageIndex: 0 }));
+                }}
+              />
+              <Select
+                items={{ all: "All statuses", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" }}
+                value={statusFilter}
+                onValueChange={(next) => {
+                  if (next) {
+                    setStatusFilter(next);
+                    setPagination((current) => ({ ...current, pageIndex: 0 }));
+                  }
+                }}
+              >
+                <SelectTrigger className="w-36" aria-label="Filter history by status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">All statuses</SelectItem>
+                    <SelectItem value="succeeded">Succeeded</SelectItem>
+                    <SelectItem value="failed">Failed</SelectItem>
+                    <SelectItem value="cancelled">Cancelled</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          {taskTable(history, search.trim() || statusFilter !== "all" ? "No matching runs in loaded pages" : "No finished runs")}
           {(finishedTasks.length > 0 || hasMore) && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
