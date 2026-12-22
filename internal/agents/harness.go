@@ -174,6 +174,27 @@ func IsSupportedAgentHarness(harnessType string) bool {
 	}
 }
 
+var builtinHarnessDisplayNames = map[string]string{
+	HarnessCodex:       "Codex",
+	HarnessClaudeCode:  "Claude Code",
+	HarnessOpenCode:    "OpenCode",
+	HarnessHermes:      "Hermes",
+	HarnessAntigravity: "Antigravity",
+	HarnessShell:       "Shell",
+}
+
+// HarnessDisplayName returns storedName when non-empty, otherwise a canonical display name for known built-ins, falling back to id.
+func HarnessDisplayName(id, storedName string) string {
+	if trimmed := strings.TrimSpace(storedName); trimmed != "" {
+		return trimmed
+	}
+	canonical := CanonicalHarnessID(id)
+	if display, ok := builtinHarnessDisplayNames[canonical]; ok {
+		return display
+	}
+	return strings.TrimSpace(id)
+}
+
 // BuiltinHarness returns a copy of the built-in HarnessSpec for the given ID or alias.
 func BuiltinHarness(harnessType string) (*HarnessSpec, bool) {
 	entry, ok := lookupBuiltinEntry(harnessType)

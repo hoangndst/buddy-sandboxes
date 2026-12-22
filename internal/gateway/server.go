@@ -659,7 +659,16 @@ func NewServer(cfg Config) *Server {
 			}
 		}
 
-		// 4. Tasks, Executions, Agent Profiles, Threads
+		// 4. Tasks, Executions, Agent Profiles, Harnesses, Threads
+		listPublicHarnesses := func(w http.ResponseWriter, r *http.Request) {
+			if s.harnessHandlers == nil {
+				http.NotFound(w, r)
+				return
+			}
+			s.harnessHandlers.ListPublicHarnesses(w, r)
+		}
+		sub.Get("/harnesses", listPublicHarnesses)
+		sub.Get("/harnesses/", listPublicHarnesses)
 		if s.taskHandlers != nil {
 			sub.Mount("/tasks", s.taskHandlers.TaskRouter())
 			sub.Mount("/executions", s.taskHandlers.ExecutionRouter())

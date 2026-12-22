@@ -465,6 +465,7 @@ type TaskResponse struct {
 type ListTasksResponse struct {
 	Tasks      []TaskResponse `json:"tasks"`
 	NextCursor string         `json:"nextCursor,omitempty"`
+	Total      *int           `json:"total,omitempty"`
 }
 
 // CreateThreadRequest represents a request to create a persistent agent thread.
@@ -652,6 +653,23 @@ type UpdateAgentRequest struct {
 type ListAgentsResponse struct {
 	Agents     []AgentResponse `json:"agents"`
 	NextCursor string          `json:"nextCursor,omitempty"`
+	Total      *int            `json:"total,omitempty"`
+}
+
+// HarnessSummary describes a user-visible agent runtime harness without internal cluster details.
+type HarnessSummary struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Provider          string   `json:"provider,omitempty"`
+	RequiresWorkspace bool     `json:"requiresWorkspace"`
+	Builtin           bool     `json:"builtin"`
+	SupportedAPIModes []string `json:"supportedApiModes"`
+	PreferredAPIMode  string   `json:"preferredApiMode,omitempty"`
+}
+
+// ListHarnessesResponse represents harnesses available to the authenticated caller.
+type ListHarnessesResponse struct {
+	Items []HarnessSummary `json:"items"`
 }
 
 // SkillResponse represents a namespace-scoped reusable skill.
@@ -882,4 +900,5 @@ type ListNamespaceAuditResponse struct {
 	Items      []NamespaceAuditEvent `json:"items"`
 	NextCursor string                `json:"nextCursor,omitempty"`
 	HasMore    bool                  `json:"hasMore"`
+	Total      *int                  `json:"total,omitempty"`
 }

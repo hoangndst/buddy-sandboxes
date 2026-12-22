@@ -91,7 +91,8 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='036_decouple_users_namespace_check')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='037_attribution_and_namespace_audit')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='038_agent_threads')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='039_thread_warm_sandboxes')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='039_thread_warm_sandboxes')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='047_list_filter_indexes')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}

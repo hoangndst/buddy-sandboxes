@@ -260,7 +260,7 @@ func sessionRouteIsClassified(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 	case routeInGroup(route, "/api/v1/overview"):
 		return method == http.MethodGet
-	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"), routeInGroup(route, "/api/v1/skills"), routeInGroup(route, "/api/v1/threads"):
+	case routeInGroup(route, "/api/v1/tasks"), routeInGroup(route, "/api/v1/executions"), routeInGroup(route, "/api/v1/agents"), routeInGroup(route, "/api/v1/skills"), routeInGroup(route, "/api/v1/threads"), routeInGroup(route, "/api/v1/harnesses"):
 		return true
 	case routeInGroup(route, "/api/v1/namespaces"), routeInGroup(route, "/api/v1/invitations"):
 		return true
@@ -307,6 +307,8 @@ func sessionTaskRouteAllowed(method, path string) bool {
 		}
 	case "agents":
 		return sessionAgentRouteAllowed(method, parts)
+	case "harnesses":
+		return len(parts) == 3 && method == http.MethodGet
 	case "threads":
 		return sessionThreadRouteAllowed(method, parts)
 	}

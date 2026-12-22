@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -283,20 +284,118 @@ func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request)
 	principal, _ := PrincipalFromContext(r.Context())
 	ns, _ := TenantNamespaceFromContext(r.Context())
 
+	q := r.URL.Query()
+	search, err := parseSearchQuery(q.Get("q"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	enabledFilter, err := parseAgentStatusFilter(q.Get("status"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			http.Error(w, "limit must be between 1 and 100", http.StatusBadRequest)
+			return
+		}
+		limit = n
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			http.Error(w, "offset must be a non-negative integer", http.StatusBadRequest)
+			return
+		}
+		offset = n
+	}
+
+	if filteredStore, ok := h.store.(interface {
+		ListAgentsFiltered(context.Context, store.AgentFilter) ([]store.Agent, error)
+		CountAgentsFiltered(context.Context, store.AgentFilter) (int, error)
+	}); ok {
+		filter := store.AgentFilter{
+			Enabled: enabledFilter,
+			Search:  search,
+			Limit:   limit,
+			Offset:  offset,
+		}
+		if principal.Role == roleAdmin {
+			filter.Namespace = strings.TrimSpace(q.Get("namespace"))
+		} else {
+			effNS := strings.TrimSpace(ns)
+			if effNS == "" {
+				effNS = strings.TrimSpace(principal.Namespace)
+			}
+			filter.OwnerNamespace = effNS
+			filter.IncludePlatformGlobal = true
+		}
+
+		rows, err := filteredStore.ListAgentsFiltered(r.Context(), filter)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("List agents: %v", err), http.StatusInternalServerError)
+			return
+		}
+		total, err := filteredStore.CountAgentsFiltered(r.Context(), filter)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Count agents: %v", err), http.StatusInternalServerError)
+			return
+		}
+		items := make([]apiv1.AgentResponse, 0, len(rows))
+		for i := range rows {
+			items = append(items, agentToResponse(&rows[i]))
+		}
+		writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: items, Total: &total})
+		return
+	}
+
 	all, err := h.store.ListAgents(r.Context())
 	if err != nil {
 		http.Error(w, fmt.Sprintf("List agents: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	items := make([]apiv1.AgentResponse, 0, len(all))
+	searchLower := strings.ToLower(search)
+	matched := make([]apiv1.AgentResponse, 0, len(all))
 	for i := range all {
-		if agents.CanViewAgent(principal, ns, &all[i]) {
-			items = append(items, agentToResponse(&all[i]))
+		a := &all[i]
+		if !agents.CanViewAgent(principal, ns, a) {
+			continue
+		}
+		if enabledFilter != nil && a.Enabled != *enabledFilter {
+			continue
+		}
+		if searchLower != "" {
+			hid := a.HarnessType
+			if a.HarnessID != nil && *a.HarnessID != "" {
+				hid = *a.HarnessID
+			}
+			if !strings.Contains(strings.ToLower(a.ID), searchLower) &&
+				!strings.Contains(strings.ToLower(a.Name), searchLower) &&
+				!strings.Contains(strings.ToLower(a.Description), searchLower) &&
+				!strings.Contains(strings.ToLower(hid), searchLower) &&
+				!strings.Contains(strings.ToLower(a.ModelName), searchLower) {
+				continue
+			}
+		}
+		matched = append(matched, agentToResponse(a))
+	}
+
+	total := len(matched)
+	if offset >= len(matched) {
+		matched = []apiv1.AgentResponse{}
+	} else {
+		matched = matched[offset:]
+		if limit > 0 && len(matched) > limit {
+			matched = matched[:limit]
 		}
 	}
 
-	writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: items})
+	writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: matched, Total: &total})
 }
 
 // UpdateAgentHandler applies a partial update to an agent.

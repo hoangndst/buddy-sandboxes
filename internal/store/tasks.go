@@ -81,8 +81,56 @@ type TaskFilter struct {
 	ThreadID      string
 	WorkspaceName string
 	Status        string
+	Search        string
 	Limit         int
 	Offset        int
+}
+
+// EscapeILIKEPattern escapes SQL LIKE wildcards (\, %, _) for literal substring matching with ESCAPE '\'.
+func EscapeILIKEPattern(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(q) + "%"
+}
+
+func buildTaskWhere(filter TaskFilter, includeCursor bool) (whereSQL string, args []any, needsAgentJoin bool) {
+	var clauses []string
+	addArg := func(val any) string {
+		args = append(args, val)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if filter.UserID != "" {
+		clauses = append(clauses, "t.user_id = "+addArg(filter.UserID))
+	}
+	if filter.Namespace != "" {
+		clauses = append(clauses, "t.namespace = "+addArg(filter.Namespace))
+	}
+	if filter.WorkspaceName != "" {
+		clauses = append(clauses, "t.workspace_name = "+addArg(filter.WorkspaceName))
+	}
+	if filter.Status != "" {
+		clauses = append(clauses, "t.status = "+addArg(filter.Status))
+	}
+	if filter.ThreadID != "" {
+		clauses = append(clauses, "t.thread_id = "+addArg(filter.ThreadID))
+	}
+	if q := strings.TrimSpace(filter.Search); q != "" {
+		ph := addArg(EscapeILIKEPattern(q))
+		clauses = append(clauses, fmt.Sprintf(
+			`(t.id ILIKE %s ESCAPE '\' OR t.prompt ILIKE %s ESCAPE '\' OR t.workspace_name ILIKE %s ESCAPE '\' OR COALESCE(a.name, '') ILIKE %s ESCAPE '\')`,
+			ph, ph, ph, ph,
+		))
+		needsAgentJoin = true
+	}
+	if includeCursor && filter.BeforeID != "" {
+		tsPh := addArg(filter.BeforeTime)
+		idPh := addArg(filter.BeforeID)
+		clauses = append(clauses, fmt.Sprintf("(t.created_at, t.id) < (%s, %s)", tsPh, idPh))
+	}
+	if len(clauses) == 0 {
+		return "TRUE", args, needsAgentJoin
+	}
+	return strings.Join(clauses, " AND "), args, needsAgentJoin
 }
 
 type Execution struct {
@@ -376,24 +424,22 @@ func (p *Postgres) GetTask(ctx context.Context, id string) (*Task, error) {
 }
 
 func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
-	query := `
-		SELECT ` + taskEnrichedSelectColumns + `
-		FROM tasks t
-		` + taskEnrichedJoins + `
-		WHERE ($1 = '' OR t.user_id = $1)
-		  AND ($2 = '' OR t.namespace = $2)
-		  AND ($3 = '' OR t.workspace_name = $3)
-		  AND ($4 = '' OR t.status = $4)
-		  AND ($5 = '' OR t.thread_id = $5)
-		  AND ($8 = '' OR (t.created_at, t.id) < ($9, $8))
-		ORDER BY t.created_at DESC, t.id DESC
-		LIMIT $6 OFFSET $7
-	`
+	whereSQL, args, _ := buildTaskWhere(filter, true)
 	limit := filter.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := p.Pool.Query(ctx, query, filter.UserID, filter.Namespace, filter.WorkspaceName, filter.Status, filter.ThreadID, limit, filter.Offset, filter.BeforeID, filter.BeforeTime)
+	args = append(args, limit, filter.Offset)
+	limitPh := fmt.Sprintf("$%d", len(args)-1)
+	offsetPh := fmt.Sprintf("$%d", len(args))
+	query := `
+		SELECT ` + taskEnrichedSelectColumns + `
+		FROM tasks t
+		` + taskEnrichedJoins + `
+		WHERE ` + whereSQL + `
+		ORDER BY t.created_at DESC, t.id DESC
+		LIMIT ` + limitPh + ` OFFSET ` + offsetPh
+	rows, err := p.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
@@ -408,6 +454,21 @@ func (p *Postgres) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, er
 		tasks = append(tasks, t)
 	}
 	return tasks, rows.Err()
+}
+
+// CountTasks returns the total number of tasks matching filter, ignoring cursor, limit, and offset.
+func (p *Postgres) CountTasks(ctx context.Context, filter TaskFilter) (int, error) {
+	whereSQL, args, needsAgentJoin := buildTaskWhere(filter, false)
+	joinSQL := ""
+	if needsAgentJoin {
+		joinSQL = "LEFT JOIN agents a ON a.id = t.agent_id"
+	}
+	query := fmt.Sprintf("SELECT COUNT(*) FROM tasks t %s WHERE %s", joinSQL, whereSQL)
+	var total int
+	if err := p.Pool.QueryRow(ctx, query, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count tasks: %w", err)
+	}
+	return total, nil
 }
 
 func (p *Postgres) CancelTask(ctx context.Context, id string) error {
