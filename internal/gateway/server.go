@@ -274,6 +274,17 @@ func NewServer(cfg Config) *Server {
 		if s.taskDispatcher.inputs == nil {
 			s.taskDispatcher.inputs = &execInputRouter{}
 		}
+		if s.taskDispatcher.inputNotifier == nil {
+			if ls, ok := s.taskStore.(interface{ ListenURL() string }); ok {
+				if listenURL := ls.ListenURL(); listenURL != "" {
+					s.taskDispatcher.SetInputNotifier(store.NewInputNotifier(store.InputNotifierConfig{
+						DSN:         listenURL,
+						OnNotify:    s.taskDispatcher.HandleInputNotification,
+						OnReconnect: s.taskDispatcher.ReconcileWaitingInputs,
+					}))
+				}
+			}
+		}
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
 			s.taskDispatcher.SetCredentials(s.providerCredentials, s.brokerCapabilities)
 		}

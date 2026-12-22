@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -23,12 +24,34 @@ type executionInputStore interface {
 	AppendExecutionEvent(ctx context.Context, id string, event store.ExecutionEvent) (store.ExecutionEvent, error)
 }
 
+type atomicExecutionInputStore interface {
+	ConsumeAndNotifyExecutionInput(ctx context.Context, id, requestID string, event store.ExecutionEvent) (store.ConsumeInputResult, error)
+}
+
+type executionInputOwnerStore interface {
+	SetExecutionInputOwner(ctx context.Context, id, ownerID string) error
+	ClearExecutionInputOwner(ctx context.Context, id, ownerID string) error
+	MarkExecutionInputDelivered(ctx context.Context, id string, seq int) error
+	GetExecutionInputStatus(ctx context.Context, id string) (ownerID string, deliveredSeq int, err error)
+}
+
+type executionInputEventLookup interface {
+	GetExecutionEventBySeq(ctx context.Context, id string, seq int) (store.ExecutionEvent, error)
+	FindInputResponseEvent(ctx context.Context, id, requestID string) (store.ExecutionEvent, error)
+}
+
+var (
+	defaultRemoteAckTimeout      = 2 * time.Second
+	defaultRemoteAckPollInterval = 50 * time.Millisecond
+)
+
 type coldResumeFunc func(ctx context.Context, exec *store.Execution, task *store.Task, sessionID, prompt string) error
 
 type controlWriter struct {
-	mu          sync.Mutex
-	w           io.WriteCloser
-	onDelivered func(drivers.ControlFrame)
+	mu            sync.Mutex
+	w             io.WriteCloser
+	onDelivered   func(drivers.ControlFrame)
+	deliveredReqs map[string]bool
 }
 
 // execInputRouter holds live exec stdin handles for active executions so POST /executions/{id}/input
@@ -36,6 +59,7 @@ type controlWriter struct {
 type execInputRouter struct {
 	mu      sync.Mutex
 	writers map[string]*controlWriter
+	waiting map[string]string
 }
 
 func (r *execInputRouter) register(execID string, w io.WriteCloser) func() {
@@ -46,7 +70,11 @@ func (r *execInputRouter) registerWithHook(execID string, w io.WriteCloser, onDe
 	if r == nil || execID == "" || w == nil {
 		return func() {}
 	}
-	cw := &controlWriter{w: w, onDelivered: onDelivered}
+	cw := &controlWriter{
+		w:             w,
+		onDelivered:   onDelivered,
+		deliveredReqs: make(map[string]bool),
+	}
 	r.mu.Lock()
 	if r.writers == nil {
 		r.writers = make(map[string]*controlWriter)
@@ -60,10 +88,60 @@ func (r *execInputRouter) registerWithHook(execID string, w io.WriteCloser, onDe
 			r.mu.Lock()
 			if r.writers[execID] == cw {
 				delete(r.writers, execID)
+				delete(r.waiting, execID)
 			}
 			r.mu.Unlock()
 		})
 	}
+}
+
+func (r *execInputRouter) setWaiting(execID, reqID string) {
+	if r == nil || execID == "" || reqID == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.waiting == nil {
+		r.waiting = make(map[string]string)
+	}
+	r.waiting[execID] = reqID
+	r.mu.Unlock()
+}
+
+func (r *execInputRouter) clearWaiting(execID, reqID string) {
+	if r == nil || execID == "" {
+		return
+	}
+	r.mu.Lock()
+	if reqID == "" || r.waiting[execID] == reqID {
+		delete(r.waiting, execID)
+	}
+	r.mu.Unlock()
+}
+
+func (r *execInputRouter) waitingReqID(execID string) string {
+	if r == nil || execID == "" {
+		return ""
+	}
+	r.mu.Lock()
+	reqID := r.waiting[execID]
+	r.mu.Unlock()
+	return reqID
+}
+
+func (r *execInputRouter) waitingSnapshot() map[string]string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.waiting) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(r.waiting))
+	for execID, reqID := range r.waiting {
+		out[execID] = reqID
+	}
+	return out
 }
 
 func (r *execInputRouter) has(execID string) bool {
@@ -77,30 +155,48 @@ func (r *execInputRouter) has(execID string) bool {
 }
 
 func (r *execInputRouter) send(execID string, frame drivers.ControlFrame) bool {
+	written, _ := r.sendOnce(execID, frame)
+	return written
+}
+
+// sendOnce writes frame to the active stdin stream for execID at most once per
+// ControlInputResponse request_id, guarding against concurrent NOTIFY + poll delivery.
+func (r *execInputRouter) sendOnce(execID string, frame drivers.ControlFrame) (written bool, alreadyDelivered bool) {
 	if r == nil || execID == "" {
-		return false
+		return false, false
 	}
 	r.mu.Lock()
 	cw := r.writers[execID]
 	r.mu.Unlock()
 	if cw == nil {
-		return false
+		return false, false
 	}
 	raw, err := json.Marshal(frame)
 	if err != nil {
-		return false
+		return false, false
+	}
+	dedupKey := ""
+	if frame.Type == drivers.ControlInputResponse && frame.RequestID != "" {
+		dedupKey = frame.RequestID
 	}
 	cw.mu.Lock()
+	if dedupKey != "" && cw.deliveredReqs[dedupKey] {
+		cw.mu.Unlock()
+		return false, true
+	}
 	_, err = cw.w.Write(append(raw, '\n'))
 	cb := cw.onDelivered
+	if err == nil && dedupKey != "" {
+		cw.deliveredReqs[dedupKey] = true
+	}
 	cw.mu.Unlock()
 	if err != nil {
-		return false
+		return false, false
 	}
 	if cb != nil {
 		cb(frame)
 	}
-	return true
+	return true, false
 }
 
 type executionInputRequest struct {
@@ -188,7 +284,12 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req executionInputRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err := dec.Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
@@ -204,38 +305,69 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inputStore, ok := h.store.(executionInputStore)
-	if !ok {
-		writeJSONError(w, http.StatusServiceUnavailable, "Execution input unavailable")
-		return
-	}
-
-	// Atomically verify execution is waiting_for_input with matching request_id.
-	if err := inputStore.ConsumeExecutionInput(ctx, id, req.RequestID); err != nil {
-		if errors.Is(err, store.ErrInputNotWaiting) {
-			writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
-		return
-	}
-
-	// Persist response event before forwarding or waking.
 	rawData, err := json.Marshal(req)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to encode input response")
 		return
 	}
-	if _, err := inputStore.AppendExecutionEvent(ctx, id, store.ExecutionEvent{
+	ev := store.ExecutionEvent{
 		Type: drivers.EventInputResponse,
 		Data: rawData,
 		TS:   time.Now().UTC(),
-	}); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to persist input response event")
-		return
 	}
 
-	mode := "warm"
+	ownerStore, hasOwnerStore := h.store.(executionInputOwnerStore)
+	var (
+		eventSeq     int
+		ownerID      string
+		hasOwnerInfo bool
+	)
+
+	if atomicStore, ok := h.store.(atomicExecutionInputStore); ok {
+		res, err := atomicStore.ConsumeAndNotifyExecutionInput(ctx, id, req.RequestID, ev)
+		if err != nil {
+			if errors.Is(err, store.ErrInputNotWaiting) {
+				writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
+			return
+		}
+		eventSeq = res.Event.Seq
+		ownerID = res.InputOwnerID
+		hasOwnerInfo = true
+	} else {
+		inputStore, ok := h.store.(executionInputStore)
+		if !ok {
+			writeJSONError(w, http.StatusServiceUnavailable, "Execution input unavailable")
+			return
+		}
+
+		// Atomically verify execution is waiting_for_input with matching request_id.
+		if err := inputStore.ConsumeExecutionInput(ctx, id, req.RequestID); err != nil {
+			if errors.Is(err, store.ErrInputNotWaiting) {
+				writeJSONError(w, http.StatusConflict, "Execution is not waiting for input or request_id does not match")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "Failed to record input state")
+			return
+		}
+
+		// Persist response event before forwarding or waking.
+		persisted, err := inputStore.AppendExecutionEvent(ctx, id, ev)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to persist input response event")
+			return
+		}
+		eventSeq = persisted.Seq
+		if hasOwnerStore {
+			if curOwner, _, getErr := ownerStore.GetExecutionInputStatus(ctx, id); getErr == nil {
+				ownerID = curOwner
+				hasOwnerInfo = true
+			}
+		}
+	}
+
 	frame := drivers.ControlFrame{
 		Type:      drivers.ControlInputResponse,
 		RequestID: req.RequestID,
@@ -244,7 +376,35 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		Answers:   req.Answers,
 		Message:   req.Message,
 	}
-	if !h.inputs.send(id, frame) {
+
+	mode := ""
+	if h.inputs.has(id) {
+		written, alreadyDelivered := h.inputs.sendOnce(id, frame)
+		if written {
+			if hasOwnerStore && eventSeq > 0 {
+				if err := ownerStore.MarkExecutionInputDelivered(ctx, id, eventSeq); err != nil {
+					slog.Warn("failed to mark input delivered", "execution_id", id, "seq", eventSeq, "err", err)
+				}
+			}
+			mode = "warm"
+		} else if alreadyDelivered {
+			mode = "warm"
+		}
+	}
+
+	if mode == "" {
+		if hasOwnerInfo && ownerID != "" && hasOwnerStore {
+			ackMode, err := h.waitRemoteInputDelivery(ctx, ownerStore, id, eventSeq)
+			if err != nil {
+				// Treat lookup error conservatively as queued so we do not trigger split-brain cold_resume.
+				mode = "queued"
+			} else if ackMode == "warm" || ackMode == "queued" {
+				mode = ackMode
+			}
+		}
+	}
+
+	if mode == "" {
 		mode = "cold_resume"
 		orig := findInputRequiredEvent(ctx, h.store, id, req.RequestID)
 		contPrompt := buildInputContinuationPrompt(req, orig)
@@ -275,6 +435,37 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 		"status":       "accepted",
 		"mode":         mode,
 	})
+}
+
+func (h *TaskHandlers) waitRemoteInputDelivery(
+	ctx context.Context,
+	ownerStore executionInputOwnerStore,
+	execID string,
+	eventSeq int,
+) (string, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, defaultRemoteAckTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(defaultRemoteAckPollInterval)
+	defer ticker.Stop()
+
+	for {
+		ownerID, deliveredSeq, err := ownerStore.GetExecutionInputStatus(waitCtx, execID)
+		if err != nil {
+			return "", err
+		}
+		if eventSeq > 0 && deliveredSeq >= eventSeq {
+			return "warm", nil
+		}
+		if ownerID == "" {
+			return "cold_resume", nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return "queued", nil
+		case <-ticker.C:
+		}
+	}
 }
 
 func (h *TaskHandlers) dispatchColdResume(

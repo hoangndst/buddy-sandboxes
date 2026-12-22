@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -98,6 +100,26 @@ func (p *Postgres) AppendExecutionEvent(ctx context.Context, id string, event Ex
 	return event, nil
 }
 
+// InputNotifyChannel is the PostgreSQL LISTEN/NOTIFY channel for execution input routing.
+const InputNotifyChannel = "buddy_exec_input"
+
+// InputNotification is the pointer-only payload sent over PostgreSQL NOTIFY.
+// Raw input payloads are persisted in execution_events and never sent over NOTIFY.
+type InputNotification struct {
+	ExecID   string `json:"exec_id"`
+	ReqID    string `json:"req_id"`
+	EventSeq int    `json:"event_seq"`
+	NS       string `json:"ns,omitempty"`
+}
+
+// ConsumeInputResult captures the persisted event and routing metadata returned by
+// ConsumeAndNotifyExecutionInput.
+type ConsumeInputResult struct {
+	Event        ExecutionEvent
+	InputOwnerID string
+	Namespace    string
+}
+
 // ErrInputNotWaiting reports that an execution is not waiting for input or request_id does not match.
 var ErrInputNotWaiting = pgx.ErrNoRows
 
@@ -137,4 +159,152 @@ func (p *Postgres) ConsumeExecutionInput(ctx context.Context, id, requestID stri
 		return ErrInputNotWaiting
 	}
 	return nil
+}
+
+// ConsumeAndNotifyExecutionInput atomically verifies requestID matches the pending prompt,
+// transitions the execution back to running, inserts the input_response event with the next
+// monotonic seq, and emits a pointer-only pg_notify on InputNotifyChannel in one transaction.
+func (p *Postgres) ConsumeAndNotifyExecutionInput(ctx context.Context, id, requestID string, event ExecutionEvent) (ConsumeInputResult, error) {
+	ts := event.TS
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return ConsumeInputResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var ownerID, ns string
+	err = tx.QueryRow(ctx, `
+		UPDATE executions
+		SET status = 'running',
+		    pending_input_request_id = '',
+		    last_heartbeat_at = NOW()
+		WHERE id = $1
+		  AND status = 'waiting_for_input'
+		  AND pending_input_request_id = $2
+		RETURNING input_owner_id, namespace
+	`, id, requestID).Scan(&ownerID, &ns)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ConsumeInputResult{}, ErrInputNotWaiting
+		}
+		return ConsumeInputResult{}, err
+	}
+
+	var inserted ExecutionEvent
+	err = tx.QueryRow(ctx, `
+		INSERT INTO execution_events (execution_id, seq, type, data, created_at)
+		VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM execution_events WHERE execution_id = $1), $2, $3, $4)
+		RETURNING seq, type, data, created_at
+	`, id, event.Type, event.Data, ts).Scan(&inserted.Seq, &inserted.Type, &inserted.Data, &inserted.TS)
+	if err != nil {
+		return ConsumeInputResult{}, err
+	}
+
+	payload, err := json.Marshal(InputNotification{
+		ExecID:   id,
+		ReqID:    requestID,
+		EventSeq: inserted.Seq,
+		NS:       ns,
+	})
+	if err != nil {
+		return ConsumeInputResult{}, fmt.Errorf("encode input notification: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, InputNotifyChannel, string(payload)); err != nil {
+		return ConsumeInputResult{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return ConsumeInputResult{}, err
+	}
+	return ConsumeInputResult{
+		Event:        inserted,
+		InputOwnerID: ownerID,
+		Namespace:    ns,
+	}, nil
+}
+
+// SetExecutionInputOwner records the replica instance holding the active stdin stream for id.
+func (p *Postgres) SetExecutionInputOwner(ctx context.Context, id, ownerID string) error {
+	tag, err := p.Pool.Exec(ctx, `
+		UPDATE executions
+		SET input_owner_id = $2,
+		    last_heartbeat_at = NOW()
+		WHERE id = $1
+		  AND status IN ('scheduled', 'running', 'verifying', 'waiting_for_input')
+	`, id, ownerID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClearExecutionInputOwner clears input_owner_id only if it still matches ownerID.
+func (p *Postgres) ClearExecutionInputOwner(ctx context.Context, id, ownerID string) error {
+	_, err := p.Pool.Exec(ctx, `
+		UPDATE executions
+		SET input_owner_id = ''
+		WHERE id = $1 AND input_owner_id = $2
+	`, id, ownerID)
+	return err
+}
+
+// MarkExecutionInputDelivered advances input_delivered_seq monotonically after a frame is written.
+func (p *Postgres) MarkExecutionInputDelivered(ctx context.Context, id string, seq int) error {
+	_, err := p.Pool.Exec(ctx, `
+		UPDATE executions
+		SET input_delivered_seq = GREATEST(input_delivered_seq, $2)
+		WHERE id = $1
+	`, id, seq)
+	return err
+}
+
+// GetExecutionInputStatus returns the current input owner and highest delivered event sequence.
+func (p *Postgres) GetExecutionInputStatus(ctx context.Context, id string) (ownerID string, deliveredSeq int, err error) {
+	err = p.Pool.QueryRow(ctx, `
+		SELECT input_owner_id, input_delivered_seq
+		FROM executions
+		WHERE id = $1
+	`, id).Scan(&ownerID, &deliveredSeq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, ErrNotFound
+	}
+	return ownerID, deliveredSeq, err
+}
+
+// GetExecutionEventBySeq loads a single persisted execution event by execution ID and sequence number.
+func (p *Postgres) GetExecutionEventBySeq(ctx context.Context, id string, seq int) (ExecutionEvent, error) {
+	var ev ExecutionEvent
+	err := p.Pool.QueryRow(ctx, `
+		SELECT seq, type, data, created_at
+		FROM execution_events
+		WHERE execution_id = $1 AND seq = $2
+	`, id, seq).Scan(&ev.Seq, &ev.Type, &ev.Data, &ev.TS)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ExecutionEvent{}, ErrNotFound
+	}
+	return ev, err
+}
+
+// FindInputResponseEvent returns the latest input_response event matching requestID for id.
+func (p *Postgres) FindInputResponseEvent(ctx context.Context, id, requestID string) (ExecutionEvent, error) {
+	var ev ExecutionEvent
+	err := p.Pool.QueryRow(ctx, `
+		SELECT seq, type, data, created_at
+		FROM execution_events
+		WHERE execution_id = $1
+		  AND type = 'input_response'
+		  AND data->>'request_id' = $2
+		ORDER BY seq DESC
+		LIMIT 1
+	`, id, requestID).Scan(&ev.Seq, &ev.Type, &ev.Data, &ev.TS)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ExecutionEvent{}, ErrNotFound
+	}
+	return ev, err
 }
