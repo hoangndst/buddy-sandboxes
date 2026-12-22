@@ -4,7 +4,7 @@ import { ExportAgent } from "@/components/export-agent";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -31,22 +31,50 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
   const [exportTarget, setExportTarget] = useState<Agent | null>(null);
   const [cursors, setCursors] = useState([""]);
   const [nextCursor, setNextCursor] = useState("");
+  const [total, setTotal] = useState<number | null>(null);
   const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const cursor = cursors.at(-1);
+  const requestGenRef = useRef(0);
+  const cursor = cursors.at(-1) ?? "";
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) return;
+    const timer = setTimeout(() => {
+      setAppliedSearch((current) => {
+        if (current !== trimmed) {
+          setCursors([""]);
+          setAgents(undefined);
+        }
+        return trimmed;
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const query = new URLSearchParams({limit});
-    if (namespace) query.set("namespace", namespace);
-    if (userFilter) query.set("user", userFilter);
+    const gen = ++requestGenRef.current;
+    const query = new URLSearchParams();
+    if (platform) query.set("limit", limit);
+    if (platform && namespace) query.set("namespace", namespace);
+    if (platform && userFilter) query.set("user", userFilter);
     if (cursor) query.set("cursor", cursor);
-    const path = platform ? `admin/agents?${query}` : "agents";
+    if (appliedSearch) query.set("q", appliedSearch);
+    if (statusFilter !== "all") query.set("status", statusFilter);
+    if (platform && !cursor) query.set("includeTotal", "true");
+    const qs = query.toString();
+    const path = `${platform ? "admin/agents" : "agents"}${qs ? `?${qs}` : ""}`;
     const response = await gatewayClientFetch(`/api/gateway/${path}`, { cache: "no-store", signal });
     if (!response.ok) throw new Error(await readGatewayError(response));
-    const data = await response.json() as { agents?: Agent[]; items?: Agent[]; nextCursor?: string };
-    if (signal?.aborted) return;
+    const data = await response.json() as { agents?: Agent[]; items?: Agent[]; nextCursor?: string; total?: number };
+    if (signal?.aborted || requestGenRef.current !== gen) return;
     setAgents(data.agents ?? data.items ?? []);
     setNextCursor(data.nextCursor ?? "");
-  }, [platform, namespace, cursor, userFilter, limit]);
+    if (typeof data.total === "number") {
+      setTotal(data.total);
+    } else if (!cursor) {
+      setTotal(null);
+    }
+  }, [platform, namespace, cursor, userFilter, limit, appliedSearch, statusFilter]);
   useEffect(() => {
     const controller = new AbortController();
     Promise.resolve().then(() => refresh(controller.signal)).catch((cause: unknown) => {
@@ -54,7 +82,10 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
       setAgents(null);
       toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
-    return () => controller.abort();
+    return () => {
+      requestGenRef.current += 1;
+      controller.abort();
+    };
   }, [refresh]);
   async function remove() {
     if (!deleteTarget) return;
@@ -67,35 +98,23 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
     finally { setBusy(false); }
   }
   const agents = useMemo(() => {
-    const scoped =
+    return (
       allAgents?.filter((agent) =>
         platform
           ? !namespace || agent.ownerNamespace === namespace
           : inWorkspace(agent, namespace),
-      ) ?? allAgents;
-    if (!scoped) return scoped;
-    const term = search.trim().toLowerCase();
-    return scoped.filter((agent) => {
-      if (statusFilter === "enabled" && agent.enabled === false) return false;
-      if (statusFilter === "disabled" && agent.enabled !== false) return false;
-      if (!term) return true;
-      return [
-        agent.name,
-        agent.id,
-        agent.harnessId,
-        harnessNames[agent.harnessId] || "",
-        agent.modelName || "",
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(term);
-    });
-  }, [allAgents, platform, namespace, search, statusFilter]);
+      ) ?? allAgents
+    );
+  }, [allAgents, platform, namespace]);
+  const hasActiveFilter = Boolean(appliedSearch || search.trim() || statusFilter !== "all");
   const canCreateAgent = !platform && (canManage || canManageNamespace);
   const canManageAgent = (agent: Agent) => !platform && (agent.ownerKind === "namespace" && canManageNamespace && agent.ownerNamespace === namespace);
   const retryLoad = () => {
     setAgents(undefined);
-    void refresh().catch((cause: unknown) => {
+    const pending = refresh();
+    const gen = requestGenRef.current;
+    void pending.catch((cause: unknown) => {
+      if (requestGenRef.current !== gen) return;
       setAgents(null);
       toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
@@ -118,20 +137,45 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
       </AlertDialogContent>
     </AlertDialog>
     {exportTarget && <ExportAgent agent={exportTarget} open={Boolean(exportTarget)} onOpenChange={(open) => { if (!open) setExportTarget(null); }} />}
-    {allAgents && allAgents.length > 0 && (
-      <div className="flex flex-wrap gap-2">
+    {(hasActiveFilter || (agents && agents.length > 0)) && (
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const trimmed = search.trim();
+          if (trimmed !== appliedSearch) {
+            setCursors([""]);
+            setAgents(undefined);
+            setAppliedSearch(trimmed);
+          }
+        }}
+      >
         <Input
           type="search"
           aria-label="Search agents"
           placeholder="Filter by name, ID, runtime, or model"
           className="w-full sm:max-w-sm"
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setSearch(next);
+            if (!next.trim() && appliedSearch) {
+              setCursors([""]);
+              setAgents(undefined);
+              setAppliedSearch("");
+            }
+          }}
         />
         <Select
           items={{ all: "All statuses", enabled: "Enabled", disabled: "Disabled" }}
           value={statusFilter}
-          onValueChange={(next) => { if (next) setStatusFilter(next); }}
+          onValueChange={(next) => {
+            if (next && next !== statusFilter) {
+              setCursors([""]);
+              setAgents(undefined);
+              setStatusFilter(next);
+            }
+          }}
         >
           <SelectTrigger className="w-36" aria-label="Filter by status">
             <SelectValue />
@@ -144,9 +188,31 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
             </SelectGroup>
           </SelectContent>
         </Select>
-      </div>
+        {hasActiveFilter && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const willRefetch = Boolean(appliedSearch || statusFilter !== "all" || cursor);
+              setSearch("");
+              setAppliedSearch("");
+              setStatusFilter("all");
+              setCursors([""]);
+              if (willRefetch) setAgents(undefined);
+            }}
+          >
+            Clear
+          </Button>
+        )}
+        {total !== null && (
+          <span className="ml-auto font-mono text-xs tabular-nums text-muted-foreground">
+            {total.toLocaleString()} total
+          </span>
+        )}
+      </form>
     )}
-    {agents === undefined ? <TableSkeleton label="Loading agents" /> : agents === null ? <LoadError title="Could not load agents" message="Check your connection or retry." onRetry={retryLoad} /> : agents.length ? <div className="min-w-0 overflow-x-auto border"><Table className="w-full"><TableHeader><TableRow><TableHead>Agent</TableHead>{platform && <TableHead>Namespace</TableHead>}<TableHead>Runtime</TableHead><TableHead>Model</TableHead><TableHead>Credential</TableHead><TableHead>Status</TableHead>{!platform && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{agents.map((agent) => <TableRow key={agent.id}><TableCell><div className="flex items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><Link className="font-medium hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</Link><span className="block break-all font-mono text-xs text-muted-foreground">{agent.id}</span></div></div></TableCell>{platform && <TableCell>{agent.ownerNamespace || "Platform"}</TableCell>}<TableCell className="whitespace-nowrap">{harnessNames[agent.harnessId] || agent.harnessId}</TableCell><TableCell>{agent.modelName ? <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">-</span>}</TableCell><TableCell><CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/></TableCell><TableCell><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></TableCell>{!platform && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${agent.name}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setExportTarget(agent)}>Export YAML</DropdownMenuItem>{canManageAgent(agent) && <><DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`} />}>Edit</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setDeleteTarget(agent)}>Remove</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>{search.trim() || statusFilter !== "all" ? "No matching agents" : "No agents configured"}</EmptyTitle>{!search.trim() && statusFilter === "all" && canCreateAgent && <EmptyDescription>Create an agent to run tasks.</EmptyDescription>}</EmptyHeader></Empty>}
+    {agents === undefined ? <TableSkeleton label="Loading agents" /> : agents === null ? <LoadError title="Could not load agents" message="Check your connection or retry." onRetry={retryLoad} /> : agents.length ? <div className="min-w-0 overflow-x-auto border"><Table className="w-full"><TableHeader><TableRow><TableHead>Agent</TableHead>{platform && <TableHead>Namespace</TableHead>}<TableHead>Runtime</TableHead><TableHead>Model</TableHead><TableHead>Credential</TableHead><TableHead>Status</TableHead>{!platform && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{agents.map((agent) => <TableRow key={agent.id}><TableCell><div className="flex items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><Link className="font-medium hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</Link><span className="block break-all font-mono text-xs text-muted-foreground">{agent.id}</span></div></div></TableCell>{platform && <TableCell>{agent.ownerNamespace || "Platform"}</TableCell>}<TableCell className="whitespace-nowrap">{harnessNames[agent.harnessId] || agent.harnessId}</TableCell><TableCell>{agent.modelName ? <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">-</span>}</TableCell><TableCell><CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/></TableCell><TableCell><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></TableCell>{!platform && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${agent.name}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setExportTarget(agent)}>Export YAML</DropdownMenuItem>{canManageAgent(agent) && <><DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`} />}>Edit</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setDeleteTarget(agent)}>Remove</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>{hasActiveFilter ? "No matching agents" : "No agents configured"}</EmptyTitle>{!hasActiveFilter && canCreateAgent && <EmptyDescription>Create an agent to run tasks.</EmptyDescription>}</EmptyHeader></Empty>}
   {platform && (nextCursor || cursors.length > 1) && <div className="flex items-center justify-end gap-2">
       <span className="text-sm text-muted-foreground">Page {cursors.length}</span>
       <Button variant="outline" size="sm" disabled={cursors.length === 1 || !allAgents} onClick={() => {setAgents(undefined); setCursors(cursors.slice(0,-1));}}>Previous</Button>

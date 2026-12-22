@@ -12,7 +12,6 @@ import { resolveApiModeCompatibility } from "@/lib/api-mode-compat";
 import { readGatewayError } from "@/lib/gateway-error";
 import { CaretDown } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
-import type { Harness } from "@/app/(console)/agents/harnesses-console";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
 import { Button } from "@/components/ui/button";
@@ -24,12 +23,21 @@ import { Switch } from "@/components/ui/switch";
 import { MarkdownField } from "@/components/markdown-field";
 import { toast } from "@/components/ui/toast";
 
+type HarnessSummary = {
+  id: string;
+  name: string;
+  provider?: string;
+  requiresWorkspace: boolean;
+  builtin: boolean;
+  supportedApiModes: string[];
+  preferredApiMode?: string;
+};
 
 export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean }) {
   const router = useRouter();
-  const [harnesses, setHarnesses] = useState<Harness[]>();
+  const [harnesses, setHarnesses] = useState<HarnessSummary[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
-  const [harnessId, setHarnessId] = useState(agent?.harnessId ?? (canManage ? "" : "codex"));
+  const [harnessId, setHarnessId] = useState(agent?.harnessId ?? "");
   const [credentialId, setCredentialId] = useState(agent?.credentialId ?? "");
   const [ownerKind, setOwnerKind] = useState(agent?.ownerKind ?? (namespace ? "namespace" : "platform"));
   const [enabled, setEnabled] = useState(agent?.enabled !== false);
@@ -38,12 +46,22 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   const [busy, setBusy] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
-    if (!canManage) return;
-    gatewayClientFetch("/api/gateway/admin/harnesses", { cache: "no-store" }).then(async (response) => {
+    const controller = new AbortController();
+    const query = namespace ? `?namespace=${encodeURIComponent(namespace)}` : "";
+    gatewayClientFetch(`/api/gateway/harnesses${query}`, { cache: "no-store", signal: controller.signal }).then(async (response) => {
       if (!response.ok) throw new Error(await readGatewayError(response));
-      return response.json() as Promise<{ items?: Harness[] }>;
-    }).then(({ items = [] }) => { setHarnesses(items); setHarnessId((current) => current || items.find((item) => item.enabled)?.id || ""); }).catch((cause: unknown) => { setHarnesses([]); toast.add({ title: "Could not load runtimes", description: cause instanceof Error ? cause.message : undefined, type: "error" }); });
-  }, [canManage]);
+      return response.json() as Promise<{ items?: HarnessSummary[] }>;
+    }).then(({ items = [] }) => {
+      if (controller.signal.aborted) return;
+      setHarnesses(items);
+      setHarnessId((current) => current || items[0]?.id || "");
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setHarnesses([]);
+      toast.add({ title: "Could not load runtimes", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    });
+    return () => controller.abort();
+  }, [namespace]);
   useEffect(() => {
     let current = true;
     gatewayClientFetch("/api/gateway/credentials", { cache: "no-store" }).then(async (response) => {
@@ -74,9 +92,16 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
       router.push(agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents");
     } catch (cause) { toast.add({ title: "Could not save agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); setBusy(false); }
   }
-  const curated = ["claude-code", "codex", "opencode", "hermes", "antigravity"];
-  const choices = curated.map(id => [id, harnessNames[id]] as const);
-  if (agent && !choices.some(([id]) => id === agent.harnessId)) choices.push([agent.harnessId, harnessNames[agent.harnessId] || agent.harnessId]);
+  const choices = useMemo(() => {
+    const out: Array<readonly [string, string]> = (harnesses ?? []).map((item) => [
+      item.id,
+      harnessNames[item.id] || item.name || item.id,
+    ]);
+    if (agent && !out.some(([id]) => id === agent.harnessId)) {
+      out.push([agent.harnessId, harnessNames[agent.harnessId] || agent.harnessId]);
+    }
+    return out;
+  }, [harnesses, agent]);
   const credentialService = resolveHarnessProvider(harnessId, harnesses);
   const compatibleCredentials = useMemo(
     () =>
@@ -108,7 +133,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   return <form className="grid grid-cols-1 gap-8" onSubmit={save}>
     <FieldGroup>
       <FieldSet className="min-w-0"><FieldLegend>Agent</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-name">Name</FieldLabel><Input id="agent-name" name="name" defaultValue={agent?.name} required/></Field>{agent && <Field orientation="horizontal" className="min-h-9 items-center justify-between sm:translate-y-3 sm:self-center"><FieldLabel htmlFor="agent-enabled">Enabled</FieldLabel><Switch id="agent-enabled" checked={enabled} onCheckedChange={setEnabled}/></Field>}{!agent && <Field><FieldLabel htmlFor="agent-id">ID (optional)</FieldLabel><Input id="agent-id" name="id"/></Field>}</div></FieldSet>
-      <FieldSet className="min-w-0"><FieldLegend>Runtime</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-harness">Runtime</FieldLabel>{canManage && harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : <><Select value={harnessId} onValueChange={(value) => { if (value) { setHarnessId(value); setCredentialId(""); } }}><SelectTrigger id="agent-harness" className="w-full"><SelectValue placeholder="Choose a runtime">{harnessId && <><HarnessIcon id={harnessId}/>{choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId}</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{choices.map(([id, name]) => <SelectItem key={id} value={id} disabled={canManage && !harnesses?.some(h => h.id === id && h.enabled)}><HarnessIcon id={id}/>{name}</SelectItem>)}</SelectGroup></SelectContent></Select></>}</Field><Field><FieldLabel htmlFor="agent-model">Model name (optional)</FieldLabel><Input id="agent-model" name="modelName" defaultValue={agent?.modelName} placeholder="Optional default model"/></Field>
+      <FieldSet className="min-w-0"><FieldLegend>Runtime</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-harness">Runtime</FieldLabel>{harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : <><Select value={harnessId} onValueChange={(value) => { if (value) { setHarnessId(value); setCredentialId(""); } }}><SelectTrigger id="agent-harness" className="w-full"><SelectValue placeholder="Choose a runtime">{harnessId && <><HarnessIcon id={harnessId}/>{choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId}</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{choices.map(([id, name]) => <SelectItem key={id} value={id} disabled={!harnesses.some(h => h.id === id)}><HarnessIcon id={id}/>{name}</SelectItem>)}</SelectGroup></SelectContent></Select></>}</Field><Field><FieldLabel htmlFor="agent-model">Model name (optional)</FieldLabel><Input id="agent-model" name="modelName" defaultValue={agent?.modelName} placeholder="Optional default model"/></Field>
         {ownerKind !== "platform" && <Field><FieldLabel htmlFor="agent-credential">Provider credential (optional)</FieldLabel>{credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
           <CredentialSelect
             id="agent-credential"
@@ -131,6 +156,6 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
         </CollapsibleContent>
       </Collapsible>
     </FieldGroup>
-    <div className="flex justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" nativeButton={false} render={<Link href={agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents"}/>}>Cancel</Button><Button type="submit" disabled={busy || (canManage && (!harnesses || !harnessId)) || (ownerKind !== "platform" && !credentials)}>{busy ? "Saving…" : agent ? "Save changes" : "Create agent"}</Button></div>
+    <div className="flex justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" nativeButton={false} render={<Link href={agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents"}/>}>Cancel</Button><Button type="submit" disabled={busy || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>{busy ? "Saving…" : agent ? "Save changes" : "Create agent"}</Button></div>
   </form>;
 }

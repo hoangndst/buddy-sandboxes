@@ -51,19 +51,35 @@ type Agent = CredentialBinding & { id: string; name: string; harnessId?: string;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 const batchSize = 100;
 
-async function fetchTasks(offset: number, namespace: string, platform: boolean, cursor = "", userFilter = "", limit = "50") {
+async function fetchTasks(
+  offset: number,
+  namespace: string,
+  platform: boolean,
+  cursor = "",
+  userFilter = "",
+  limit = "50",
+  search = "",
+  status = "all",
+) {
   const query = new URLSearchParams({ limit: platform ? limit : String(batchSize) });
   if (!platform) query.set("offset", String(offset));
   if (cursor) query.set("cursor", cursor);
   if (platform && userFilter) query.set("user", userFilter);
   if (namespace) query.set("namespace", namespace);
+  if (search) query.set("q", search);
+  if (status && status !== "all") query.set("status", status);
+  if (platform && !cursor) query.set("includeTotal", "true");
   const response = await gatewayClientFetch(`/api/gateway/${platform ? "admin/" : ""}tasks?${query}`, { cache: "no-store" });
   if (!response.ok) throw new Error(await readGatewayError(response));
-  const data = await response.json() as { tasks?: Task[]; nextCursor?: string };
-  return { rows: data.tasks ?? [], cursor: data.nextCursor ?? "" };
+  const data = await response.json() as { tasks?: Task[]; nextCursor?: string; total?: number };
+  return {
+    rows: data.tasks ?? [],
+    cursor: data.nextCursor ?? "",
+    total: typeof data.total === "number" ? data.total : undefined,
+  };
 }
 
-const activeStatuses = new Set(["pending", "running", "queued"]);
+const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_input", "verifying"]);
 
 function formatTaskTokens(task: Task): string {
   const total = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
@@ -100,33 +116,58 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [createOpen, setCreateOpen] = useState(false);
   const [checkingProvider, setCheckingProvider] = useState(false);
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
+  const requestGenRef = useRef(0);
 
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [hasMore, setHasMore] = useState(false);
   const [paging, setPaging] = useState(false);
   const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [total, setTotal] = useState<number | null>(null);
   const { pageIndex, pageSize } = pagination;
 
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) return;
+    const timer = setTimeout(() => {
+      setAppliedSearch((current) => {
+        if (current !== trimmed) {
+          setTasks(undefined);
+          setPagination((p) => ({ ...p, pageIndex: 0 }));
+        }
+        return trimmed;
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const [nextCursor, setNextCursor] = useState("");
-  const resetTasks = useCallback(({ rows, cursor }: Awaited<ReturnType<typeof fetchTasks>>) => {
+  const resetTasks = useCallback(({ rows, cursor, total: nextTotal }: Awaited<ReturnType<typeof fetchTasks>>) => {
     setNextCursor(cursor);
     setTasks(rows);
+    setTotal(typeof nextTotal === "number" ? nextTotal : null);
     setHasMore(platform ? Boolean(cursor) : rows.length === batchSize);
+    setPaging(false);
     setPagination(current => ({ ...current, pageIndex: 0 }));
   }, [platform]);
 
   useEffect(() => {
     let current = true;
-    fetchTasks(0, namespace, platform, "", userFilter, limit).then(rows => {
-      if (current) resetTasks(rows);
+    const gen = ++requestGenRef.current;
+    fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter).then(rows => {
+      if (current && requestGenRef.current === gen) resetTasks(rows);
     }).catch((cause: unknown) => {
-      if (!current) return;
+      if (!current || requestGenRef.current !== gen) return;
+      setPaging(false);
       setTasks(null);
       toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
-    return () => { current = false; };
-  }, [resetTasks, namespace, platform, userFilter, limit]);
+    return () => {
+      current = false;
+      requestGenRef.current += 1;
+    };
+  }, [resetTasks, namespace, platform, userFilter, limit, appliedSearch, statusFilter]);
   useEffect(() => {
     if (!createOpen) return;
     let current = true;
@@ -185,12 +226,17 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
 
   async function cancel(id: string, method: "DELETE" | "POST") {
     setBusy(true);
+    const gen = requestGenRef.current;
     try {
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
       if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      resetTasks(await fetchTasks(0, namespace, platform, "", userFilter, limit)); toast.add({ title: "Task cancellation requested", type: "success" });
-    } catch (cause) { toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
+      const refreshed = await fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter);
+      if (requestGenRef.current === gen) resetTasks(refreshed);
+      toast.add({ title: "Task cancellation requested", type: "success" });
+    } catch (cause) {
+      toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    }
     finally { setBusy(false); }
   }
 
@@ -239,20 +285,11 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     () => (tasks ?? []).filter((task) => activeStatuses.has(task.status.toLowerCase())),
     [tasks],
   );
-  const finishedTasks = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return (tasks ?? []).filter((task) => {
-      const status = task.status.toLowerCase();
-      if (activeStatuses.has(status)) return false;
-      if (statusFilter !== "all" && status !== statusFilter) return false;
-      if (!term) return true;
-      return [task.workspaceName, task.id, task.prompt, task.agentName, task.modelName]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(term);
-    });
-  }, [tasks, search, statusFilter]);
+  const finishedTasks = useMemo(
+    () => (tasks ?? []).filter((task) => !activeStatuses.has(task.status.toLowerCase())),
+    [tasks],
+  );
+  const hasActiveFilter = Boolean(appliedSearch || search.trim() || statusFilter !== "all");
   const canCancelTask = useCallback(
     (task: Task) => canManageNamespace || (Boolean(userId) && task.userId === userId),
     [canManageNamespace, userId],
@@ -335,6 +372,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
 
   async function showHistoryPage(index: number, size: number) {
     if (!tasks || paging) return;
+    const gen = requestGenRef.current;
     const end = (index + 1) * size;
     if (hasMore && finishedTasks.length <= end) {
       setPaging(true);
@@ -345,7 +383,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         let cursor = nextCursor;
         let more = true;
         while (more && count <= end) {
-          const {rows: batch, cursor: next} = await fetchTasks(offset, namespace, platform, cursor, userFilter, limit);
+          const {rows: batch, cursor: next} = await fetchTasks(offset, namespace, platform, cursor, userFilter, limit, appliedSearch, statusFilter);
+          if (requestGenRef.current !== gen) return;
           cursor = next;
           offset += batch.length;
           more = platform ? Boolean(cursor) : batch.length === batchSize;
@@ -357,17 +396,20 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           }
           if (rows.size === before) more = false;
         }
+        if (requestGenRef.current !== gen) return;
         setTasks([...rows.values()]);
         setNextCursor(cursor);
         setHasMore(more);
         index = Math.min(index, Math.max(0, Math.ceil(count / size) - 1));
       } catch (cause) {
+        if (requestGenRef.current !== gen) return;
         toast.add({ title: "Could not load older tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
         return;
       } finally {
-        setPaging(false);
+        if (requestGenRef.current === gen) setPaging(false);
       }
     }
+    if (requestGenRef.current !== gen) return;
     setPagination({pageIndex:index,pageSize:size});
   }
 
@@ -441,49 +483,107 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       <FieldSet className="min-w-0"><FieldLegend>Limits &amp; test oracle (optional)</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-3"><Field><FieldLabel htmlFor="task-max-tokens">Max tokens</FieldLabel><Input id="task-max-tokens" type="number" min="1" value={maxTotalTokens} onChange={(event) => setMaxTotalTokens(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-cost">Max cost (cents)</FieldLabel><Input id="task-max-cost" type="number" min="1" value={maxCostCents} onChange={(event) => setMaxCostCents(event.target.value)} placeholder="Unlimited"/></Field><Field><FieldLabel htmlFor="task-max-turns">Max turns</FieldLabel><Input id="task-max-turns" type="number" min="1" value={maxTurns} onChange={(event) => setMaxTurns(event.target.value)} placeholder="Unlimited"/></Field></div><Field><FieldLabel htmlFor="task-test-oracle">Test oracle patterns (optional)</FieldLabel><Input id="task-test-oracle" value={testOracle} onChange={(event) => setTestOracle(event.target.value)} placeholder="tests/, *_test.go"/></Field></FieldSet>
       </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button><Button type="submit" disabled={busy || !agents?.some((agent) => agent.enabled !== false) || (needsCredential && !credentialId)}>{busy ? "Submitting…" : "Submit task"}</Button></DialogFooter></form></DialogContent></Dialog>
     </>}
-    <section className="min-w-0">
-      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => { setTasks(undefined); void fetchTasks(0, namespace, platform, "", userFilter, limit).then(resetTasks).catch((cause: unknown) => { setTasks(null); toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }); }} /> : tasks.length ? <div className="grid min-w-0 gap-8">
+    <section className="flex min-w-0 flex-col gap-6">
+      {(hasActiveFilter || (tasks && tasks.length > 0)) && (
+        <form
+          className="flex min-w-0 flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmed = search.trim();
+            if (trimmed !== appliedSearch) {
+              setTasks(undefined);
+              setPagination((current) => ({ ...current, pageIndex: 0 }));
+              setAppliedSearch(trimmed);
+            }
+          }}
+        >
+          <Input
+            type="search"
+            aria-label="Search tasks"
+            placeholder="Filter by workspace, ID, prompt, or agent"
+            className="w-full sm:max-w-sm"
+            value={search}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSearch(next);
+              if (!next.trim() && appliedSearch) {
+                setTasks(undefined);
+                setPagination((current) => ({ ...current, pageIndex: 0 }));
+                setAppliedSearch("");
+              }
+            }}
+          />
+          <Select
+            items={{
+              all: "All statuses",
+              pending: "Pending",
+              running: "Running",
+              waiting_for_input: "Waiting for input",
+              verifying: "Verifying",
+              succeeded: "Succeeded",
+              failed: "Failed",
+              cancelled: "Cancelled",
+              BudgetExceeded: "Budget exceeded",
+              TestTamperingDetected: "Tampering detected",
+            }}
+            value={statusFilter}
+            onValueChange={(next) => {
+              if (next && next !== statusFilter) {
+                setTasks(undefined);
+                setStatusFilter(next);
+                setPagination((current) => ({ ...current, pageIndex: 0 }));
+              }
+            }}
+          >
+            <SelectTrigger className="w-44" aria-label="Filter by status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="running">Running</SelectItem>
+                <SelectItem value="waiting_for_input">Waiting for input</SelectItem>
+                <SelectItem value="verifying">Verifying</SelectItem>
+                <SelectItem value="succeeded">Succeeded</SelectItem>
+                <SelectItem value="failed">Failed</SelectItem>
+                <SelectItem value="cancelled">Cancelled</SelectItem>
+                <SelectItem value="BudgetExceeded">Budget exceeded</SelectItem>
+                <SelectItem value="TestTamperingDetected">Tampering detected</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {hasActiveFilter && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const willRefetch = Boolean(appliedSearch || statusFilter !== "all");
+                setSearch("");
+                setAppliedSearch("");
+                setStatusFilter("all");
+                if (willRefetch) setTasks(undefined);
+                setPagination((current) => ({ ...current, pageIndex: 0 }));
+              }}
+            >
+              Clear
+            </Button>
+          )}
+          {total !== null && (
+            <span className="ml-auto font-mono text-xs tabular-nums text-muted-foreground">
+              {total.toLocaleString()} total
+            </span>
+          )}
+        </form>
+      )}
+      {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={() => { const gen = ++requestGenRef.current; setTasks(undefined); void fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter).then((rows) => { if (requestGenRef.current === gen) resetTasks(rows); }).catch((cause: unknown) => { if (requestGenRef.current !== gen) return; setTasks(null); toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }); }} /> : tasks.length ? <div className="grid min-w-0 gap-8">
         {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="task-history-heading" className="text-sm font-medium">History<span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{finishedTasks.length}{hasMore ? "+" : ""}</span></h2>
-            <div className="flex min-w-0 flex-wrap gap-2">
-              <Input
-                type="search"
-                aria-label="Filter loaded task history"
-                placeholder="Filter loaded tasks"
-                className="w-full sm:w-56"
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  setPagination((current) => ({ ...current, pageIndex: 0 }));
-                }}
-              />
-              <Select
-                items={{ all: "All statuses", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" }}
-                value={statusFilter}
-                onValueChange={(next) => {
-                  if (next) {
-                    setStatusFilter(next);
-                    setPagination((current) => ({ ...current, pageIndex: 0 }));
-                  }
-                }}
-              >
-                <SelectTrigger className="w-36" aria-label="Filter history by status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="all">All statuses</SelectItem>
-                    <SelectItem value="succeeded">Succeeded</SelectItem>
-                    <SelectItem value="failed">Failed</SelectItem>
-                    <SelectItem value="cancelled">Cancelled</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
           </div>
-          {taskTable(history, search.trim() || statusFilter !== "all" ? "No matching runs in loaded pages" : "No finished runs")}
+          {taskTable(history, hasActiveFilter ? "No matching finished runs" : "No finished runs")}
           {(finishedTasks.length > 0 || hasMore) && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -509,7 +609,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
             </div>
           )}
         </section>
-      </div> : <Empty className="border-y"><EmptyHeader><EmptyTitle>No tasks yet</EmptyTitle>{!platform && <EmptyDescription>Submit a task to start an agent run.</EmptyDescription>}</EmptyHeader></Empty>}
+      </div> : <Empty className="border-y"><EmptyHeader><EmptyTitle>{hasActiveFilter ? "No matching tasks" : "No tasks yet"}</EmptyTitle>{!hasActiveFilter && !platform && <EmptyDescription>Submit a task to start an agent run.</EmptyDescription>}</EmptyHeader></Empty>}
     </section>
   </div>;
 }
