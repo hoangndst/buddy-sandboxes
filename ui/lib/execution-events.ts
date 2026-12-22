@@ -298,7 +298,7 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
         ...previous,
         ...data,
         text: data.final
-          ? data.text
+          ? (data.text || previous.text)
           : (previous.text ?? "") + (data.text ?? ""),
       },
     });

@@ -298,6 +298,8 @@ export function ExecutionActivity({
   const isFinished = isWaitingPhase(initialStatus)
     ? isTerminalPhase(latestPhase)
     : !live || isTerminalPhase(latestPhase);
+  const terminalOutcome = (latestPhase ?? initialStatus ?? "").toLowerCase();
+  const isTerminalFailure = ["failed", "cancelled"].includes(terminalOutcome);
   const workingLabel =
     latestPhase === "waking"
       ? "Waking sandbox…"
@@ -567,8 +569,8 @@ export function ExecutionActivity({
                 isFinished &&
                 !resuming &&
                 ["in_progress", "inProgress", "running"].includes(entry.status)
-                  ? initialStatus === "cancelled" || initialStatus === "failed"
-                    ? initialStatus
+                  ? isTerminalFailure
+                    ? terminalOutcome
                     : "pending"
                   : entry.status;
               return { ...entry, status };
@@ -635,8 +637,8 @@ export function ExecutionActivity({
                 "in_progress",
                 "awaiting_approval",
               ].includes(rawStatus)
-                ? initialStatus === "cancelled" || initialStatus === "failed"
-                  ? initialStatus
+                ? isTerminalFailure
+                  ? terminalOutcome
                   : "completed"
                 : rawStatus;
             return (
@@ -660,7 +662,14 @@ export function ExecutionActivity({
             return (
               <StackTrace
                 key={key}
-                stack={d.text ?? String(d.stack ?? d.error ?? "")}
+                stack={
+                  d.text ??
+                  (d.stack != null
+                    ? eventText(d.stack)
+                    : d.error != null
+                      ? eventText(d.error)
+                      : "")
+                }
               />
             );
           case "test_results":
@@ -692,7 +701,7 @@ export function ExecutionActivity({
                 variant={type === "error" ? "destructive" : "warning"}
               >
                 <AlertTitle>
-                  {d.message ?? d.error ?? d.text ?? type}
+                  {eventText(d.message ?? d.error ?? d.text ?? type)}
                 </AlertTitle>
               </Alert>
             );
