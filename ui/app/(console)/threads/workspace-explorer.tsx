@@ -514,8 +514,8 @@ export function WorkspaceExplorer({
                       : undefined
                   }
                   className={cn(
-                    "flex h-7 w-full min-w-0 items-center gap-1.5 bg-background px-2 text-left text-xs transition-colors hover:bg-muted/70",
-                    isExpanded && "sticky border-b border-border/60",
+                    "flex h-7 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs transition-colors hover:bg-muted/70",
+                    isExpanded && "sticky border-b border-border/60 bg-background",
                     activeDirectory === entry.path && !selected && "bg-muted font-medium text-foreground",
                   )}
                 >

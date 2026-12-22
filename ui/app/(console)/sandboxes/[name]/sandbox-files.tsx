@@ -253,7 +253,7 @@ export function SandboxFiles({
                       ? { top: depth * 28, zIndex: Math.max(1, 20 - depth) }
                       : undefined
                   }
-                  render={<Button variant="ghost" size="sm" className={cn("h-7 w-full justify-start gap-2 rounded-none bg-background text-left", isExpanded && "sticky border-b border-border/60", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
+                  render={<Button variant="ghost" size="sm" className={cn("h-7 w-full justify-start gap-2 rounded-none text-left", isExpanded && "sticky border-b border-border/60 bg-card", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
                   aria-current={isSelected ? "true" : undefined}
                   className="w-full"
                 >
