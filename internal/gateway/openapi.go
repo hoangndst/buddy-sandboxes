@@ -269,9 +269,13 @@ type CreateTaskOutput struct {
 }
 
 type ListTasksInput struct {
-	ThreadID string `query:"threadId" doc:"Filter tasks by thread identifier"`
-	Status   string `query:"status" doc:"Filter tasks by lifecycle status (pending, running, succeeded, failed, cancelled)"`
-	Limit    int    `query:"limit" doc:"Maximum number of tasks to return"`
+	Namespace string `query:"namespace" doc:"Filter tasks by namespace (admin only)"`
+	ThreadID  string `query:"threadId" doc:"Filter tasks by thread identifier"`
+	Workspace string `query:"workspace" doc:"Filter tasks by workspace name"`
+	Status    string `query:"status" doc:"Filter tasks by lifecycle status (pending, running, waiting_for_input, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded)"`
+	Q         string `query:"q" maxLength:"128" doc:"Case-insensitive substring search across task ID, prompt, workspace name, and agent name"`
+	Limit     int    `query:"limit" doc:"Maximum number of tasks to return (1-100, default 50)"`
+	Offset    int    `query:"offset" doc:"Number of matching tasks to skip"`
 }
 
 type ListTasksOutput struct {
@@ -342,7 +346,13 @@ type CreateAgentOutput struct {
 	Body apiv1.AgentResponse
 }
 
-type ListAgentsInput struct{}
+type ListAgentsInput struct {
+	Namespace string `query:"namespace" doc:"Filter agents by owner namespace (admin only)"`
+	Status    string `query:"status" doc:"Filter agents by enabled state (enabled, disabled, all)"`
+	Q         string `query:"q" maxLength:"128" doc:"Case-insensitive substring search across agent ID, name, description, harness ID, and model name"`
+	Limit     int    `query:"limit" doc:"Optional maximum number of agents to return (1-100)"`
+	Offset    int    `query:"offset" doc:"Number of matching agents to skip"`
+}
 
 type ListAgentsOutput struct {
 	Body apiv1.ListAgentsResponse
@@ -662,10 +672,20 @@ type AdminHarnessItem struct {
 	ModelAllowlist    []string  `json:"modelAllowlist,omitempty" doc:"Optional list of allowed model names"`
 	AllowedNamespaces []string  `json:"allowedNamespaces,omitempty" doc:"Optional list of Kubernetes namespaces allowed to use this harness"`
 	Builtin           bool      `json:"builtin" doc:"Whether this is a built-in platform harness"`
+	SupportedAPIModes []string  `json:"supportedApiModes,omitempty" doc:"Wire protocol API modes supported by this harness"`
+	PreferredAPIMode  string    `json:"preferredApiMode,omitempty" doc:"Preferred wire protocol API mode for this harness"`
 	SpecVersion       string    `json:"specVersion" doc:"Adapter contract specification version"`
 	Enabled           bool      `json:"enabled" doc:"Whether this harness is enabled for dispatch"`
 	CreatedAt         time.Time `json:"createdAt" doc:"Creation timestamp"`
 	UpdatedAt         time.Time `json:"updatedAt" doc:"Last update timestamp"`
+}
+
+type ListHarnessesInput struct {
+	Namespace string `query:"namespace" doc:"Optional namespace filter for platform admins"`
+}
+
+type ListHarnessesOutput struct {
+	Body apiv1.ListHarnessesResponse
 }
 
 type ListAdminHarnessesInput struct{}
@@ -1636,6 +1656,18 @@ func RegisterOpenAPIOperations(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "listHarnesses",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/harnesses",
+		Summary:       "List available harnesses",
+		Description:   "Lists enabled, visible agent runtime harnesses for the authenticated caller with internal cluster fields redacted.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Harnesses"},
+	}, func(ctx context.Context, input *ListHarnessesInput) (*ListHarnessesOutput, error) {
+		return &ListHarnessesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "listAdminHarnesses",
 		Method:        http.MethodGet,
 		Path:          "/api/v1/admin/harnesses",
@@ -2052,6 +2084,8 @@ func RegisterOpenAPIOperations(api huma.API) {
 		ResourceType string `query:"resourceType"`
 		ActorUserID  string `query:"actorUserId"`
 		Outcome      string `query:"outcome"`
+		Q            string `query:"q" maxLength:"128" doc:"Case-insensitive substring search across action, resource, actor, request ID, and reason"`
+		IncludeTotal bool   `query:"includeTotal" doc:"Include exact total count even when cursor is provided"`
 		From         string `query:"from"`
 		To           string `query:"to"`
 		Cursor       string `query:"cursor"`
@@ -2067,10 +2101,13 @@ func RegisterOpenAPIOperations(api huma.API) {
 }
 
 type AdminResourceQueryInput struct {
-	Namespace string `query:"namespace" doc:"Filter results to a specific namespace"`
-	User      string `query:"user" doc:"Filter results by creator user ID"`
-	Limit     int    `query:"limit" doc:"Maximum items per page (1-99)"`
-	Cursor    string `query:"cursor" doc:"Pagination cursor from a previous response"`
+	Namespace    string `query:"namespace" doc:"Filter results to a specific namespace"`
+	User         string `query:"user" doc:"Filter results by creator user ID"`
+	Status       string `query:"status" doc:"Filter tasks by task status or agents by enabled/disabled/all"`
+	Q            string `query:"q" maxLength:"128" doc:"Case-insensitive substring search"`
+	IncludeTotal bool   `query:"includeTotal" doc:"Include exact total count even when cursor is provided"`
+	Limit        int    `query:"limit" doc:"Maximum items per page (1-99)"`
+	Cursor       string `query:"cursor" doc:"Pagination cursor from a previous response"`
 }
 
 type SkillNamePathInput struct {

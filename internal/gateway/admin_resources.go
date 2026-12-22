@@ -71,8 +71,28 @@ func (s *Server) adminResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	q := r.URL.Query()
+	search, err := parseSearchQuery(q.Get("q"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	includeTotal, err := parseIncludeTotal(q.Get("includeTotal"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	wantTotal := filter.BeforeID == "" || includeTotal
+
 	switch chi.RouteContext(ctx).RoutePattern() {
 	case "/api/v1/admin/tasks":
+		status, err := parseTaskStatusFilter(q.Get("status"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		filter.Search = search
+		filter.Status = status
 		rows, err := s.taskStore.ListTasks(ctx, filter)
 		if err != nil {
 			http.Error(w, "Could not list tasks", http.StatusInternalServerError)
@@ -86,16 +106,50 @@ func (s *Server) adminResources(w http.ResponseWriter, r *http.Request) {
 			}
 			out.Tasks = append(out.Tasks, taskToResponse(&rows[i]))
 		}
+		if wantTotal {
+			if counter, ok := s.taskStore.(interface {
+				CountTasks(context.Context, store.TaskFilter) (int, error)
+			}); ok {
+				total, err := counter.CountTasks(ctx, filter)
+				if err != nil {
+					http.Error(w, "Could not count tasks", http.StatusInternalServerError)
+					return
+				}
+				out.Total = &total
+			}
+		}
 		writeJSON(w, http.StatusOK, out)
 	case "/api/v1/admin/agents":
-		reader, ok := s.taskStore.(interface {
-			ListAdminAgents(context.Context, store.TaskFilter) ([]store.Agent, error)
-		})
-		if !ok {
-			http.Error(w, "Agent store unavailable", http.StatusServiceUnavailable)
+		enabledFilter, err := parseAgentStatusFilter(q.Get("status"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		rows, err := reader.ListAdminAgents(ctx, filter)
+		agentFilter := store.AgentFilter{
+			Namespace:  filter.Namespace,
+			UserID:     filter.UserID,
+			Enabled:    enabledFilter,
+			Search:     search,
+			Limit:      filter.Limit,
+			BeforeTime: filter.BeforeTime,
+			BeforeID:   filter.BeforeID,
+		}
+		var rows []store.Agent
+		if filtered, ok := s.taskStore.(interface {
+			ListAgentsFiltered(context.Context, store.AgentFilter) ([]store.Agent, error)
+		}); ok {
+			rows, err = filtered.ListAgentsFiltered(ctx, agentFilter)
+		} else {
+			reader, ok := s.taskStore.(interface {
+				ListAdminAgents(context.Context, store.TaskFilter) ([]store.Agent, error)
+			})
+			if !ok {
+				http.Error(w, "Agent store unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			filter.Search = search
+			rows, err = reader.ListAdminAgents(ctx, filter)
+		}
 		if err != nil {
 			http.Error(w, "Could not list agents", http.StatusInternalServerError)
 			return
@@ -107,6 +161,18 @@ func (s *Server) adminResources(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			out.Agents = append(out.Agents, agentToResponse(&rows[i]))
+		}
+		if wantTotal {
+			if counter, ok := s.taskStore.(interface {
+				CountAgentsFiltered(context.Context, store.AgentFilter) (int, error)
+			}); ok {
+				total, err := counter.CountAgentsFiltered(ctx, agentFilter)
+				if err != nil {
+					http.Error(w, "Could not count agents", http.StatusInternalServerError)
+					return
+				}
+				out.Total = &total
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
 	default:

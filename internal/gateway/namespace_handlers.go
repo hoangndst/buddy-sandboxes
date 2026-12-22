@@ -421,12 +421,24 @@ func (h *NamespaceHandlers) ListAuditEvents(w http.ResponseWriter, r *http.Reque
 	}
 
 	q := r.URL.Query()
+	search, err := parseSearchQuery(q.Get("q"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	includeTotal, err := parseIncludeTotal(q.Get("includeTotal"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	filter := identity.NamespaceAuditFilter{
 		Namespace:    namespace,
 		Action:       q.Get("action"),
 		ResourceType: q.Get("resourceType"),
 		ActorUserID:  q.Get("actorUserId"),
 		Outcome:      q.Get("outcome"),
+		Search:       search,
+		IncludeTotal: includeTotal,
 		Cursor:       q.Get("cursor"),
 	}
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
@@ -491,6 +503,7 @@ func (h *NamespaceHandlers) ListAuditEvents(w http.ResponseWriter, r *http.Reque
 		Items:      items,
 		NextCursor: page.NextCursor,
 		HasMore:    page.HasMore,
+		Total:      page.Total,
 	})
 }
 

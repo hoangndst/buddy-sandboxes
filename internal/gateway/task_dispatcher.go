@@ -168,6 +168,8 @@ type TaskDispatcher struct {
 	nextCancelToken      uint64
 	activity             *SandboxActivityTracker
 	inputs               *execInputRouter
+	inputNotifier        *store.InputNotifier
+	inputPollInterval    time.Duration
 	inputWaitWarmTimeout time.Duration
 	baseCtx              context.Context
 }
@@ -271,6 +273,114 @@ func (d *TaskDispatcher) SetCustomHarnesses(cfg CustomHarnessConfig) {
 	d.customHarnesses = cfg
 }
 
+// SetInputNotifier attaches a dedicated LISTEN/NOTIFY listener managed by Start/Stop.
+func (d *TaskDispatcher) SetInputNotifier(n *store.InputNotifier) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.inputNotifier = n
+}
+
+// HandleInputNotification delivers a committed input_response event to a locally owned stream.
+func (d *TaskDispatcher) HandleInputNotification(msg store.InputNotification) {
+	if d.inputs == nil || msg.ExecID == "" || !d.inputs.has(msg.ExecID) {
+		return
+	}
+	expectedReqID := d.inputs.waitingReqID(msg.ExecID)
+	if expectedReqID == "" {
+		return
+	}
+	if msg.ReqID != "" && msg.ReqID != expectedReqID {
+		return
+	}
+	lookup, ok := d.store.(executionInputEventLookup)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var (
+		ev  store.ExecutionEvent
+		err error
+	)
+	if msg.EventSeq > 0 {
+		ev, err = lookup.GetExecutionEventBySeq(ctx, msg.ExecID, msg.EventSeq)
+	} else {
+		ev, err = lookup.FindInputResponseEvent(ctx, msg.ExecID, expectedReqID)
+	}
+	if err != nil {
+		return
+	}
+	d.deliverInputEvent(ctx, msg.ExecID, expectedReqID, ev)
+}
+
+// ReconcileWaitingInputs sweeps all locally owned waiting executions on listener reconnect.
+func (d *TaskDispatcher) ReconcileWaitingInputs() {
+	snapshot := d.inputs.waitingSnapshot()
+	if len(snapshot) == 0 {
+		return
+	}
+	for execID, reqID := range snapshot {
+		d.reconcileWaitingInput(execID, reqID)
+	}
+}
+
+func (d *TaskDispatcher) reconcileWaitingInput(execID, expectedReqID string) {
+	if d.inputs == nil || execID == "" || expectedReqID == "" || !d.inputs.has(execID) {
+		return
+	}
+	if d.inputs.waitingReqID(execID) != expectedReqID {
+		return
+	}
+	lookup, ok := d.store.(executionInputEventLookup)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ev, err := lookup.FindInputResponseEvent(ctx, execID, expectedReqID)
+	if err != nil {
+		return
+	}
+	d.deliverInputEvent(ctx, execID, expectedReqID, ev)
+}
+
+func (d *TaskDispatcher) deliverInputEvent(ctx context.Context, execID, expectedReqID string, ev store.ExecutionEvent) {
+	if ev.Type != drivers.EventInputResponse {
+		return
+	}
+	var req executionInputRequest
+	if err := json.Unmarshal(ev.Data, &req); err != nil {
+		slog.Warn("failed to decode input_response event", "execution_id", execID, "seq", ev.Seq, "err", err)
+		return
+	}
+	reqID := strings.TrimSpace(req.RequestID)
+	if reqID == "" || reqID != expectedReqID {
+		return
+	}
+	if d.inputs.waitingReqID(execID) != expectedReqID {
+		return
+	}
+	frame := drivers.ControlFrame{
+		Type:      drivers.ControlInputResponse,
+		RequestID: reqID,
+		Decision:  strings.TrimSpace(req.Decision),
+		OptionID:  strings.TrimSpace(req.OptionID),
+		Answers:   req.Answers,
+		Message:   req.Message,
+	}
+	written, _ := d.inputs.sendOnce(execID, frame)
+	if !written {
+		return
+	}
+	if ownerStore, ok := d.store.(executionInputOwnerStore); ok && ev.Seq > 0 {
+		if err := ownerStore.MarkExecutionInputDelivered(ctx, execID, ev.Seq); err != nil {
+			slog.Warn("failed to mark input delivered", "execution_id", execID, "seq", ev.Seq, "err", err)
+		}
+	}
+}
+
 // Start begins the dispatcher worker and sweeper loops.
 func (d *TaskDispatcher) Start(ctx context.Context) {
 	d.mu.Lock()
@@ -280,8 +390,12 @@ func (d *TaskDispatcher) Start(ctx context.Context) {
 	}
 	d.running = true
 	d.baseCtx = ctx
+	notifier := d.inputNotifier
 	d.mu.Unlock()
 
+	if notifier != nil {
+		notifier.Start(ctx)
+	}
 	d.wg.Add(2)
 	go d.claimLoop(ctx)
 	go d.sweeperLoop(ctx)
@@ -296,7 +410,13 @@ func (d *TaskDispatcher) Stop(ctx context.Context) error {
 	}
 	d.running = false
 	close(d.stopCh)
+	notifier := d.inputNotifier
 	d.mu.Unlock()
+
+	var notifyErr error
+	if notifier != nil {
+		notifyErr = notifier.Stop(ctx)
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -306,7 +426,7 @@ func (d *TaskDispatcher) Stop(ctx context.Context) error {
 
 	select {
 	case <-done:
-		return nil
+		return notifyErr
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -1300,6 +1420,67 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	return result, err
 }
 
+func (d *TaskDispatcher) registerExecutionInputOwner(ctx context.Context, execID string) func() {
+	ownerStore, ok := d.store.(executionInputOwnerStore)
+	if !ok || d.workerID == "" {
+		return func() {}
+	}
+	if err := ownerStore.SetExecutionInputOwner(ctx, execID, d.workerID); err != nil {
+		slog.Warn("failed to set execution input owner", "execution_id", execID, "worker_id", d.workerID, "err", err)
+	}
+	return func() {
+		clearCtx, clearCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer clearCancel()
+		if err := ownerStore.ClearExecutionInputOwner(clearCtx, execID, d.workerID); err != nil {
+			slog.Warn("failed to clear execution input owner", "execution_id", execID, "worker_id", d.workerID, "err", err)
+		}
+	}
+}
+
+func (d *TaskDispatcher) persistWaitingForInput(ctx context.Context, execID, reqID string, events *capture) {
+	is, ok := d.store.(executionInputStore)
+	if !ok {
+		return
+	}
+	var setErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if setErr = is.SetExecutionWaitingForInput(ctx, execID, reqID); setErr == nil {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+	}
+	if setErr != nil {
+		slog.Error("failed to set waiting_for_input",
+			"execution_id", execID,
+			"request_id", reqID,
+			"err", setErr,
+		)
+		events.emit("error", map[string]string{
+			"message": fmt.Sprintf("failed to persist waiting_for_input state: %v", setErr),
+		})
+	}
+}
+
+func (d *TaskDispatcher) startInputReconcileLoop(parent context.Context, execID, reqID string, interval time.Duration) context.CancelFunc {
+	if _, ok := d.store.(executionInputEventLookup); !ok {
+		return nil
+	}
+	pollCtx, cancel := context.WithCancel(parent)
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				d.reconcileWaitingInput(execID, reqID)
+			}
+		}
+	}()
+	return cancel
+}
+
 func (d *TaskDispatcher) streamHarnessExec(
 	ctx, harnessCtx context.Context,
 	execID string,
@@ -1325,34 +1506,55 @@ func (d *TaskDispatcher) streamHarnessExec(
 	if warmTimeout <= 0 {
 		warmTimeout = defaultInputWaitSuspendThreshold
 	}
+	pollInterval := d.inputPollInterval
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
 
 	var waitMu sync.Mutex
 	var waitingReqID string
 	var detached bool
 	var waitTimer *time.Timer
-	defer func() {
-		waitMu.Lock()
+	var pollCancel context.CancelFunc
+	stopWaitLocked := func() {
 		if waitTimer != nil {
 			waitTimer.Stop()
+			waitTimer = nil
 		}
+		if pollCancel != nil {
+			pollCancel()
+			pollCancel = nil
+		}
+	}
+	defer func() {
+		waitMu.Lock()
+		stopWaitLocked()
 		waitMu.Unlock()
+		d.inputs.clearWaiting(execID, "")
 	}()
 
 	unreg := d.inputs.registerWithHook(execID, stdinW, func(frame drivers.ControlFrame) {
 		if frame.Type != drivers.ControlInputResponse {
 			return
 		}
+		var endWait bool
 		waitMu.Lock()
 		if frame.RequestID == "" || waitingReqID == frame.RequestID {
-			waitingReqID = ""
-			if waitTimer != nil {
-				waitTimer.Stop()
-				waitTimer = nil
+			if waitingReqID != "" {
+				endWait = true
 			}
+			waitingReqID = ""
+			stopWaitLocked()
+			d.inputs.clearWaiting(execID, frame.RequestID)
 		}
 		waitMu.Unlock()
+		if endWait && d.activity != nil {
+			d.activity.EndInputWait(runner.Namespace(), runner.SandboxName())
+		}
 	})
 	defer unreg()
+
+	defer d.registerExecutionInputOwner(ctx, execID)()
 
 	stdout.sink = events
 	stdout.logs = logWriter
@@ -1362,33 +1564,15 @@ func (d *TaskDispatcher) streamHarnessExec(
 		if reqID == "" {
 			return
 		}
-		if is, ok := d.store.(executionInputStore); ok {
-			var setErr error
-			for attempt := 0; attempt < 3; attempt++ {
-				if setErr = is.SetExecutionWaitingForInput(ctx, execID, reqID); setErr == nil {
-					break
-				}
-				time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
-			}
-			if setErr != nil {
-				slog.Error("failed to set waiting_for_input",
-					"execution_id", execID,
-					"request_id", reqID,
-					"err", setErr,
-				)
-				events.emit("error", map[string]string{
-					"message": fmt.Sprintf("failed to persist waiting_for_input state: %v", setErr),
-				})
-			}
-		}
+		d.persistWaitingForInput(ctx, execID, reqID, events)
 		if d.activity != nil {
 			d.activity.BeginInputWait(runner.Namespace(), runner.SandboxName())
 		}
 		waitMu.Lock()
+		stopWaitLocked()
 		waitingReqID = reqID
-		if waitTimer != nil {
-			waitTimer.Stop()
-		}
+		d.inputs.setWaiting(execID, reqID)
+		pollCancel = d.startInputReconcileLoop(streamCtx, execID, reqID, pollInterval)
 		waitTimer = time.AfterFunc(warmTimeout, func() {
 			waitMu.Lock()
 			stillWaiting := waitingReqID == reqID
@@ -1406,6 +1590,8 @@ func (d *TaskDispatcher) streamHarnessExec(
 				return
 			}
 			detached = true
+			stopWaitLocked()
+			d.inputs.clearWaiting(execID, reqID)
 			waitMu.Unlock()
 			cancelStream()
 		})

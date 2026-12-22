@@ -274,6 +274,17 @@ func NewServer(cfg Config) *Server {
 		if s.taskDispatcher.inputs == nil {
 			s.taskDispatcher.inputs = &execInputRouter{}
 		}
+		if s.taskDispatcher.inputNotifier == nil {
+			if ls, ok := s.taskStore.(interface{ ListenURL() string }); ok {
+				if listenURL := ls.ListenURL(); listenURL != "" {
+					s.taskDispatcher.SetInputNotifier(store.NewInputNotifier(store.InputNotifierConfig{
+						DSN:         listenURL,
+						OnNotify:    s.taskDispatcher.HandleInputNotification,
+						OnReconnect: s.taskDispatcher.ReconcileWaitingInputs,
+					}))
+				}
+			}
+		}
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
 			s.taskDispatcher.SetCredentials(s.providerCredentials, s.brokerCapabilities)
 		}
@@ -659,7 +670,16 @@ func NewServer(cfg Config) *Server {
 			}
 		}
 
-		// 4. Tasks, Executions, Agent Profiles, Threads
+		// 4. Tasks, Executions, Agent Profiles, Harnesses, Threads
+		listPublicHarnesses := func(w http.ResponseWriter, r *http.Request) {
+			if s.harnessHandlers == nil {
+				http.NotFound(w, r)
+				return
+			}
+			s.harnessHandlers.ListPublicHarnesses(w, r)
+		}
+		sub.Get("/harnesses", listPublicHarnesses)
+		sub.Get("/harnesses/", listPublicHarnesses)
 		if s.taskHandlers != nil {
 			sub.Mount("/tasks", s.taskHandlers.TaskRouter())
 			sub.Mount("/executions", s.taskHandlers.ExecutionRouter())

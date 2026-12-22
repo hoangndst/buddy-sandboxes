@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strings"
 
@@ -19,7 +20,29 @@ const migrationLockID int64 = 0x4255444459534258
 
 // Postgres owns the shared identity and credential state used by API replicas.
 type Postgres struct {
-	Pool *pgxpool.Pool
+	Pool        *pgxpool.Pool
+	databaseURL string
+}
+
+// ListenURL returns the DSN used for dedicated LISTEN/NOTIFY connections.
+// It prefers BUDDY_DATABASE_LISTEN_URL so transaction poolers can be bypassed.
+func (p *Postgres) ListenURL() string {
+	if p == nil {
+		return ""
+	}
+	return ResolveListenDatabaseURL(p.databaseURL)
+}
+
+// ResolveListenDatabaseURL returns BUDDY_DATABASE_LISTEN_URL when set, otherwise fallback
+// or BUDDY_DATABASE_URL.
+func ResolveListenDatabaseURL(fallback string) string {
+	if v := strings.TrimSpace(os.Getenv("BUDDY_DATABASE_LISTEN_URL")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(fallback); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("BUDDY_DATABASE_URL"))
 }
 
 // Connect opens a PostgreSQL connection pool and verifies the connection.
@@ -41,7 +64,7 @@ func Connect(ctx context.Context, connectionString string) (*Postgres, error) {
 		pool.Close()
 		return nil, fmt.Errorf("connect to PostgreSQL: %w", err)
 	}
-	return &Postgres{Pool: pool}, nil
+	return &Postgres{Pool: pool, databaseURL: connectionString}, nil
 }
 
 // Close releases the connection pool.
@@ -91,7 +114,9 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='036_decouple_users_namespace_check')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='037_attribution_and_namespace_audit')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='038_agent_threads')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='039_thread_warm_sandboxes')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='039_thread_warm_sandboxes')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='046_execution_input_routing')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='047_list_filter_indexes')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}

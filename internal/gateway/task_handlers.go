@@ -430,8 +430,34 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 	ns, _ := TenantNamespaceFromContext(r.Context())
 
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			http.Error(w, "limit must be between 1 and 100", http.StatusBadRequest)
+			return
+		}
+		limit = n
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			http.Error(w, "offset must be a non-negative integer", http.StatusBadRequest)
+			return
+		}
+		offset = n
+	}
+	search, err := parseSearchQuery(q.Get("q"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	status, err := parseTaskStatusFilter(q.Get("status"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	requestedNS := strings.TrimSpace(q.Get("namespace"))
 	if principal.Role != roleAdmin {
@@ -446,7 +472,8 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 		Namespace:     requestedNS,
 		ThreadID:      strings.TrimSpace(q.Get("threadId")),
 		WorkspaceName: q.Get("workspace"),
-		Status:        q.Get("status"),
+		Status:        status,
+		Search:        search,
 		Limit:         limit,
 		Offset:        offset,
 	}
@@ -463,13 +490,25 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	var totalPtr *int
+	if counter, ok := h.store.(interface {
+		CountTasks(context.Context, store.TaskFilter) (int, error)
+	}); ok {
+		total, err := counter.CountTasks(r.Context(), filter)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Count tasks: %v", err), http.StatusInternalServerError)
+			return
+		}
+		totalPtr = &total
+	}
+
 	items := make([]apiv1.TaskResponse, 0, len(tasks))
 	for _, t := range tasks {
 		items = append(items, taskToResponse(&t))
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(apiv1.ListTasksResponse{Tasks: items})
+	_ = json.NewEncoder(w).Encode(apiv1.ListTasksResponse{Tasks: items, Total: totalPtr})
 }
 
 func (h *TaskHandlers) CancelTaskHandler(w http.ResponseWriter, r *http.Request, id string) {

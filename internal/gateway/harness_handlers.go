@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 const maxHarnessRequestBytes = 8 << 10
@@ -94,6 +96,58 @@ type patchHarnessRequest struct {
 	ModelAllowlist    *[]string `json:"modelAllowlist,omitempty"`
 	AllowedNamespaces *[]string `json:"allowedNamespaces,omitempty"`
 	Enabled           *bool     `json:"enabled,omitempty"`
+}
+
+// ListPublicHarnesses returns enabled, visible, redacted harnesses for the authenticated caller.
+func (h *HarnessHandlers) ListPublicHarnesses(w http.ResponseWriter, r *http.Request) {
+	items, err := h.store.ListHarnesses(r.Context())
+	if err != nil {
+		http.Error(w, "Unable to list harnesses", http.StatusInternalServerError)
+		return
+	}
+
+	principal, _ := PrincipalFromContext(r.Context())
+	filterNS := ""
+	applyNSFilter := true
+	if principal.Role == roleAdmin {
+		filterNS = strings.TrimSpace(r.URL.Query().Get("namespace"))
+		applyNSFilter = filterNS != ""
+	} else {
+		filterNS, _ = TenantNamespaceFromContext(r.Context())
+		filterNS = strings.TrimSpace(filterNS)
+	}
+
+	out := make([]apiv1.HarnessSummary, 0, len(items))
+	for _, item := range items {
+		if !item.Enabled {
+			continue
+		}
+		if !item.Builtin && !h.custom.Enabled {
+			continue
+		}
+		if item.Builtin && !agents.IsSupportedAgentHarness(item.ID) {
+			continue
+		}
+		if applyNSFilter && len(item.AllowedNamespaces) > 0 && !slices.Contains(item.AllowedNamespaces, filterNS) {
+			continue
+		}
+		modes := item.SupportedAPIModes
+		if modes == nil {
+			modes = []string{}
+		}
+		out = append(out, apiv1.HarnessSummary{
+			ID:                item.ID,
+			Name:              agents.HarnessDisplayName(item.ID, item.Name),
+			Provider:          item.Provider,
+			RequiresWorkspace: item.RequiresWorkspace,
+			Builtin:           item.Builtin,
+			SupportedAPIModes: modes,
+			PreferredAPIMode:  item.PreferredAPIMode,
+		})
+	}
+
+	w.Header().Set("Cache-Control", "private, max-age=30")
+	writeJSON(w, http.StatusOK, apiv1.ListHarnessesResponse{Items: out})
 }
 
 // ListHarnesses returns all registered harnesses.

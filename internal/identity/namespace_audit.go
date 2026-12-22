@@ -79,6 +79,8 @@ type NamespaceAuditFilter struct {
 	ResourceType string
 	ActorUserID  string
 	Outcome      string
+	Search       string
+	IncludeTotal bool
 	From         *time.Time
 	To           *time.Time
 	Cursor       string
@@ -90,6 +92,58 @@ type NamespaceAuditPage struct {
 	Items      []NamespaceAuditEvent
 	NextCursor string
 	HasMore    bool
+	Total      *int
+}
+
+func escapeAuditILIKEPattern(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(q) + "%"
+}
+
+func buildNamespaceAuditWhere(filter NamespaceAuditFilter, includeCursor bool) ([]string, []any, error) {
+	ns := strings.TrimSpace(filter.Namespace)
+	args := []any{ns}
+	clauses := []string{"namespace = $1"}
+	addArg := func(val any) string {
+		args = append(args, val)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if v := strings.TrimSpace(filter.Action); v != "" {
+		clauses = append(clauses, "action = "+addArg(v))
+	}
+	if v := strings.TrimSpace(filter.ResourceType); v != "" {
+		clauses = append(clauses, "resource_type = "+addArg(v))
+	}
+	if v := strings.TrimSpace(filter.ActorUserID); v != "" {
+		clauses = append(clauses, "actor_user_id = "+addArg(v))
+	}
+	if v := strings.TrimSpace(filter.Outcome); v != "" {
+		clauses = append(clauses, "outcome = "+addArg(v))
+	}
+	if q := strings.TrimSpace(filter.Search); q != "" {
+		ph := addArg(escapeAuditILIKEPattern(q))
+		clauses = append(clauses, fmt.Sprintf(
+			`(action ILIKE %s ESCAPE '\' OR resource_type ILIKE %s ESCAPE '\' OR resource_id ILIKE %s ESCAPE '\' OR resource_name ILIKE %s ESCAPE '\' OR actor_display_name ILIKE %s ESCAPE '\' OR actor_email ILIKE %s ESCAPE '\' OR request_id ILIKE %s ESCAPE '\' OR reason ILIKE %s ESCAPE '\')`,
+			ph, ph, ph, ph, ph, ph, ph, ph,
+		))
+	}
+	if filter.From != nil {
+		clauses = append(clauses, "created_at >= "+addArg(*filter.From))
+	}
+	if filter.To != nil {
+		clauses = append(clauses, "created_at <= "+addArg(*filter.To))
+	}
+	if includeCursor && strings.TrimSpace(filter.Cursor) != "" {
+		curTS, curID, err := decodeAuditCursor(filter.Cursor)
+		if err != nil {
+			return nil, nil, err
+		}
+		tsPh := addArg(curTS)
+		idPh := addArg(curID)
+		clauses = append(clauses, fmt.Sprintf("(created_at, id) < (%s, %s)", tsPh, idPh))
+	}
+	return clauses, args, nil
 }
 
 // RecordNamespaceAudit persists an append-only event in namespace_audit_events.
@@ -176,42 +230,13 @@ func (s *Store) ListNamespaceAuditEvents(ctx context.Context, filter NamespaceAu
 		limit = maxNamespaceAuditPageLimit
 	}
 
-	args := []any{ns}
-	clauses := []string{"namespace = $1"}
-	addArg := func(val any) string {
-		args = append(args, val)
-		return fmt.Sprintf("$%d", len(args))
+	clauses, args, err := buildNamespaceAuditWhere(filter, true)
+	if err != nil {
+		return NamespaceAuditPage{}, err
 	}
 
-	if v := strings.TrimSpace(filter.Action); v != "" {
-		clauses = append(clauses, "action = "+addArg(v))
-	}
-	if v := strings.TrimSpace(filter.ResourceType); v != "" {
-		clauses = append(clauses, "resource_type = "+addArg(v))
-	}
-	if v := strings.TrimSpace(filter.ActorUserID); v != "" {
-		clauses = append(clauses, "actor_user_id = "+addArg(v))
-	}
-	if v := strings.TrimSpace(filter.Outcome); v != "" {
-		clauses = append(clauses, "outcome = "+addArg(v))
-	}
-	if filter.From != nil {
-		clauses = append(clauses, "created_at >= "+addArg(*filter.From))
-	}
-	if filter.To != nil {
-		clauses = append(clauses, "created_at <= "+addArg(*filter.To))
-	}
-	if strings.TrimSpace(filter.Cursor) != "" {
-		curTS, curID, err := decodeAuditCursor(filter.Cursor)
-		if err != nil {
-			return NamespaceAuditPage{}, err
-		}
-		tsPh := addArg(curTS)
-		idPh := addArg(curID)
-		clauses = append(clauses, fmt.Sprintf("(created_at, id) < (%s, %s)", tsPh, idPh))
-	}
-
-	limitPh := addArg(limit + 1)
+	limitPh := fmt.Sprintf("$%d", len(args)+1)
+	queryArgs := append(args, limit+1)
 	query := fmt.Sprintf(`
 		SELECT id, event_id, namespace, occurred_at, created_at,
 			COALESCE(actor_user_id, ''), actor_display_name, actor_email, actor_type,
@@ -224,7 +249,7 @@ func (s *Store) ListNamespaceAuditEvents(ctx context.Context, filter NamespaceAu
 		ORDER BY created_at DESC, id DESC
 		LIMIT %s`, strings.Join(clauses, " AND "), limitPh)
 
-	rows, err := s.pool.Query(ctx, query, args...)
+	rows, err := s.pool.Query(ctx, query, queryArgs...)
 	if err != nil {
 		return NamespaceAuditPage{}, fmt.Errorf("list namespace audit events: %w", err)
 	}
@@ -260,10 +285,24 @@ func (s *Store) ListNamespaceAuditEvents(ctx context.Context, filter NamespaceAu
 		last := items[len(items)-1]
 		nextCursor = encodeAuditCursor(last.CreatedAt, last.ID)
 	}
+	var totalPtr *int
+	if strings.TrimSpace(filter.Cursor) == "" || filter.IncludeTotal {
+		countClauses, countArgs, countErr := buildNamespaceAuditWhere(filter, false)
+		if countErr != nil {
+			return NamespaceAuditPage{}, countErr
+		}
+		var total int
+		countQuery := fmt.Sprintf("SELECT COUNT(*) FROM namespace_audit_events WHERE %s", strings.Join(countClauses, " AND "))
+		if err := s.pool.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+			return NamespaceAuditPage{}, fmt.Errorf("count namespace audit events: %w", err)
+		}
+		totalPtr = &total
+	}
 	return NamespaceAuditPage{
 		Items:      items,
 		NextCursor: nextCursor,
 		HasMore:    hasMore,
+		Total:      totalPtr,
 	}, nil
 }
 

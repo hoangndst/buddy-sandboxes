@@ -65,6 +65,10 @@
             "description": "Custom harness display name",
             "type": "string"
           },
+          "preferredApiMode": {
+            "description": "Preferred wire protocol API mode for this harness",
+            "type": "string"
+          },
           "provider": {
             "description": "Fixed provider service if constrained",
             "type": "string"
@@ -76,6 +80,16 @@
           "specVersion": {
             "description": "Adapter contract specification version",
             "type": "string"
+          },
+          "supportedApiModes": {
+            "description": "Wire protocol API modes supported by this harness",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "updatedAt": {
             "description": "Last update timestamp",
@@ -1116,6 +1130,46 @@
         ],
         "type": "object"
       },
+      "HarnessSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preferredApiMode": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "requiresWorkspace": {
+            "type": "boolean"
+          },
+          "supportedApiModes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "requiresWorkspace",
+          "builtin",
+          "supportedApiModes"
+        ],
+        "type": "object"
+      },
       "InspectDeviceAuthorizationOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1278,6 +1332,10 @@
           },
           "nextCursor": {
             "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -1347,6 +1405,24 @@
         ],
         "type": "object"
       },
+      "ListHarnessesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListNamespaceAuditResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1364,6 +1440,10 @@
           },
           "nextCursor": {
             "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -1499,6 +1579,10 @@
               "array",
               "null"
             ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -3504,6 +3588,37 @@
             }
           },
           {
+            "description": "Filter tasks by task status or agents by enabled/disabled/all",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter tasks by task status or agents by enabled/disabled/all",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring search",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive substring search",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include exact total count even when cursor is provided",
+            "explode": false,
+            "in": "query",
+            "name": "includeTotal",
+            "schema": {
+              "description": "Include exact total count even when cursor is provided",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "Maximum items per page (1-99)",
             "explode": false,
             "in": "query",
@@ -3904,6 +4019,37 @@
             "schema": {
               "description": "Filter results by creator user ID",
               "type": "string"
+            }
+          },
+          {
+            "description": "Filter tasks by task status or agents by enabled/disabled/all",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter tasks by task status or agents by enabled/disabled/all",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring search",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive substring search",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include exact total count even when cursor is provided",
+            "explode": false,
+            "in": "query",
+            "name": "includeTotal",
+            "schema": {
+              "description": "Include exact total count even when cursor is provided",
+              "type": "boolean"
             }
           },
           {
@@ -4383,6 +4529,61 @@
       "get": {
         "description": "Lists agents visible to the authenticated caller.",
         "operationId": "listAgents",
+        "parameters": [
+          {
+            "description": "Filter agents by owner namespace (admin only)",
+            "explode": false,
+            "in": "query",
+            "name": "namespace",
+            "schema": {
+              "description": "Filter agents by owner namespace (admin only)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter agents by enabled state (enabled, disabled, all)",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter agents by enabled state (enabled, disabled, all)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring search across agent ID, name, description, harness ID, and model name",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive substring search across agent ID, name, description, harness ID, and model name",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional maximum number of agents to return (1-100)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Optional maximum number of agents to return (1-100)",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of matching agents to skip",
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "description": "Number of matching agents to skip",
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6017,6 +6218,51 @@
         ]
       }
     },
+    "/api/v1/harnesses": {
+      "get": {
+        "description": "Lists enabled, visible agent runtime harnesses for the authenticated caller with internal cluster fields redacted.",
+        "operationId": "listHarnesses",
+        "parameters": [
+          {
+            "description": "Optional namespace filter for platform admins",
+            "explode": false,
+            "in": "query",
+            "name": "namespace",
+            "schema": {
+              "description": "Optional namespace filter for platform admins",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListHarnessesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List available harnesses",
+        "tags": [
+          "Harnesses"
+        ]
+      }
+    },
     "/api/v1/invitations/accept": {
       "post": {
         "description": "Accepts a pending namespace invitation matching the authenticated user's email.",
@@ -6353,6 +6599,27 @@
             "name": "outcome",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring search across action, resource, actor, request ID, and reason",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive substring search across action, resource, actor, request ID, and reason",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include exact total count even when cursor is provided",
+            "explode": false,
+            "in": "query",
+            "name": "includeTotal",
+            "schema": {
+              "description": "Include exact total count even when cursor is provided",
+              "type": "boolean"
             }
           },
           {
@@ -8223,6 +8490,16 @@
         "operationId": "listTasks",
         "parameters": [
           {
+            "description": "Filter tasks by namespace (admin only)",
+            "explode": false,
+            "in": "query",
+            "name": "namespace",
+            "schema": {
+              "description": "Filter tasks by namespace (admin only)",
+              "type": "string"
+            }
+          },
+          {
             "description": "Filter tasks by thread identifier",
             "explode": false,
             "in": "query",
@@ -8233,22 +8510,54 @@
             }
           },
           {
-            "description": "Filter tasks by lifecycle status (pending, running, succeeded, failed, cancelled)",
+            "description": "Filter tasks by workspace name",
             "explode": false,
             "in": "query",
-            "name": "status",
+            "name": "workspace",
             "schema": {
-              "description": "Filter tasks by lifecycle status (pending, running, succeeded, failed, cancelled)",
+              "description": "Filter tasks by workspace name",
               "type": "string"
             }
           },
           {
-            "description": "Maximum number of tasks to return",
+            "description": "Filter tasks by lifecycle status (pending, running, waiting_for_input, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded)",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter tasks by lifecycle status (pending, running, waiting_for_input, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring search across task ID, prompt, workspace name, and agent name",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive substring search across task ID, prompt, workspace name, and agent name",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of tasks to return (1-100, default 50)",
             "explode": false,
             "in": "query",
             "name": "limit",
             "schema": {
-              "description": "Maximum number of tasks to return",
+              "description": "Maximum number of tasks to return (1-100, default 50)",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Number of matching tasks to skip",
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "description": "Number of matching tasks to skip",
               "format": "int64",
               "type": "integer"
             }

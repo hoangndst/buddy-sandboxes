@@ -215,9 +215,92 @@ func (p *Postgres) GetAgent(ctx context.Context, id string) (*Agent, error) {
 	return agent, nil
 }
 
+// AgentFilter filters SQL queries against the agents table.
+type AgentFilter struct {
+	Namespace             string
+	UserID                string
+	OwnerNamespace        string
+	IncludePlatformGlobal bool
+	Enabled               *bool
+	Search                string
+	Limit                 int
+	Offset                int
+	BeforeTime            time.Time
+	BeforeID              string
+}
+
+func buildAgentWhere(filter AgentFilter, includeCursor bool) (string, []any) {
+	var clauses []string
+	var args []any
+	addArg := func(val any) string {
+		args = append(args, val)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if ns := strings.TrimSpace(filter.Namespace); ns != "" {
+		clauses = append(clauses, "a.owner_namespace = "+addArg(ns))
+	}
+	if uid := strings.TrimSpace(filter.UserID); uid != "" {
+		clauses = append(clauses, "a.created_by = "+addArg(uid))
+	}
+	if filter.IncludePlatformGlobal {
+		nsPh := addArg(strings.TrimSpace(filter.OwnerNamespace))
+		clauses = append(clauses, fmt.Sprintf(
+			`((a.owner_kind = 'platform' AND (a.owner_namespace = '' OR (%s <> '' AND a.owner_namespace = %s))) OR (a.owner_kind = 'namespace' AND %s <> '' AND a.owner_namespace = %s))`,
+			nsPh, nsPh, nsPh, nsPh,
+		))
+	} else if ownerNS := strings.TrimSpace(filter.OwnerNamespace); ownerNS != "" {
+		clauses = append(clauses, "a.owner_namespace = "+addArg(ownerNS))
+	}
+	if filter.Enabled != nil {
+		clauses = append(clauses, "a.enabled = "+addArg(*filter.Enabled))
+	}
+	if q := strings.TrimSpace(filter.Search); q != "" {
+		ph := addArg(EscapeILIKEPattern(q))
+		clauses = append(clauses, fmt.Sprintf(
+			`(a.id ILIKE %s ESCAPE '\' OR a.name ILIKE %s ESCAPE '\' OR COALESCE(a.description, '') ILIKE %s ESCAPE '\' OR a.harness_id ILIKE %s ESCAPE '\' OR COALESCE(a.model_name, '') ILIKE %s ESCAPE '\')`,
+			ph, ph, ph, ph, ph,
+		))
+	}
+	if includeCursor && filter.BeforeID != "" {
+		tsPh := addArg(filter.BeforeTime)
+		idPh := addArg(filter.BeforeID)
+		clauses = append(clauses, fmt.Sprintf("(a.created_at, a.id) < (%s, %s)", tsPh, idPh))
+	}
+	if len(clauses) == 0 {
+		return "TRUE", args
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
 // ListAgents returns all agents ordered by creation time.
 func (p *Postgres) ListAgents(ctx context.Context) ([]Agent, error) {
 	return p.listAgents(ctx, ` ORDER BY a.created_at ASC, a.id ASC`)
+}
+
+// ListAgentsFiltered returns agents matching filter using SQL predicates and optional pagination.
+func (p *Postgres) ListAgentsFiltered(ctx context.Context, filter AgentFilter) ([]Agent, error) {
+	whereSQL, args := buildAgentWhere(filter, true)
+	suffix := ` WHERE ` + whereSQL + ` ORDER BY a.created_at DESC, a.id DESC`
+	if filter.Limit > 0 {
+		args = append(args, filter.Limit)
+		suffix += fmt.Sprintf(" LIMIT $%d", len(args))
+	}
+	if filter.Offset > 0 {
+		args = append(args, filter.Offset)
+		suffix += fmt.Sprintf(" OFFSET $%d", len(args))
+	}
+	return p.listAgents(ctx, suffix, args...)
+}
+
+// CountAgentsFiltered returns the total number of agents matching filter, ignoring cursor, limit, and offset.
+func (p *Postgres) CountAgentsFiltered(ctx context.Context, filter AgentFilter) (int, error) {
+	whereSQL, args := buildAgentWhere(filter, false)
+	var total int
+	if err := p.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM agents a WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count agents: %w", err)
+	}
+	return total, nil
 }
 
 // ListAdminAgents returns agents across namespaces with optional namespace, creator, and cursor filters.
@@ -226,11 +309,14 @@ func (p *Postgres) ListAdminAgents(ctx context.Context, filter TaskFilter) ([]Ag
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	return p.listAgents(ctx, ` WHERE ($1 = '' OR a.owner_namespace = $1)
-		AND ($2 = '' OR a.created_by = $2)
-		AND ($3 = '' OR (a.created_at, a.id) < ($4, $3))
-		ORDER BY a.created_at DESC, a.id DESC
-		LIMIT $5`, filter.Namespace, filter.UserID, filter.BeforeID, filter.BeforeTime, limit)
+	return p.ListAgentsFiltered(ctx, AgentFilter{
+		Namespace:  filter.Namespace,
+		UserID:     filter.UserID,
+		Search:     filter.Search,
+		Limit:      limit,
+		BeforeTime: filter.BeforeTime,
+		BeforeID:   filter.BeforeID,
+	})
 }
 
 func (p *Postgres) listAgents(ctx context.Context, suffix string, args ...any) ([]Agent, error) {

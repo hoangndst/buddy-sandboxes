@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -278,10 +279,117 @@ func (h *TaskHandlers) GetAgentHandler(w http.ResponseWriter, r *http.Request, i
 	writeJSON(w, http.StatusOK, agentToResponse(agent))
 }
 
+type listAgentsQuery struct {
+	search        string
+	enabledFilter *bool
+	limit         int
+	offset        int
+	namespace     string
+}
+
+func parseListAgentsQuery(r *http.Request) (listAgentsQuery, error) {
+	q := r.URL.Query()
+	search, err := parseSearchQuery(q.Get("q"))
+	if err != nil {
+		return listAgentsQuery{}, err
+	}
+	enabledFilter, err := parseAgentStatusFilter(q.Get("status"))
+	if err != nil {
+		return listAgentsQuery{}, err
+	}
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			return listAgentsQuery{}, fmt.Errorf("limit must be between 1 and 100")
+		}
+		limit = n
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return listAgentsQuery{}, fmt.Errorf("offset must be a non-negative integer")
+		}
+		offset = n
+	}
+	return listAgentsQuery{
+		search:        search,
+		enabledFilter: enabledFilter,
+		limit:         limit,
+		offset:        offset,
+		namespace:     strings.TrimSpace(q.Get("namespace")),
+	}, nil
+}
+
+func agentMatchesSearch(a *store.Agent, searchLower string) bool {
+	if searchLower == "" {
+		return true
+	}
+	hid := a.HarnessType
+	if a.HarnessID != nil && *a.HarnessID != "" {
+		hid = *a.HarnessID
+	}
+	return strings.Contains(strings.ToLower(a.ID), searchLower) ||
+		strings.Contains(strings.ToLower(a.Name), searchLower) ||
+		strings.Contains(strings.ToLower(a.Description), searchLower) ||
+		strings.Contains(strings.ToLower(hid), searchLower) ||
+		strings.Contains(strings.ToLower(a.ModelName), searchLower)
+}
+
+func buildAgentFilter(principal identity.Principal, ns string, params listAgentsQuery) store.AgentFilter {
+	filter := store.AgentFilter{
+		Enabled: params.enabledFilter,
+		Search:  params.search,
+		Limit:   params.limit,
+		Offset:  params.offset,
+	}
+	if principal.Role == roleAdmin {
+		filter.Namespace = params.namespace
+		return filter
+	}
+	effNS := strings.TrimSpace(ns)
+	if effNS == "" {
+		effNS = strings.TrimSpace(principal.Namespace)
+	}
+	filter.OwnerNamespace = effNS
+	filter.IncludePlatformGlobal = true
+	return filter
+}
+
 // ListAgentsHandler returns all agents visible to the caller.
 func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request) {
 	principal, _ := PrincipalFromContext(r.Context())
 	ns, _ := TenantNamespaceFromContext(r.Context())
+
+	params, err := parseListAgentsQuery(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if filteredStore, ok := h.store.(interface {
+		ListAgentsFiltered(context.Context, store.AgentFilter) ([]store.Agent, error)
+		CountAgentsFiltered(context.Context, store.AgentFilter) (int, error)
+	}); ok {
+		filter := buildAgentFilter(principal, ns, params)
+		rows, err := filteredStore.ListAgentsFiltered(r.Context(), filter)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("List agents: %v", err), http.StatusInternalServerError)
+			return
+		}
+		total, err := filteredStore.CountAgentsFiltered(r.Context(), filter)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Count agents: %v", err), http.StatusInternalServerError)
+			return
+		}
+		items := make([]apiv1.AgentResponse, 0, len(rows))
+		for i := range rows {
+			items = append(items, agentToResponse(&rows[i]))
+		}
+		writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: items, Total: &total})
+		return
+	}
 
 	all, err := h.store.ListAgents(r.Context())
 	if err != nil {
@@ -289,14 +397,49 @@ func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	items := make([]apiv1.AgentResponse, 0, len(all))
+	searchLower := strings.ToLower(params.search)
+	matchedRows := make([]*store.Agent, 0, len(all))
 	for i := range all {
-		if agents.CanViewAgent(principal, ns, &all[i]) {
-			items = append(items, agentToResponse(&all[i]))
+		a := &all[i]
+		if !agents.CanViewAgent(principal, ns, a) {
+			continue
+		}
+		if principal.Role == roleAdmin && params.namespace != "" && a.OwnerNamespace != params.namespace {
+			continue
+		}
+		if params.enabledFilter != nil && a.Enabled != *params.enabledFilter {
+			continue
+		}
+		if !agentMatchesSearch(a, searchLower) {
+			continue
+		}
+		matchedRows = append(matchedRows, a)
+	}
+	slices.SortFunc(matchedRows, func(a, b *store.Agent) int {
+		if a.CreatedAt.After(b.CreatedAt) {
+			return -1
+		}
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	matched := make([]apiv1.AgentResponse, 0, len(matchedRows))
+	for _, a := range matchedRows {
+		matched = append(matched, agentToResponse(a))
+	}
+
+	total := len(matched)
+	if params.offset >= len(matched) {
+		matched = []apiv1.AgentResponse{}
+	} else {
+		matched = matched[params.offset:]
+		if params.limit > 0 && len(matched) > params.limit {
+			matched = matched[:params.limit]
 		}
 	}
 
-	writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: items})
+	writeJSON(w, http.StatusOK, apiv1.ListAgentsResponse{Agents: matched, Total: &total})
 }
 
 // UpdateAgentHandler applies a partial update to an agent.
