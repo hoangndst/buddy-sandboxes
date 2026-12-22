@@ -4,7 +4,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { attributionLabel, type Attribution } from "@/lib/credential-label";
@@ -173,6 +173,8 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
   const [showProviderValue, setShowProviderValue] = useState(false);
   const [showGitValue, setShowGitValue] = useState(false);
   const [showEditValue, setShowEditValue] = useState(false);
+  const [search, setSearch] = useState("");
+  const [serviceFilter, setServiceFilter] = useState("all");
 
   const refresh = useCallback(async () => {
     const response = await gatewayClientFetch("/api/gateway/credentials", { cache: "no-store" });
@@ -197,6 +199,20 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       toast.add({ title: "Could not load credentials", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
   };
+
+  const filteredItems = useMemo(() => {
+    if (!items) return items;
+    const term = search.trim().toLowerCase();
+    return items.filter((item) => {
+      if (serviceFilter !== "all" && item.service !== serviceFilter) return false;
+      if (!term) return true;
+      return [item.name, item.id, item.service, item.defaultModel, item.baseUrl, item.repository]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(term);
+    });
+  }, [items, search, serviceFilter]);
 
   function clearProviderError(key: keyof CredentialErrors) {
     setProviderErrors((current) => {
@@ -430,7 +446,38 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       <Field><FieldLabel htmlFor="edit-provider-auth-type">Authentication type (optional)</FieldLabel><Input id="edit-provider-auth-type" value={editAuthType} onChange={(event) => setEditAuthType(event.target.value)} placeholder="Leave blank to clear"/></Field>
       <div className="grid gap-4 sm:grid-cols-3">{[["edit-provider-rpm", "Requests / min", editRpm, setEditRpm, "requestsPerMinute"], ["edit-provider-tpm", "Tokens / min", editTpm, setEditTpm, "tokensPerMinute"], ["edit-provider-concurrent", "Concurrent jobs", editMaxConcurrent, setEditMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(editErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearEditError(key); }} placeholder="0" aria-invalid={Boolean(editErrors[key])}/>{editErrors[key] && <FieldDescription className="text-destructive">{editErrors[key]}</FieldDescription>}</Field>; })}</div>
     </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save changes"}</Button></DialogFooter></form>}</DialogContent></Dialog>
-{canManageNamespace && <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:justify-end"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}>Add Git token</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}>Add provider key</Button></div>}
-{items === undefined ? <TableSkeleton label="Loading credentials" /> : items === null ? <LoadError title="Could not load credentials" message="Check your connection or retry." onRetry={retryLoad} /> : items.length ? <div className="min-w-0 overflow-x-auto border"><Table aria-label="Credentials" className="min-w-[46rem]"><TableHeader><TableRow><TableHead>API type</TableHead><TableHead>Name</TableHead><TableHead>Details</TableHead><TableHead>Updated</TableHead>{canManageNamespace && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{items.map((item) => <TableRow key={item.id}><TableCell className="min-w-36 pr-6"><span className="inline-flex items-center gap-1.5">{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubMark className="size-4 shrink-0" aria-hidden="true"/> : null}{credentialTypeLabel(item)}</span></TableCell><TableCell className="whitespace-normal wrap-anywhere min-w-48 max-w-60">{item.name ?? "-"}</TableCell><TableCell className="min-w-44 max-w-72 whitespace-normal wrap-anywhere text-muted-foreground"><span className="block">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="block text-xs">{item.baseUrl}</span>}{item.service === "openai" && item.discoveredCapabilities?.supportedApiModes?.length ? <span className="mt-1 flex flex-wrap gap-1">{item.discoveredCapabilities.supportedApiModes.map((mode) => <Badge key={mode} variant="outline" className="text-[10px] font-normal">{formatApiModeLabel(mode)}</Badge>)}</span> : null}</TableCell><TableCell><span>{new Date(item.updatedAt).toLocaleString()}</span>{attributionLabel(item) && <span className="block text-xs text-muted-foreground">by {attributionLabel(item)}</span>}</TableCell>{canManageNamespace && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${item.repository || item.name || item.id}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end">{!item.repository && <><DropdownMenuItem disabled={busy} onClick={() => openEdit(item)}>Edit</DropdownMenuItem><DropdownMenuSeparator /></>}<DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setTarget(item)}>Remove</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No credentials configured</EmptyTitle><EmptyDescription>Add a provider key or Git token.</EmptyDescription></EmptyHeader></Empty>}
+<div className="flex flex-wrap items-center justify-between gap-2">
+  {items && items.length > 0 ? (
+    <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+      <Input
+        type="search"
+        aria-label="Search credentials"
+        placeholder="Filter by name, model, URL, or repo"
+        className="w-full sm:max-w-sm"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      <Select
+        items={{ all: "All types", openai: "OpenAI", anthropic: "Anthropic", github: "GitHub" }}
+        value={serviceFilter}
+        onValueChange={(next) => { if (next) setServiceFilter(next); }}
+      >
+        <SelectTrigger className="w-36" aria-label="Filter by API type">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            <SelectItem value="all">All types</SelectItem>
+            <SelectItem value="openai">OpenAI</SelectItem>
+            <SelectItem value="anthropic">Anthropic</SelectItem>
+            <SelectItem value="github">GitHub</SelectItem>
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </div>
+  ) : <div />}
+  {canManageNamespace && <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:justify-end"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}>Add Git token</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}>Add provider key</Button></div>}
+</div>
+{items === undefined ? <TableSkeleton label="Loading credentials" /> : items === null ? <LoadError title="Could not load credentials" message="Check your connection or retry." onRetry={retryLoad} /> : filteredItems && filteredItems.length ? <div className="min-w-0 overflow-x-auto border"><Table aria-label="Credentials" className="min-w-[46rem]"><TableHeader><TableRow><TableHead>API type</TableHead><TableHead>Name</TableHead><TableHead>Details</TableHead><TableHead>Updated</TableHead>{canManageNamespace && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{filteredItems.map((item) => <TableRow key={item.id}><TableCell className="min-w-36 pr-6"><span className="inline-flex items-center gap-1.5">{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubMark className="size-4 shrink-0" aria-hidden="true"/> : null}{credentialTypeLabel(item)}</span></TableCell><TableCell className="whitespace-normal wrap-anywhere min-w-48 max-w-60">{item.name ?? "-"}</TableCell><TableCell className="min-w-44 max-w-72 whitespace-normal wrap-anywhere text-muted-foreground"><span className="block">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="block text-xs">{item.baseUrl}</span>}{item.service === "openai" && item.discoveredCapabilities?.supportedApiModes?.length ? <span className="mt-1 flex flex-wrap gap-1">{item.discoveredCapabilities.supportedApiModes.map((mode) => <Badge key={mode} variant="outline" className="text-[10px] font-normal">{formatApiModeLabel(mode)}</Badge>)}</span> : null}</TableCell><TableCell><span>{new Date(item.updatedAt).toLocaleString()}</span>{attributionLabel(item) && <span className="block text-xs text-muted-foreground">by {attributionLabel(item)}</span>}</TableCell>{canManageNamespace && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${item.repository || item.name || item.id}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end">{!item.repository && <><DropdownMenuItem disabled={busy} onClick={() => openEdit(item)}>Edit</DropdownMenuItem><DropdownMenuSeparator /></>}<DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setTarget(item)}>Remove</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>{search.trim() || serviceFilter !== "all" ? "No matching credentials" : "No credentials configured"}</EmptyTitle>{!search.trim() && serviceFilter === "all" && <EmptyDescription>Add a provider key or Git token.</EmptyDescription>}</EmptyHeader></Empty>}
   </div>;
 }
