@@ -166,6 +166,36 @@ func (s *Store) SaveDiscoveredCapabilities(ctx context.Context, id string, caps 
 	return nil
 }
 
+// SaveDiscoveredCapabilitiesForBaseURL persists probe capabilities only when the
+// stored baseUrl still matches the endpoint that was probed.
+func (s *Store) SaveDiscoveredCapabilitiesForBaseURL(
+	ctx context.Context,
+	id string,
+	expectedBaseURL string,
+	caps DiscoveredCapabilities,
+) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	if caps.ProbedAt.IsZero() {
+		caps.ProbedAt = s.now().UTC()
+	}
+	raw, err := json.Marshal(caps)
+	if err != nil {
+		return fmt.Errorf("marshal discovered capabilities: %w", err)
+	}
+	_, err = s.pool.Exec(ctx,
+		`UPDATE service_credentials
+		 SET discovered_capabilities = $2::jsonb
+		 WHERE id = $1 AND COALESCE(options->>'baseUrl', '') = $3`,
+		strings.TrimSpace(id), string(raw), strings.TrimSpace(expectedBaseURL),
+	)
+	if err != nil {
+		return fmt.Errorf("save discovered capabilities: %w", err)
+	}
+	return nil
+}
+
 // ClearDiscoveredCapabilities removes stale probe metadata when a credential's
 // base URL or secret changes.
 func (s *Store) ClearDiscoveredCapabilities(ctx context.Context, id string) error {
