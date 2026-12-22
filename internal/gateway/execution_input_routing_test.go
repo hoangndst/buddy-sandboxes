@@ -330,3 +330,72 @@ func TestExecutionInputStaleRequestIDConflict(t *testing.T) {
 		t.Fatalf("expected no cold_resume on 409, got %d", *coldCalls)
 	}
 }
+
+func TestExecutionInputEndInputWaitOnOwningReplica(t *testing.T) {
+	const testSbx = "sbx-1"
+	h, fs, _ := newRoutingTestHandler(t, "replica-owner")
+	sbx := testSbx
+	fs.executions["exec-r1"].SandboxName = &sbx
+
+	tr := NewSandboxActivityTracker()
+	h.activity = tr
+	tr.BeginInputWait("tenant-a", sbx)
+
+	// Simulate remote HTTP replica receiving input while another replica owns the stream:
+	// EndInputWait must NOT be cleared by the HTTP replica on warm delivery.
+	h.inputs.register("exec-r1", &recordingWriteCloser{})
+	rec := postExecutionInput(h, `{"request_id":"req-r1","decision":"approve"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	tr.mu.Lock()
+	stillWaiting := tr.entries[sandboxActivityKey("tenant-a", sbx)].activeInputWaits
+	tr.mu.Unlock()
+	if stillWaiting != 1 {
+		t.Fatalf("expected HTTP handler warm path to leave activeInputWaits=1 for owning replica, got %d", stillWaiting)
+	}
+
+	// Simulate owning replica's onDelivered hook firing on remote notification.
+	var delivered bool
+	ownerRouter := &execInputRouter{}
+	ownerRouter.registerWithHook("exec-r1", &recordingWriteCloser{}, func(frame drivers.ControlFrame) {
+		if frame.Type == drivers.ControlInputResponse {
+			delivered = true
+			tr.EndInputWait("tenant-a", sbx)
+		}
+	})
+	ownerRouter.sendOnce("exec-r1", drivers.ControlFrame{
+		Type:      drivers.ControlInputResponse,
+		RequestID: "req-r1",
+		Decision:  "approve",
+	})
+	if !delivered {
+		t.Fatal("expected owning replica onDelivered hook to run")
+	}
+	tr.mu.Lock()
+	afterOwner := tr.entries[sandboxActivityKey("tenant-a", sbx)].activeInputWaits
+	tr.mu.Unlock()
+	if afterOwner != 0 {
+		t.Fatalf("expected owning replica EndInputWait to clear activeInputWaits to 0, got %d", afterOwner)
+	}
+}
+
+func TestExecutionInputStaleOwnerFallsThroughToColdResume(t *testing.T) {
+	h, fs, coldCalls := newRoutingTestHandler(t, "")
+	// Simulate store returning empty ownerID after clearing a stale-heartbeat owner.
+	fs.ownerID = ""
+	rec := postExecutionInput(h, `{"request_id":"req-r1","decision":"approve"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["mode"] != inputModeColdResume {
+		t.Fatalf("expected mode=cold_resume for cleared stale owner, got %v", body["mode"])
+	}
+	if *coldCalls != 1 {
+		t.Fatalf("expected cold_resume to be called once, got %d", *coldCalls)
+	}
+}

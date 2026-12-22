@@ -12,12 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func seedInputRoutingFixture(t *testing.T, ctx context.Context, db *Postgres) (taskID, execID, reqID string) {
+func seedInputRoutingFixture(t *testing.T, ctx context.Context, db *Postgres) (execID, reqID string) {
 	t.Helper()
 	suffix := time.Now().UTC().Format("20060102150405.000000")
 	userID := "user-in-" + suffix
 	ns := "tenant-in-" + suffix
-	taskID = "task-in-" + suffix
+	taskID := "task-in-" + suffix
 	execID = "exec-in-" + suffix
 	reqID = "req-in-" + suffix
 
@@ -37,7 +37,7 @@ func seedInputRoutingFixture(t *testing.T, ctx context.Context, db *Postgres) (t
 		_, _ = db.Pool.Exec(bg, `DELETE FROM tasks WHERE id = $1`, taskID)
 		_, _ = db.Pool.Exec(bg, `DELETE FROM users WHERE id = $1`, userID)
 	})
-	return taskID, execID, reqID
+	return execID, reqID
 }
 
 func assertInputOwnerOps(t *testing.T, ctx context.Context, db *Postgres, execID string) {
@@ -173,7 +173,7 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	_, execID, reqID := seedInputRoutingFixture(t, ctx, db)
+	execID, reqID := seedInputRoutingFixture(t, ctx, db)
 	assertInputOwnerOps(t, ctx, db, execID)
 
 	listener, err := pgx.Connect(ctx, dsn)
@@ -187,4 +187,33 @@ func TestExecutionInputRoutingPostgres(t *testing.T) {
 
 	assertInputRollbackNoNotify(t, ctx, db, listener, execID, reqID)
 	assertLargeInputNotifyAndLookup(t, ctx, db, listener, execID, reqID)
+	assertStaleOwnerClearedOnConsume(t, ctx, db)
+}
+
+func assertStaleOwnerClearedOnConsume(t *testing.T, ctx context.Context, db *Postgres) {
+	t.Helper()
+	execID, reqID := seedInputRoutingFixture(t, ctx, db)
+	if err := db.SetExecutionInputOwner(ctx, execID, "dead-worker"); err != nil {
+		t.Fatalf("set owner: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE executions SET last_heartbeat_at = NOW() - INTERVAL '2 minutes' WHERE id = $1`, execID); err != nil {
+		t.Fatalf("backdate heartbeat: %v", err)
+	}
+	res, err := db.ConsumeAndNotifyExecutionInput(ctx, execID, reqID, ExecutionEvent{
+		Type: "input_response",
+		Data: json.RawMessage(`{"request_id":"` + reqID + `","decision":"approve"}`),
+	})
+	if err != nil {
+		t.Fatalf("ConsumeAndNotifyExecutionInput: %v", err)
+	}
+	if res.InputOwnerID != "" {
+		t.Fatalf("expected stale owner to be cleared, got %q", res.InputOwnerID)
+	}
+	owner, _, err := db.GetExecutionInputStatus(ctx, execID)
+	if err != nil {
+		t.Fatalf("get status: %v", err)
+	}
+	if owner != "" {
+		t.Fatalf("expected persisted owner to be empty, got %q", owner)
+	}
 }

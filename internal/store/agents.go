@@ -285,10 +285,10 @@ func (p *Postgres) ListAgentsFiltered(ctx context.Context, filter AgentFilter) (
 	if filter.Limit > 0 {
 		args = append(args, filter.Limit)
 		suffix += fmt.Sprintf(" LIMIT $%d", len(args))
-		if filter.Offset > 0 {
-			args = append(args, filter.Offset)
-			suffix += fmt.Sprintf(" OFFSET $%d", len(args))
-		}
+	}
+	if filter.Offset > 0 {
+		args = append(args, filter.Offset)
+		suffix += fmt.Sprintf(" OFFSET $%d", len(args))
 	}
 	return p.listAgents(ctx, suffix, args...)
 }

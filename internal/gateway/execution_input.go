@@ -471,7 +471,9 @@ func (h *TaskHandlers) executionInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.activity != nil && exec.SandboxName != nil && *exec.SandboxName != "" {
-		h.activity.EndInputWait(task.Namespace, *exec.SandboxName)
+		if mode == inputModeColdResume {
+			h.activity.EndInputWait(task.Namespace, *exec.SandboxName)
+		}
 		h.activity.Touch(task.Namespace, *exec.SandboxName)
 	}
 

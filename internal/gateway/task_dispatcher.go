@@ -1537,13 +1537,20 @@ func (d *TaskDispatcher) streamHarnessExec(
 		if frame.Type != drivers.ControlInputResponse {
 			return
 		}
+		var endWait bool
 		waitMu.Lock()
 		if frame.RequestID == "" || waitingReqID == frame.RequestID {
+			if waitingReqID != "" {
+				endWait = true
+			}
 			waitingReqID = ""
 			stopWaitLocked()
 			d.inputs.clearWaiting(execID, frame.RequestID)
 		}
 		waitMu.Unlock()
+		if endWait && d.activity != nil {
+			d.activity.EndInputWait(runner.Namespace(), runner.SandboxName())
+		}
 	})
 	defer unreg()
 

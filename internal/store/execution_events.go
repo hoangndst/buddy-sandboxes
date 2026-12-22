@@ -161,9 +161,14 @@ func (p *Postgres) ConsumeExecutionInput(ctx context.Context, id, requestID stri
 	return nil
 }
 
+// DefaultInputOwnerStaleAfter is the age beyond which an input_owner_id's heartbeat
+// is considered dead during ConsumeAndNotifyExecutionInput (15x the 2s heartbeat).
+const DefaultInputOwnerStaleAfter = 30 * time.Second
+
 // ConsumeAndNotifyExecutionInput atomically verifies requestID matches the pending prompt,
-// transitions the execution back to running, inserts the input_response event with the next
-// monotonic seq, and emits a pointer-only pg_notify on InputNotifyChannel in one transaction.
+// transitions the execution back to running, clears input_owner_id if the pre-update heartbeat
+// is stale, inserts the input_response event with the next monotonic seq, and emits a
+// pointer-only pg_notify on InputNotifyChannel in one transaction.
 func (p *Postgres) ConsumeAndNotifyExecutionInput(ctx context.Context, id, requestID string, event ExecutionEvent) (ConsumeInputResult, error) {
 	ts := event.TS
 	if ts.IsZero() {
@@ -177,15 +182,31 @@ func (p *Postgres) ConsumeAndNotifyExecutionInput(ctx context.Context, id, reque
 
 	var ownerID, ns string
 	err = tx.QueryRow(ctx, `
-		UPDATE executions
-		SET status = 'running',
-		    pending_input_request_id = '',
-		    last_heartbeat_at = NOW()
-		WHERE id = $1
-		  AND status = 'waiting_for_input'
-		  AND pending_input_request_id = $2
-		RETURNING input_owner_id, namespace
-	`, id, requestID).Scan(&ownerID, &ns)
+		WITH prev AS (
+			SELECT id, input_owner_id, namespace, last_heartbeat_at
+			FROM executions
+			WHERE id = $1
+			  AND status = 'waiting_for_input'
+			  AND pending_input_request_id = $2
+			FOR UPDATE
+		),
+		updated AS (
+			UPDATE executions e
+			SET status = 'running',
+			    pending_input_request_id = '',
+			    last_heartbeat_at = NOW(),
+			    input_owner_id = CASE
+			        WHEN prev.input_owner_id <> ''
+			         AND (prev.last_heartbeat_at IS NULL OR prev.last_heartbeat_at < NOW() - ($3::bigint * INTERVAL '1 millisecond'))
+			        THEN ''
+			        ELSE prev.input_owner_id
+			    END
+			FROM prev
+			WHERE e.id = prev.id
+			RETURNING e.input_owner_id, e.namespace
+		)
+		SELECT input_owner_id, namespace FROM updated
+	`, id, requestID, DefaultInputOwnerStaleAfter.Milliseconds()).Scan(&ownerID, &ns)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ConsumeInputResult{}, ErrInputNotWaiting

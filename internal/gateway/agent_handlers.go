@@ -398,10 +398,13 @@ func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	searchLower := strings.ToLower(params.search)
-	matched := make([]apiv1.AgentResponse, 0, len(all))
+	matchedRows := make([]*store.Agent, 0, len(all))
 	for i := range all {
 		a := &all[i]
 		if !agents.CanViewAgent(principal, ns, a) {
+			continue
+		}
+		if principal.Role == roleAdmin && params.namespace != "" && a.OwnerNamespace != params.namespace {
 			continue
 		}
 		if params.enabledFilter != nil && a.Enabled != *params.enabledFilter {
@@ -410,6 +413,19 @@ func (h *TaskHandlers) ListAgentsHandler(w http.ResponseWriter, r *http.Request)
 		if !agentMatchesSearch(a, searchLower) {
 			continue
 		}
+		matchedRows = append(matchedRows, a)
+	}
+	slices.SortFunc(matchedRows, func(a, b *store.Agent) int {
+		if a.CreatedAt.After(b.CreatedAt) {
+			return -1
+		}
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	matched := make([]apiv1.AgentResponse, 0, len(matchedRows))
+	for _, a := range matchedRows {
 		matched = append(matched, agentToResponse(a))
 	}
 
