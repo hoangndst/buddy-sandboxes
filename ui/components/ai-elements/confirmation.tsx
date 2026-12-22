@@ -23,16 +23,26 @@ export function Confirmation({
   actions: ReactNode;
 }) {
   return (
-    <Item variant="outline" size="sm">
-      <ItemMedia variant="icon">
-        {icon === "command" ? <TerminalIcon /> : <ShieldCheckIcon />}
-      </ItemMedia>
-      <ItemContent className="min-w-0">
-        <ItemTitle className="w-full min-w-0 truncate">{title}</ItemTitle>
-        {description && <ItemDescription>{description}</ItemDescription>}
-        {children}
-      </ItemContent>
-      <ItemActions className="shrink-0">{actions}</ItemActions>
+    <Item
+      variant="outline"
+      size="sm"
+      className="min-w-0 max-w-full flex-col items-stretch overflow-hidden sm:flex-row sm:flex-wrap sm:items-start"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5 overflow-hidden">
+        <ItemMedia variant="icon" className="shrink-0 self-start">
+          {icon === "command" ? <TerminalIcon /> : <ShieldCheckIcon />}
+        </ItemMedia>
+        <ItemContent className="min-w-0 flex-1 overflow-hidden">
+          <ItemTitle className="block w-full min-w-0 line-clamp-none whitespace-normal break-all wrap-anywhere">
+            {title}
+          </ItemTitle>
+          {description && <ItemDescription>{description}</ItemDescription>}
+          {children}
+        </ItemContent>
+      </div>
+      <ItemActions className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        {actions}
+      </ItemActions>
     </Item>
   );
 }
