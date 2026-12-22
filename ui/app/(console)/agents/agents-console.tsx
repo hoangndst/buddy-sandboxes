@@ -4,7 +4,7 @@ import { ExportAgent } from "@/components/export-agent";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -35,6 +35,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const requestGenRef = useRef(0);
   const cursor = cursors.at(-1) ?? "";
   useEffect(() => {
     const trimmed = search.trim();
@@ -51,6 +52,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
     return () => clearTimeout(timer);
   }, [search]);
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const gen = ++requestGenRef.current;
     const query = new URLSearchParams();
     if (platform) query.set("limit", limit);
     if (platform && namespace) query.set("namespace", namespace);
@@ -64,7 +66,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
     const response = await gatewayClientFetch(`/api/gateway/${path}`, { cache: "no-store", signal });
     if (!response.ok) throw new Error(await readGatewayError(response));
     const data = await response.json() as { agents?: Agent[]; items?: Agent[]; nextCursor?: string; total?: number };
-    if (signal?.aborted) return;
+    if (signal?.aborted || requestGenRef.current !== gen) return;
     setAgents(data.agents ?? data.items ?? []);
     setNextCursor(data.nextCursor ?? "");
     if (typeof data.total === "number") {
@@ -80,7 +82,10 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
       setAgents(null);
       toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
-    return () => controller.abort();
+    return () => {
+      requestGenRef.current += 1;
+      controller.abort();
+    };
   }, [refresh]);
   async function remove() {
     if (!deleteTarget) return;
@@ -106,7 +111,10 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
   const canManageAgent = (agent: Agent) => !platform && (agent.ownerKind === "namespace" && canManageNamespace && agent.ownerNamespace === namespace);
   const retryLoad = () => {
     setAgents(undefined);
-    void refresh().catch((cause: unknown) => {
+    const pending = refresh();
+    const gen = requestGenRef.current;
+    void pending.catch((cause: unknown) => {
+      if (requestGenRef.current !== gen) return;
       setAgents(null);
       toast.add({ title: "Could not load agents", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
