@@ -116,6 +116,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
   const [createOpen, setCreateOpen] = useState(false);
   const [checkingProvider, setCheckingProvider] = useState(false);
   const submissionRef = useRef<{ payload: string; key: string } | null>(null);
+  const requestGenRef = useRef(0);
 
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [hasMore, setHasMore] = useState(false);
@@ -147,19 +148,25 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     setTasks(rows);
     setTotal(typeof nextTotal === "number" ? nextTotal : null);
     setHasMore(platform ? Boolean(cursor) : rows.length === batchSize);
+    setPaging(false);
     setPagination(current => ({ ...current, pageIndex: 0 }));
   }, [platform]);
 
   useEffect(() => {
     let current = true;
+    const gen = ++requestGenRef.current;
     fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter).then(rows => {
-      if (current) resetTasks(rows);
+      if (current && requestGenRef.current === gen) resetTasks(rows);
     }).catch((cause: unknown) => {
-      if (!current) return;
+      if (!current || requestGenRef.current !== gen) return;
+      setPaging(false);
       setTasks(null);
       toast.add({ title: "Could not load tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     });
-    return () => { current = false; };
+    return () => {
+      current = false;
+      requestGenRef.current += 1;
+    };
   }, [resetTasks, namespace, platform, userFilter, limit, appliedSearch, statusFilter]);
   useEffect(() => {
     if (!createOpen) return;
@@ -360,6 +367,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
 
   async function showHistoryPage(index: number, size: number) {
     if (!tasks || paging) return;
+    const gen = requestGenRef.current;
     const end = (index + 1) * size;
     if (hasMore && finishedTasks.length <= end) {
       setPaging(true);
@@ -371,6 +379,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         let more = true;
         while (more && count <= end) {
           const {rows: batch, cursor: next} = await fetchTasks(offset, namespace, platform, cursor, userFilter, limit, appliedSearch, statusFilter);
+          if (requestGenRef.current !== gen) return;
           cursor = next;
           offset += batch.length;
           more = platform ? Boolean(cursor) : batch.length === batchSize;
@@ -382,17 +391,20 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           }
           if (rows.size === before) more = false;
         }
+        if (requestGenRef.current !== gen) return;
         setTasks([...rows.values()]);
         setNextCursor(cursor);
         setHasMore(more);
         index = Math.min(index, Math.max(0, Math.ceil(count / size) - 1));
       } catch (cause) {
+        if (requestGenRef.current !== gen) return;
         toast.add({ title: "Could not load older tasks", description: cause instanceof Error ? cause.message : undefined, type: "error" });
         return;
       } finally {
-        setPaging(false);
+        if (requestGenRef.current === gen) setPaging(false);
       }
     }
+    if (requestGenRef.current !== gen) return;
     setPagination({pageIndex:index,pageSize:size});
   }
 
