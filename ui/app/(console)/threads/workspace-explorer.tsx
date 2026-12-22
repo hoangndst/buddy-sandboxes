@@ -41,6 +41,7 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { TextSkeleton } from "@/components/loading-content";
+import { MarkdownContent } from "@/components/markdown-content";
 import { toast } from "@/components/ui/toast";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -69,6 +70,10 @@ type ReadFileResponse = {
 };
 
 const SLEEPING_STATES = new Set(["idle_cold", "suspended", "sleeping", "none"]);
+
+function isMarkdownFile(name: string): boolean {
+  return /\.(md|mdx|markdown)$/i.test(name.trim());
+}
 
 function formatSize(size: number) {
   if (size < 1024) return `${size} B`;
@@ -183,6 +188,7 @@ export function WorkspaceExplorer({
   const [mobileView, setMobileView] = useState<"tree" | "viewer">("tree");
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterText, setFilterText] = useState("");
+  const [markdownMode, setMarkdownMode] = useState<"preview" | "raw">("preview");
   const [sleepingCycle, setSleepingCycle] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -206,6 +212,7 @@ export function WorkspaceExplorer({
   const previewError = currentPreview?.error ?? "";
   const previewLoading =
     !sleeping && selected?.type === "file" && !currentPreview;
+  const isMarkdown = selected?.type === "file" && isMarkdownFile(selected.name);
   const highlightedLines = useHighlightedCode(
     preview?.content ?? "",
     codeLanguage(selected?.name ?? ""),
@@ -501,6 +508,7 @@ export function WorkspaceExplorer({
                   onClick={() => {
                     setSelected(entry);
                     setActiveDirectory(path);
+                    setMarkdownMode("preview");
                     if (mobile) setMobileView("viewer");
                   }}
                   className={cn(
@@ -618,21 +626,30 @@ export function WorkspaceExplorer({
               Preview truncated. Download the file for full contents.
             </div>
           )}
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
-            {highlightedLines.map((line, index) => (
-              <div key={index} className="flex min-w-0 items-start gap-3 px-3">
-                <span
-                  aria-hidden="true"
-                  className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
-                >
-                  {index + 1}
-                </span>
-                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
-                  {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
-                </span>
-              </div>
-            ))}
-          </div>
+          {isMarkdown && markdownMode === "preview" ? (
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
+              <MarkdownContent
+                content={preview.content ?? ""}
+                className="mx-0 max-w-none text-sm"
+              />
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
+              {highlightedLines.map((line, index) => (
+                <div key={index} className="flex min-w-0 items-start gap-3 px-3">
+                  <span
+                    aria-hidden="true"
+                    className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
+                    {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ) : (
         <Empty className="min-h-0 flex-1 border-0">
@@ -832,6 +849,40 @@ export function WorkspaceExplorer({
         </Breadcrumb>
 
         <div className="flex shrink-0 items-center gap-1">
+          {isMarkdown && preview && !preview.isBinary && (
+            <div
+              role="group"
+              aria-label="Markdown view mode"
+              className="mr-1 inline-flex shrink-0 items-center border p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                aria-pressed={markdownMode === "preview"}
+                onClick={() => setMarkdownMode("preview")}
+                className={cn(
+                  "px-2 py-0.5 transition-colors",
+                  markdownMode === "preview"
+                    ? "bg-muted font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                aria-pressed={markdownMode === "raw"}
+                onClick={() => setMarkdownMode("raw")}
+                className={cn(
+                  "px-2 py-0.5 transition-colors",
+                  markdownMode === "raw"
+                    ? "bg-muted font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Raw
+              </button>
+            </div>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger
               render={

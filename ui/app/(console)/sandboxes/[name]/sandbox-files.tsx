@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { MarkdownContent } from "@/components/markdown-content";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { readGatewayError } from "@/lib/gateway-error";
 import { cn } from "@/lib/utils";
@@ -70,6 +71,10 @@ function formatSize(size: number) {
   return `${value.toFixed(value >= 10 ? 0 : 1)} ${unit}`;
 }
 
+function isMarkdownFile(name: string): boolean {
+  return /\.(md|mdx|markdown)$/i.test(name.trim());
+}
+
 function codeLanguage(name: string) {
   const basename = name.split("/").pop()?.toLowerCase() ?? "";
   if (basename === "dockerfile") return "docker";
@@ -103,6 +108,7 @@ export function SandboxFiles({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["."]));
   const [activeDirectory, setActiveDirectory] = useState(".");
   const [selected, setSelected] = useState<FileEntry | null>(null);
+  const [markdownMode, setMarkdownMode] = useState<"preview" | "raw">("preview");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{ key: string; value?: ReadFileResponse; error?: string } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -123,6 +129,7 @@ export function SandboxFiles({
   const previewKey = selected ? `${selected.path}:${refreshKey}` : "";
   const currentPreview = previewState?.key === previewKey ? previewState : null;
   const preview = currentPreview?.value ?? null;
+  const isMarkdown = selected?.type === "file" && isMarkdownFile(selected.name);
   const highlightedLines = useHighlightedCode(preview?.content ?? "", codeLanguage(selected?.name ?? ""));
   const previewError = currentPreview?.error ?? "";
   const previewLoading = active && enabled && selected?.type === "file" && !currentPreview;
@@ -242,6 +249,7 @@ export function SandboxFiles({
                   onClick={() => {
                     setSelected(entry);
                     setActiveDirectory(path);
+                    setMarkdownMode("preview");
                   }}
                   className={cn("h-7 w-full min-w-0 justify-start gap-2 rounded-none pl-3 text-left", isSelected && "bg-muted")}
                 >
@@ -569,9 +577,45 @@ export function SandboxFiles({
                   <span>{formatSize(preview?.size ?? selected.size)}</span>
                   {preview?.truncated && <Badge variant="outline">Preview limited to 1 MiB</Badge>}
                 </div>
-                <Button variant="outline" size="icon-xs" aria-label="Download file" title="Download file" onClick={downloadSelected}>
-                  <DownloadSimple aria-hidden="true" />
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {isMarkdown && preview && !preview.isBinary && (
+                    <div
+                      role="group"
+                      aria-label="Markdown view mode"
+                      className="inline-flex shrink-0 items-center border p-0.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={markdownMode === "preview"}
+                        onClick={() => setMarkdownMode("preview")}
+                        className={cn(
+                          "px-2 py-0.5 transition-colors",
+                          markdownMode === "preview"
+                            ? "bg-muted font-medium text-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={markdownMode === "raw"}
+                        onClick={() => setMarkdownMode("raw")}
+                        className={cn(
+                          "px-2 py-0.5 transition-colors",
+                          markdownMode === "raw"
+                            ? "bg-muted font-medium text-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Raw
+                      </button>
+                    </div>
+                  )}
+                  <Button variant="outline" size="icon-xs" aria-label="Download file" title="Download file" onClick={downloadSelected}>
+                    <DownloadSimple aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
             )}
             {previewError ? (
@@ -583,21 +627,30 @@ export function SandboxFiles({
                 <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType}</EmptyDescription></EmptyHeader>
               </Empty>
             ) : preview ? (
-              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
-                {highlightedLines.map((line, index) => (
-                  <div key={index} className="flex min-w-0 items-start gap-3 px-3">
-                    <span
-                      aria-hidden="true"
-                      className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
-                    >
-                      {index + 1}
-                    </span>
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
-                      {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              isMarkdown && markdownMode === "preview" ? (
+                <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
+                  <MarkdownContent
+                    content={preview.content ?? ""}
+                    className="mx-0 max-w-none text-sm"
+                  />
+                </div>
+              ) : (
+                <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden py-2 font-mono text-xs leading-relaxed">
+                  {highlightedLines.map((line, index) => (
+                    <div key={index} className="flex min-w-0 items-start gap-3 px-3">
+                      <span
+                        aria-hidden="true"
+                        className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/70"
+                      >
+                        {index + 1}
+                      </span>
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words wrap-anywhere">
+                        {line === "" || (Array.isArray(line) && line.length === 0) ? "\n" : line}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )
             ) : (
               <Empty className="h-full min-h-40">
                 <EmptyHeader><EmptyTitle>Select a file</EmptyTitle></EmptyHeader>
