@@ -12,6 +12,7 @@ export type Thread = {
   updatedAt: string;
   namespace?: string;
   workspaceName?: string;
+  warmSandboxName?: string;
   idleExpiresAt?: string;
 };
 
