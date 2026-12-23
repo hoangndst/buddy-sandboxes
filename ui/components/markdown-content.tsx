@@ -33,7 +33,11 @@ export function MarkdownContent({
   className?: string;
   allowSafeHtml?: boolean;
   onOpenRelativeLink?: (href: string) => void;
-  renderRelativeImage?: (src: string, alt?: string) => ReactNode;
+  renderRelativeImage?: (
+    src: string,
+    alt?: string,
+    props?: { width?: number | string; height?: number | string },
+  ) => ReactNode;
 }) {
   if (!content.trim())
     return <p className="text-sm text-muted-foreground">Nothing to preview.</p>;
@@ -88,7 +92,7 @@ export function MarkdownContent({
             : {}),
           ...(renderRelativeImage
             ? {
-                img: ({ src, alt, ...props }) => {
+                img: ({ src, alt, width, height, ...props }) => {
                   const raw = typeof src === "string" ? src.trim() : "";
                   const isExternal =
                     !raw ||
@@ -96,9 +100,9 @@ export function MarkdownContent({
                     /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
                   if (isExternal) {
                     // eslint-disable-next-line @next/next/no-img-element
-                    return <img src={src} alt={alt ?? ""} {...props} />;
+                    return <img src={src} alt={alt ?? ""} width={width} height={height} {...props} />;
                   }
-                  return <>{renderRelativeImage(raw, alt)}</>;
+                  return <>{renderRelativeImage(raw, alt, { width, height })}</>;
                 },
               }
             : {}),

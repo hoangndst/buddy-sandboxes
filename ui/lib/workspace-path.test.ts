@@ -10,6 +10,13 @@ test("resolves relative paths against base file directory", () => {
   assert.equal(resolveWorkspacePath("docs/guide/intro.md", "/src/main.go?line=1"), "src/main.go");
 });
 
+test("decodes percent-encoded segments and handles malformed escapes", () => {
+  assert.equal(resolveWorkspacePath("docs/intro.md", "My%20Guide.md"), "docs/My Guide.md");
+  assert.equal(resolveWorkspacePath("docs/intro.md", "%E0%A4%A"), "docs/%E0%A4%A");
+  assert.equal(resolveWorkspacePath("docs/intro.md", "%2e%2e/%2e%2e/etc/passwd"), null);
+  assert.equal(resolveWorkspacePath("README.md", "%2E%2E/secret.txt"), null);
+});
+
 test("ignores external URLs, data URIs, anchors, and protocol-relative links", () => {
   assert.equal(resolveWorkspacePath("docs/a.md", "https://example.com/x.md"), null);
   assert.equal(resolveWorkspacePath("docs/a.md", "http://example.com/x.md"), null);
@@ -22,5 +29,5 @@ test("ignores external URLs, data URIs, anchors, and protocol-relative links", (
 test("rejects parent directory escapes above workspace root", () => {
   assert.equal(resolveWorkspacePath("README.md", "../secret.txt"), null);
   assert.equal(resolveWorkspacePath("docs/a.md", "../../etc/passwd"), null);
-  assert.equal(resolveWorkspacePath("docs/a.md", ".."), "docs".slice(0, 0) || null);
+  assert.equal(resolveWorkspacePath("docs/a.md", ".."), null);
 });

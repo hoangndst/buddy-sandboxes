@@ -12,6 +12,7 @@ import {
   UploadSimple,
 } from "@phosphor-icons/react";
 import { FileIcon, FolderIcon } from "@/lib/file-icons";
+import { imageMimeForPath, WorkspaceImage } from "@/lib/workspace-image";
 import { resolveWorkspacePath } from "@/lib/workspace-path";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -641,6 +642,19 @@ export function SandboxFiles({
               <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Preview unavailable</EmptyTitle></EmptyHeader></Empty>
             ) : previewLoading ? (
               <TextSkeleton label="Loading preview" />
+            ) : selected?.type === "file" && imageMimeForPath(selected.path) ? (
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-auto p-6">
+                <WorkspaceImage
+                  sandboxName={name}
+                  path={selected.path}
+                  alt={selected.name}
+                  className="max-h-full max-w-full"
+                />
+                <Button type="button" variant="outline" size="sm" onClick={downloadSelected}>
+                  <DownloadSimple data-icon="inline-start" aria-hidden="true" />
+                  Download
+                </Button>
+              </div>
             ) : preview?.isBinary ? (
               <Empty className="min-h-0 flex-1">
                 <EmptyHeader><EmptyTitle>Binary file</EmptyTitle><EmptyDescription>{preview.mimeType}</EmptyDescription></EmptyHeader>
@@ -668,20 +682,24 @@ export function SandboxFiles({
                       setActiveDirectory(parent);
                       setMarkdownMode("preview");
                     }}
-                    renderRelativeImage={(src, alt) => {
+                    renderRelativeImage={(src, alt, imgProps) => {
                       const target = selected ? resolveWorkspacePath(selected.path, src) : null;
                       const label = alt?.trim() || (target?.split("/").pop() ?? src);
                       if (!target) {
                         return <span className="text-xs text-muted-foreground">{label}</span>;
                       }
                       return (
-                        <button
-                          type="button"
+                        <WorkspaceImage
+                          sandboxName={name}
+                          path={target}
+                          alt={label}
+                          width={imgProps?.width}
+                          height={imgProps?.height}
                           onClick={() => {
-                            const name = target.split("/").pop() ?? target;
+                            const fileName = target.split("/").pop() ?? target;
                             const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : ".";
                             setSelected({
-                              name,
+                              name: fileName,
                               path: target,
                               type: "file",
                               size: 0,
@@ -691,11 +709,7 @@ export function SandboxFiles({
                             setActiveDirectory(parent);
                             setMarkdownMode("preview");
                           }}
-                          className="my-1 inline-flex items-center gap-1.5 border bg-muted/40 px-2 py-1 text-xs font-mono text-foreground transition-colors hover:bg-muted"
-                        >
-                          <FileIcon name={target} className="size-3.5" />
-                          <span>{label}</span>
-                        </button>
+                        />
                       );
                     }}
                   />

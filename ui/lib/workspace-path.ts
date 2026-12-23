@@ -1,3 +1,11 @@
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 export function resolveWorkspacePath(
   baseFilePath: string,
   href?: string | null,
@@ -14,7 +22,8 @@ export function resolveWorkspacePath(
     : baseFilePath.split("/").filter(Boolean).slice(0, -1);
 
   const out = [...baseParts];
-  for (const segment of cleanHref.split("/")) {
+  for (const rawSegment of cleanHref.split("/")) {
+    const segment = safeDecodeSegment(rawSegment);
     if (!segment || segment === ".") continue;
     if (segment === "..") {
       if (out.length === 0) return null;
