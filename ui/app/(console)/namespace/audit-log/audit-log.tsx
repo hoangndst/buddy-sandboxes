@@ -6,7 +6,7 @@ import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tan
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
   Select,
@@ -22,7 +22,7 @@ import { readGatewayError } from "@/lib/gateway-error";
 import { toast } from "@/components/ui/toast";
 import { Switch } from "@/components/ui/switch";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { CaretDown } from "@phosphor-icons/react";
+import { CaretDown, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { CodeBlock, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle, CodeBlockActions } from "@/components/ui/code-block";
 
 type NamespaceAuditEvent = {
@@ -246,7 +246,7 @@ export function AuditLog({ namespace, namespaces }: {
           </Select>
         )}
         <form
-          className="w-full sm:max-w-sm"
+          className="w-full sm:max-w-xs"
           onSubmit={(event) => {
             event.preventDefault();
             const trimmed = search.trim();
@@ -256,21 +256,25 @@ export function AuditLog({ namespace, namespaces }: {
             }
           }}
         >
-          <Input
-            type="search"
-            aria-label="Search audit events"
-            placeholder="Filter by actor, action, or resource"
-            className="w-full"
-            value={search}
-            onChange={(event) => {
-              const next = event.target.value;
-              setSearch(next);
-              if (!next.trim() && appliedSearch) {
-                navigate([""]);
-                setAppliedSearch("");
-              }
-            }}
-          />
+          <InputGroup className="w-full">
+            <InputGroupAddon>
+              <MagnifyingGlassIcon aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="search"
+              aria-label="Search audit events"
+              placeholder="Search audit events"
+              value={search}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSearch(next);
+                if (!next.trim() && appliedSearch) {
+                  navigate([""]);
+                  setAppliedSearch("");
+                }
+              }}
+            />
+          </InputGroup>
         </form>
         <Select
           items={resourceLabels}
@@ -329,7 +333,7 @@ export function AuditLog({ namespace, namespaces }: {
           Retry loading audit log
         </Button>
       ) : matches.length === 0 ? (
-        <Empty>
+        <Empty className="border">
           <EmptyHeader>
             <EmptyTitle>
               {hasActiveFilter ? "No matching audit events" : "No audit events"}
@@ -343,7 +347,7 @@ export function AuditLog({ namespace, namespaces }: {
         </Empty>
       ) : (
         <div className="min-w-0 overflow-x-auto border">
-          <Table aria-label="Audit log">
+          <Table aria-label="Audit log" className="min-w-[48rem]">
             <TableHeader>
               {table.getHeaderGroups().map((group) => (
                 <TableRow key={group.id}>

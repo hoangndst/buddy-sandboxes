@@ -59,6 +59,7 @@ const COMMAND_SECTIONS: CommandSection[] = [
     items: [
       { id: "create-sandbox", title: "Create sandbox", href: "/sandboxes/new", keywords: ["new", "sandbox", "pod"], icon: Plus },
       { id: "create-agent", title: "Create agent", href: "/agents/new", keywords: ["new", "agent", "model"], icon: Plus },
+      { id: "submit-task", title: "Submit task", href: "/tasks/new", keywords: ["new", "task", "run", "prompt"], icon: Plus },
     ],
   },
   {
@@ -138,7 +139,7 @@ export function ConsoleCommandMenu() {
                   >
                     <item.icon weight="regular" aria-hidden="true" />
                     <span className="truncate">{item.title}</span>
-                    <span data-slot="command-shortcut" className="ml-auto truncate font-mono text-muted-foreground">{item.href}</span>
+                    <span data-slot="command-shortcut" className="ml-auto hidden truncate font-mono text-muted-foreground sm:inline">{item.href}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

@@ -258,18 +258,18 @@ export function ThreadsBrowser({
   };
 
   return (
-    <div className="flex min-h-[calc(100svh-3.5rem)] w-full flex-col md:flex-row">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col md:flex-row">
       {/* Collapsible agent rail */}
       <aside
         aria-label="Agents"
         className={cn(
-          "flex shrink-0 flex-col transition-[width] duration-150",
+          "flex shrink-0 flex-col transition-[width] duration-150 md:min-h-0",
           collapsed ? "md:w-14" : "md:w-56",
         )}
       >
         <div
           className={cn(
-            "flex items-center px-3 py-2.5",
+            "flex h-12 shrink-0 items-center px-3",
             collapsed ? "md:justify-center md:px-2" : "justify-between",
           )}
         >
@@ -305,7 +305,7 @@ export function ThreadsBrowser({
         </div>
 
         <Separator className="hidden md:block" />
-        <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
+        <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
           {agents.map((agent) => {
             const active = displayedAgentId === agent.id;
             const count = agent.id === selectedAgentId ? total : countsByAgent.get(agent.id);
@@ -344,8 +344,8 @@ export function ThreadsBrowser({
       <Separator orientation="vertical" className="hidden md:block" />
 
       {/* Main threads pane */}
-      <section className="flex min-w-0 flex-1 flex-col bg-background">
-        <header className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-3 px-4 md:h-12 md:flex-nowrap">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex size-5 shrink-0 items-center justify-center">
@@ -355,7 +355,7 @@ export function ThreadsBrowser({
                 <h1 className="truncate text-sm font-medium leading-tight">
                   {displayedAgent.name}
                 </h1>
-                <p className="flex flex-wrap items-center gap-2 truncate text-xs text-muted-foreground">
+                <p className="flex min-w-0 items-center gap-2 truncate text-xs leading-none text-muted-foreground">
                   <span>{harnessNames[displayedAgent.harnessId] || displayedAgent.harnessId}</span>
                   {displayedAgent.modelName && (
                     <span className="font-mono text-muted-foreground/80">
@@ -370,7 +370,7 @@ export function ThreadsBrowser({
               <h1 className="text-sm font-medium leading-tight">Threads</h1>
             </div>
           )}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {displayedAgent && (
               <Link
                 href={`/agents/${encodeURIComponent(displayedAgent.id)}`}

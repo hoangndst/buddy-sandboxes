@@ -7,12 +7,16 @@ import { ConsoleLayout } from "@/app/console-layout";
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
-import { MarkdownContent } from "@/components/markdown-content";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Separator } from "@/components/ui/separator";
+import { CopyButton } from "@/components/copy-button";
+import { ChatsIcon, PencilSimpleIcon } from "@phosphor-icons/react/dist/ssr";
+import { formatRelativeTime } from "@/lib/relative-time";
+import { AgentEnabledSwitch, AgentMarkdownCard, RemoveAgentButton } from "./agent-detail";
 import { getConsoleIdentity } from "@/lib/console-identity";
 import { attributionLabel } from "@/lib/credential-label";
 import { gatewayGet } from "@/lib/gateway";
@@ -54,11 +58,59 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
   const namespaceRole = currentIdentity?.activeNamespaceRole ?? "member";
   const canEdit = currentIdentity?.role === "admin" || (agent.ownerKind !== "platform" && Boolean(activeNamespace) && agent.ownerNamespace === activeNamespace && (agent.ownerKind !== "namespace" || namespaceRole === "owner" || namespaceRole === "admin"));
   const breadcrumb = <Breadcrumb className="min-w-0"><BreadcrumbList className="flex-nowrap whitespace-nowrap"><BreadcrumbItem><BreadcrumbLink render={<Link href="/agents"/>}>Agents</BreadcrumbLink></BreadcrumbItem><BreadcrumbSeparator/><BreadcrumbItem className="min-w-0 flex-1"><BreadcrumbPage className="truncate">{agent.name}</BreadcrumbPage></BreadcrumbItem></BreadcrumbList></Breadcrumb>;
-  return <ConsoleLayout breadcrumb={breadcrumb}><article className="mx-auto w-full max-w-7xl">
-    <header className="mb-8 flex flex-wrap items-start justify-between gap-4 border-b pb-6"><div className="min-w-0"><div className="mb-3 flex items-center gap-2"><HarnessIcon id={agent.harnessId}/><span className="text-sm text-muted-foreground">{harnessNames[agent.harnessId] || agent.harnessId}</span><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></div><h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{agent.name}</h1><p className="mt-2 wrap-anywhere font-mono text-xs text-muted-foreground">{agent.id}</p></div><div className="flex flex-wrap gap-2"><ExportAgent agent={agent}/><Button variant="outline" nativeButton={false} render={<Link href={"/threads?agent="+encodeURIComponent(agent.id)}/>}>Threads</Button>{canEdit && <Button nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}>Edit</Button>}</div></header>
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
-      <section className="grid min-w-0 gap-6" aria-label="Agent instructions">{agent.description && <section className="min-w-0" aria-labelledby="agent-description-heading"><h2 id="agent-description-heading" className="mb-4 text-base font-medium">Description</h2><Card className="min-w-0"><CardContent><div className="max-h-64 overflow-auto"><MarkdownContent content={agent.description}/></div></CardContent></Card></section>}{agent.systemPrompt && <section className="min-w-0" aria-labelledby="agent-prompt-heading"><h2 id="agent-prompt-heading" className="mb-4 text-base font-medium">System prompt</h2><Card className="min-w-0"><CardContent><div className="max-h-[32rem] overflow-auto"><MarkdownContent content={agent.systemPrompt}/></div></CardContent></Card></section>}{agent.verificationCommand && <Card><CardHeader><CardTitle>Verification command</CardTitle></CardHeader><CardContent><code className="block break-all font-mono text-xs">{agent.verificationCommand}</code></CardContent></Card>}</section>
-      <aside className="min-w-0" aria-label="Agent configuration"><Card><CardHeader><CardTitle>Configuration</CardTitle></CardHeader><CardContent><Table className="table-fixed"><TableBody>{[["Owner", agent.ownerKind === "namespace" ? "Namespace" : agent.ownerKind === "platform" ? "Platform" : "Personal"], ["Namespace", agent.ownerNamespace || "-"], ...(attributionLabel(agent) ? [["Created by", attributionLabel(agent)]] : []), ["Provider credential", <CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/>], ["Model", agent.modelName ? <code key="model" className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : "-"], ["Max steps", agent.maxSteps ?? "-"], ["Timeout", agent.timeoutSeconds ? formatDuration(agent.timeoutSeconds) : "-"], ["Verification timeout", agent.verificationTimeoutSeconds ? formatDuration(agent.verificationTimeoutSeconds) : "-"]].map(([label, value]) => <TableRow key={String(label)}><TableCell className="whitespace-normal pl-0 text-muted-foreground">{label}</TableCell><TableCell className="wrap-anywhere whitespace-normal pr-0 text-right">{value}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card></aside>
+  const ownerLabel = agent.ownerKind === "namespace" ? "Namespace" : agent.ownerKind === "platform" ? "Platform" : "Personal";
+  const rows: [string, React.ReactNode][] = [
+    ["Owner", ownerLabel],
+    ["Namespace", agent.ownerNamespace || "-"],
+    ...(attributionLabel(agent) ? [["Created by", attributionLabel(agent)] as [string, React.ReactNode]] : []),
+    ["Credential", <CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/>],
+    ["Model", agent.modelName ? <code key="model" className="font-mono">{agent.modelName}</code> : "Runtime default"],
+    ["Max steps", agent.maxSteps ?? "-"],
+    ["Timeout", agent.timeoutSeconds ? formatDuration(agent.timeoutSeconds) : "-"],
+    ["Verify timeout", agent.verificationTimeoutSeconds ? formatDuration(agent.verificationTimeoutSeconds) : "-"],
+  ];
+  const activity: [string, React.ReactNode][] = [
+    ...(agent.threadCount !== undefined ? [["Threads", agent.threadCount.toLocaleString()] as [string, React.ReactNode]] : []),
+    ...(agent.taskCount !== undefined ? [["Tasks", agent.taskCount.toLocaleString()] as [string, React.ReactNode]] : []),
+    ...(agent.lastActiveAt ? [["Last active", <span key="active" title={new Date(agent.lastActiveAt).toLocaleString()}>{formatRelativeTime(agent.lastActiveAt)}</span>] as [string, React.ReactNode]] : []),
+  ];
+  const hasInstructions = Boolean(agent.description || agent.systemPrompt || agent.verificationCommand);
+  return <ConsoleLayout breadcrumb={breadcrumb}><article className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+    <header className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex min-w-0 flex-col gap-2">
+        <div className="flex items-center gap-2"><HarnessIcon id={agent.harnessId}/><span className="text-sm text-muted-foreground">{harnessNames[agent.harnessId] || agent.harnessId}</span><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></div>
+        <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{agent.name}</h1>
+        <p className="wrap-anywhere font-mono text-xs text-muted-foreground">{agent.id}</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <ExportAgent agent={agent}/>
+        <Button variant="outline" nativeButton={false} render={<Link href={"/threads?agent="+encodeURIComponent(agent.id)}/>}><ChatsIcon data-icon="inline-start" aria-hidden="true"/>Threads</Button>
+        {canEdit && <Button nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}><PencilSimpleIcon data-icon="inline-start" aria-hidden="true"/>Edit</Button>}
+      </div>
+    </header>
+    <Separator />
+    <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+      <section className="flex min-w-0 flex-col gap-6" aria-label="Agent instructions">
+        {agent.description && <AgentMarkdownCard title="Description" content={agent.description}/>}
+        {agent.systemPrompt && <AgentMarkdownCard title="System prompt" content={agent.systemPrompt} source/>}
+        {agent.verificationCommand && <Card><CardHeader><CardTitle>Verification command</CardTitle><CardAction><CopyButton value={agent.verificationCommand} label="Command"/></CardAction></CardHeader><CardContent><code className="block break-all font-mono text-xs">{agent.verificationCommand}</code></CardContent></Card>}
+        {!hasInstructions && <Empty className="border"><EmptyHeader><EmptyTitle>No instructions yet</EmptyTitle></EmptyHeader>{canEdit && <EmptyContent><Button variant="outline" nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}>Add instructions</Button></EmptyContent>}</Empty>}
+      </section>
+      <aside className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-4" aria-label="Agent configuration">
+        <Card>
+          <CardHeader><CardTitle>Details</CardTitle></CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            {canEdit && <><AgentEnabledSwitch id={agent.id} enabled={agent.enabled !== false}/><Separator /></>}
+            <dl className="flex flex-col gap-3 text-xs">
+              {rows.map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 truncate text-right">{value}</dd></div>)}
+            </dl>
+            {activity.length > 0 && <><Separator /><dl className="flex flex-col gap-3 text-xs">
+              {activity.map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 truncate font-mono tabular-nums">{value}</dd></div>)}
+            </dl></>}
+          </CardContent>
+          {canEdit && <CardFooter><RemoveAgentButton id={agent.id} name={agent.name}/></CardFooter>}
+        </Card>
+      </aside>
     </div>
   </article></ConsoleLayout>;
 }

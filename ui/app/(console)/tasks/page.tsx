@@ -17,5 +17,5 @@ export default async function TasksPage() {
   if (!namespace) redirect("/");
   const role = identity?.activeNamespaceRole ?? "member";
   const canManageNamespace = role === "owner" || role === "admin" || identity?.role === "admin";
-  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><TasksConsole namespace={namespace} userId={identity?.id} canManageNamespace={canManageNamespace}/></div></ConsoleLayout>;
+  return <ConsoleLayout><TasksConsole namespace={namespace} userId={identity?.id} canManageNamespace={canManageNamespace}/></ConsoleLayout>;
 }

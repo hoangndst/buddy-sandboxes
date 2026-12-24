@@ -4,19 +4,23 @@ import { StatusBadge } from "@/components/status-badge";
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Plus } from "@phosphor-icons/react";
+import { DotsThreeIcon, Plus } from "@phosphor-icons/react";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 export type Harness = {
   id: string;
@@ -92,15 +96,195 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
     finally { setBusy(false); }
   }
 
-  return <div className="flex min-w-0 flex-col gap-6"><header className="flex flex-wrap items-center justify-between gap-3"><h1 className="text-3xl font-medium tracking-tight">Runtimes</h1><Button size="sm" onClick={openCreate}><Plus data-icon="inline-start" aria-hidden="true"/>Add runtime</Button></header>{harnesses.length ? <div className="min-w-0 border"><Table className="min-w-[760px]"><TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead>Image</TableHead><TableHead>Provider</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Actions</TableHead></TableRow></TableHeader><TableBody>{harnesses.map((item) => <TableRow key={item.id}><TableCell><div className="flex items-center gap-2"><HarnessIcon id={item.id}/><span>{item.name || harnessNames[item.id] || item.id}</span></div></TableCell><TableCell>{item.builtin ? "Built-in" : "Custom"}</TableCell><TableCell className="max-w-80 truncate text-muted-foreground">{item.image}</TableCell><TableCell>{item.provider || "-"}</TableCell><TableCell><StatusBadge status={item.enabled ? "enabled" : "disabled"} label={item.enabled ? "Enabled" : "Disabled"}/></TableCell><TableCell className="text-right"><div className="flex justify-end gap-2"><Button size="sm" variant="outline" disabled={busy} onClick={() => openEdit(item)}>Edit</Button>{!item.builtin && <AlertDialog open={deleteTarget?.id === item.id} onOpenChange={(open) => setDeleteTarget(open ? item : null)}><AlertDialogTrigger render={<Button size="sm" variant="outline" disabled={busy}/>}>Delete</AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Delete {item.name || item.id}?</AlertDialogTitle><AlertDialogDescription>This removes the runtime from all namespaces. Agents and active runs must stop using it first.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>Delete runtime</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</div></TableCell></TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>No runtimes</EmptyTitle><EmptyDescription>Add a runtime before creating agents.</EmptyDescription></EmptyHeader></Empty>}
-    <Dialog open={dialogOpen} onOpenChange={setDialogOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{editing ? `Edit ${editing.name || editing.id}` : "Add runtime"}</DialogTitle><DialogDescription>{editing?.builtin ? "You can change the image or turn this runtime on or off." : editing ? "Image, entrypoint and provider are fixed after creation." : "Choose the image agents will run in."}</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={save}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
-      {!editing && <Field><FieldLabel htmlFor="harness-name">Name</FieldLabel><Input id="harness-name" value={name} onChange={(event) => setName(event.target.value)} required/></Field>}
-      {(!editing || editing.builtin) ? <Field><FieldLabel htmlFor="harness-image">Image</FieldLabel><Input id="harness-image" value={image} onChange={(event) => setImage(event.target.value)} placeholder="registry.example.com/agent@sha256:…" required/><FieldDescription>Use a digest-pinned image reference.</FieldDescription></Field> : <Field><FieldLabel>Image</FieldLabel><p className="break-all text-sm text-muted-foreground">{editing.image}</p></Field>}
-      {!editing && <Field><FieldLabel htmlFor="harness-entrypoint">Entrypoint</FieldLabel><Input id="harness-entrypoint" value={entrypoint} onChange={(event) => setEntrypoint(event.target.value)} placeholder="/usr/local/bin/buddy-agent"/></Field>}
-      {!editing && <Field><FieldLabel htmlFor="harness-provider">Provider</FieldLabel><Select items={{ none: "No fixed provider", openai: "OpenAI compatible", anthropic: "Anthropic compatible" }} value={provider} onValueChange={(value) => { if (value) setProvider(value); }}><SelectTrigger id="harness-provider" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="none">No fixed provider</SelectItem><SelectItem value="openai">OpenAI compatible</SelectItem><SelectItem value="anthropic">Anthropic compatible</SelectItem></SelectGroup></SelectContent></Select></Field>}
-      {!editing?.builtin && <Field><FieldLabel htmlFor="harness-workspace">Requires persistent workspace</FieldLabel><Select items={{ true: "Yes", false: "No" }} value={requiresWorkspace} onValueChange={(value) => { if (value) setRequiresWorkspace(value); }}><SelectTrigger id="harness-workspace" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="true">Yes</SelectItem><SelectItem value="false">No</SelectItem></SelectGroup></SelectContent></Select></Field>}
-      {!editing?.builtin && <><Field><FieldLabel htmlFor="harness-models">Allowed models</FieldLabel><Textarea id="harness-models" value={modelAllowlist} onChange={(event) => setModelAllowlist(event.target.value)} rows={3}/><FieldDescription>Leave empty to allow any model.</FieldDescription></Field><Field><FieldLabel htmlFor="harness-namespaces">Allowed namespaces</FieldLabel><Textarea id="harness-namespaces" value={allowedNamespaces} onChange={(event) => setAllowedNamespaces(event.target.value)} rows={3}/><FieldDescription>Leave empty to allow any namespace.</FieldDescription></Field></>}
-      <Field><FieldLabel htmlFor="harness-enabled">Status</FieldLabel><Select items={{ true: "Enabled", false: "Disabled" }} value={enabled} onValueChange={(value) => { if (value) setEnabled(value); }}><SelectTrigger id="harness-enabled" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="true">Enabled</SelectItem><SelectItem value="false">Disabled</SelectItem></SelectGroup></SelectContent></Select></Field>
-      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : editing ? "Save runtime" : "Add runtime"}</Button></DialogFooter></form></DialogContent></Dialog>
-  </div>;
+  const customEdit = Boolean(editing && !editing.builtin);
+
+  return (
+    <div className="flex min-w-0 flex-col gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <h1 className="text-3xl font-medium tracking-tight">Runtimes</h1>
+        <Button onClick={openCreate}>
+          <Plus data-icon="inline-start" aria-hidden="true" />
+          Add runtime
+        </Button>
+      </header>
+      {harnesses.length ? (
+        <div className="min-w-0 overflow-x-auto border">
+          <Table className="min-w-[48rem]" aria-label="Runtimes">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Image</TableHead>
+                <TableHead>Provider</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {harnesses.map((item) => (
+                <TableRow key={item.id}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <HarnessIcon id={item.id} />
+                      <span>{item.name || harnessNames[item.id] || item.id}</span>
+                    </div>
+                  </TableCell>
+                  <TableCell>{item.builtin ? "Built-in" : "Custom"}</TableCell>
+                  <TableCell className="max-w-80 truncate text-muted-foreground" title={item.image}>{item.image}</TableCell>
+                  <TableCell>{item.provider || "-"}</TableCell>
+                  <TableCell>
+                    <StatusBadge status={item.enabled ? "enabled" : "disabled"} label={item.enabled ? "Enabled" : "Disabled"} />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${item.name || item.id}`} disabled={busy} />}>
+                        <DotsThreeIcon weight="bold" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuGroup>
+                          <DropdownMenuItem onClick={() => openEdit(item)}>Edit</DropdownMenuItem>
+                        </DropdownMenuGroup>
+                        {!item.builtin && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuGroup>
+                              <DropdownMenuItem variant="destructive" onClick={() => setDeleteTarget(item)}>Delete</DropdownMenuItem>
+                            </DropdownMenuGroup>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      ) : (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle>No runtimes</EmptyTitle>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button onClick={openCreate}>
+              <Plus data-icon="inline-start" aria-hidden="true" />
+              Add runtime
+            </Button>
+          </EmptyContent>
+        </Empty>
+      )}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open && !busy) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteTarget?.name || deleteTarget?.id}?</AlertDialogTitle>
+            <AlertDialogDescription>This removes the runtime from all namespaces. Agents and active runs must stop using it first.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+              {busy && <Spinner data-icon="inline-start" />}
+              Delete runtime
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:w-[calc(100%-2rem)] sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{editing ? `Edit ${editing.name || editing.id}` : "Add runtime"}</DialogTitle>
+            <DialogDescription>
+              {editing?.builtin ? "You can change the image or turn this runtime on or off." : editing ? "Image, entrypoint, and provider are fixed after creation." : "Choose the image agents will run in."}
+            </DialogDescription>
+          </DialogHeader>
+          <form className="flex min-h-0 flex-1 flex-col" onSubmit={save}>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-2">
+              <FieldGroup className="pb-4">
+                {!editing && <Field><FieldLabel htmlFor="harness-name">Name</FieldLabel><Input id="harness-name" value={name} onChange={(event) => setName(event.target.value)} required /></Field>}
+                {(!editing || editing.builtin) ? (
+                  <Field>
+                    <FieldLabel htmlFor="harness-image">Image</FieldLabel>
+                    <Input id="harness-image" value={image} onChange={(event) => setImage(event.target.value)} placeholder="registry.example.com/agent@sha256:…" required />
+                    <FieldDescription>Use a digest-pinned image reference.</FieldDescription>
+                  </Field>
+                ) : (
+                  <Field>
+                    <FieldLabel>Image</FieldLabel>
+                    <p className="break-all text-sm text-muted-foreground">{editing?.image}</p>
+                  </Field>
+                )}
+                {!editing && <Field><FieldLabel htmlFor="harness-entrypoint">Entrypoint</FieldLabel><Input id="harness-entrypoint" value={entrypoint} onChange={(event) => setEntrypoint(event.target.value)} placeholder="/usr/local/bin/buddy-agent" /></Field>}
+                {!editing && (
+                  <Field>
+                    <FieldLabel htmlFor="harness-provider">Provider</FieldLabel>
+                    <Select items={{ none: "No fixed provider", openai: "OpenAI compatible", anthropic: "Anthropic compatible" }} value={provider} onValueChange={(value) => { if (value) setProvider(value); }}>
+                      <SelectTrigger id="harness-provider" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="none">No fixed provider</SelectItem>
+                          <SelectItem value="openai">OpenAI compatible</SelectItem>
+                          <SelectItem value="anthropic">Anthropic compatible</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+                {(!editing || customEdit) && (
+                  <Field>
+                    <FieldLabel>Requires persistent workspace</FieldLabel>
+                    <ToggleGroup
+                      aria-label="Requires persistent workspace"
+                      value={[requiresWorkspace]}
+                      onValueChange={(values) => { const next = values[0]; if (next === "true" || next === "false") setRequiresWorkspace(next); }}
+                      variant="outline"
+                      size="sm"
+                      spacing={0}
+                    >
+                      <ToggleGroupItem value="true">Yes</ToggleGroupItem>
+                      <ToggleGroupItem value="false">No</ToggleGroupItem>
+                    </ToggleGroup>
+                  </Field>
+                )}
+                {(!editing || customEdit) && (
+                  <>
+                    <Field>
+                      <FieldLabel htmlFor="harness-models">Allowed models</FieldLabel>
+                      <Textarea id="harness-models" value={modelAllowlist} onChange={(event) => setModelAllowlist(event.target.value)} rows={3} />
+                      <FieldDescription>Leave empty to allow any model.</FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="harness-namespaces">Allowed namespaces</FieldLabel>
+                      <Textarea id="harness-namespaces" value={allowedNamespaces} onChange={(event) => setAllowedNamespaces(event.target.value)} rows={3} />
+                      <FieldDescription>Leave empty to allow any namespace.</FieldDescription>
+                    </Field>
+                  </>
+                )}
+                <Field>
+                  <FieldLabel>Status</FieldLabel>
+                  <ToggleGroup
+                    aria-label="Runtime status"
+                    value={[enabled]}
+                    onValueChange={(values) => { const next = values[0]; if (next === "true" || next === "false") setEnabled(next); }}
+                    variant="outline"
+                    size="sm"
+                    spacing={0}
+                  >
+                    <ToggleGroupItem value="true">Enabled</ToggleGroupItem>
+                    <ToggleGroupItem value="false">Disabled</ToggleGroupItem>
+                  </ToggleGroup>
+                </Field>
+              </FieldGroup>
+            </div>
+            <Separator />
+            <DialogFooter className="pt-4">
+              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={busy}>
+                {busy && <Spinner data-icon="inline-start" />}
+                {busy ? "Saving" : editing ? "Save runtime" : "Add runtime"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
 }

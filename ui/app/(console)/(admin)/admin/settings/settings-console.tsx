@@ -19,7 +19,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { DotsThree, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
+import { DotsThree, MagnifyingGlassIcon, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -46,6 +46,8 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
   SelectContent,
@@ -451,9 +453,9 @@ export function AdminSettingsConsole() {
                   if (settings.provisioningEnabled && !provEnabled) setDisableProvisioning(true);
                   else void saveSettings();
                 }}
-                className="grid gap-4"
+                className="flex flex-col gap-4"
               >
-                <div className="grid gap-4 sm:grid-cols-4">
+                <FieldGroup className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <Field>
                     <FieldLabel htmlFor="sys-default-quota">Default namespace quota</FieldLabel>
                     <Input
@@ -488,10 +490,11 @@ export function AdminSettingsConsole() {
                     <FieldLabel htmlFor="sys-prov-enabled">Provisioning enabled</FieldLabel>
                     <Switch id="sys-prov-enabled" checked={provEnabled} onCheckedChange={setProvEnabled} />
                   </Field>
-                </div>
+                </FieldGroup>
                 <div className="flex justify-end">
                   <Button type="submit" disabled={busy !== ""}>
-                    {busy === "admin/settings" ? "Saving…" : "Save settings"}
+                    {busy === "admin/settings" && <Spinner data-icon="inline-start" />}
+                    {busy === "admin/settings" ? "Saving" : "Save settings"}
                   </Button>
                 </div>
               </form>
@@ -528,25 +531,29 @@ export function AdminSettingsConsole() {
         )}
       </TabsContent>
       <TabsContent value="users" className="grid min-w-0 gap-6">
-        <div className="flex flex-wrap justify-between gap-2">
-          <Input
-            type="search"
-            className="sm:max-w-sm"
-            value={search}
-            aria-label="Search users"
-            placeholder="Search by name, email, ID, or namespace"
-            onChange={(e) => {
-              setSearch(e.target.value);
-              table.setPageIndex(0);
-            }}
-          />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <InputGroup className="w-full sm:max-w-xs">
+            <InputGroupAddon>
+              <MagnifyingGlassIcon aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="search"
+              value={search}
+              aria-label="Search users"
+              placeholder="Search users"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                table.setPageIndex(0);
+              }}
+            />
+          </InputGroup>
           <Button onClick={() => setCreateOpen(true)}>
             <UserPlus data-icon="inline-start" aria-hidden="true" />
             Create user
           </Button>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogContent>
+          <DialogContent className="max-h-[min(90dvh,40rem)] overflow-y-auto sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Create user</DialogTitle>
               <DialogDescription>Choose an existing namespace.</DialogDescription>
@@ -599,15 +606,15 @@ export function AdminSettingsConsole() {
             Retry loading users
           </Button>
         ) : !table.getRowModel().rows.length ? (
-          <Empty>
+          <Empty className="border">
             <EmptyHeader>
               <EmptyTitle>{term ? "No matching users" : "No users"}</EmptyTitle>
             </EmptyHeader>
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 border">
-              <Table aria-label="Tenant users">
+            <div className="min-w-0 overflow-x-auto border">
+              <Table aria-label="Tenant users" className="min-w-[48rem]">
                 <TableHeader>
                   {table.getHeaderGroups().map((group) => (
                     <TableRow key={group.id}>
