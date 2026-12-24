@@ -336,6 +336,8 @@ func credentialMetadataToAPI(item credentials.Metadata) apiv1.CredentialMetadata
 		RequestsPerMinute:      item.RequestsPerMinute,
 		MaxConcurrent:          item.MaxConcurrent,
 		TokensPerMinute:        item.TokensPerMinute,
+		LastUsedAt:             item.LastUsedAt,
+		ExpiresAt:              item.ExpiresAt,
 		UpdatedAt:              item.UpdatedAt,
 		Attribution: apiv1.Attribution{
 			CreatedBy:            item.CreatedBy,

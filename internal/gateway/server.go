@@ -772,6 +772,12 @@ func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
 		resp.TasksTotal = tasksTotal
 		resp.TasksActive = tasksActive
 		resp.AgentsTotal = agentsTotal
+		series, err := s.loadOverviewSeries24h(r.Context(), ns)
+		if err != nil {
+			http.Error(w, "Unable to load overview series", http.StatusInternalServerError)
+			return
+		}
+		resp.Series24h = series
 	}
 
 	type nsCredLister interface {
@@ -795,6 +801,51 @@ func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) loadOverviewSeries24h(ctx context.Context, ns string) ([]apiv1.OverviewSeriesPoint, error) {
+	type overviewSeriesLister interface {
+		ListOverviewSeries24h(context.Context, string) ([]store.OverviewSeriesPoint, error)
+	}
+	if lister, ok := s.taskStore.(overviewSeriesLister); ok {
+		rows, err := lister.ListOverviewSeries24h(ctx, ns)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]apiv1.OverviewSeriesPoint, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, apiv1.OverviewSeriesPoint{
+				Timestamp: r.Timestamp,
+				Tasks:     r.Tasks,
+				Tokens:    r.Tokens,
+			})
+		}
+		return out, nil
+	}
+	nowHour := time.Now().UTC().Truncate(time.Hour)
+	out := make([]apiv1.OverviewSeriesPoint, 24)
+	for i := range 24 {
+		out[i] = apiv1.OverviewSeriesPoint{
+			Timestamp: nowHour.Add(time.Duration(i-23) * time.Hour),
+		}
+	}
+	tasks, err := s.taskStore.ListTasks(ctx, store.TaskFilter{Namespace: ns})
+	if err != nil {
+		return nil, err
+	}
+	start := out[0].Timestamp
+	for _, t := range tasks {
+		bucket := t.CreatedAt.UTC().Truncate(time.Hour)
+		if bucket.Before(start) || bucket.After(nowHour) {
+			continue
+		}
+		idx := int(bucket.Sub(start) / time.Hour)
+		if idx >= 0 && idx < len(out) {
+			out[idx].Tasks++
+			out[idx].Tokens += t.UsedInputTokens + t.UsedOutputTokens + t.UsedCachedTokens
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) countOverviewTasksAndAgents(ctx context.Context, ns string) (tasksTotal, tasksActive, agentsTotal int, err error) {

@@ -261,7 +261,22 @@ func (h *TaskHandlers) GetAgentHandler(w http.ResponseWriter, r *http.Request, i
 	principal, _ := PrincipalFromContext(r.Context())
 	ns, _ := TenantNamespaceFromContext(r.Context())
 
-	agent, err := h.store.GetAgent(r.Context(), id)
+	type agentInNamespaceGetter interface {
+		GetAgentInNamespace(context.Context, string, string) (*store.Agent, error)
+	}
+	var (
+		agent *store.Agent
+		err   error
+	)
+	if getter, ok := h.store.(agentInNamespaceGetter); ok {
+		scopeNS := ns
+		if principal.Role == roleAdmin {
+			scopeNS = ""
+		}
+		agent, err = getter.GetAgentInNamespace(r.Context(), id, scopeNS)
+	} else {
+		agent, err = h.store.GetAgent(r.Context(), id)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "Agent not found", http.StatusNotFound)
@@ -610,6 +625,9 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		MaxSteps:                   a.MaxSteps,
 		TimeoutSeconds:             a.TimeoutSeconds,
 		VerificationTimeoutSeconds: a.VerificationTimeoutSeconds,
+		ThreadCount:                a.ThreadCount,
+		TaskCount:                  a.TaskCount,
+		LastActiveAt:               a.LastActiveAt,
 		CreatedAt:                  a.CreatedAt,
 		UpdatedAt:                  a.UpdatedAt,
 		Attribution: apiv1.Attribution{

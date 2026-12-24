@@ -13,29 +13,32 @@ import (
 
 // Agent represents a persisted agent configuration.
 type Agent struct {
-	ID                         string    `json:"id"`
-	Name                       string    `json:"name"`
-	Description                string    `json:"description,omitempty"`
-	HarnessType                string    `json:"harnessType,omitempty"`
-	HarnessID                  *string   `json:"harnessId,omitempty"`
-	OwnerKind                  string    `json:"ownerKind,omitempty"`
-	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
-	CredentialID               *string   `json:"credentialId,omitempty"`
-	CredentialName             *string   `json:"credentialName,omitempty"`
-	CredentialService          *string   `json:"credentialService,omitempty"`
-	Enabled                    bool      `json:"enabled"`
-	ModelName                  string    `json:"modelName"`
-	SystemPrompt               string    `json:"systemPrompt,omitempty"`
-	VerificationCommand        string    `json:"verificationCommand,omitempty"`
-	MaxSteps                   int       `json:"maxSteps"`
-	TimeoutSeconds             int       `json:"timeoutSeconds"`
-	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
-	CreatedAt                  time.Time `json:"createdAt"`
-	UpdatedAt                  time.Time `json:"updatedAt"`
-	CreatedBy                  string    `json:"createdBy,omitempty"`
-	CreatedByDisplayName       string    `json:"createdByDisplayName,omitempty"`
-	UpdatedBy                  string    `json:"updatedBy,omitempty"`
-	UpdatedByDisplayName       string    `json:"updatedByDisplayName,omitempty"`
+	ID                         string     `json:"id"`
+	Name                       string     `json:"name"`
+	Description                string     `json:"description,omitempty"`
+	HarnessType                string     `json:"harnessType,omitempty"`
+	HarnessID                  *string    `json:"harnessId,omitempty"`
+	OwnerKind                  string     `json:"ownerKind,omitempty"`
+	OwnerNamespace             string     `json:"ownerNamespace,omitempty"`
+	CredentialID               *string    `json:"credentialId,omitempty"`
+	CredentialName             *string    `json:"credentialName,omitempty"`
+	CredentialService          *string    `json:"credentialService,omitempty"`
+	Enabled                    bool       `json:"enabled"`
+	ModelName                  string     `json:"modelName"`
+	SystemPrompt               string     `json:"systemPrompt,omitempty"`
+	VerificationCommand        string     `json:"verificationCommand,omitempty"`
+	MaxSteps                   int        `json:"maxSteps"`
+	TimeoutSeconds             int        `json:"timeoutSeconds"`
+	VerificationTimeoutSeconds int        `json:"verificationTimeoutSeconds"`
+	ThreadCount                int        `json:"threadCount"`
+	TaskCount                  int        `json:"taskCount"`
+	LastActiveAt               *time.Time `json:"lastActiveAt,omitempty"`
+	CreatedAt                  time.Time  `json:"createdAt"`
+	UpdatedAt                  time.Time  `json:"updatedAt"`
+	CreatedBy                  string     `json:"createdBy,omitempty"`
+	CreatedByDisplayName       string     `json:"createdByDisplayName,omitempty"`
+	UpdatedBy                  string     `json:"updatedBy,omitempty"`
+	UpdatedByDisplayName       string     `json:"updatedByDisplayName,omitempty"`
 }
 
 // AgentUpdate describes fields to patch on an existing agent.
@@ -56,9 +59,20 @@ type AgentUpdate struct {
 
 const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at, COALESCE(created_by, '') AS created_by, COALESCE(updated_by, '') AS updated_by`
 
-const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
+const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, COALESCE(th_agg.cnt, 0), COALESCE(tk_agg.cnt, 0), CASE WHEN th_agg.last_at IS NULL THEN tk_agg.last_at WHEN tk_agg.last_at IS NULL THEN th_agg.last_at ELSE GREATEST(th_agg.last_at, tk_agg.last_at) END, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
 
-const agentEnrichedJoin = `LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github' LEFT JOIN users cu ON cu.id = a.created_by LEFT JOIN users uu ON uu.id = a.updated_by`
+func agentEnrichedJoinForNS(nsExpr string) string {
+	return fmt.Sprintf(
+		`LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github' `+
+			`LEFT JOIN users cu ON cu.id = a.created_by `+
+			`LEFT JOIN users uu ON uu.id = a.updated_by `+
+			`LEFT JOIN LATERAL (SELECT COUNT(*)::int AS cnt, MAX(COALESCE(last_task_at, updated_at)) AS last_at FROM threads WHERE agent_id = a.id AND (%s = '' OR namespace = %s)) th_agg ON true `+
+			`LEFT JOIN LATERAL (SELECT COUNT(*)::int AS cnt, MAX(updated_at) AS last_at FROM tasks WHERE agent_id = a.id AND (%s = '' OR namespace = %s)) tk_agg ON true`,
+		nsExpr, nsExpr, nsExpr, nsExpr,
+	)
+}
+
+var agentEnrichedJoin = agentEnrichedJoinForNS("''")
 
 func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
@@ -116,7 +130,7 @@ func scanEnrichedAgent(row pgx.Row) (*Agent, error) {
 	err := row.Scan(
 		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &credName, &credService, &agent.Enabled,
 		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
-		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.ThreadCount, &agent.TaskCount, &agent.LastActiveAt, &agent.CreatedAt, &agent.UpdatedAt,
 		&agent.CreatedBy, &agent.CreatedByDisplayName, &agent.UpdatedBy, &agent.UpdatedByDisplayName,
 	)
 	if err != nil {
@@ -203,9 +217,16 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 	return nil
 }
 
-// GetAgent retrieves an agent by ID.
+// GetAgent retrieves an agent by ID with platform-wide activity aggregates.
 func (p *Postgres) GetAgent(ctx context.Context, id string) (*Agent, error) {
-	agent, err := scanEnrichedAgent(p.Pool.QueryRow(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+agentEnrichedJoin+` WHERE a.id = $1`, id))
+	return p.GetAgentInNamespace(ctx, id, "")
+}
+
+// GetAgentInNamespace retrieves an agent by ID, scoping activity aggregates to namespace when non-empty.
+func (p *Postgres) GetAgentInNamespace(ctx context.Context, id, namespace string) (*Agent, error) {
+	ns := strings.TrimSpace(namespace)
+	join := agentEnrichedJoinForNS("$2")
+	agent, err := scanEnrichedAgent(p.Pool.QueryRow(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+join+` WHERE a.id = $1`, id, ns))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -290,7 +311,13 @@ func (p *Postgres) ListAgentsFiltered(ctx context.Context, filter AgentFilter) (
 		args = append(args, filter.Offset)
 		suffix += fmt.Sprintf(" OFFSET $%d", len(args))
 	}
-	return p.listAgents(ctx, suffix, args...)
+	activityNS := strings.TrimSpace(filter.OwnerNamespace)
+	if activityNS == "" {
+		activityNS = strings.TrimSpace(filter.Namespace)
+	}
+	args = append(args, activityNS)
+	nsPlaceholder := fmt.Sprintf("$%d", len(args))
+	return p.listAgentsWithJoin(ctx, agentEnrichedJoinForNS(nsPlaceholder), suffix, args...)
 }
 
 // CountAgentsFiltered returns the total number of agents matching filter, ignoring cursor, limit, and offset.
@@ -320,7 +347,11 @@ func (p *Postgres) ListAdminAgents(ctx context.Context, filter TaskFilter) ([]Ag
 }
 
 func (p *Postgres) listAgents(ctx context.Context, suffix string, args ...any) ([]Agent, error) {
-	rows, err := p.Pool.Query(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+agentEnrichedJoin+suffix, args...)
+	return p.listAgentsWithJoin(ctx, agentEnrichedJoin, suffix, args...)
+}
+
+func (p *Postgres) listAgentsWithJoin(ctx context.Context, joinSQL, suffix string, args ...any) ([]Agent, error) {
+	rows, err := p.Pool.Query(ctx, `SELECT `+agentEnrichedCols+` FROM agents a `+joinSQL+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}
