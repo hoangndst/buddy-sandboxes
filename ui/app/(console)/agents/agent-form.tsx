@@ -10,16 +10,21 @@ import { gatewayClientFetch } from "@/lib/gateway-client";
 import { resolveHarnessProvider } from "@/lib/harness-provider";
 import { resolveApiModeCompatibility } from "@/lib/api-mode-compat";
 import { readGatewayError } from "@/lib/gateway-error";
-import { CaretDown } from "@phosphor-icons/react";
+import { CaretDown, Warning } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { MarkdownField } from "@/components/markdown-field";
 import { toast } from "@/components/ui/toast";
 
@@ -33,6 +38,15 @@ type HarnessSummary = {
   preferredApiMode?: string;
 };
 
+function SectionLegend({ step, title }: { step: number; title: string }) {
+  return (
+    <FieldLegend className="flex items-center gap-2">
+      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
+      {title}
+    </FieldLegend>
+  );
+}
+
 export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean }) {
   const router = useRouter();
   const [harnesses, setHarnesses] = useState<HarnessSummary[]>();
@@ -41,6 +55,8 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   const [credentialId, setCredentialId] = useState(agent?.credentialId ?? "");
   const [ownerKind, setOwnerKind] = useState(agent?.ownerKind ?? (namespace ? "namespace" : "platform"));
   const [enabled, setEnabled] = useState(agent?.enabled !== false);
+  const [name, setName] = useState(agent?.name ?? "");
+  const [modelName, setModelName] = useState(agent?.modelName ?? "");
   const [description, setDescription] = useState(agent?.description ?? "");
   const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt ?? "");
   const [busy, setBusy] = useState(false);
@@ -129,33 +145,185 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
         : null,
     [selectedCredential, selectedHarness],
   );
-  const ownerChoices = !agent && canManage && namespace ? ["platform", "namespace"] : [];
-  return <form className="grid grid-cols-1 gap-8" onSubmit={save}>
-    <FieldGroup>
-      <FieldSet className="min-w-0"><FieldLegend>Agent</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-name">Name</FieldLabel><Input id="agent-name" name="name" defaultValue={agent?.name} required/></Field>{agent && <Field orientation="horizontal" className="min-h-9 items-center justify-between sm:translate-y-3 sm:self-center"><FieldLabel htmlFor="agent-enabled">Enabled</FieldLabel><Switch id="agent-enabled" checked={enabled} onCheckedChange={setEnabled}/></Field>}{!agent && <Field><FieldLabel htmlFor="agent-id">ID (optional)</FieldLabel><Input id="agent-id" name="id"/></Field>}</div></FieldSet>
-      <FieldSet className="min-w-0"><FieldLegend>Runtime</FieldLegend><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field><FieldLabel htmlFor="agent-harness">Runtime</FieldLabel>{harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : <><Select value={harnessId} onValueChange={(value) => { if (value) { setHarnessId(value); setCredentialId(""); } }}><SelectTrigger id="agent-harness" className="w-full"><SelectValue placeholder="Choose a runtime">{harnessId && <><HarnessIcon id={harnessId}/>{choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId}</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{choices.map(([id, name]) => <SelectItem key={id} value={id} disabled={!harnesses.some(h => h.id === id)}><HarnessIcon id={id}/>{name}</SelectItem>)}</SelectGroup></SelectContent></Select></>}</Field><Field><FieldLabel htmlFor="agent-model">Model name (optional)</FieldLabel><Input id="agent-model" name="modelName" defaultValue={agent?.modelName} placeholder="Optional default model"/></Field>
-        {ownerKind !== "platform" && <Field><FieldLabel htmlFor="agent-credential">Provider credential (optional)</FieldLabel>{credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
-          <CredentialSelect
-            id="agent-credential"
-            value={credentialId}
-            onChange={setCredentialId}
-            credentials={compatibleCredentials}
-            defaultLabel="No credential assigned" binding={agent}
-          />
-        )}{apiModeCompat?.status === "incompatible" ? <FieldDescription className="text-amber-700 dark:text-amber-300" role="alert">{apiModeCompat.reason}</FieldDescription> : <FieldDescription>Leave blank to choose a credential when starting a task.</FieldDescription>}</Field>}
-        {ownerChoices.length > 0 && <Field><FieldLabel htmlFor="agent-owner-kind">Agent ownership</FieldLabel><Select items={{ namespace: "Namespace", platform: "Platform" }} value={ownerKind} onValueChange={(value) => { if (value) { setOwnerKind(value); setCredentialId(""); } }}><SelectTrigger id="agent-owner-kind" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup>{ownerChoices.map((kind) => <SelectItem key={kind} value={kind}>{kind === "platform" ? "Platform" : "Namespace"}</SelectItem>)}</SelectGroup></SelectContent></Select><FieldDescription>{ownerKind === "namespace" ? "Namespace members can use this agent." : "Available across the platform."}</FieldDescription></Field>}
-      </div></FieldSet>
-      <FieldSet className="min-w-0"><FieldLegend>Instructions</FieldLegend>
-        <MarkdownField id="agent-description" label="Description" value={description} onChange={setDescription} rows={2} />
-        <MarkdownField id="agent-system-prompt" label="System prompt" value={systemPrompt} onChange={setSystemPrompt} rows={4} />
-      </FieldSet>
-      <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
-        <CollapsibleTrigger render={<Button type="button" variant="ghost" className="w-full justify-between px-0" aria-expanded={advancedOpen}/>}>Advanced options <CaretDown aria-hidden="true"/></CollapsibleTrigger>
-        <CollapsibleContent className="mt-5 border-t pt-5">
-          <FieldSet className="min-w-0"><FieldLegend>Execution</FieldLegend><Field><FieldLabel htmlFor="agent-verification">Verification command</FieldLabel><Input id="agent-verification" name="verificationCommand" defaultValue={agent?.verificationCommand}/></Field><div className="grid grid-cols-1 gap-4 sm:grid-cols-3">{([ ["maxSteps", "Max steps"], ["timeoutSeconds", "Timeout (sec)"], ["verificationTimeoutSeconds", "Verify timeout (sec)"] ] as const).map(([key, label]) => <Field key={key}><FieldLabel htmlFor={`agent-${key}`}>{label}</FieldLabel><Input id={`agent-${key}`} name={key} type="number" min="1" defaultValue={agent?.[key]}/></Field>)}</div></FieldSet>
-        </CollapsibleContent>
-      </Collapsible>
-    </FieldGroup>
-    <div className="flex justify-end gap-2 border-t pt-4"><Button type="button" variant="outline" nativeButton={false} render={<Link href={agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents"}/>}>Cancel</Button><Button type="submit" disabled={busy || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>{busy ? "Saving…" : agent ? "Save changes" : "Create agent"}</Button></div>
-  </form>;
+  const ownerChoices = !agent && canManage && namespace ? ["namespace", "platform"] : [];
+  const runtimeLabel = harnessId ? choices.find(([id]) => id === harnessId)?.[1] || harnessNames[harnessId] || harnessId : "Not selected";
+  const summaryRows: [string, string][] = [
+    ["Runtime", runtimeLabel],
+    ["Model", modelName.trim() || "Runtime default"],
+    ["Credential", ownerKind === "platform" ? "None" : selectedCredential?.name ?? "Chosen per task"],
+    ["Access", ownerKind === "platform" ? "Platform" : "Namespace"],
+    ...(agent ? [["Status", enabled ? "Enabled" : "Disabled"] as [string, string]] : []),
+  ];
+  const cancelHref = agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents";
+
+  return (
+    <form onSubmit={save} className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+      <FieldGroup className="min-w-0">
+        <FieldSet className="min-w-0">
+          <SectionLegend step={1} title="Identity" />
+          <FieldDescription>Name the agent so teammates can find it when starting tasks.</FieldDescription>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="agent-name">Name</FieldLabel>
+              <Input id="agent-name" name="name" autoComplete="off" value={name} onChange={(event) => setName(event.target.value)} placeholder="Code reviewer" required/>
+            </Field>
+            {!agent && (
+              <Field>
+                <FieldLabel htmlFor="agent-id">ID (optional)</FieldLabel>
+                <Input id="agent-id" name="id" autoComplete="off" className="font-mono" placeholder="code-reviewer"/>
+              </Field>
+            )}
+          </div>
+          {agent && (
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel htmlFor="agent-enabled">Enabled</FieldLabel>
+                <FieldDescription>Disabled agents can&apos;t start new tasks.</FieldDescription>
+              </FieldContent>
+              <Switch id="agent-enabled" checked={enabled} onCheckedChange={setEnabled}/>
+            </Field>
+          )}
+        </FieldSet>
+
+        <Separator />
+
+        <FieldSet className="min-w-0">
+          <SectionLegend step={2} title="Runtime" />
+          <FieldDescription>Pick the harness that runs this agent&apos;s tasks.</FieldDescription>
+          {harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : (
+            <ToggleGroup
+              aria-label="Runtime"
+              value={harnessId ? [harnessId] : []}
+              onValueChange={(values) => { const next = values[0]; if (!next) return; setHarnessId(next); setCredentialId(""); }}
+              orientation="horizontal"
+              variant="outline"
+              spacing={2}
+              className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3"
+            >
+              {choices.map(([id, label]) => {
+                const harness = harnesses.find((item) => item.id === id);
+                return (
+                  <ToggleGroupItem key={id} value={id} disabled={!harness} className="h-14 justify-start gap-3 px-3">
+                    <HarnessIcon id={id}/>
+                    <span className="flex min-w-0 flex-col items-start">
+                      <span className="truncate">{label}</span>
+                      <span className="truncate text-muted-foreground">{harness ? harness.builtin ? "Built-in" : "Custom" : "Unavailable"}</span>
+                    </span>
+                  </ToggleGroupItem>
+                );
+              })}
+            </ToggleGroup>
+          )}
+          <Field>
+            <FieldLabel htmlFor="agent-model">Model name (optional)</FieldLabel>
+            <Input id="agent-model" name="modelName" autoComplete="off" className="font-mono sm:max-w-sm" value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="Runtime default"/>
+          </Field>
+        </FieldSet>
+
+        <Separator />
+
+        <FieldSet className="min-w-0">
+          <SectionLegend step={3} title="Access" />
+          <FieldDescription>Choose who can use this agent and which credential it runs with.</FieldDescription>
+          {ownerChoices.length > 0 && (
+            <Field>
+              <FieldLabel>Ownership</FieldLabel>
+              <ToggleGroup
+                aria-label="Ownership"
+                value={[ownerKind]}
+                onValueChange={(values) => { const next = values[0]; if (!next) return; setOwnerKind(next); setCredentialId(""); }}
+                variant="outline"
+                size="sm"
+                spacing={0}
+              >
+                {ownerChoices.map((kind) => <ToggleGroupItem key={kind} value={kind}>{kind === "platform" ? "Platform" : "Namespace"}</ToggleGroupItem>)}
+              </ToggleGroup>
+              <FieldDescription>{ownerKind === "namespace" ? "Namespace members can use this agent." : "Available across the platform."}</FieldDescription>
+            </Field>
+          )}
+          {ownerKind !== "platform" && (
+            <Field>
+              <FieldLabel htmlFor="agent-credential">Provider credential (optional)</FieldLabel>
+              {credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
+                <CredentialSelect
+                  id="agent-credential"
+                  value={credentialId}
+                  onChange={setCredentialId}
+                  credentials={compatibleCredentials}
+                  defaultLabel="No credential assigned"
+                  binding={agent}
+                  className="w-full sm:max-w-sm"
+                />
+              )}
+              <FieldDescription>Leave blank to choose a credential when starting a task.</FieldDescription>
+            </Field>
+          )}
+          {apiModeCompat?.status === "incompatible" && (
+            <Alert variant="warning">
+              <Warning aria-hidden="true"/>
+              <AlertDescription>{apiModeCompat.reason}</AlertDescription>
+            </Alert>
+          )}
+        </FieldSet>
+
+        <Separator />
+
+        <FieldSet className="min-w-0">
+          <SectionLegend step={4} title="Instructions" />
+          <FieldDescription>Markdown is supported. The system prompt is sent with every task.</FieldDescription>
+          <MarkdownField id="agent-description" label="Description" value={description} onChange={setDescription} rows={2} />
+          <MarkdownField id="agent-system-prompt" label="System prompt" value={systemPrompt} onChange={setSystemPrompt} rows={6} />
+        </FieldSet>
+
+        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <CollapsibleTrigger render={<Button type="button" variant="ghost" className="w-full justify-between px-0" aria-expanded={advancedOpen}/>}>Advanced options <CaretDown data-icon="inline-end" aria-hidden="true"/></CollapsibleTrigger>
+          <CollapsibleContent className="mt-5 flex flex-col gap-5">
+            <Separator />
+            <FieldSet className="min-w-0">
+              <FieldLegend>Execution</FieldLegend>
+              <Field>
+                <FieldLabel htmlFor="agent-verification">Verification command</FieldLabel>
+                <Input id="agent-verification" name="verificationCommand" className="font-mono" defaultValue={agent?.verificationCommand} placeholder="npm test"/>
+              </Field>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {([["maxSteps", "Max steps"], ["timeoutSeconds", "Timeout (sec)"], ["verificationTimeoutSeconds", "Verify timeout (sec)"]] as const).map(([key, label]) => (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={`agent-${key}`}>{label}</FieldLabel>
+                    <Input id={`agent-${key}`} name={key} type="number" min="1" defaultValue={agent?.[key]}/>
+                  </Field>
+                ))}
+              </div>
+            </FieldSet>
+          </CollapsibleContent>
+        </Collapsible>
+      </FieldGroup>
+
+      <div className="flex min-w-0 flex-col gap-2 lg:sticky lg:top-4">
+        <Card>
+          <CardHeader>
+            <CardTitle>Summary</CardTitle>
+            <CardAction className="max-w-32 truncate text-xs text-muted-foreground">{name.trim() || "Unnamed"}</CardAction>
+          </CardHeader>
+          <CardContent>
+            <dl className="flex flex-col gap-3 text-xs">
+              {summaryRows.map(([label, value]) => (
+                <div key={label} className="flex items-center justify-between gap-3">
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 truncate font-mono" title={value}>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </CardContent>
+          <CardFooter className="flex flex-col gap-2">
+            <Button type="submit" className="w-full" disabled={busy || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>
+              {busy && <Spinner data-icon="inline-start" />}
+              {busy ? "Saving…" : agent ? "Save changes" : "Create agent"}
+            </Button>
+            <Button type="button" className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref}/>}>Cancel</Button>
+          </CardFooter>
+        </Card>
+        {namespace && ownerKind !== "platform" && <p className="truncate text-center font-mono text-xs text-muted-foreground">{agent ? "Owned by" : "Creates in"} {agent?.ownerNamespace || namespace}</p>}
+      </div>
+    </form>
+  );
 }
