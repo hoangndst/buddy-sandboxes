@@ -64,7 +64,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
   const router = useRouter();
   const [status, setStatus] = useState<TerminalStatus>("connecting");
   const [attempt, setAttempt] = useState(0);
-  const [command, setCommand] = useState("/bin/bash");
+  const [command, setCommand] = useState("/bin/sh");
   const [starting, setStarting] = useState(false);
   const [fontSize, setFontSize] = useState(12);
   const [font, setFont] = useState<keyof typeof terminalFonts>("system");
@@ -257,7 +257,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
               <ToggleGroupItem key={shell.value} value={shell.value} className="font-mono">{shell.label}</ToggleGroupItem>
             ))}
           </ToggleGroup>
-          <FieldDescription>The shell must be installed in the container image. Use sh if bash is missing.</FieldDescription>
+          <FieldDescription>Must exist in the image.</FieldDescription>
         </Field>
       </CardContent>
       <CardFooter className="justify-end">

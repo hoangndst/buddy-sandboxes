@@ -13,10 +13,10 @@ export function ConsoleShell({ children, breadcrumb, fullWidth = false, mainId =
   return (
     <SidebarInset className={fullWidth ? "flex h-[calc(100svh-1rem)] min-h-0 min-w-0 flex-col overflow-hidden" : "flex min-h-svh min-w-0 flex-col"}>
       {mainId && <Button nativeButton={false} variant="outline" size="sm" render={<a href="#main-content" />} className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4">Skip to content</Button>}
-      <header className="flex h-14 min-w-0 shrink-0 items-center justify-between gap-2 px-4">
-        <div className="flex min-w-0 items-center gap-2 overflow-x-auto no-scrollbar">
+      <header className="flex h-12 min-w-0 shrink-0 items-center justify-between gap-2 px-4">
+        <div className="flex min-w-0 items-center gap-3 overflow-x-auto no-scrollbar">
           <SidebarTrigger className="-ml-1 shrink-0" />
-          <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto" />
+          <Separator orientation="vertical" className="data-vertical:h-4 data-vertical:self-auto" />
           {breadcrumb ?? <RouteBreadcrumb />}
         </div>
         <div className="flex shrink-0 items-center gap-2">

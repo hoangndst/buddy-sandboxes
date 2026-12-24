@@ -318,7 +318,7 @@ export function ThreadsBrowser({
                 title={collapsed ? agent.name : undefined}
                 aria-current={active ? "true" : undefined}
                 onClick={() => selectAgent(agent.id)}
-                className={cn("shrink-0 justify-start", collapsed && "md:justify-center")}
+                className={cn("shrink-0 justify-start text-left", collapsed && "md:justify-center")}
               >
                 <span className="flex size-5 shrink-0 items-center justify-center">
                   <HarnessIcon id={agent.harnessId} />

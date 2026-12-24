@@ -210,11 +210,10 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
       <FieldGroup className="min-w-0">
         <FieldSet>
           <SectionLegend step={1} title="Image" />
-          <FieldDescription>Select a prebuilt agent runtime or specify a custom container image.</FieldDescription>
           <Field>
             <FieldLabel htmlFor="name">Sandbox name</FieldLabel>
             <Input id="name" autoComplete="off" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxLength={63} value={name} onChange={(event) => setName(event.target.value)} placeholder="payments-dev"/>
-            <FieldDescription>Use lowercase letters, numbers, and hyphens. Start and end with a letter or number.</FieldDescription>
+            <FieldDescription>Lowercase letters, numbers, and hyphens.</FieldDescription>
           </Field>
             <ToggleGroup aria-label="Agent image" value={[imageChoice]} onValueChange={(values) => { const choice = values[0]; if (!choice) return; setImageChoice(choice); setCredentialId(""); if (choice === "codex" || choice === "opencode" || choice === "hermes") setProvider("openai"); if (choice === "claude") setProvider("anthropic"); if (choice === "custom") setProvider("none"); }} orientation="horizontal" variant="outline" spacing={2} className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
               <ToggleGroupItem value="codex" className="h-14 justify-start gap-3 px-3"><Image className="dark:invert" src="/codex.svg" alt="" width={22} height={22} unoptimized/><span className="flex flex-col items-start"><span>Codex</span><span className="text-muted-foreground">OpenAI</span></span></ToggleGroupItem>
@@ -231,17 +230,17 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
 
         <FieldSet>
           <SectionLegend step={2} title="Workspace" />
-          <FieldDescription>Storage is ephemeral. Clone a repository to start from existing code.</FieldDescription>
+          <FieldDescription>Storage is ephemeral.</FieldDescription>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="mount-path">Mount path</FieldLabel>
               <Input id="mount-path" autoComplete="off" className="font-mono" value={mountPath} onChange={(event) => setMountPath(event.target.value)} placeholder="/workspace"/>
-              <FieldDescription>Default working directory for agent tasks.</FieldDescription>
+              <FieldDescription>Also the working directory.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="git">Repository URL</FieldLabel>
               <Input id="git" type="url" autoComplete="url" value={gitUrl} onChange={(event) => setGitUrl(event.target.value)} placeholder="https://github.com/team/project.git"/>
-              <FieldDescription>Cloned into the mount path at startup.</FieldDescription>
+              <FieldDescription>Cloned into the mount path.</FieldDescription>
             </Field>
             {gitUrl && <Field><FieldLabel htmlFor="revision">Branch or revision</FieldLabel><Input id="revision" autoComplete="off" value={revision} onChange={(event) => setRevision(event.target.value)} placeholder="main"/></Field>}
           </div>
@@ -251,8 +250,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
 
         <FieldSet>
           <SectionLegend step={3} title="Credential" />
-          <FieldDescription>Bind a namespace model provider credential to this environment.</FieldDescription>
-            <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialId(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Set from the selected image. Change it to use another provider.</FieldDescription></Field>
+            <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialId(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select></Field>
             {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel>{providerCredentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
           <CredentialSelect
             id="credential-id"
@@ -261,25 +259,24 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
             credentials={availableCredentials}
             className="w-full sm:max-w-sm"
           />
-        )}<FieldDescription>If no keys are available, add one under Credentials.</FieldDescription></Field>}
+        )}</Field>}
         </FieldSet>
 
         <Separator />
 
         <FieldSet>
           <SectionLegend step={4} title="Network" />
-          <FieldDescription>Control egress from the sandbox. More rules are under Advanced options.</FieldDescription>
+          <FieldDescription>More rules under Advanced options.</FieldDescription>
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel htmlFor="network-web">Web access</FieldLabel>
-              <FieldDescription>Allow outbound HTTP and HTTPS requests to public endpoints.</FieldDescription>
+              <FieldDescription>Outbound HTTP and HTTPS.</FieldDescription>
             </FieldContent>
             <Switch id="network-web" checked={network.allowInternetWeb} onCheckedChange={(checked) => updateNetwork("allowInternetWeb", String(checked))}/>
           </Field>
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel htmlFor="network-dns">DNS</FieldLabel>
-              <FieldDescription>Resolve public and namespace hostnames inside the sandbox.</FieldDescription>
             </FieldContent>
             <Switch id="network-dns" checked={network.allowDNS} onCheckedChange={(checked) => updateNetwork("allowDNS", String(checked))}/>
           </Field>

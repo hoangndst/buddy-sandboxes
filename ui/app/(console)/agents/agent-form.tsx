@@ -161,7 +161,6 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
       <FieldGroup className="min-w-0">
         <FieldSet className="min-w-0">
           <SectionLegend step={1} title="Identity" />
-          <FieldDescription>Name the agent so teammates can find it when starting tasks.</FieldDescription>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="agent-name">Name</FieldLabel>
@@ -189,7 +188,6 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
 
         <FieldSet className="min-w-0">
           <SectionLegend step={2} title="Runtime" />
-          <FieldDescription>Pick the harness that runs this agent&apos;s tasks.</FieldDescription>
           {harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : (
             <ToggleGroup
               aria-label="Runtime"
@@ -224,7 +222,6 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
 
         <FieldSet className="min-w-0">
           <SectionLegend step={3} title="Access" />
-          <FieldDescription>Choose who can use this agent and which credential it runs with.</FieldDescription>
           {ownerChoices.length > 0 && (
             <Field>
               <FieldLabel>Ownership</FieldLabel>
@@ -255,7 +252,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
                   className="w-full sm:max-w-sm"
                 />
               )}
-              <FieldDescription>Leave blank to choose a credential when starting a task.</FieldDescription>
+              <FieldDescription>If blank, pick one when starting a task.</FieldDescription>
             </Field>
           )}
           {apiModeCompat?.status === "incompatible" && (
@@ -270,7 +267,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
 
         <FieldSet className="min-w-0">
           <SectionLegend step={4} title="Instructions" />
-          <FieldDescription>Markdown is supported. The system prompt is sent with every task.</FieldDescription>
+          <FieldDescription>Supports Markdown.</FieldDescription>
           <MarkdownField id="agent-description" label="Description" value={description} onChange={setDescription} rows={2} />
           <MarkdownField id="agent-system-prompt" label="System prompt" value={systemPrompt} onChange={setSystemPrompt} rows={6} />
         </FieldSet>

@@ -1,120 +1,40 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
-import { resourceYaml } from "@/lib/resource-yaml";
-import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableHeader,
-  TableHead,
-  TableBody,
-  TableRow,
-  TableCell,
-} from "@/components/ui/table";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from "@/components/ui/dialog";
-import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogCancel,
-  AlertDialogAction,
-} from "@/components/ui/alert-dialog";
-import { DotsThreeIcon, PlusIcon } from "@phosphor-icons/react";
-import { MarkdownContent } from "@/components/markdown-content";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { FieldGroup, Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
-import { Alert, AlertTitle } from "@/components/ui/alert";
-import {
-  Empty,
-  EmptyContent,
-  EmptyHeader,
-  EmptyTitle,
-  EmptyDescription,
-} from "@/components/ui/empty";
-import {
-  Card,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { formatRelativeTime } from "@/lib/relative-time";
+import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-type Skill = {
-  id: string;
-  name: string;
-  description?: string;
-  content?: string;
-  enabled: boolean;
-  updatedAt: string;
-};
-type Draft = {
-  name: string;
-  description: string;
-  content: string;
-  enabled: boolean;
-};
-const blank: Draft = { name: "", description: "", content: "", enabled: true };
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { copySkillYaml, ImportSkillButton, skillRequest } from "./skill-client";
+import { skillImportStorageKey, skillStats, starterSkills, type Skill, type SkillDraft } from "./skill-types";
 
-// Starter skills offered on an empty namespace. Selecting one prefills the create form.
-const starterSkills: Draft[] = [
-  {
-    name: "code-review.md",
-    description: "Review diffs for correctness and style",
-    content:
-      "# Code review\n\nReview the diff for correctness first, then style.\n\n- Flag behavior changes that lack tests.\n- Call out error paths that are silently ignored.\n- Keep comments short and actionable.",
-    enabled: true,
-  },
-  {
-    name: "pr-summary.md",
-    description: "Summarize changes for reviewers",
-    content:
-      "# PR summary\n\nWrite a short summary for reviewers.\n\n- What changed and why.\n- Risky areas to look at first.\n- How it was tested.",
-    enabled: true,
-  },
-  {
-    name: "go-conventions.md",
-    description: "Enforce repo Go conventions",
-    content:
-      "# Go conventions\n\nFollow the conventions already used in this repository.\n\n- Wrap errors with context using %w.\n- Pass context.Context as the first argument.\n- Keep exported identifiers documented.",
-    enabled: true,
-  },
-];
+type StatusFilter = "all" | "enabled" | "disabled";
+
 export function SkillsConsole() {
+  const router = useRouter();
   const [skills, setSkills] = useState<Skill[]>();
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState<Skill>();
-  const [draft, setDraft] = useState<Draft>(blank);
-  const [formError, setFormError] = useState("");
-  const [contentTab, setContentTab] = useState<"write" | "preview">("write");
-  const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<StatusFilter>("all");
+  const [pending, setPending] = useState<string>();
   const [target, setTarget] = useState<Skill>();
+  const [deleting, setDeleting] = useState(false);
+
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const response = await gatewayClientFetch("/api/gateway/skills", {
-      cache: "no-store",
-      signal,
-    });
+    const response = await gatewayClientFetch("/api/gateway/skills", { cache: "no-store", signal });
     if (!response.ok) throw new Error(await readGatewayError(response));
     const body = (await response.json()) as { skills: Skill[] | null };
     if (!signal?.aborted) {
@@ -122,210 +42,96 @@ export function SkillsConsole() {
       setError("");
     }
   }, []);
+
   useEffect(() => {
-    const c = new AbortController();
+    const controller = new AbortController();
     void Promise.resolve()
-      .then(() => refresh(c.signal))
-      .catch((e) => {
-        if (!c.signal.aborted) setError(String(e));
-      });
-    return () => c.abort();
+      .then(() => refresh(controller.signal))
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause)); });
+    return () => controller.abort();
   }, [refresh]);
-  function startFromTemplate(template: Draft) {
-    setEditing(undefined);
-    setContentTab("write");
-    setDraft({ ...template });
-    setFormError("");
-    setOpen(true);
+
+  const counts = useMemo(() => {
+    const all = skills ?? [];
+    const enabled = all.filter((skill) => skill.enabled).length;
+    return { all: all.length, enabled, disabled: all.length - enabled };
+  }, [skills]);
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return (skills ?? [])
+      .filter((skill) => status === "all" || (status === "enabled" ? skill.enabled : !skill.enabled))
+      .filter((skill) => !needle || skill.name.toLowerCase().includes(needle) || (skill.description ?? "").toLowerCase().includes(needle))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [skills, query, status]);
+
+  function openImported(draft: SkillDraft) {
+    sessionStorage.setItem(skillImportStorageKey, JSON.stringify(draft));
+    router.push("/skills/new?source=import");
   }
 
-  function edit(skill?: Skill, initialTab: "write" | "preview" = "write") {
-    setEditing(skill);
-    setContentTab(initialTab);
-    setDraft(
-      skill
-        ? {
-            name: skill.name,
-            description: skill.description ?? "",
-            content: skill.content ?? "",
-            enabled: skill.enabled,
-          }
-        : blank,
-    );
-    setFormError("");
-    setOpen(true);
+  async function toggle(skill: Skill, enabled: boolean) {
+    setPending(skill.name);
+    setSkills((current) => current?.map((item) => (item.id === skill.id ? { ...item, enabled } : item)));
+    try {
+      await skillRequest(skill.name, "PATCH", { enabled });
+      await refresh();
+    } catch (cause) {
+      setSkills((current) => current?.map((item) => (item.id === skill.id ? { ...item, enabled: skill.enabled } : item)));
+      toast.add({ title: "Could not update skill", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
+      setPending(undefined);
+    }
   }
-  async function mutate(
-    name: string | undefined,
-    method: string,
-    body?: object,
-  ) {
-    const response = await fetch(
-      "/api/gateway/skills" + (name ? "/" + encodeURIComponent(name) : ""),
-      {
-        method,
-        headers: { "content-type": "application/json" },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      },
-    );
-    if (response.status === 409)
-      throw new Error(
-        "A skill with that name already exists. Choose another name.",
-      );
-    if (!response.ok) throw new Error(await readGatewayError(response));
+
+  async function remove() {
+    if (!target) return;
+    setDeleting(true);
+    try {
+      await skillRequest(target.name, "DELETE");
+      toast.add({ title: "Skill deleted", type: "success" });
+      setTarget(undefined);
+      await refresh();
+    } catch (cause) {
+      toast.add({ title: "Could not delete skill", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
+      setDeleting(false);
+    }
   }
+
   return (
     <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-2">
           <h1 className="text-3xl font-medium tracking-tight">Skills</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Reusable instructions for agents in this namespace.
-          </p>
+          <p className="text-sm text-muted-foreground">Reusable instructions for agents in this namespace.</p>
         </div>
-        <Button onClick={() => edit()}>
-          <PlusIcon data-icon="inline-start" aria-hidden="true" />
-          Create skill
-        </Button>
-      </header>
-      {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>{error}</AlertTitle>
-          <Button
-            variant="outline"
-            onClick={() => void refresh().catch((e) => setError(String(e)))}
-          >
-            Retry
+        <div className="flex flex-wrap gap-2">
+          <ImportSkillButton onImport={openImported} />
+          <Button nativeButton={false} render={<Link href="/skills/new" />}>
+            <PlusIcon data-icon="inline-start" aria-hidden="true" />
+            Create skill
           </Button>
-        </Alert>
+        </div>
+      </header>
+
+      {error ? (
+        <LoadError title="Could not load skills" message={error} onRetry={() => void refresh().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))} />
       ) : !skills ? (
         <TableSkeleton label="Loading skills" />
-      ) : skills.length ? (
-        <div className="min-w-0 overflow-x-auto border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Description</TableHead>
-              <TableHead>Enabled</TableHead>
-              <TableHead>Updated</TableHead>
-              <TableHead className="w-12 text-right">
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {skills.map((skill) => (
-              <TableRow key={skill.id}>
-                <TableCell>
-                  <Button
-                    type="button"
-                    variant="link"
-                    className="h-auto p-0 font-medium"
-                    onClick={() => edit(skill, "preview")}
-                  >
-                    {skill.name}
-                  </Button>
-                </TableCell>
-                <TableCell className="max-w-96 whitespace-normal wrap-anywhere">
-                  {skill.description || "-"}
-                </TableCell>
-                <TableCell>
-                  <Switch
-                    aria-label={`Enable ${skill.name}`}
-                    checked={skill.enabled}
-                    disabled={busy}
-                    onCheckedChange={async (enabled) => {
-                      setBusy(true);
-                      try {
-                        await mutate(skill.name, "PATCH", { enabled });
-                        await refresh();
-                      } catch (e) {
-                        toast.add({
-                          title: "Could not update skill",
-                          description: String(e),
-                          type: "error",
-                        });
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  />
-                </TableCell>
-                <TableCell>
-                  {new Date(skill.updatedAt).toLocaleString()}
-                </TableCell>
-                <TableCell className="text-right">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Actions for ${skill.name}`}
-                        />
-                      }
-                    >
-                      <DotsThreeIcon weight="bold" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => edit(skill, "preview")}>
-                        Preview
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => edit(skill, "write")}>
-                        Edit
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(
-                              resourceYaml("Skill", skill.name, {
-                                description: skill.description,
-                                content: skill.content,
-                                enabled: skill.enabled,
-                              }),
-                            );
-                            toast.add({ title: "YAML copied", type: "success" });
-                          } catch {
-                            toast.add({
-                              title: "Could not copy YAML",
-                              type: "error",
-                            });
-                          }
-                        }}
-                      >
-                        Copy YAML
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        variant="destructive"
-                        disabled={busy}
-                        onClick={() => setTarget(skill)}
-                      >
-                        Delete
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        </div>
-      ) : (
+      ) : skills.length === 0 ? (
         <>
           <Empty className="border">
             <EmptyHeader>
               <EmptyTitle>No skills yet</EmptyTitle>
-              <EmptyDescription>
-                Create a skill to share instructions across agents.
-              </EmptyDescription>
+              <EmptyDescription>Create a skill to share instructions across agents.</EmptyDescription>
             </EmptyHeader>
-            <EmptyContent className="flex-row justify-center">
-              <Button onClick={() => edit()}>
+            <EmptyContent className="flex-row flex-wrap justify-center">
+              <Button nativeButton={false} render={<Link href="/skills/new" />}>
                 <PlusIcon data-icon="inline-start" aria-hidden="true" />
                 Create skill
               </Button>
+              <ImportSkillButton onImport={openImported} />
             </EmptyContent>
           </Empty>
           <div className="grid gap-4 sm:grid-cols-3">
@@ -336,182 +142,110 @@ export function SkillsConsole() {
                   <CardDescription>{template.description}</CardDescription>
                 </CardHeader>
                 <CardFooter>
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="h-auto p-0"
-                    onClick={() => startFromTemplate(template)}
-                  >
+                  <Button variant="link" size="sm" className="h-auto p-0" nativeButton={false} render={<Link href={`/skills/new?template=${encodeURIComponent(template.name)}`} />}>
                     Use template
                   </Button>
                 </CardFooter>
               </Card>
             ))}
           </div>
-          <p className="text-center font-mono text-xs text-muted-foreground">
-            Skills are attached per agent in Agents, then Edit, then Skills.
-          </p>
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <InputGroup className="w-full sm:max-w-xs">
+              <InputGroupAddon>
+                <MagnifyingGlassIcon aria-hidden="true" />
+              </InputGroupAddon>
+              <InputGroupInput type="search" aria-label="Search skills" placeholder="Search skills" value={query} onChange={(event) => setQuery(event.target.value)} />
+            </InputGroup>
+            <ToggleGroup
+              aria-label="Filter by status"
+              value={[status]}
+              onValueChange={(values) => { const next = values[0]; if (next === "all" || next === "enabled" || next === "disabled") setStatus(next); }}
+              variant="outline"
+              size="sm"
+              spacing={0}
+            >
+              <ToggleGroupItem value="all">All <span className="font-mono tabular-nums text-muted-foreground">{counts.all}</span></ToggleGroupItem>
+              <ToggleGroupItem value="enabled">Enabled <span className="font-mono tabular-nums text-muted-foreground">{counts.enabled}</span></ToggleGroupItem>
+              <ToggleGroupItem value="disabled">Disabled <span className="font-mono tabular-nums text-muted-foreground">{counts.disabled}</span></ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+
+          {visible.length === 0 ? (
+            <Empty className="border">
+              <EmptyHeader>
+                <EmptyTitle>No matching skills</EmptyTitle>
+                <EmptyDescription>Try a different search or status filter.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="min-w-0 overflow-x-auto border">
+              <Table className="min-w-[44rem]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Skill</TableHead>
+                    <TableHead>Description</TableHead>
+                    <TableHead>Size</TableHead>
+                    <TableHead>Updated</TableHead>
+                    <TableHead>Enabled</TableHead>
+                    <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visible.map((skill) => {
+                    const href = `/skills/${encodeURIComponent(skill.name)}`;
+                    const { lines } = skillStats(skill.content ?? "");
+                    return (
+                      <TableRow key={skill.id}>
+                        <TableCell>
+                          <Link className="font-mono font-medium hover:underline" href={href}>{skill.name}</Link>
+                        </TableCell>
+                        <TableCell className="max-w-96 truncate text-muted-foreground" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
+                        <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">{lines.toLocaleString()} lines</TableCell>
+                        <TableCell className="whitespace-nowrap text-muted-foreground" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
+                        <TableCell>
+                          <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${skill.name}`} />}>
+                              <DotsThreeIcon weight="bold" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuGroup>
+                                <DropdownMenuItem render={<Link href={href} />}>View</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link href={`${href}/edit`} />}>Edit</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => void copySkillYaml(skill)}>Copy YAML</DropdownMenuItem>
+                              </DropdownMenuGroup>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuGroup>
+                                <DropdownMenuItem variant="destructive" onClick={() => setTarget(skill)}>Delete</DropdownMenuItem>
+                              </DropdownMenuGroup>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </>
       )}
-      <Dialog
-        open={open}
-        onOpenChange={(v) => {
-          if (!busy) setOpen(v);
-        }}
-      >
-        <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{editing ? "Edit skill" : "Create skill"}</DialogTitle>
-          </DialogHeader>
-          <form
-            className="flex flex-col gap-6"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (busy) return;
-              setBusy(true);
-              setFormError("");
-              try {
-                const { name, ...body } = draft;
-                await mutate(
-                  editing?.name,
-                  editing ? "PATCH" : "POST",
-                  editing ? body : { name, ...body },
-                );
-                setOpen(false);
-                await refresh();
-              } catch (e) {
-                setFormError(String(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="skill-name">Name</FieldLabel>
-                <Input
-                  id="skill-name"
-                  required
-                  disabled={!!editing || busy}
-                  value={draft.name}
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="skill-description">Description</FieldLabel>
-                <Textarea
-                  id="skill-description"
-                  value={draft.description}
-                  onChange={(e) =>
-                    setDraft({ ...draft, description: e.target.value })
-                  }
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="skill-content">
-                  Instructions (Markdown)
-                </FieldLabel>
-                <Tabs
-                  value={contentTab}
-                  onValueChange={(v) =>
-                    setContentTab(v === "preview" ? "preview" : "write")
-                  }
-                >
-                  <TabsList>
-                    <TabsTrigger value="write">Write</TabsTrigger>
-                    <TabsTrigger value="preview">Preview</TabsTrigger>
-                  </TabsList>
-                  <TabsContent value="write">
-                    <Textarea
-                      id="skill-content"
-                      className="min-h-64 font-mono"
-                      value={draft.content}
-                      onChange={(e) =>
-                        setDraft({ ...draft, content: e.target.value })
-                      }
-                    />
-                  </TabsContent>
-                  <TabsContent value="preview">
-                    <div className="min-h-64 max-h-96 overflow-auto border bg-muted/40 p-4">
-                      {draft.content.trim() ? (
-                        <MarkdownContent content={draft.content} />
-                      ) : (
-                        <p className="text-sm text-muted-foreground">
-                          Nothing to preview yet.
-                        </p>
-                      )}
-                    </div>
-                  </TabsContent>
-                </Tabs>
-              </Field>
-              <Field orientation="horizontal">
-                <Switch
-                  id="skill-enabled"
-                  checked={draft.enabled}
-                  onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
-                />
-                <FieldLabel htmlFor="skill-enabled">Enabled</FieldLabel>
-              </Field>
-            </FieldGroup>
-            {formError && (
-              <Alert variant="destructive">
-                <AlertTitle>{formError}</AlertTitle>
-              </Alert>
-            )}
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => setOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={busy}>
-                Save skill
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <AlertDialog
-        open={!!target}
-        onOpenChange={(v) => {
-          if (!v && !busy) setTarget(undefined);
-        }}
-      >
+
+      <AlertDialog open={Boolean(target)} onOpenChange={(open) => { if (!open && !deleting) setTarget(undefined); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {target?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes the skill from this namespace.
-            </AlertDialogDescription>
+            <AlertDialogDescription>New tasks will no longer receive this skill. This can&apos;t be undone.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={busy}
-              onClick={async () => {
-                if (!target) return;
-                setBusy(true);
-                try {
-                  await mutate(target.name, "DELETE");
-                  setTarget(undefined);
-                  await refresh();
-                } catch (e) {
-                  toast.add({
-                    title: "Could not delete skill",
-                    description: String(e),
-                    type: "error",
-                  });
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Delete skill
-            </AlertDialogAction>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={deleting} onClick={() => void remove()}>Delete skill</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -17,7 +17,6 @@ export default async function NewSandboxPage() {
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
           <h1 className="text-3xl font-medium tracking-tight">Create sandbox</h1>
-          <p className="text-sm text-muted-foreground">Provision an isolated environment for an agent.</p>
         </header>
         <Separator />
         <CreateSandboxForm namespace={session.activeNamespace ?? ""}/>
