@@ -324,15 +324,16 @@ func (s *Store) GetRecordForSandbox(ctx context.Context, userID, service, sandbo
 }
 
 func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, _ /* userID */, namespace, service, _ /* sandboxName */, targetKey string) (Record, error) {
+	var id string
 	var ciphertext []byte
 	var version int
 	var baseURL, defaultModel, authType, apiMode *string
 	var rpm, maxConcurrent *int
 	var tpm *int64
-	err := s.pool.QueryRow(ctx, `SELECT ciphertext,key_version,options->>'baseUrl',options->>'defaultModel',options->>'authType',options->>'apiMode',
+	err := s.pool.QueryRow(ctx, `SELECT id,ciphertext,key_version,options->>'baseUrl',options->>'defaultModel',options->>'authType',options->>'apiMode',
 		(options->>'requestsPerMinute')::int,(options->>'maxConcurrent')::int,(options->>'tokensPerMinute')::bigint FROM service_credentials
 		WHERE service=$1 AND target_key=$2 AND $3 <> '' AND scope='namespace' AND namespace=$3 LIMIT 1`,
-		service, targetKey, strings.TrimSpace(namespace)).Scan(&ciphertext, &version, &baseURL, &defaultModel, &authType, &apiMode, &rpm, &maxConcurrent, &tpm)
+		service, targetKey, strings.TrimSpace(namespace)).Scan(&id, &ciphertext, &version, &baseURL, &defaultModel, &authType, &apiMode, &rpm, &maxConcurrent, &tpm)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return Record{}, fmt.Errorf("provider credential is not configured")
@@ -343,6 +344,7 @@ func (s *Store) GetRecordForSandboxInNamespace(ctx context.Context, _ /* userID 
 	if err != nil {
 		return Record{}, fmt.Errorf("decrypt provider credential")
 	}
+	s.touchLastUsed(ctx, id)
 	var bURL, defModel, aType, aMode string
 	if baseURL != nil {
 		bURL = *baseURL

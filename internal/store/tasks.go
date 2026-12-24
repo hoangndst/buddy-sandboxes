@@ -1381,7 +1381,8 @@ func (p *Postgres) ListOverviewSeries24h(ctx context.Context, namespace string) 
 		FROM buckets b
 		LEFT JOIN tasks t
 			ON t.namespace = $1
-			AND date_trunc('hour', t.created_at) = b.bucket
+			AND t.created_at >= b.bucket
+			AND t.created_at < b.bucket + interval '1 hour'
 		GROUP BY b.bucket
 		ORDER BY b.bucket ASC
 	`, ns)
