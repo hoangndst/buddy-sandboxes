@@ -228,6 +228,8 @@ type CredentialMetadata struct {
 	RequestsPerMinute      int                     `json:"requestsPerMinute,omitempty"`
 	MaxConcurrent          int                     `json:"maxConcurrent,omitempty"`
 	TokensPerMinute        int64                   `json:"tokensPerMinute,omitempty"`
+	LastUsedAt             *time.Time              `json:"lastUsedAt,omitempty"`
+	ExpiresAt              *time.Time              `json:"expiresAt"`
 	UpdatedAt              time.Time               `json:"updatedAt"`
 	Attribution
 }
@@ -316,16 +318,24 @@ type ListSandboxesResponse struct {
 	Total int               `json:"total"`
 }
 
+// OverviewSeriesPoint represents one hourly bucket of task and token activity.
+type OverviewSeriesPoint struct {
+	Timestamp time.Time `json:"timestamp"`
+	Tasks     int       `json:"tasks"`
+	Tokens    int64     `json:"tokens"`
+}
+
 // OverviewResponse summarizes active namespace counts and recent sandboxes.
 type OverviewResponse struct {
-	Namespace        string            `json:"namespace"`
-	SandboxesTotal   int               `json:"sandboxesTotal"`
-	SandboxesRunning int               `json:"sandboxesRunning"`
-	TasksTotal       int               `json:"tasksTotal"`
-	TasksActive      int               `json:"tasksActive"`
-	AgentsTotal      int               `json:"agentsTotal"`
-	CredentialsTotal int               `json:"credentialsTotal"`
-	RecentSandboxes  []SandboxResponse `json:"recentSandboxes"`
+	Namespace        string                `json:"namespace"`
+	SandboxesTotal   int                   `json:"sandboxesTotal"`
+	SandboxesRunning int                   `json:"sandboxesRunning"`
+	TasksTotal       int                   `json:"tasksTotal"`
+	TasksActive      int                   `json:"tasksActive"`
+	AgentsTotal      int                   `json:"agentsTotal"`
+	CredentialsTotal int                   `json:"credentialsTotal"`
+	Series24h        []OverviewSeriesPoint `json:"series24h,omitempty"`
+	RecentSandboxes  []SandboxResponse     `json:"recentSandboxes"`
 }
 
 // ResizeMessage communicates terminal dimension changes across Channel 4.
@@ -595,24 +605,27 @@ type ListExecutionsResponse struct {
 
 // AgentResponse represents a persisted agent configuration.
 type AgentResponse struct {
-	ID                         string    `json:"id"`
-	Name                       string    `json:"name"`
-	Description                string    `json:"description,omitempty"`
-	HarnessID                  string    `json:"harnessId"`
-	OwnerKind                  string    `json:"ownerKind"`
-	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
-	CredentialID               *string   `json:"credentialId,omitempty"`
-	CredentialName             *string   `json:"credentialName,omitempty"`
-	CredentialService          *string   `json:"credentialService,omitempty"`
-	Enabled                    bool      `json:"enabled"`
-	ModelName                  string    `json:"modelName"`
-	SystemPrompt               string    `json:"systemPrompt,omitempty"`
-	VerificationCommand        string    `json:"verificationCommand,omitempty"`
-	MaxSteps                   int       `json:"maxSteps"`
-	TimeoutSeconds             int       `json:"timeoutSeconds"`
-	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
-	CreatedAt                  time.Time `json:"createdAt"`
-	UpdatedAt                  time.Time `json:"updatedAt"`
+	ID                         string     `json:"id"`
+	Name                       string     `json:"name"`
+	Description                string     `json:"description,omitempty"`
+	HarnessID                  string     `json:"harnessId"`
+	OwnerKind                  string     `json:"ownerKind"`
+	OwnerNamespace             string     `json:"ownerNamespace,omitempty"`
+	CredentialID               *string    `json:"credentialId,omitempty"`
+	CredentialName             *string    `json:"credentialName,omitempty"`
+	CredentialService          *string    `json:"credentialService,omitempty"`
+	Enabled                    bool       `json:"enabled"`
+	ModelName                  string     `json:"modelName"`
+	SystemPrompt               string     `json:"systemPrompt,omitempty"`
+	VerificationCommand        string     `json:"verificationCommand,omitempty"`
+	MaxSteps                   int        `json:"maxSteps"`
+	TimeoutSeconds             int        `json:"timeoutSeconds"`
+	VerificationTimeoutSeconds int        `json:"verificationTimeoutSeconds"`
+	ThreadCount                int        `json:"threadCount"`
+	TaskCount                  int        `json:"taskCount"`
+	LastActiveAt               *time.Time `json:"lastActiveAt,omitempty"`
+	CreatedAt                  time.Time  `json:"createdAt"`
+	UpdatedAt                  time.Time  `json:"updatedAt"`
 	Attribution
 }
 

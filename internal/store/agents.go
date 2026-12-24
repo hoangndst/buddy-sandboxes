@@ -13,29 +13,32 @@ import (
 
 // Agent represents a persisted agent configuration.
 type Agent struct {
-	ID                         string    `json:"id"`
-	Name                       string    `json:"name"`
-	Description                string    `json:"description,omitempty"`
-	HarnessType                string    `json:"harnessType,omitempty"`
-	HarnessID                  *string   `json:"harnessId,omitempty"`
-	OwnerKind                  string    `json:"ownerKind,omitempty"`
-	OwnerNamespace             string    `json:"ownerNamespace,omitempty"`
-	CredentialID               *string   `json:"credentialId,omitempty"`
-	CredentialName             *string   `json:"credentialName,omitempty"`
-	CredentialService          *string   `json:"credentialService,omitempty"`
-	Enabled                    bool      `json:"enabled"`
-	ModelName                  string    `json:"modelName"`
-	SystemPrompt               string    `json:"systemPrompt,omitempty"`
-	VerificationCommand        string    `json:"verificationCommand,omitempty"`
-	MaxSteps                   int       `json:"maxSteps"`
-	TimeoutSeconds             int       `json:"timeoutSeconds"`
-	VerificationTimeoutSeconds int       `json:"verificationTimeoutSeconds"`
-	CreatedAt                  time.Time `json:"createdAt"`
-	UpdatedAt                  time.Time `json:"updatedAt"`
-	CreatedBy                  string    `json:"createdBy,omitempty"`
-	CreatedByDisplayName       string    `json:"createdByDisplayName,omitempty"`
-	UpdatedBy                  string    `json:"updatedBy,omitempty"`
-	UpdatedByDisplayName       string    `json:"updatedByDisplayName,omitempty"`
+	ID                         string     `json:"id"`
+	Name                       string     `json:"name"`
+	Description                string     `json:"description,omitempty"`
+	HarnessType                string     `json:"harnessType,omitempty"`
+	HarnessID                  *string    `json:"harnessId,omitempty"`
+	OwnerKind                  string     `json:"ownerKind,omitempty"`
+	OwnerNamespace             string     `json:"ownerNamespace,omitempty"`
+	CredentialID               *string    `json:"credentialId,omitempty"`
+	CredentialName             *string    `json:"credentialName,omitempty"`
+	CredentialService          *string    `json:"credentialService,omitempty"`
+	Enabled                    bool       `json:"enabled"`
+	ModelName                  string     `json:"modelName"`
+	SystemPrompt               string     `json:"systemPrompt,omitempty"`
+	VerificationCommand        string     `json:"verificationCommand,omitempty"`
+	MaxSteps                   int        `json:"maxSteps"`
+	TimeoutSeconds             int        `json:"timeoutSeconds"`
+	VerificationTimeoutSeconds int        `json:"verificationTimeoutSeconds"`
+	ThreadCount                int        `json:"threadCount"`
+	TaskCount                  int        `json:"taskCount"`
+	LastActiveAt               *time.Time `json:"lastActiveAt,omitempty"`
+	CreatedAt                  time.Time  `json:"createdAt"`
+	UpdatedAt                  time.Time  `json:"updatedAt"`
+	CreatedBy                  string     `json:"createdBy,omitempty"`
+	CreatedByDisplayName       string     `json:"createdByDisplayName,omitempty"`
+	UpdatedBy                  string     `json:"updatedBy,omitempty"`
+	UpdatedByDisplayName       string     `json:"updatedByDisplayName,omitempty"`
 }
 
 // AgentUpdate describes fields to patch on an existing agent.
@@ -56,9 +59,9 @@ type AgentUpdate struct {
 
 const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at, COALESCE(created_by, '') AS created_by, COALESCE(updated_by, '') AS updated_by`
 
-const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
+const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, COALESCE(th_agg.cnt, 0), COALESCE(tk_agg.cnt, 0), CASE WHEN th_agg.last_at IS NULL THEN tk_agg.last_at WHEN tk_agg.last_at IS NULL THEN th_agg.last_at ELSE GREATEST(th_agg.last_at, tk_agg.last_at) END, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
 
-const agentEnrichedJoin = `LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github' LEFT JOIN users cu ON cu.id = a.created_by LEFT JOIN users uu ON uu.id = a.updated_by`
+const agentEnrichedJoin = `LEFT JOIN service_credentials sc ON sc.id = a.credential_id AND sc.service <> 'github' LEFT JOIN users cu ON cu.id = a.created_by LEFT JOIN users uu ON uu.id = a.updated_by LEFT JOIN (SELECT agent_id, COUNT(*)::int AS cnt, MAX(COALESCE(last_task_at, updated_at)) AS last_at FROM threads WHERE agent_id IS NOT NULL GROUP BY agent_id) th_agg ON th_agg.agent_id = a.id LEFT JOIN (SELECT agent_id, COUNT(*)::int AS cnt, MAX(updated_at) AS last_at FROM tasks WHERE agent_id IS NOT NULL GROUP BY agent_id) tk_agg ON tk_agg.agent_id = a.id`
 
 func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	if harnessID != nil && strings.TrimSpace(*harnessID) != "" {
@@ -116,7 +119,7 @@ func scanEnrichedAgent(row pgx.Row) (*Agent, error) {
 	err := row.Scan(
 		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &credName, &credService, &agent.Enabled,
 		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
-		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
+		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.ThreadCount, &agent.TaskCount, &agent.LastActiveAt, &agent.CreatedAt, &agent.UpdatedAt,
 		&agent.CreatedBy, &agent.CreatedByDisplayName, &agent.UpdatedBy, &agent.UpdatedByDisplayName,
 	)
 	if err != nil {

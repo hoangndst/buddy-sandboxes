@@ -610,6 +610,9 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		MaxSteps:                   a.MaxSteps,
 		TimeoutSeconds:             a.TimeoutSeconds,
 		VerificationTimeoutSeconds: a.VerificationTimeoutSeconds,
+		ThreadCount:                a.ThreadCount,
+		TaskCount:                  a.TaskCount,
+		LastActiveAt:               a.LastActiveAt,
 		CreatedAt:                  a.CreatedAt,
 		UpdatedAt:                  a.UpdatedAt,
 		Attribution: apiv1.Attribution{

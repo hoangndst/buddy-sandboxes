@@ -1356,6 +1356,54 @@ func decodeTestOracleJSON(raw []byte) []string {
 	return out
 }
 
+// OverviewSeriesPoint represents one hourly bucket of task and token usage for a namespace.
+type OverviewSeriesPoint struct {
+	Timestamp time.Time `json:"timestamp"`
+	Tasks     int       `json:"tasks"`
+	Tokens    int64     `json:"tokens"`
+}
+
+// ListOverviewSeries24h returns 24 hourly UTC buckets of task counts and total token usage.
+func (p *Postgres) ListOverviewSeries24h(ctx context.Context, namespace string) ([]OverviewSeriesPoint, error) {
+	ns := strings.TrimSpace(namespace)
+	rows, err := p.Pool.Query(ctx, `
+		WITH buckets AS (
+			SELECT generate_series(
+				date_trunc('hour', NOW()) - interval '23 hours',
+				date_trunc('hour', NOW()),
+				interval '1 hour'
+			) AS bucket
+		)
+		SELECT
+			b.bucket,
+			COUNT(t.id)::int AS tasks,
+			COALESCE(SUM(t.used_input_tokens + t.used_output_tokens + t.used_cached_tokens), 0)::bigint AS tokens
+		FROM buckets b
+		LEFT JOIN tasks t
+			ON t.namespace = $1
+			AND date_trunc('hour', t.created_at) = b.bucket
+		GROUP BY b.bucket
+		ORDER BY b.bucket ASC
+	`, ns)
+	if err != nil {
+		return nil, fmt.Errorf("list overview series for namespace %s: %w", ns, err)
+	}
+	defer rows.Close()
+	points := make([]OverviewSeriesPoint, 0, 24)
+	for rows.Next() {
+		var pt OverviewSeriesPoint
+		if err := rows.Scan(&pt.Timestamp, &pt.Tasks, &pt.Tokens); err != nil {
+			return nil, fmt.Errorf("scan overview series point: %w", err)
+		}
+		pt.Timestamp = pt.Timestamp.UTC()
+		points = append(points, pt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate overview series points: %w", err)
+	}
+	return points, nil
+}
+
 // CountOverview returns aggregate task and agent counts for a namespace.
 func (p *Postgres) CountOverview(ctx context.Context, namespace string) (tasksTotal, tasksActive, agentsTotal int, err error) {
 	ns := strings.TrimSpace(namespace)
