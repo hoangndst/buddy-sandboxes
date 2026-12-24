@@ -4,7 +4,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { GithubMark } from "@/components/icons/github-mark";
-import { UserCircle, ArrowRight, Trash, Copy } from "@phosphor-icons/react";
+import { UserCircle, ArrowRight, Trash } from "@phosphor-icons/react";
+import { CopyButton } from "@/components/copy-button";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -65,7 +68,7 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
   const name = identity.user || identity.email;
   const accountId = identity.id;
   return (
-    <div className="grid grid-cols-1 gap-5">
+    <div className="flex flex-col gap-6">
       <Card>
         <CardHeader className="flex items-center gap-3">
           <Avatar size="lg">
@@ -76,33 +79,20 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
             {name !== identity.email && <CardDescription>{identity.email}</CardDescription>}
           </div>
         </CardHeader>
-        <CardContent>
-          <dl className="grid gap-3 border-t pt-3">
+        <CardContent className="flex flex-col gap-4">
+          <Separator />
+          <dl className="flex flex-col gap-3 text-sm">
             {accountId && (
-              <div className="grid gap-1 sm:grid-cols-[9rem_1fr] sm:items-center">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <dt className="text-muted-foreground">Account ID</dt>
                 <dd className="flex min-w-0 items-center gap-2">
-                  <code className="wrap-anywhere">{accountId}</code>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label="Copy account ID"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(accountId);
-                        toast.add({ title: "Account ID copied", type: "success" });
-                      } catch {
-                        toast.add({ title: "Select and copy the account ID manually", type: "error" });
-                      }
-                    }}
-                  >
-                    <Copy aria-hidden="true" />
-                  </Button>
+                  <code className="wrap-anywhere text-xs">{accountId}</code>
+                  <CopyButton value={accountId} label="Account ID" />
                 </dd>
               </div>
             )}
             {identity.authMode && (
-              <div className="grid gap-1 sm:grid-cols-[9rem_1fr]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <dt className="text-muted-foreground">Session type</dt>
                 <dd>{identity.authMode === "bearer-token" ? "Bearer token" : identity.authMode}</dd>
               </div>
@@ -147,14 +137,14 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
       </Card>
       {!isAdmin && (
         <Card>
-          <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="grid gap-1">
-              <CardTitle>Delete account</CardTitle>
-              <CardDescription>
-                Permanently remove your account, tokens, linked identities, and namespaces where you are the
-                only member.
-              </CardDescription>
-            </div>
+          <CardHeader>
+            <CardTitle>Delete account</CardTitle>
+            <CardDescription>
+              Permanently remove your account, tokens, linked identities, and namespaces where you are the
+              only member.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
             <Button
               variant="destructive"
               onClick={() => {
@@ -167,7 +157,7 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
             </Button>
           </CardContent>
           <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-            <AlertDialogContent className="sm:max-w-md">
+            <AlertDialogContent className="max-h-[min(90dvh,40rem)] overflow-y-auto sm:max-w-md">
               <AlertDialogHeader>
                 <AlertDialogTitle>Delete your account?</AlertDialogTitle>
                 <AlertDialogDescription>
@@ -195,7 +185,8 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
                     void deleteAccount();
                   }}
                 >
-                  {busy ? "Deleting…" : "Delete account"}
+                  {busy && <Spinner data-icon="inline-start" />}
+                  Delete account
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
