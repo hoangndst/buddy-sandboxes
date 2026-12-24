@@ -16,11 +16,13 @@ import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { resolveHarnessProvider } from "@/lib/harness-provider";
 import { readGatewayError } from "@/lib/gateway-error";
+import { PlusIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { MarkdownField } from "@/components/markdown-field";
@@ -81,8 +83,12 @@ async function fetchTasks(
 
 const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_input", "verifying"]);
 
+function taskTokenTotal(task: Task): number {
+  return (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
+}
+
 function formatTaskTokens(task: Task): string {
-  const total = (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
+  const total = taskTokenTotal(task);
   if (total === 0 && !task.maxTotalTokens) return "-";
   return task.maxTotalTokens ? `${total.toLocaleString()} / ${task.maxTotalTokens.toLocaleString()}` : total.toLocaleString();
 }
@@ -314,7 +320,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       {
         id: "usage",
         header: "Usage",
-        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
+        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{task.maxTotalTokens ? <Progress className="mt-1 w-24" value={Math.min(100, (taskTokenTotal(task) / task.maxTotalTokens) * 100)}><ProgressTrack><ProgressIndicator /></ProgressTrack></Progress> : null}{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
       },
       {
         id: "status",
@@ -461,7 +467,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     {!platform && <>
     <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
       <div><h1 className="text-3xl font-medium tracking-tight">Tasks</h1></div>
-      <Button className="sm:shrink-0" disabled={tasks === undefined || paging} onClick={() => { setAgents(undefined); setCredentials(undefined); setCreateOpen(true); }}>Submit task</Button>
+      <Button className="sm:shrink-0" disabled={tasks === undefined || paging} onClick={() => { setAgents(undefined); setCredentials(undefined); setCreateOpen(true); }}><PlusIcon data-icon="inline-start" aria-hidden="true" />Submit task</Button>
     </header>
     <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:w-[calc(100%-2rem)] sm:max-w-2xl"><DialogHeader><DialogTitle>Submit a task</DialogTitle><DialogDescription>Choose a workspace or start with an empty one.</DialogDescription></DialogHeader><form className="flex min-h-0 flex-1 flex-col" onSubmit={create}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="task-workspace">Workspace name (optional)</FieldLabel><Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Leave blank for scratch workspace"/></Field>

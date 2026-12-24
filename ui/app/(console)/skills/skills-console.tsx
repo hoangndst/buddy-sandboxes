@@ -29,7 +29,7 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
-import { DotsThreeIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, PlusIcon } from "@phosphor-icons/react";
 import { MarkdownContent } from "@/components/markdown-content";
 import {
   DropdownMenu,
@@ -46,10 +46,18 @@ import { Switch } from "@/components/ui/switch";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import {
   Empty,
+  EmptyContent,
   EmptyHeader,
   EmptyTitle,
   EmptyDescription,
 } from "@/components/ui/empty";
+import {
+  Card,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { TableSkeleton } from "@/components/loading-content";
 import { toast } from "@/components/ui/toast";
 type Skill = {
@@ -67,6 +75,31 @@ type Draft = {
   enabled: boolean;
 };
 const blank: Draft = { name: "", description: "", content: "", enabled: true };
+
+// Starter skills offered on an empty namespace. Selecting one prefills the create form.
+const starterSkills: Draft[] = [
+  {
+    name: "code-review.md",
+    description: "Review diffs for correctness and style",
+    content:
+      "# Code review\n\nReview the diff for correctness first, then style.\n\n- Flag behavior changes that lack tests.\n- Call out error paths that are silently ignored.\n- Keep comments short and actionable.",
+    enabled: true,
+  },
+  {
+    name: "pr-summary.md",
+    description: "Summarize changes for reviewers",
+    content:
+      "# PR summary\n\nWrite a short summary for reviewers.\n\n- What changed and why.\n- Risky areas to look at first.\n- How it was tested.",
+    enabled: true,
+  },
+  {
+    name: "go-conventions.md",
+    description: "Enforce repo Go conventions",
+    content:
+      "# Go conventions\n\nFollow the conventions already used in this repository.\n\n- Wrap errors with context using %w.\n- Pass context.Context as the first argument.\n- Keep exported identifiers documented.",
+    enabled: true,
+  },
+];
 export function SkillsConsole() {
   const [skills, setSkills] = useState<Skill[]>();
   const [error, setError] = useState("");
@@ -98,6 +131,14 @@ export function SkillsConsole() {
       });
     return () => c.abort();
   }, [refresh]);
+  function startFromTemplate(template: Draft) {
+    setEditing(undefined);
+    setContentTab("write");
+    setDraft({ ...template });
+    setFormError("");
+    setOpen(true);
+  }
+
   function edit(skill?: Skill, initialTab: "write" | "preview" = "write") {
     setEditing(skill);
     setContentTab(initialTab);
@@ -142,7 +183,10 @@ export function SkillsConsole() {
             Reusable instructions for agents in this namespace.
           </p>
         </div>
-        <Button onClick={() => edit()}>Create skill</Button>
+        <Button onClick={() => edit()}>
+          <PlusIcon data-icon="inline-start" aria-hidden="true" />
+          Create skill
+        </Button>
       </header>
       {error ? (
         <Alert variant="destructive">
@@ -174,13 +218,14 @@ export function SkillsConsole() {
             {skills.map((skill) => (
               <TableRow key={skill.id}>
                 <TableCell>
-                  <button
+                  <Button
                     type="button"
-                    className="font-medium hover:text-primary hover:underline"
+                    variant="link"
+                    className="h-auto p-0 font-medium"
                     onClick={() => edit(skill, "preview")}
                   >
                     {skill.name}
-                  </button>
+                  </Button>
                 </TableCell>
                 <TableCell className="max-w-96 whitespace-normal wrap-anywhere">
                   {skill.description || "-"}
@@ -268,14 +313,45 @@ export function SkillsConsole() {
         </Table>
         </div>
       ) : (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>No skills yet</EmptyTitle>
-            <EmptyDescription>
-              Create a skill to share instructions across agents.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <>
+          <Empty className="border">
+            <EmptyHeader>
+              <EmptyTitle>No skills yet</EmptyTitle>
+              <EmptyDescription>
+                Create a skill to share instructions across agents.
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent className="flex-row justify-center">
+              <Button onClick={() => edit()}>
+                <PlusIcon data-icon="inline-start" aria-hidden="true" />
+                Create skill
+              </Button>
+            </EmptyContent>
+          </Empty>
+          <div className="grid gap-4 sm:grid-cols-3">
+            {starterSkills.map((template) => (
+              <Card key={template.name} size="sm">
+                <CardHeader>
+                  <CardTitle className="font-mono">{template.name}</CardTitle>
+                  <CardDescription>{template.description}</CardDescription>
+                </CardHeader>
+                <CardFooter>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0"
+                    onClick={() => startFromTemplate(template)}
+                  >
+                    Use template
+                  </Button>
+                </CardFooter>
+              </Card>
+            ))}
+          </div>
+          <p className="text-center font-mono text-xs text-muted-foreground">
+            Skills are attached per agent in Agents, then Edit, then Skills.
+          </p>
+        </>
       )}
       <Dialog
         open={open}

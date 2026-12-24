@@ -65,18 +65,22 @@ function Content({ view }: { view: View }) {
 
 export function LoadingHeader() {
   return (
-    <div className="flex h-16 min-w-0 shrink-0 items-center gap-2 overflow-x-auto">
-      <div className="flex min-w-0 items-center gap-2 px-4">
-        <SidebarTrigger className="-ml-1" />
-        <Separator
-          orientation="vertical"
-          className="mr-2 data-vertical:h-4 data-vertical:self-auto"
-        />
-        <Suspense fallback={<Skeleton className="h-4 w-24" />}>
-          <RouteBreadcrumb />
-        </Suspense>
+    <>
+      <div className="flex h-14 min-w-0 shrink-0 items-center justify-between gap-2 px-4">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto no-scrollbar">
+          <SidebarTrigger className="-ml-1 shrink-0" />
+          <Separator
+            orientation="vertical"
+            className="mr-2 data-vertical:h-4 data-vertical:self-auto"
+          />
+          <Suspense fallback={<Skeleton className="h-4 w-24" />}>
+            <RouteBreadcrumb />
+          </Suspense>
+        </div>
+        <Skeleton className="h-8 w-8 shrink-0 sm:w-28" />
       </div>
-    </div>
+      <Separator />
+    </>
   );
 }
 

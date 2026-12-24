@@ -15,12 +15,12 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        "mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end",
+        "mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end",
         className,
       )}
     >
-      <div className="min-w-0 grid gap-1.5">
-        <h1 className="text-3xl font-medium tracking-tight">{title}</h1>
+      <div className="min-w-0 grid gap-1">
+        <h1 className="text-2xl font-medium tracking-tight">{title}</h1>
         {description ? (
           <p className="max-w-prose text-sm text-muted-foreground">
             {description}

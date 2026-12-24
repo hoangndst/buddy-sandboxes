@@ -25,10 +25,12 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -502,8 +504,10 @@ export function WorkspaceExplorer({
           if (!isDirectory) {
             return (
               <li key={entry.path}>
-                <button
+                <Button
                   type="button"
+                  variant={isSelected ? "secondary" : "ghost"}
+                  size="sm"
                   disabled={isUnavailable}
                   title={isUnavailable ? "Symbolic links cannot be opened" : entry.path}
                   aria-current={isSelected ? "true" : undefined}
@@ -513,10 +517,7 @@ export function WorkspaceExplorer({
                     setMarkdownMode("preview");
                     if (mobile) setMobileView("viewer");
                   }}
-                  className={cn(
-                    "flex h-7 w-full min-w-0 items-center gap-1.5 px-2.5 text-left text-xs transition-colors hover:bg-muted/70 disabled:opacity-50",
-                    isSelected && "bg-muted font-medium text-foreground",
-                  )}
+                  className="h-7 w-full min-w-0 justify-start gap-1.5 px-2.5 text-left"
                 >
                   <span className="size-3 shrink-0" aria-hidden="true" />
                   <FileIcon name={entry.name} />
@@ -524,11 +525,11 @@ export function WorkspaceExplorer({
                   {isUnavailable ? (
                     <Badge variant="outline" className="shrink-0">Link</Badge>
                   ) : (
-                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                       {formatSize(entry.size)}
                     </span>
                   )}
-                </button>
+                </Button>
               </li>
             );
           }
@@ -567,13 +568,15 @@ export function WorkspaceExplorer({
                     {dirState?.error ? (
                       <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-muted-foreground">
                         <span className="truncate">Unavailable</span>
-                        <button
+                        <Button
                           type="button"
-                          className="shrink-0 underline hover:text-foreground"
+                          variant="link"
+                          size="xs"
+                          className="shrink-0"
                           onClick={() => loadDirectory(entry.path, true)}
                         >
                           Retry
-                        </button>
+                        </Button>
                       </div>
                     ) : dirState?.loading && !dirState.entries.length ? (
                       <div className="px-2 py-1.5">
@@ -637,7 +640,7 @@ export function WorkspaceExplorer({
       ) : preview ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {preview.truncated && (
-            <div className="shrink-0 border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+            <div className="shrink-0 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
               Preview truncated. Download the file for full contents.
             </div>
           )}
@@ -729,22 +732,24 @@ export function WorkspaceExplorer({
   const treePane = (
     <div className={cn("flex h-full min-h-0 flex-col bg-background", !mobile && "border-l")}>
       <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b px-2">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={() => setRootExpanded((open) => !open)}
           aria-expanded={rootExpanded}
-          className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 text-left text-xs font-medium text-foreground transition-colors hover:text-foreground/80"
+          className="h-7 min-w-0 flex-1 justify-start gap-1.5 px-1 text-left"
         >
           {rootExpanded ? (
-            <CaretDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <CaretDown data-icon="inline-start" aria-hidden="true" />
           ) : (
-            <CaretRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <CaretRight data-icon="inline-start" aria-hidden="true" />
           )}
           <span className="truncate">{workspaceLabel === "workspace" ? "Workspace" : workspaceLabel}</span>
           {root?.truncated && (
             <span className="shrink-0 font-normal tabular-nums text-muted-foreground">1,000+</span>
           )}
-        </button>
+        </Button>
         <Button
           type="button"
           variant="ghost"
@@ -857,18 +862,20 @@ export function WorkspaceExplorer({
                       <BreadcrumbEllipsis className="size-4" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start">
-                      {collapsedSegments.map((segment, index) => {
-                        const segPath = breadcrumbSegments.slice(0, index + 1).join("/");
-                        return (
-                          <DropdownMenuItem
-                            key={segPath}
-                            onClick={() => openBreadcrumbDirectory(segPath)}
-                          >
-                            <FolderIcon name={segment} className="size-3.5" />
-                            <span className="font-mono text-xs">{segment}</span>
-                          </DropdownMenuItem>
-                        );
-                      })}
+                      <DropdownMenuGroup>
+                        {collapsedSegments.map((segment, index) => {
+                          const segPath = breadcrumbSegments.slice(0, index + 1).join("/");
+                          return (
+                            <DropdownMenuItem
+                              key={segPath}
+                              onClick={() => openBreadcrumbDirectory(segPath)}
+                            >
+                              <FolderIcon name={segment} className="size-3.5" />
+                              <span className="font-mono text-xs">{segment}</span>
+                            </DropdownMenuItem>
+                          );
+                        })}
+                      </DropdownMenuGroup>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </BreadcrumbItem>
@@ -912,38 +919,20 @@ export function WorkspaceExplorer({
 
         <div className="flex shrink-0 items-center gap-1">
           {isMarkdown && preview && !preview.isBinary && (
-            <div
-              role="group"
+            <ToggleGroup
               aria-label="Markdown view mode"
-              className="mr-1 inline-flex shrink-0 items-center border p-0.5 text-[11px]"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              value={[markdownMode]}
+              onValueChange={(values) => {
+                const next = values[0];
+                if (next === "preview" || next === "raw") setMarkdownMode(next);
+              }}
             >
-              <button
-                type="button"
-                aria-pressed={markdownMode === "preview"}
-                onClick={() => setMarkdownMode("preview")}
-                className={cn(
-                  "px-2 py-0.5 transition-colors",
-                  markdownMode === "preview"
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Preview
-              </button>
-              <button
-                type="button"
-                aria-pressed={markdownMode === "raw"}
-                onClick={() => setMarkdownMode("raw")}
-                className={cn(
-                  "px-2 py-0.5 transition-colors",
-                  markdownMode === "raw"
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Raw
-              </button>
-            </div>
+              <ToggleGroupItem value="preview">Preview</ToggleGroupItem>
+              <ToggleGroupItem value="raw">Raw</ToggleGroupItem>
+            </ToggleGroup>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger

@@ -43,3 +43,8 @@ next-env.d.ts
 
 # local agent skill metadata
 /skills-lock.json
+
+.cursor/mcp.json
+
+# Local Stitch design exports
+/.stitch/

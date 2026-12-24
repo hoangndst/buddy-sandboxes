@@ -1,7 +1,9 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Play } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 export function WakeSandbox({ name }: { name: string }) {
@@ -33,7 +35,8 @@ export function WakeSandbox({ name }: { name: string }) {
         }
       }}
     >
-      {busy ? "Waking..." : "Wake / Resume"}
+      {busy ? <Spinner data-icon="inline-start" /> : <Play data-icon="inline-start" aria-hidden="true" />}
+      {busy ? "Waking..." : "Wake"}
     </Button>
   );
 }

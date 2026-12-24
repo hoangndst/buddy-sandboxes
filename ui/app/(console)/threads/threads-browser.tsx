@@ -40,6 +40,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -262,13 +263,13 @@ export function ThreadsBrowser({
       <aside
         aria-label="Agents"
         className={cn(
-          "flex shrink-0 flex-col border-b transition-[width] duration-150 md:border-r md:border-b-0",
+          "flex shrink-0 flex-col transition-[width] duration-150",
           collapsed ? "md:w-14" : "md:w-56",
         )}
       >
         <div
           className={cn(
-            "flex items-center px-3 py-2.5 md:border-b",
+            "flex items-center px-3 py-2.5",
             collapsed ? "md:justify-center md:px-2" : "justify-between",
           )}
         >
@@ -303,24 +304,21 @@ export function ThreadsBrowser({
           </div>
         </div>
 
+        <Separator className="hidden md:block" />
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
           {agents.map((agent) => {
             const active = displayedAgentId === agent.id;
             const count = agent.id === selectedAgentId ? total : countsByAgent.get(agent.id);
             return (
-              <button
+              <Button
                 key={agent.id}
                 type="button"
+                size="sm"
+                variant={active ? "secondary" : "ghost"}
                 title={collapsed ? agent.name : undefined}
                 aria-current={active ? "true" : undefined}
                 onClick={() => selectAgent(agent.id)}
-                className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted",
-                  collapsed && "md:justify-center md:px-1.5",
-                  active
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground",
-                )}
+                className={cn("shrink-0 justify-start", collapsed && "md:justify-center")}
               >
                 <span className="flex size-5 shrink-0 items-center justify-center">
                   <HarnessIcon id={agent.harnessId} />
@@ -337,15 +335,17 @@ export function ThreadsBrowser({
                     )}
                   </>
                 )}
-              </button>
+              </Button>
             );
           })}
         </nav>
       </aside>
+      <Separator className="md:hidden" />
+      <Separator orientation="vertical" className="hidden md:block" />
 
       {/* Main threads pane */}
       <section className="flex min-w-0 flex-1 flex-col bg-background">
-        <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
+        <header className="flex flex-wrap items-center gap-3 px-4 py-3">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex size-5 shrink-0 items-center justify-center">
@@ -385,8 +385,9 @@ export function ThreadsBrowser({
             />
           </div>
         </header>
+        <Separator />
 
-        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
           <div className="relative min-w-0 flex-1 sm:max-w-xs">
             <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -416,6 +417,7 @@ export function ThreadsBrowser({
             </TabsList>
           </Tabs>
         </div>
+        <Separator />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {isPending ? (

@@ -2,13 +2,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FolderOpenIcon } from "@phosphor-icons/react";
+import { FolderOpenIcon, PlusIcon } from "@phosphor-icons/react";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -17,6 +28,7 @@ import {
   DialogTrigger,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Separator } from "@/components/ui/separator";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -78,7 +90,7 @@ export function NewThread({ agentId }: { agentId: string }) {
   const [busy, setBusy] = useState(false);
   return (
     <Dialog>
-      <DialogTrigger render={<Button />}>New thread</DialogTrigger>
+      <DialogTrigger render={<Button />}><PlusIcon data-icon="inline-start" aria-hidden="true" />New thread</DialogTrigger>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New thread</DialogTitle>
@@ -241,7 +253,8 @@ export function Transcript({
               View agent
             </Button>
           )}
-          <div className="flex flex-col gap-2 border-t pt-4">
+          <Separator />
+          <div className="flex flex-col gap-2">
             <Button
               variant="outline"
               disabled={busyAction !== null}
@@ -273,31 +286,27 @@ export function Transcript({
             >
               {archived ? "Restore thread" : "Archive thread"}
             </Button>
-            <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-              <DialogTrigger
+            <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+              <AlertDialogTrigger
                 render={
                   <Button variant="destructive" disabled={busyAction !== null} />
                 }
               >
                 Delete thread
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Delete thread?</DialogTitle>
-                </DialogHeader>
-                <p className="text-sm text-muted-foreground">
-                  This permanently removes “{title}” and its conversation
-                  history.
-                </p>
-                <DialogFooter>
-                  <Button
-                    variant="outline"
-                    disabled={busyAction === "delete"}
-                    onClick={() => setDeleteOpen(false)}
-                  >
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete thread?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This permanently removes “{title}” and its conversation
+                    history.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={busyAction === "delete"}>
                     Cancel
-                  </Button>
-                  <Button
+                  </AlertDialogCancel>
+                  <AlertDialogAction
                     variant="destructive"
                     disabled={busyAction === "delete"}
                     onClick={async () => {
@@ -322,10 +331,10 @@ export function Transcript({
                     }}
                   >
                     Delete
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         </div>
       }

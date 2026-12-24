@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +20,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { toast } from "@/components/ui/toast";
+import { Switch } from "@/components/ui/switch";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { CaretDown } from "@phosphor-icons/react";
+import { CodeBlock, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle, CodeBlockActions } from "@/components/ui/code-block";
 
 type NamespaceAuditEvent = {
   eventId: string;
@@ -101,6 +105,23 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
   },
 ];
 
+// eventDetails returns the fields the API provides for one event, for the expandable detail view.
+function eventDetails(item: NamespaceAuditEvent) {
+  return {
+    eventId: item.eventId,
+    occurredAt: item.occurredAt,
+    actor: {
+      type: item.actorType,
+      name: item.actorDisplayName || item.actorEmail || item.actorUserId || "System",
+      userId: item.actorUserId || undefined,
+    },
+    action: item.action,
+    resource: { type: item.resourceType, id: item.resourceId || undefined, name: item.resourceName || undefined },
+    outcome: item.outcome,
+    statusCode: item.statusCode,
+  };
+}
+
 export function AuditLog({ namespace, namespaces }: {
   namespace: string;
   namespaces?: {value: string; label: string}[];
@@ -116,6 +137,8 @@ export function AuditLog({ namespace, namespaces }: {
   const [appliedSearch, setAppliedSearch] = useState("");
   const [total, setTotal] = useState<number | null>(null);
   const [retry, setRetry] = useState(0);
+  const [live, setLive] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const pageIndex = cursors.length - 1;
   const cursor = cursors[pageIndex];
 
@@ -138,6 +161,13 @@ export function AuditLog({ namespace, namespaces }: {
     setPage(undefined);
     setCursors(history);
   }
+
+  // Live mode refreshes the current page silently (no skeleton) every 15 seconds.
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => setRetry((n) => n + 1), 15000);
+    return () => clearInterval(timer);
+  }, [live]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -280,6 +310,10 @@ export function AuditLog({ namespace, namespaces }: {
             </SelectGroup>
           </SelectContent>
         </Select>
+        <Field orientation="horizontal" className="ml-auto w-auto">
+          <Switch id="audit-live" checked={live} onCheckedChange={setLive} />
+          <FieldLabel htmlFor="audit-live">Live</FieldLabel>
+        </Field>
       </div>
 
       {page === undefined ? (
@@ -318,19 +352,65 @@ export function AuditLog({ namespace, namespaces }: {
                       {flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
+                  <TableHead className="w-10">
+                    <span className="sr-only">Event details</span>
+                  </TableHead>
                 </TableRow>
               ))}
             </TableHeader>
             <TableBody>
-              {table.getRowModel().rows.map((row) => (
-                <TableRow key={row.id}>
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
+              {table.getRowModel().rows.map((row, index, rows) => {
+                const day = new Date(row.original.occurredAt).toLocaleDateString();
+                const previousDay = index > 0 ? new Date(rows[index - 1].original.occurredAt).toLocaleDateString() : "";
+                const isOpen = Boolean(expanded[row.id]);
+                return (
+                  <Fragment key={row.id}>
+                    {day !== previousDay && (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={columns.length + 1} className="bg-muted/50 text-xs font-medium text-muted-foreground">
+                          {day}
+                          <span className="ml-2 font-normal tabular-nums">
+                            {rows.filter((other) => new Date(other.original.occurredAt).toLocaleDateString() === day).length} events
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    <TableRow>
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell key={cell.id}>
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </TableCell>
+                      ))}
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-expanded={isOpen}
+                          aria-label={isOpen ? "Hide event details" : "Show event details"}
+                          onClick={() => setExpanded((current) => ({ ...current, [row.id]: !isOpen }))}
+                        >
+                          <CaretDown aria-hidden="true" className={isOpen ? "rotate-180 transition-transform" : "transition-transform"} />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                    {isOpen && (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={columns.length + 1}>
+                          <CodeBlock size="sm">
+                            <CodeBlockHeader>
+                              <CodeBlockTitle>Event</CodeBlockTitle>
+                              <CodeBlockActions>
+                                <CodeBlockCopyButton value={JSON.stringify(eventDetails(row.original), null, 2)} />
+                              </CodeBlockActions>
+                            </CodeBlockHeader>
+                            <CodeBlockContent>{JSON.stringify(eventDetails(row.original), null, 2)}</CodeBlockContent>
+                          </CodeBlock>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -362,8 +442,9 @@ export function AuditLog({ namespace, namespaces }: {
           </Select>
         </div>
         <div className="flex items-center gap-2">
-          <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
-            Page {pageIndex + 1}{total !== null ? ` · ${total.toLocaleString()} total` : ""}
+          <span aria-live="polite" className="mr-2 inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <span>Page {pageIndex + 1}</span>
+            {total !== null && <Badge variant="outline">{total.toLocaleString()} total</Badge>}
           </span>
           <Button
             variant="outline"
