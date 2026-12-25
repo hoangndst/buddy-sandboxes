@@ -36,7 +36,19 @@ const (
 	defaultMaxOwnedNamespacesLimit = 3
 )
 
-const leaseDuration = 30 * time.Second
+const (
+	leaseDuration           = 30 * time.Second
+	settingKeyDefaultPolicy = "provisioning.defaultPolicy"
+)
+
+type NamespacePolicyRecord struct {
+	Namespace      string       `json:"namespace"`
+	OperationID    string       `json:"operationId"`
+	PolicyVersion  string       `json:"policyVersion"`
+	CustomOverride bool         `json:"customOverride"`
+	Policy         TenantPolicy `json:"policy"`
+	UpdatedAt      time.Time    `json:"updatedAt"`
+}
 
 type AdmissionConfig struct {
 	Enabled         bool
@@ -114,14 +126,23 @@ func (s *Store) SyncStartupConfig(ctx context.Context, config AdmissionConfig) e
 	enabledJSON, _ := json.Marshal(config.Enabled)
 	tenantLimitJSON, _ := json.Marshal(config.TenantLimit)
 	concurrentLimitJSON, _ := json.Marshal(config.ConcurrentLimit)
-	for _, item := range []struct {
+	items := []struct {
 		key string
 		val []byte
 	}{
 		{"provisioning.enabled", enabledJSON},
 		{"provisioning.tenantLimit", tenantLimitJSON},
 		{"provisioning.concurrentLimit", concurrentLimitJSON},
-	} {
+	}
+	if config.Policy.Validate() == nil {
+		if policyJSON, marshalErr := json.Marshal(config.Policy); marshalErr == nil {
+			items = append(items, struct {
+				key string
+				val []byte
+			}{settingKeyDefaultPolicy, policyJSON})
+		}
+	}
+	for _, item := range items {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO system_settings(key, value, updated_at) VALUES($1, $2::jsonb, $3)
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
@@ -132,7 +153,7 @@ func (s *Store) SyncStartupConfig(ctx context.Context, config AdmissionConfig) e
 	}
 
 	effective := config
-	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
+	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit','provisioning.defaultPolicy')`)
 	if err != nil {
 		return fmt.Errorf("read provisioning settings: %w", err)
 	}
@@ -147,23 +168,7 @@ func (s *Store) SyncStartupConfig(ctx context.Context, config AdmissionConfig) e
 		if !adminSet {
 			continue
 		}
-		switch key {
-		case "provisioning.enabled":
-			var v bool
-			if json.Unmarshal(raw, &v) == nil {
-				effective.Enabled = v
-			}
-		case "provisioning.tenantLimit":
-			var v int
-			if json.Unmarshal(raw, &v) == nil && v >= 0 {
-				effective.TenantLimit = v
-			}
-		case "provisioning.concurrentLimit":
-			var v int
-			if json.Unmarshal(raw, &v) == nil && v >= 0 {
-				effective.ConcurrentLimit = v
-			}
-		}
+		applyAdmissionSetting(&effective, key, raw)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate provisioning settings: %w", err)
@@ -173,6 +178,160 @@ func (s *Store) SyncStartupConfig(ctx context.Context, config AdmissionConfig) e
 		return fmt.Errorf("sync startup provisioning capacity: %w", err)
 	}
 	return tx.Commit(ctx)
+}
+
+func applyAdmissionSetting(effective *AdmissionConfig, key string, raw []byte) {
+	switch key {
+	case "provisioning.enabled":
+		var v bool
+		if json.Unmarshal(raw, &v) == nil {
+			effective.Enabled = v
+		}
+	case "provisioning.tenantLimit":
+		var v int
+		if json.Unmarshal(raw, &v) == nil && v >= 0 {
+			effective.TenantLimit = v
+		}
+	case "provisioning.concurrentLimit":
+		var v int
+		if json.Unmarshal(raw, &v) == nil && v >= 0 {
+			effective.ConcurrentLimit = v
+		}
+	case settingKeyDefaultPolicy:
+		var p TenantPolicy
+		if json.Unmarshal(raw, &p) == nil && p.Validate() == nil {
+			effective.Policy = p
+		}
+	}
+}
+
+// EffectiveConfig returns startup overlaid with admin-overridden provisioning system_settings.
+func (s *Store) EffectiveConfig(ctx context.Context, startup AdmissionConfig) (AdmissionConfig, error) {
+	effective := startup
+	rows, err := s.pool.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit','provisioning.defaultPolicy')`)
+	if err != nil {
+		return AdmissionConfig{}, fmt.Errorf("read provisioning settings: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var adminSet bool
+		if scanErr := rows.Scan(&key, &raw, &adminSet); scanErr != nil {
+			return AdmissionConfig{}, fmt.Errorf("scan provisioning setting: %w", scanErr)
+		}
+		if adminSet {
+			applyAdmissionSetting(&effective, key, raw)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return AdmissionConfig{}, fmt.Errorf("iterate provisioning settings: %w", err)
+	}
+	return effective, nil
+}
+
+// GetTenantPolicy returns the active provisioning policy record for a managed tenant namespace.
+func (s *Store) GetTenantPolicy(ctx context.Context, namespace string) (NamespacePolicyRecord, error) {
+	ns := strings.TrimSpace(namespace)
+	if ns == "" {
+		return NamespacePolicyRecord{}, ErrOperation
+	}
+	var rec NamespacePolicyRecord
+	var rawPolicy []byte
+	err := s.pool.QueryRow(ctx, `SELECT namespace, id, policy_version, custom_policy_override, policy_template, updated_at
+		FROM personal_tenant_operations
+		WHERE namespace = $1 AND status IN ('pending','retry_backoff','ready','repair_required')
+		ORDER BY created_at DESC
+		LIMIT 1`, ns).Scan(&rec.Namespace, &rec.OperationID, &rec.PolicyVersion, &rec.CustomOverride, &rawPolicy, &rec.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NamespacePolicyRecord{}, ErrOperation
+	}
+	if err != nil {
+		return NamespacePolicyRecord{}, fmt.Errorf("read tenant policy: %w", err)
+	}
+	if err := json.Unmarshal(rawPolicy, &rec.Policy); err != nil {
+		return NamespacePolicyRecord{}, fmt.Errorf("decode tenant policy: %w", err)
+	}
+	return rec, nil
+}
+
+// ListManagedTenantNamespaces lists all namespaces with an active provisioning operation.
+func (s *Store) ListManagedTenantNamespaces(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT namespace
+		FROM personal_tenant_operations
+		WHERE status IN ('pending','retry_backoff','ready','repair_required')
+		ORDER BY namespace`)
+	if err != nil {
+		return nil, fmt.Errorf("list managed tenant namespaces: %w", err)
+	}
+	defer rows.Close()
+	var namespaces []string
+	for rows.Next() {
+		var ns string
+		if scanErr := rows.Scan(&ns); scanErr != nil {
+			return nil, fmt.Errorf("scan managed tenant namespace: %w", scanErr)
+		}
+		namespaces = append(namespaces, ns)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate managed tenant namespaces: %w", err)
+	}
+	return namespaces, nil
+}
+
+// UpdateTenantPolicy atomically updates a managed namespace's policy snapshot, mints a fresh HMAC proof,
+// and records an audit event.
+func (s *Store) UpdateTenantPolicy(ctx context.Context, namespace string, policy TenantPolicy, actorID string, customOverride bool) (Operation, string, error) {
+	ns := strings.TrimSpace(namespace)
+	if ns == "" {
+		return Operation{}, "", ErrOperation
+	}
+	if err := policy.Validate(); err != nil {
+		return Operation{}, "", fmt.Errorf("invalid tenant policy: %w", err)
+	}
+	snapshot, err := json.Marshal(policy)
+	if err != nil {
+		return Operation{}, "", fmt.Errorf("encode tenant policy: %w", err)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Operation{}, "", fmt.Errorf("begin tenant policy update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var opID string
+	err = tx.QueryRow(ctx, `SELECT id FROM personal_tenant_operations
+		WHERE namespace = $1 AND status IN ('pending','retry_backoff','ready','repair_required')
+		FOR UPDATE`, ns).Scan(&opID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Operation{}, "", ErrOperation
+	}
+	if err != nil {
+		return Operation{}, "", fmt.Errorf("lock tenant operation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE personal_tenant_operations
+		SET policy_template = $2::jsonb, custom_policy_override = $3, updated_at = $4
+		WHERE id = $1`, opID, string(snapshot), customOverride, s.now()); err != nil {
+		return Operation{}, "", fmt.Errorf("update tenant policy snapshot: %w", err)
+	}
+	var proof *string
+	if err := tx.QueryRow(ctx, `SELECT public.buddy_tenant_proof($1, $2)`, opID, string(snapshot)).Scan(&proof); err != nil {
+		return Operation{}, "", fmt.Errorf("sign tenant policy proof: %w", err)
+	}
+	if proof == nil || *proof == "" {
+		return Operation{}, "", fmt.Errorf("sign tenant policy proof: empty proof for operation %s", opID)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id, action, target, succeeded)
+		VALUES(NULLIF($1,''), 'admin.namespace.policy_update', $2, true)`, strings.TrimSpace(actorID), ns); err != nil {
+		return Operation{}, "", fmt.Errorf("audit tenant policy update: %w", err)
+	}
+	op, err := scanOperation(tx.QueryRow(ctx, operationSelect+` WHERE id=$1`, opID))
+	if err != nil {
+		return Operation{}, "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Operation{}, "", fmt.Errorf("commit tenant policy update: %w", err)
+	}
+	return op, *proof, nil
 }
 
 func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config AdmissionConfig) (Operation, bool, error) {
@@ -193,10 +352,6 @@ func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config Admi
 	}
 	keyHash := sha256.Sum256([]byte(req.IdempotencyKey))
 	payloadHash := sha256.Sum256([]byte(strings.Join([]string{req.Source, req.Action, normalizedEmail, displayName, req.Issuer, req.Subject, req.ProviderLogin}, "\x00")))
-	policyTemplate, err := json.Marshal(config.Policy)
-	if err != nil {
-		return Operation{}, false, fmt.Errorf("encode personal tenant policy: %w", err)
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Operation{}, false, fmt.Errorf("begin personal namespace reservation: %w", err)
@@ -205,6 +360,13 @@ func (s *Store) Reserve(ctx context.Context, req ReservationRequest, config Admi
 	effective, err := resolveEffectiveAdmissionTx(ctx, tx, config, s.now())
 	if err != nil {
 		return Operation{}, false, err
+	}
+	if err := effective.Policy.Validate(); err != nil {
+		return Operation{}, false, fmt.Errorf("invalid personal tenant policy: %w", err)
+	}
+	policyTemplate, err := json.Marshal(effective.Policy)
+	if err != nil {
+		return Operation{}, false, fmt.Errorf("encode personal tenant policy: %w", err)
 	}
 	if !effective.Enabled || effective.TenantLimit < 1 || effective.ConcurrentLimit < 1 || strings.TrimSpace(effective.PolicyVersion) == "" {
 		return Operation{}, false, ErrDisabled
@@ -319,37 +481,24 @@ func resolveEffectiveAdmissionTx(ctx context.Context, tx pgx.Tx, config Admissio
 		return AdmissionConfig{}, fmt.Errorf("read personal tenant capacity: %w", err)
 	}
 	effective := config
-	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit')`)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var key string
-			var raw []byte
-			var adminSet bool
-			if scanErr := rows.Scan(&key, &raw, &adminSet); scanErr != nil {
-				return AdmissionConfig{}, fmt.Errorf("scan provisioning setting: %w", scanErr)
-			}
-			switch key {
-			case "provisioning.enabled":
-				var v bool
-				if json.Unmarshal(raw, &v) == nil && adminSet {
-					effective.Enabled = v
-				}
-			case "provisioning.tenantLimit":
-				var v int
-				if json.Unmarshal(raw, &v) == nil && adminSet && v >= 0 {
-					effective.TenantLimit = v
-				}
-			case "provisioning.concurrentLimit":
-				var v int
-				if json.Unmarshal(raw, &v) == nil && adminSet && v >= 0 {
-					effective.ConcurrentLimit = v
-				}
-			}
+	rows, err := tx.Query(ctx, `SELECT key, value, (updated_by IS NOT NULL) FROM system_settings WHERE key IN ('provisioning.enabled','provisioning.tenantLimit','provisioning.concurrentLimit','provisioning.defaultPolicy')`)
+	if err != nil {
+		return AdmissionConfig{}, fmt.Errorf("read provisioning settings: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var adminSet bool
+		if scanErr := rows.Scan(&key, &raw, &adminSet); scanErr != nil {
+			return AdmissionConfig{}, fmt.Errorf("scan provisioning setting: %w", scanErr)
 		}
-		if rows.Err() != nil {
-			return AdmissionConfig{}, fmt.Errorf("iterate provisioning settings: %w", rows.Err())
+		if adminSet {
+			applyAdmissionSetting(&effective, key, raw)
 		}
+	}
+	if rows.Err() != nil {
+		return AdmissionConfig{}, fmt.Errorf("iterate provisioning settings: %w", rows.Err())
 	}
 	if effective.Enabled {
 		if _, err := tx.Exec(ctx, `UPDATE personal_tenant_capacity SET enabled=true,tenant_limit=$1,concurrent_limit=$2,policy_version=$3,updated_at=$4 WHERE id=true`,

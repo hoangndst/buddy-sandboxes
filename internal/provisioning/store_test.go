@@ -2,6 +2,7 @@ package provisioning
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -371,5 +372,155 @@ func TestSyncStartupConfigRestoresAndRespectsOverride(t *testing.T) {
 	}
 	if enabled {
 		t.Fatal("expected admin override enabled=false to be preserved")
+	}
+}
+
+func TestApplyAdmissionSettingDefaultPolicy(t *testing.T) {
+	startupPolicy := testTenantPolicy()
+	effective := AdmissionConfig{
+		Enabled:         true,
+		TenantLimit:     10,
+		ConcurrentLimit: 2,
+		PolicyVersion:   "local-v1",
+		Policy:          startupPolicy,
+	}
+
+	override := testTenantPolicy()
+	override.ResourceQuota = copyStringMap(override.ResourceQuota)
+	override.ResourceQuota["pods"] = "80"
+	rawOverride, err := json.Marshal(override)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyAdmissionSetting(&effective, settingKeyDefaultPolicy, rawOverride)
+	if effective.PolicyVersion != "local-v1" {
+		t.Fatalf("PolicyVersion=%q, want local-v1", effective.PolicyVersion)
+	}
+	if effective.Policy.ResourceQuota["pods"] != "80" {
+		t.Fatalf("effective default pods=%q, want 80", effective.Policy.ResourceQuota["pods"])
+	}
+
+	// Invalid policy override must be ignored.
+	bad := override
+	bad.ResourceQuota = copyStringMap(override.ResourceQuota)
+	bad.ResourceQuota["requests.storage"] = "0"
+	rawBad, _ := json.Marshal(bad)
+	applyAdmissionSetting(&effective, settingKeyDefaultPolicy, rawBad)
+	if effective.Policy.ResourceQuota["pods"] != "80" {
+		t.Fatalf("invalid override mutated policy: %+v", effective.Policy)
+	}
+	applyAdmissionSetting(&effective, settingKeyDefaultPolicy, []byte(`{not-json`))
+	if effective.Policy.ResourceQuota["pods"] != "80" {
+		t.Fatalf("malformed JSON mutated policy: %+v", effective.Policy)
+	}
+
+	applyAdmissionSetting(&effective, "provisioning.tenantLimit", []byte(`100`))
+	if effective.TenantLimit != 100 {
+		t.Fatalf("TenantLimit=%d, want 100", effective.TenantLimit)
+	}
+	applyAdmissionSetting(&effective, "provisioning.tenantLimit", []byte(`-1`))
+	if effective.TenantLimit != 100 {
+		t.Fatalf("negative tenantLimit mutated effective config: %d", effective.TenantLimit)
+	}
+}
+
+func TestDefaultPolicyAndTenantPolicyOverridesPostgres(t *testing.T) {
+	s, actorID := provisioningTestStore(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM system_settings WHERE key = $1`, settingKeyDefaultPolicy)
+		_, _ = s.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM audit_events WHERE action = 'admin.namespace.policy_update' AND actor_user_id = $1`, actorID)
+	})
+
+	startup := AdmissionConfig{Enabled: true, TenantLimit: 5, ConcurrentLimit: 2, PolicyVersion: "local-v1", Policy: testTenantPolicy()}
+	if err := s.SyncStartupConfig(ctx, startup); err != nil {
+		t.Fatalf("SyncStartupConfig: %v", err)
+	}
+	eff, err := s.EffectiveConfig(ctx, startup)
+	if err != nil {
+		t.Fatalf("EffectiveConfig: %v", err)
+	}
+	if eff.Policy.Digest() != startup.Policy.Digest() {
+		t.Fatalf("seeded effective policy digest mismatch")
+	}
+
+	adminDefault := testTenantPolicy()
+	adminDefault.ResourceQuota = copyStringMap(adminDefault.ResourceQuota)
+	adminDefault.ResourceQuota["pods"] = "42"
+	rawAdminDefault, _ := json.Marshal(adminDefault)
+	if _, err := s.pool.Exec(ctx, `UPDATE system_settings SET value = $1::jsonb, updated_by = $2 WHERE key = $3`, string(rawAdminDefault), actorID, settingKeyDefaultPolicy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-syncing startup config preserves the admin-overridden default policy.
+	if err := s.SyncStartupConfig(ctx, startup); err != nil {
+		t.Fatalf("SyncStartupConfig with defaultPolicy override: %v", err)
+	}
+	eff, err = s.EffectiveConfig(ctx, startup)
+	if err != nil {
+		t.Fatalf("EffectiveConfig after override: %v", err)
+	}
+	if eff.Policy.ResourceQuota["pods"] != "42" {
+		t.Fatalf("effective default pods=%q, want 42", eff.Policy.ResourceQuota["pods"])
+	}
+
+	// Reserve uses effective overridden defaultPolicy.
+	op, _, err := s.Reserve(ctx, ReservationRequest{
+		ActorUserID:    actorID,
+		Source:         ReservationSourceAdmin,
+		Action:         ReservationActionCreateUser,
+		Email:          "policy-override@example.com",
+		DisplayName:    "Policy Override",
+		IdempotencyKey: actorID + "-policy-override",
+	}, startup)
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	rec, err := s.GetTenantPolicy(ctx, op.Namespace)
+	if err != nil {
+		t.Fatalf("GetTenantPolicy: %v", err)
+	}
+	if rec.OperationID != op.ID || rec.CustomOverride || rec.Policy.ResourceQuota["pods"] != "42" {
+		t.Fatalf("unexpected GetTenantPolicy record: %+v", rec)
+	}
+
+	managed, err := s.ListManagedTenantNamespaces(ctx)
+	if err != nil {
+		t.Fatalf("ListManagedTenantNamespaces: %v", err)
+	}
+	found := false
+	for _, ns := range managed {
+		if ns == op.Namespace {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected %s in ListManagedTenantNamespaces: %v", op.Namespace, managed)
+	}
+
+	// UpdateTenantPolicy updates policy_template, custom_policy_override, proof, and audit_events.
+	var hasProofFn bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regprocedure('public.buddy_tenant_proof(text,text)') IS NOT NULL`).Scan(&hasProofFn); err != nil {
+		t.Fatal(err)
+	}
+	if !hasProofFn {
+		t.Skip("public.buddy_tenant_proof is not installed in test database")
+	}
+	customPolicy := testTenantPolicy()
+	customPolicy.ResourceQuota = copyStringMap(customPolicy.ResourceQuota)
+	customPolicy.ResourceQuota["pods"] = "99"
+	updatedOp, proof, err := s.UpdateTenantPolicy(ctx, op.Namespace, customPolicy, actorID, true)
+	if err != nil {
+		t.Fatalf("UpdateTenantPolicy: %v", err)
+	}
+	if updatedOp.ID != op.ID || len(proof) != 64 {
+		t.Fatalf("unexpected UpdateTenantPolicy result: op=%+v proofLen=%d", updatedOp, len(proof))
+	}
+	rec, err = s.GetTenantPolicy(ctx, op.Namespace)
+	if err != nil {
+		t.Fatalf("GetTenantPolicy after update: %v", err)
+	}
+	if !rec.CustomOverride || rec.Policy.ResourceQuota["pods"] != "99" {
+		t.Fatalf("unexpected record after UpdateTenantPolicy: %+v", rec)
 	}
 }

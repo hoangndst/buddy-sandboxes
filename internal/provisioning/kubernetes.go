@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -17,13 +18,14 @@ import (
 )
 
 const (
-	TenantUIDAnnotation  = "buddy.io/tenant-uid"
-	ManagedByLabel       = "buddy.io/managed-by"
-	ManagedByValue       = "buddy-tenant-controller"
-	OperationAnnotation  = "buddy.io/provisioning-operation"
-	UserAnnotation       = "buddy.io/user-id"
-	PolicyAnnotation     = "buddy.io/tenant-policy-version"
-	TenantNamespaceLabel = "sandboxes.buddy.io/tenant"
+	TenantUIDAnnotation     = "buddy.io/tenant-uid"
+	ManagedByLabel          = "buddy.io/managed-by"
+	ManagedByValue          = "buddy-tenant-controller"
+	OperationAnnotation     = "buddy.io/provisioning-operation"
+	UserAnnotation          = "buddy.io/user-id"
+	PolicyAnnotation        = "buddy.io/tenant-policy-version"
+	TenantNamespaceLabel    = "sandboxes.buddy.io/tenant"
+	TenantCapacityQuotaName = "buddy-tenant-capacity"
 )
 
 var ErrProvisioningConflict = errors.New("namespace resource is owned by another object")
@@ -65,26 +67,26 @@ func tenantObjects(claim Claim, uid types.UID, systemNamespace string) ([]client
 func quotaForPolicy(namespace string, policy TenantPolicy, labels, annotations map[string]string) (*corev1.ResourceQuota, error) {
 	quota := corev1.ResourceList{}
 	for name, value := range policy.ResourceQuota {
-		quantity, err := resource.ParseQuantity(value)
+		quantity, err := resource.ParseQuantity(strings.TrimSpace(value))
 		if err != nil {
 			return nil, fmt.Errorf("parse resource quota %q: %w", name, err)
 		}
 		quota[corev1.ResourceName(name)] = quantity
 	}
-	return &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "buddy-tenant-capacity", Labels: copyStringMap(labels), Annotations: copyStringMap(annotations)}, Spec: corev1.ResourceQuotaSpec{Hard: quota}}, nil
+	return &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: TenantCapacityQuotaName, Labels: copyStringMap(labels), Annotations: copyStringMap(annotations)}, Spec: corev1.ResourceQuotaSpec{Hard: quota}}, nil
 }
 
 func limitRangeForPolicy(namespace string, policy TenantPolicy, labels, annotations map[string]string) (*corev1.LimitRange, error) {
 	requests, limits := corev1.ResourceList{}, corev1.ResourceList{}
 	for name, value := range policy.DefaultRequests {
-		quantity, err := resource.ParseQuantity(value)
+		quantity, err := resource.ParseQuantity(strings.TrimSpace(value))
 		if err != nil {
 			return nil, fmt.Errorf("parse default request %q: %w", name, err)
 		}
 		requests[corev1.ResourceName(name)] = quantity
 	}
 	for name, value := range policy.DefaultLimits {
-		quantity, err := resource.ParseQuantity(value)
+		quantity, err := resource.ParseQuantity(strings.TrimSpace(value))
 		if err != nil {
 			return nil, fmt.Errorf("parse default limit %q: %w", name, err)
 		}
