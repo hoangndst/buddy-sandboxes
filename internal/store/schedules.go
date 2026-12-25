@@ -143,18 +143,18 @@ func NextCronRun(cronExpr, timezone string, after time.Time) (time.Time, error) 
 // ValidateScheduleFields validates cron expression, timezone, concurrency policy, and bounds.
 func ValidateScheduleFields(cronExpr, timezone, concurrencyPolicy string, startingDeadlineSeconds *int, preWakeSeconds int) error {
 	if _, err := NextCronRun(cronExpr, timezone, time.Now()); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	switch concurrencyPolicy {
 	case ConcurrencyAllow, ConcurrencyForbid, ConcurrencyReplace:
 	default:
-		return fmt.Errorf("invalid concurrencyPolicy %q: must be Allow, Forbid, or Replace", concurrencyPolicy)
+		return fmt.Errorf("%w: invalid concurrencyPolicy %q: must be Allow, Forbid, or Replace", ErrInvalidInput, concurrencyPolicy)
 	}
 	if startingDeadlineSeconds != nil && *startingDeadlineSeconds <= 0 {
-		return fmt.Errorf("startingDeadlineSeconds must be > 0")
+		return fmt.Errorf("%w: startingDeadlineSeconds must be > 0", ErrInvalidInput)
 	}
 	if preWakeSeconds < 0 || preWakeSeconds > MaxPreWakeSeconds {
-		return fmt.Errorf("preWakeSeconds must be between 0 and %d", MaxPreWakeSeconds)
+		return fmt.Errorf("%w: preWakeSeconds must be between 0 and %d", ErrInvalidInput, MaxPreWakeSeconds)
 	}
 	return nil
 }
@@ -323,7 +323,7 @@ func applySchedulePatch(cur *Schedule, patch SchedulePatch, now time.Time) (bool
 	}
 
 	if cur.Name == "" || cur.AgentID == "" || cur.Prompt == "" {
-		return false, fmt.Errorf("name, agentId, and prompt cannot be empty")
+		return false, fmt.Errorf("%w: name, agentId, and prompt cannot be empty", ErrInvalidInput)
 	}
 	if err := ValidateScheduleFields(
 		cur.CronExpr, cur.Timezone, cur.ConcurrencyPolicy,
@@ -442,6 +442,7 @@ func (p *Postgres) ClaimDuePreWakeSchedules(ctx context.Context, now time.Time, 
 		WHERE NOT s.suspended
 		  AND s.pre_wake_seconds > 0
 		  AND s.pre_wake_at <= $1
+		  AND s.next_run_at > $1
 		  AND (s.pre_woken_for_run_at IS NULL OR s.pre_woken_for_run_at < s.next_run_at)
 		ORDER BY s.pre_wake_at ASC
 		LIMIT $2
@@ -573,14 +574,6 @@ func (p *Postgres) ClaimDueTriggerSchedules(ctx context.Context, now time.Time, 
 			continue
 		}
 
-		var cancelledIDs []string
-		if len(activeTaskIDs) > 0 && s.ConcurrencyPolicy == ConcurrencyReplace {
-			if err := cancelActiveScheduleTasksTx(ctx, tx, activeTaskIDs); err != nil {
-				return nil, fmt.Errorf("cancel active tasks for schedule %s: %w", s.ID, err)
-			}
-			cancelledIDs = activeTaskIDs
-		}
-
 		userID, err := resolveScheduleUserIDTx(ctx, tx, s.Namespace, s.UserID)
 		if err != nil {
 			if _, updErr := tx.Exec(ctx, `
@@ -591,13 +584,20 @@ func (p *Postgres) ClaimDueTriggerSchedules(ctx context.Context, now time.Time, 
 				return nil, fmt.Errorf("advance schedule %s after user resolution failure: %w", s.ID, updErr)
 			}
 			results = append(results, ScheduleTriggerResult{
-				ScheduleID:       s.ID,
-				Namespace:        s.Namespace,
-				CancelledTaskIDs: cancelledIDs,
-				Skipped:          true,
-				SkipReason:       "no_schedule_owner",
+				ScheduleID: s.ID,
+				Namespace:  s.Namespace,
+				Skipped:    true,
+				SkipReason: "no_schedule_owner",
 			})
 			continue
+		}
+
+		var cancelledIDs []string
+		if len(activeTaskIDs) > 0 && s.ConcurrencyPolicy == ConcurrencyReplace {
+			if err := cancelActiveScheduleTasksTx(ctx, tx, activeTaskIDs); err != nil {
+				return nil, fmt.Errorf("cancel active tasks for schedule %s: %w", s.ID, err)
+			}
+			cancelledIDs = activeTaskIDs
 		}
 
 		idemKey := ScheduleIdempotencyKey(s.ID, s.NextRunAt)

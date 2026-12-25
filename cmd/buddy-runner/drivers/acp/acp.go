@@ -377,7 +377,7 @@ func (d *Driver) Cancel(_ context.Context) error {
 	activePrompt := d.promptID > 0
 	d.mu.Unlock()
 	if activePrompt {
-		d.flushOpenTools(statusCompleted)
+		d.flushOpenTools(statusCancelled)
 	}
 	d.clearPendingInputs()
 	return d.writeJSON(map[string]any{
@@ -431,9 +431,12 @@ func (d *Driver) takeOpenToolIDs() []string {
 }
 
 func (d *Driver) flushOpenTools(status string) {
+	completed := status == statusCompleted
 	for _, id := range d.takeOpenToolIDs() {
-		for _, ch := range d.takePendingFileChanges(id) {
-			d.emit(ch.Type, ch.Data)
+		if completed {
+			for _, ch := range d.takePendingFileChanges(id) {
+				d.emit(ch.Type, ch.Data)
+			}
 		}
 		d.emit(drivers.EventToolResult, map[string]any{
 			"id":     id,
@@ -441,7 +444,13 @@ func (d *Driver) flushOpenTools(status string) {
 			"status": status,
 		})
 	}
-	d.flushPendingFileChanges()
+	if completed {
+		d.flushPendingFileChanges()
+	} else {
+		d.mu.Lock()
+		clear(d.pendingFileChanges)
+		d.mu.Unlock()
+	}
 }
 
 func (d *Driver) clearPendingInputs() {
@@ -579,7 +588,7 @@ func (d *Driver) readLoop(r io.Reader) {
 	activePrompt := d.promptID > 0
 	d.mu.Unlock()
 	if activePrompt {
-		d.flushOpenTools(statusCompleted)
+		d.flushOpenTools(drivers.PhaseFailed)
 	}
 	d.mu.Lock()
 	d.failPendingLocked(fmt.Errorf("acp stdout closed"))

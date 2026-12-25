@@ -182,7 +182,11 @@ func (h *TaskHandlers) CreateScheduleHandler(w http.ResponseWriter, r *http.Requ
 		preWake = *req.PreWakeSeconds
 	}
 	if err := store.ValidateScheduleFields(req.CronExpr, req.Timezone, req.ConcurrencyPolicy, req.StartingDeadlineSeconds, preWake); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		if errors.Is(err, store.ErrInvalidInput) {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
 
@@ -293,7 +297,11 @@ func (h *TaskHandlers) UpdateScheduleHandler(w http.ResponseWriter, r *http.Requ
 			writeJSONError(w, http.StatusConflict, "Schedule with this name already exists")
 			return
 		}
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		if errors.Is(err, store.ErrInvalidInput) {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, scheduleToResponse(updated))

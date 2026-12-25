@@ -826,31 +826,36 @@ func TestACPOpenToolFlushesOnCancelAndEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Tool 1 opened then flushed via Cancel.
+	// Tool 1 opened with pending file change then flushed via Cancel.
 	d.handleUpdate(map[string]any{
 		"update": map[string]any{
 			"sessionUpdate": "tool_call",
 			"toolCallId":    "tc-cancel-1",
-			"title":         "bash",
+			"kind":          "edit",
+			"title":         "write: cancelled.go",
+			"content": []any{
+				map[string]any{"type": "diff", "path": "cancelled.go", "newText": "package main\n"},
+			},
 		},
 	})
 	<-d.Events()
 	if err := d.Cancel(ctx); err != nil {
 		t.Fatal(err)
 	}
-	assertSyntheticToolClose(t, <-d.Events(), "tc-cancel-1")
+	assertSyntheticToolCloseWithStatus(t, <-d.Events(), "tc-cancel-1", statusCancelled)
 
-	// Tool 2 opened then stream reaches EOF without session/prompt response.
+	// Tool 2 opened with pending file change then stream reaches EOF without session/prompt response.
 	_, _ = io.WriteString(proc.outW,
 		`{"jsonrpc":"2.0","method":"session/update",`+
-			`"params":{"update":{"sessionUpdate":"tool_call","toolCallId":"tc-eof-1","title":"read_file"}}}`+"\n")
+			`"params":{"update":{"sessionUpdate":"tool_call","toolCallId":"tc-eof-1","kind":"edit","title":"write: eof.go",`+
+			`"content":[{"type":"diff","path":"eof.go","newText":"package main\n"}]}}}`+"\n")
 	_ = proc.outW.Close()
 
 	evCall := <-d.Events()
 	if evCall.Type != drivers.EventToolCall {
 		t.Fatalf("expected tool_call for tc-eof-1, got %+v", evCall)
 	}
-	assertSyntheticToolClose(t, <-d.Events(), "tc-eof-1")
+	assertSyntheticToolCloseWithStatus(t, <-d.Events(), "tc-eof-1", drivers.PhaseFailed)
 	if _, ok := <-d.Events(); ok {
 		t.Fatalf("expected events channel closed after EOF")
 	}
@@ -859,11 +864,16 @@ func TestACPOpenToolFlushesOnCancelAndEOF(t *testing.T) {
 
 func assertSyntheticToolClose(t *testing.T, ev drivers.Event, toolID string) {
 	t.Helper()
+	assertSyntheticToolCloseWithStatus(t, ev, toolID, statusCompleted)
+}
+
+func assertSyntheticToolCloseWithStatus(t *testing.T, ev drivers.Event, toolID, wantStatus string) {
+	t.Helper()
 	if ev.Type != drivers.EventToolResult ||
 		ev.Data["id"] != toolID ||
 		ev.Data["key"] != "tool:"+toolID ||
-		ev.Data["status"] != statusCompleted {
-		t.Fatalf("expected synthetic closing tool_result for %s, got %+v", toolID, ev)
+		ev.Data["status"] != wantStatus {
+		t.Fatalf("expected synthetic closing tool_result (%s) for %s, got %+v", wantStatus, toolID, ev)
 	}
 	if _, hasDelta := ev.Data["delta"]; hasDelta {
 		t.Fatalf("synthetic closing tool_result must not set delta: %+v", ev.Data)
