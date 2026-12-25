@@ -26,13 +26,15 @@ import (
 )
 
 const (
-	namespaceLost                          = "NamespaceLost"
-	invalidReservation                     = "InvalidReservation"
-	ReadyCondition                         = "Ready"
-	tenantFinalizer                        = "buddy.io/tenant-cleanup"
-	verificationPeriod                     = 30 * time.Second
-	QuotaName                              = "buddy-personal-tenants"
-	TenantCount        corev1.ResourceName = "count/tenants.sandboxes.buddy.io"
+	namespaceLost                           = "NamespaceLost"
+	invalidReservation                      = "InvalidReservation"
+	invalidPolicyReason                     = "InvalidPolicy"
+	unknownPolicyReason                     = "UnknownPolicy"
+	ReadyCondition                          = "Ready"
+	tenantFinalizer                         = "buddy.io/tenant-cleanup"
+	verificationPeriod                      = 30 * time.Second
+	QuotaName                               = "buddy-personal-tenants"
+	TenantCount         corev1.ResourceName = "count/tenants.sandboxes.buddy.io"
 )
 
 var namespacePattern = regexp.MustCompile("^buddy-[a-z2-7]{26}$")
@@ -46,7 +48,7 @@ type TenantReconciler struct {
 }
 
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager, concurrency int) error {
-	if len(r.Key) < 32 || r.SystemNamespace == "" || concurrency < 1 || len(r.Policies) == 0 {
+	if len(r.Key) < 32 || r.SystemNamespace == "" || concurrency < 1 {
 		return errors.New("invalid tenant controller configuration")
 	}
 	for _, p := range r.Policies {
@@ -104,9 +106,21 @@ func (r *TenantReconciler) ensure(ctx context.Context, t *api.Tenant) (string, e
 	if !r.authorized(t) {
 		return invalidReservation, nil
 	}
-	policy, ok := r.Policies[t.Spec.PolicyVersion]
-	if !ok || policy.digest() != t.Spec.PolicyDigest {
-		return "UnknownPolicy", nil
+	var policy TenantPolicy
+	if t.Spec.Policy != nil {
+		policy = FromAPIPolicy(t.Spec.Policy)
+		if err := policy.Validate(); err != nil {
+			return invalidPolicyReason, err
+		}
+		if policy.Digest() != t.Spec.PolicyDigest {
+			return unknownPolicyReason, nil
+		}
+	} else {
+		var ok bool
+		policy, ok = r.Policies[t.Spec.PolicyVersion]
+		if !ok || policy.Digest() != t.Spec.PolicyDigest {
+			return unknownPolicyReason, nil
+		}
 	}
 	if err := tenancy.Check(ctx, r.Client); err != nil {
 		return "AdmissionUnavailable", err
@@ -117,12 +131,12 @@ func (r *TenantReconciler) ensure(ctx context.Context, t *api.Tenant) (string, e
 	claim := Claim{Operation: Operation{ID: t.Spec.OperationID, UserID: t.Spec.UserID, Namespace: t.Name}, Policy: policy, PolicyVersion: t.Spec.PolicyVersion}
 	objects, err := tenantObjects(claim, t.UID, t.Namespace)
 	if err != nil {
-		return "InvalidPolicy", err
+		return invalidPolicyReason, err
 	}
 	for _, desired := range objects {
 		actual, err := newObjectLike(desired)
 		if err != nil {
-			return "InvalidPolicy", err
+			return invalidPolicyReason, err
 		}
 		key := client.ObjectKeyFromObject(desired)
 		err = r.Get(ctx, key, actual)

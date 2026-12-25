@@ -26,8 +26,10 @@ Supported resource types:
   - schedules  (aliases: schedule)
   - namespaces (aliases: namespace, ns)
   - members    (aliases: member)
-  - audit      (namespace audit events)
-  - provisioning (administrator user operation)
+  - audit            (namespace audit events)
+  - provisioning     (administrator user operation)
+  - settings         (alias: setting; administrator runtime platform settings)
+  - namespace-policy (aliases: namespace-policies, ns-policy, nspolicy; administrator namespace quota policy)
 
 ```
 buddy-sbx get <resource> [name] [flags]
@@ -65,6 +67,12 @@ buddy-sbx get <resource> [name] [flags]
 
   # Check a personal namespace operation
   buddy-sbx get provisioning op_01jfa3
+
+  # Get runtime platform settings (admin only)
+  buddy-sbx get settings
+
+  # Get effective quota policy and usage for a managed namespace (admin only)
+  buddy-sbx get namespace-policy buddy-alice
 
   # List executions for a task
   buddy-sbx get executions --task task_01jfa3

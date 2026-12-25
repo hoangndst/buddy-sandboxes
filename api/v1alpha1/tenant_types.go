@@ -2,6 +2,13 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// TenantPolicySpec defines inline ResourceQuota and LimitRange defaults for a tenant namespace.
+type TenantPolicySpec struct {
+	ResourceQuota   map[string]string `json:"resourceQuota"`
+	DefaultRequests map[string]string `json:"defaultRequests"`
+	DefaultLimits   map[string]string `json:"defaultLimits"`
+}
+
 // TenantSpec binds a tenant namespace to one admitted account or organization.
 // +kubebuilder:validation:XValidation:rule="self.operationID == oldSelf.operationID && self.userID == oldSelf.userID && self.kind == oldSelf.kind",message="tenant identity bindings are immutable"
 type TenantSpec struct {
@@ -19,6 +26,8 @@ type TenantSpec struct {
 	PolicyDigest string `json:"policyDigest"`
 	// +kubebuilder:validation:Pattern="^[0-9a-f]{64}$"
 	Proof string `json:"proof"`
+	// +optional
+	Policy *TenantPolicySpec `json:"policy,omitempty"`
 }
 
 type TenantStatus struct {

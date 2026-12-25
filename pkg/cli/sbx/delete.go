@@ -18,6 +18,7 @@ func newDeleteCmd(opts ...*RootOptions) *cobra.Command {
 		flagRepo         string
 		flagName         string
 		flagCredentialID string
+		flagOutput       string
 		flagYes          bool
 	)
 
@@ -36,8 +37,10 @@ Supported resource types:
   - schedules   (aliases: schedule)
   - namespaces  (aliases: namespace, ns)
   - members     (aliases: member)
-  - invitations (aliases: invitation, invite)
-  - account     (aliases: me)`,
+  - invitations      (aliases: invitation, invite)
+  - account          (aliases: me)
+  - namespace-policy (aliases: namespace-policies, ns-policy, nspolicy; reset override to global default)
+  - user-quota       (alias: user-quotas; reset user override to global default)`,
 		Example: `  # Delete a single sandbox
   buddy-sbx delete sandbox my-box
 
@@ -69,7 +72,13 @@ Supported resource types:
   buddy-sbx delete namespace buddy-xyz
 
   # Delete your own account and solely-owned namespaces
-  buddy-sbx delete account --yes`,
+  buddy-sbx delete account --yes
+
+  # Reset a managed namespace's quota policy override to the global default
+  buddy-sbx delete namespace-policy buddy-alice
+
+  # Reset a user's owned-namespace quota override to the global default
+  buddy-sbx delete user-quota usr_alice`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer func() {
@@ -78,6 +87,7 @@ Supported resource types:
 				flagRepo = ""
 				flagName = ""
 				flagCredentialID = ""
+				flagOutput = ""
 				flagYes = false
 			}()
 
@@ -129,42 +139,24 @@ Supported resource types:
 				return runDeleteNamespaces(cmd, c, names)
 
 			case "members", "member":
-				if strings.TrimSpace(c.Namespace()) == "" {
-					return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
-				}
-				for _, userID := range names {
-					if err := c.RemoveNamespaceMember(cmd.Context(), c.Namespace(), userID); err != nil {
-						return err
-					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "member %q removed from %s\n", userID, c.Namespace())
-				}
-				return nil
+				return runDeleteMembers(cmd, c, names)
 
 			case "invitations", "invitation", "invite":
-				if strings.TrimSpace(c.Namespace()) == "" {
-					return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
-				}
-				for _, invID := range names {
-					if err := c.RevokeNamespaceInvitation(cmd.Context(), c.Namespace(), invID); err != nil {
-						return err
-					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "invitation %q revoked from %s\n", invID, c.Namespace())
-				}
-				return nil
+				return runDeleteInvitations(cmd, c, names)
 
 			case "account", "me":
-				if !flagYes {
-					return fmt.Errorf("deleting your account requires --yes")
-				}
-				if err := c.DeleteCurrentUser(cmd.Context()); err != nil {
-					return fmt.Errorf("error deleting account: %w", err)
-				}
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "account deleted")
-				return nil
+				return runDeleteAccount(cmd, c, flagYes)
+
+			case resourceNamespacePolicy, resourceNamespacePolicies, resourceNSPolicy, resourceNSPolicyCompact:
+				return runDeleteNamespacePolicy(cmd, c, names, flagOutput)
+
+			case resourceUserQuota, resourceUserQuotas:
+				return runDeleteUserQuotas(cmd, c, names)
 
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
-					"secrets, tokens, tasks, agents, schedules, namespaces (ns), members, invitations, account", args[0])
+					"secrets, tokens, tasks, agents, schedules, namespaces (ns), members, invitations, "+
+					"account, namespace-policy, user-quota", args[0])
 			}
 		},
 	}
@@ -174,6 +166,7 @@ Supported resource types:
 	cmd.Flags().StringVar(&flagRepo, "repo", "", "Repository URL for Git credentials")
 	cmd.Flags().StringVar(&flagName, "name", "", "Named credential key (for secrets)")
 	cmd.Flags().StringVar(&flagCredentialID, "credential-id", "", "Credential ID to delete (for secrets)")
+	cmd.Flags().StringVarP(&flagOutput, "output", "o", "", "Output format (json, for namespace-policy)")
 	cmd.Flags().BoolVarP(&flagYes, "yes", "y", false, "Confirm destructive account deletion")
 
 	return cmd
@@ -392,5 +385,42 @@ func runDeleteNamespaces(cmd *cobra.Command, c *client.Client, names []string) e
 	if hasErrors {
 		return fmt.Errorf("one or more namespace deletions failed")
 	}
+	return nil
+}
+
+func runDeleteMembers(cmd *cobra.Command, c *client.Client, names []string) error {
+	if strings.TrimSpace(c.Namespace()) == "" {
+		return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
+	}
+	for _, userID := range names {
+		if err := c.RemoveNamespaceMember(cmd.Context(), c.Namespace(), userID); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "member %q removed from %s\n", userID, c.Namespace())
+	}
+	return nil
+}
+
+func runDeleteInvitations(cmd *cobra.Command, c *client.Client, names []string) error {
+	if strings.TrimSpace(c.Namespace()) == "" {
+		return fmt.Errorf("namespace is required (pass --namespace or set a context namespace)")
+	}
+	for _, invID := range names {
+		if err := c.RevokeNamespaceInvitation(cmd.Context(), c.Namespace(), invID); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "invitation %q revoked from %s\n", invID, c.Namespace())
+	}
+	return nil
+}
+
+func runDeleteAccount(cmd *cobra.Command, c *client.Client, confirmed bool) error {
+	if !confirmed {
+		return fmt.Errorf("deleting your account requires --yes")
+	}
+	if err := c.DeleteCurrentUser(cmd.Context()); err != nil {
+		return fmt.Errorf("error deleting account: %w", err)
+	}
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "account deleted")
 	return nil
 }

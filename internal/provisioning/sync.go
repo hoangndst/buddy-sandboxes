@@ -6,15 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/config/tenancy"
 
 	api "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -44,12 +49,24 @@ func (p *Publisher) Check(ctx context.Context) error {
 	if err := tenancy.Check(ctx, p.Client); err != nil {
 		return err
 	}
+	tenantLimit := p.Limit
+	if p.Store != nil && p.Store.pool != nil {
+		effective, err := p.Store.EffectiveConfig(ctx, AdmissionConfig{TenantLimit: p.Limit})
+		if err != nil {
+			return err
+		}
+		if effective.TenantLimit >= 1 {
+			tenantLimit = effective.TenantLimit
+		}
+	}
 	limit, err := tenantQuota(ctx, p.Client, p.systemNamespace())
 	if err != nil {
 		return err
 	}
-	if limit != int64(p.Limit) {
-		return errors.New("tenant quota and API tenant limit differ")
+	if limit != int64(tenantLimit) {
+		if err := p.SyncTenantQuotaLimit(ctx, tenantLimit); err != nil {
+			return err
+		}
 	}
 	var granted bool
 	err = p.Store.pool.QueryRow(ctx, `SELECT has_function_privilege(current_user,'public.buddy_tenant_proof(text,text)','EXECUTE')
@@ -102,6 +119,80 @@ func (p *Publisher) run(ctx context.Context, publishEnabled bool, publish, refre
 	}
 }
 
+// ApplyTenantPolicy updates an existing Tenant CR with a new signed policy snapshot.
+func (p *Publisher) ApplyTenantPolicy(ctx context.Context, op Operation, policy TenantPolicy, proof string) error {
+	if strings.TrimSpace(op.Namespace) == "" || strings.TrimSpace(proof) == "" {
+		return errors.New("tenant namespace and proof are required")
+	}
+	if err := policy.Validate(); err != nil {
+		return fmt.Errorf("invalid tenant policy: %w", err)
+	}
+	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: op.Namespace}
+	digest := policy.Digest()
+	apiPolicy := policy.ToAPIPolicy()
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var t api.Tenant
+		if err := p.Client.Get(ctx, key, &t); err != nil {
+			return err
+		}
+		if op.ID != "" && t.Spec.OperationID != op.ID {
+			return fmt.Errorf("tenant %s operation mismatch", op.Namespace)
+		}
+		t.Spec.PolicyDigest = digest
+		t.Spec.Proof = proof
+		t.Spec.Policy = apiPolicy
+		return p.Client.Update(ctx, &t)
+	})
+}
+
+// SyncTenantQuotaLimit updates the installation-level tenant count ResourceQuota to tenantLimit.
+func (p *Publisher) SyncTenantQuotaLimit(ctx context.Context, tenantLimit int) error {
+	if tenantLimit < 1 {
+		return fmt.Errorf("tenant quota limit must be at least 1")
+	}
+	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: QuotaName}
+	desired := resource.MustParse(strconv.Itoa(tenantLimit))
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var q corev1.ResourceQuota
+		if err := p.Client.Get(ctx, key, &q); err != nil {
+			return err
+		}
+		if q.Spec.Hard == nil {
+			q.Spec.Hard = corev1.ResourceList{}
+		}
+		if current, ok := q.Spec.Hard[TenantCount]; ok && current.Cmp(desired) == 0 {
+			return nil
+		}
+		q.Spec.Hard[TenantCount] = desired
+		return p.Client.Update(ctx, &q)
+	})
+}
+
+// GetNamespaceQuotaUsage returns the used and hard resource maps from a tenant's capacity ResourceQuota.
+func (p *Publisher) GetNamespaceQuotaUsage(ctx context.Context, namespace string) (used, hard map[string]string, err error) {
+	ns := strings.TrimSpace(namespace)
+	if ns == "" {
+		return nil, nil, errors.New("namespace is required")
+	}
+	var q corev1.ResourceQuota
+	if err := p.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: TenantCapacityQuotaName}, &q); err != nil {
+		return nil, nil, err
+	}
+	sourceHard := q.Status.Hard
+	if len(sourceHard) == 0 {
+		sourceHard = q.Spec.Hard
+	}
+	used = make(map[string]string, len(q.Status.Used))
+	for k, v := range q.Status.Used {
+		used[string(k)] = v.String()
+	}
+	hard = make(map[string]string, len(sourceHard))
+	for k, v := range sourceHard {
+		hard[string(k)] = v.String()
+	}
+	return used, hard, nil
+}
+
 func (p *Publisher) publishNext(ctx context.Context) error {
 	c, err := p.Store.Claim(ctx, p.ID)
 	if err != nil || c == nil {
@@ -115,7 +206,15 @@ func (p *Publisher) publishNext(ctx context.Context) error {
 	if err = p.Store.pool.QueryRow(ctx, "SELECT public.buddy_tenant_proof($1,$2)", c.ID, string(snapshot)).Scan(&proof); err != nil {
 		return err
 	}
-	expected := api.TenantSpec{Kind: "personal", OperationID: c.ID, UserID: c.UserID, PolicyVersion: c.PolicyVersion, Proof: proof, PolicyDigest: c.Policy.digest()}
+	expected := api.TenantSpec{
+		Kind:          "personal",
+		OperationID:   c.ID,
+		UserID:        c.UserID,
+		PolicyVersion: c.PolicyVersion,
+		PolicyDigest:  c.Policy.Digest(),
+		Proof:         proof,
+		Policy:        c.Policy.ToAPIPolicy(),
+	}
 	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: c.Namespace}
 	var t api.Tenant
 	err = p.Client.Get(ctx, key, &t)
@@ -136,7 +235,7 @@ func (p *Publisher) publishNext(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if t.Spec != expected || t.UID == "" || !t.DeletionTimestamp.IsZero() || (c.TenantUID != "" && c.TenantUID != string(t.UID)) {
+	if !equality.Semantic.DeepEqual(t.Spec, expected) || t.UID == "" || !t.DeletionTimestamp.IsZero() || (c.TenantUID != "" && c.TenantUID != string(t.UID)) {
 		return p.Store.Fail(ctx, *c, "tenant_conflict", nil, false)
 	}
 	if c.TenantUID == "" {

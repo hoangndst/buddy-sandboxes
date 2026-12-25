@@ -381,6 +381,7 @@ func main() {
 		AnthropicHandler:        anthropicHandler,
 		BrokerState:             sandboxState,
 		IdentityStore:           identityStore,
+		TenantPolicyManager:     newTenantPolicyAdapter(userProvisioner, &publisher),
 		UserProvisioner:         userProvisioner,
 		PersonalTenantAdmission: runtimeCfg.personalTenantAdmission,
 		GitHubOAuthHandlers:     githubOAuthHandlers,

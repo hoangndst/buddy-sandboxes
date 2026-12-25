@@ -54,6 +54,27 @@ spec:
               operationID:
                 pattern: ^op_[a-z2-7]{26}$
                 type: string
+              policy:
+                description: TenantPolicySpec defines inline ResourceQuota and LimitRange
+                  defaults for a tenant namespace.
+                properties:
+                  defaultLimits:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  defaultRequests:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  resourceQuota:
+                    additionalProperties:
+                      type: string
+                    type: object
+                required:
+                - defaultLimits
+                - defaultRequests
+                - resourceQuota
+                type: object
               policyDigest:
                 pattern: ^[0-9a-f]{64}$
                 type: string
