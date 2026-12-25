@@ -241,7 +241,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
           {ownerKind !== "platform" && (
             <Field>
               <FieldLabel htmlFor="agent-credential">Provider credential (optional)</FieldLabel>
-              {credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
+              {credentials === undefined ? <ControlSkeleton id="agent-credential" label="Loading credentials" /> : (
                 <CredentialSelect
                   id="agent-credential"
                   value={credentialId}

@@ -252,7 +252,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         <FieldSet>
           <SectionLegend step={3} title="Credential" />
             <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialId(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select></Field>
-            {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel>{providerCredentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
+            {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel>{providerCredentials === undefined ? <ControlSkeleton id="credential-id" label="Loading credentials" /> : (
           <CredentialSelect
             id="credential-id"
             value={credentialId}
