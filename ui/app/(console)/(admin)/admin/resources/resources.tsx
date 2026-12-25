@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { AgentsConsole } from "@/app/(console)/agents/agents-console";
 import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
 import { StatusBadge } from "@/components/status-badge";
+import { sandboxDisplayStatus } from "@/lib/sandbox-status";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
 import { formatRelativeTime } from "@/lib/relative-time";
@@ -32,6 +33,8 @@ export type Sandbox = {
   name: string;
   image?: string;
   phase?: string;
+  suspensionPhase?: string;
+  suspend?: boolean;
   createdAt?: string;
 };
 
@@ -180,7 +183,7 @@ export function Resources({
                       {item.image ? item.image.split("/").pop() || item.image : "-"}
                     </TableCell>
                     <TableCell>
-                      <StatusBadge status={item.phase} />
+                      <StatusBadge status={sandboxDisplayStatus(item)} />
                     </TableCell>
                     <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell" title={item.createdAt ? new Date(item.createdAt).toLocaleString() : undefined}>
                       {item.createdAt ? formatRelativeTime(item.createdAt) : "-"}
