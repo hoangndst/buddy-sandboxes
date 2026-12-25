@@ -307,7 +307,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
               {busy && <Spinner data-icon="inline-start" />}
               {busy ? "Submitting" : "Submit task"}
             </Button>
-            <Button type="button" className="w-full" variant="outline" nativeButton={false} render={<Link href="/tasks" />}>Cancel</Button>
+            <Button className="w-full" variant="outline" nativeButton={false} render={<Link href="/tasks" />}>Cancel</Button>
           </CardFooter>
         </Card>
         {namespace && <p className="truncate text-center font-mono text-xs text-muted-foreground">Runs in {namespace}</p>}
@@ -318,7 +318,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Submitting" : "Submit task"}
           </Button>
-          <Button type="button" variant="outline" nativeButton={false} render={<Link href="/tasks" />}>Cancel</Button>
+          <Button variant="outline" nativeButton={false} render={<Link href="/tasks" />}>Cancel</Button>
         </div>
       </div>
     </form>

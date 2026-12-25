@@ -316,7 +316,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
               {busy && <Spinner data-icon="inline-start" />}
               {busy ? "Saving…" : agent ? "Save changes" : "Create agent"}
             </Button>
-            <Button type="button" className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref}/>}>Cancel</Button>
+            <Button className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref}/>}>Cancel</Button>
           </CardFooter>
         </Card>
         {namespace && ownerKind !== "platform" && <p className="truncate text-center font-mono text-xs text-muted-foreground">{agent ? "Owned by" : "Creates in"} {agent?.ownerNamespace || namespace}</p>}
@@ -327,7 +327,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Saving…" : agent ? "Save changes" : "Create agent"}
           </Button>
-          <Button type="button" variant="outline" nativeButton={false} render={<Link href={cancelHref}/>}>Cancel</Button>
+          <Button variant="outline" nativeButton={false} render={<Link href={cancelHref}/>}>Cancel</Button>
         </div>
       </div>
     </form>

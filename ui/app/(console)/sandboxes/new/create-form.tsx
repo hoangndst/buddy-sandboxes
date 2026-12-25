@@ -5,6 +5,7 @@ import type { ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton } from "@/components/loading-content";
 import { useEffect, useState } from "react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { shortSandboxImage } from "@/lib/sandbox-image";
 import { readGatewayError } from "@/lib/gateway-error";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -195,7 +196,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
     finally { setBusy(false); }
   }
 
-  const shortImage = image ? image.split("/").pop() : "Not set";
+  const shortImage = image ? shortSandboxImage(image) : "Not set";
   const selectedCredential = availableCredentials.find((item) => item.id === credentialId);
   const networkSummary = [network.allowInternetWeb && "Web", network.allowDNS && "DNS"].filter(Boolean).join(", ") || "Isolated";
   const summaryRows: [string, string][] = [
