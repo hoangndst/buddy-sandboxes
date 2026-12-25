@@ -81,6 +81,7 @@ type Driver struct {
 	permOptions        map[string][]map[string]any
 	rawIDs             map[string]any
 	pendingFileChanges map[string][]drivers.Event
+	openTools          map[string]struct{}
 	promptID           int64
 	sessionID          string
 	systemPrompt       string
@@ -106,6 +107,7 @@ func New(starter drivers.ProcessStarter) *Driver {
 		permOptions:        make(map[string][]map[string]any),
 		rawIDs:             make(map[string]any),
 		pendingFileChanges: make(map[string][]drivers.Event),
+		openTools:          make(map[string]struct{}),
 	}
 }
 
@@ -371,12 +373,75 @@ func (d *Driver) dropPermOptions(reqID string) {
 }
 
 func (d *Driver) Cancel(_ context.Context) error {
+	d.mu.Lock()
+	activePrompt := d.promptID > 0
+	d.mu.Unlock()
+	if activePrompt {
+		d.flushOpenTools(statusCompleted)
+	}
 	d.clearPendingInputs()
 	return d.writeJSON(map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "session/cancel",
 		"params":  map[string]any{"sessionId": d.SessionID()},
 	})
+}
+
+func (d *Driver) trackOpenTool(id string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.openTools == nil {
+		d.openTools = make(map[string]struct{})
+	}
+	d.openTools[id] = struct{}{}
+	d.mu.Unlock()
+}
+
+func (d *Driver) untrackOpenTool(id string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.openTools, id)
+	d.mu.Unlock()
+}
+
+func (d *Driver) clearOpenTools() {
+	d.mu.Lock()
+	clear(d.openTools)
+	d.mu.Unlock()
+}
+
+func (d *Driver) takeOpenToolIDs() []string {
+	d.mu.Lock()
+	if len(d.openTools) == 0 {
+		d.mu.Unlock()
+		return nil
+	}
+	ids := make([]string, 0, len(d.openTools))
+	for id := range d.openTools {
+		ids = append(ids, id)
+	}
+	clear(d.openTools)
+	d.mu.Unlock()
+	slices.Sort(ids)
+	return ids
+}
+
+func (d *Driver) flushOpenTools(status string) {
+	for _, id := range d.takeOpenToolIDs() {
+		for _, ch := range d.takePendingFileChanges(id) {
+			d.emit(ch.Type, ch.Data)
+		}
+		d.emit(drivers.EventToolResult, map[string]any{
+			"id":     id,
+			"key":    "tool:" + id,
+			"status": status,
+		})
+	}
+	d.flushPendingFileChanges()
 }
 
 func (d *Driver) clearPendingInputs() {
@@ -509,6 +574,12 @@ func (d *Driver) readLoop(r io.Reader) {
 	defer d.closeEvents()
 	if err := drivers.ForEachLine(r, d.handleLine); err != nil {
 		d.emit(drivers.EventError, map[string]any{"message": fmt.Sprintf("acp read error: %v", err)})
+	}
+	d.mu.Lock()
+	activePrompt := d.promptID > 0
+	d.mu.Unlock()
+	if activePrompt {
+		d.flushOpenTools(statusCompleted)
 	}
 	d.mu.Lock()
 	d.failPendingLocked(fmt.Errorf("acp stdout closed"))
@@ -675,7 +746,9 @@ func (d *Driver) handleResponse(msg map[string]any) {
 				phase = statusCancelled
 			}
 			if phase == statusCompleted {
-				d.flushPendingFileChanges()
+				d.flushOpenTools(statusCompleted)
+			} else {
+				d.clearOpenTools()
 			}
 			d.clearPendingInputs()
 			statusData := map[string]any{"phase": phase}
@@ -696,6 +769,7 @@ func (d *Driver) handleResponse(msg map[string]any) {
 		isPrompt := d.promptID > 0 && int64(idFloat) == d.promptID
 		d.mu.Unlock()
 		if isPrompt {
+			d.clearOpenTools()
 			d.clearPendingInputs()
 			d.emit(drivers.EventError, map[string]any{"code": code, "message": rpcErr.message})
 			d.emit(drivers.EventStatus, map[string]any{"phase": drivers.PhaseFailed, "error": rpcErr.Error()})
@@ -758,8 +832,13 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 		return
 	}
 	id := drivers.ExtractToolID(update)
+	norm := drivers.NormalizeToolData(update)
+	if isDelta {
+		norm["delta"] = true
+	}
 	if !isDelta {
 		if isTerminalToolSuccess(eventType, update, isDelta) {
+			d.untrackOpenTool(id)
 			pending := d.takePendingFileChanges(id)
 			changes := drivers.ExtractFileChanges(id, update)
 			if len(changes) == 0 {
@@ -769,14 +848,21 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 				d.emit(ch.Type, ch.Data)
 			}
 		} else if isTerminalToolFailure(update) {
+			d.untrackOpenTool(id)
 			_ = d.takePendingFileChanges(id)
-		} else if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
-			d.stashPendingFileChanges(id, changes)
+		} else {
+			if norm["kind"] != drivers.ToolKindSubagent {
+				d.trackOpenTool(id)
+			}
+			if changes := drivers.ExtractFileChanges(id, update); len(changes) > 0 {
+				d.stashPendingFileChanges(id, changes)
+			}
 		}
-	}
-	norm := drivers.NormalizeToolData(update)
-	if isDelta {
-		norm["delta"] = true
+	} else if isTerminalToolFailure(update) {
+		d.untrackOpenTool(id)
+		_ = d.takePendingFileChanges(id)
+	} else if norm["kind"] != drivers.ToolKindSubagent {
+		d.trackOpenTool(id)
 	}
 	if norm["kind"] == drivers.ToolKindSubagent {
 		name, _ := norm["name"].(string)
