@@ -12,6 +12,8 @@ import (
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
+const msgThreadNotFound = "Thread not found"
+
 type scheduleStore interface {
 	CreateSchedule(ctx context.Context, s store.Schedule) (*store.Schedule, error)
 	GetSchedule(ctx context.Context, namespace, id string) (*store.Schedule, error)
@@ -89,7 +91,7 @@ func (h *TaskHandlers) validateScheduleThread(r *http.Request, ns string, thread
 	th, err := ts.GetThread(r.Context(), strings.TrimSpace(*threadID))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return http.StatusBadRequest, "Thread not found"
+			return http.StatusBadRequest, msgThreadNotFound
 		}
 		return http.StatusInternalServerError, msgInternalServerError
 	}

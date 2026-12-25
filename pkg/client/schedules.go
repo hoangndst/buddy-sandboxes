@@ -81,7 +81,10 @@ type TriggerScheduleResponse struct {
 // CreateSchedule creates a namespace-scoped schedule.
 func (c *Client) CreateSchedule(ctx context.Context, req *CreateScheduleRequest) (*Schedule, error) {
 	endpoint := fmt.Sprintf("%s/api/v1/schedules", c.endpoint)
-	return doScheduleJSON[Schedule](ctx, c, http.MethodPost, endpoint, req, "create schedule", http.StatusCreated, http.StatusOK)
+	return doScheduleJSON[Schedule](
+		ctx, c, http.MethodPost, endpoint, req, "create schedule",
+		http.StatusCreated, http.StatusOK,
+	)
 }
 
 // ListSchedules retrieves all schedules in the active namespace.

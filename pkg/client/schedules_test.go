@@ -9,17 +9,20 @@ import (
 	"time"
 )
 
-func TestScheduleClientCRUDAndTrigger(t *testing.T) {
-	now := time.Unix(1700000000, 0).UTC()
-	var gotMethod, gotPath string
+const (
+	testSchedulesPath  = "/api/v1/schedules"
+	testScheduleIDPath = "/api/v1/schedules/sched_1"
+)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		gotPath = r.URL.Path
+func newMockScheduleServer(t *testing.T, now time.Time, gotMethod, gotPath *string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*gotMethod = r.Method
+		*gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/schedules":
+		case r.Method == http.MethodPost && r.URL.Path == testSchedulesPath:
 			var req CreateScheduleRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode create request: %v", err)
@@ -39,7 +42,7 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 				CreatedAt:         now,
 				UpdatedAt:         now,
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/schedules":
+		case r.Method == http.MethodGet && r.URL.Path == testSchedulesPath:
 			_ = json.NewEncoder(w).Encode(ListSchedulesResponse{
 				Items: []Schedule{{
 					ID:        "sched_1",
@@ -51,13 +54,13 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 					Prompt:    "Run checks",
 				}},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/schedules/sched_1":
+		case r.Method == http.MethodGet && r.URL.Path == testScheduleIDPath:
 			_ = json.NewEncoder(w).Encode(Schedule{
 				ID:        "sched_1",
 				Namespace: "team-a",
 				Name:      "nightly",
 			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/schedules/sched_1":
+		case r.Method == http.MethodPatch && r.URL.Path == testScheduleIDPath:
 			var req UpdateScheduleRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode update request: %v", err)
@@ -69,19 +72,26 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 				Name:      "nightly",
 				Suspended: suspended,
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/schedules/sched_1/trigger":
+		case r.Method == http.MethodPost && r.URL.Path == testScheduleIDPath+"/trigger":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(TriggerScheduleResponse{
 				TaskID:     "task_1",
 				ScheduleID: "sched_1",
 				Status:     "scheduled",
 			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/schedules/sched_1":
+		case r.Method == http.MethodDelete && r.URL.Path == testScheduleIDPath:
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+}
+
+func TestScheduleClientCRUDAndTrigger(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	var gotMethod, gotPath string
+
+	srv := newMockScheduleServer(t, now, &gotMethod, &gotPath)
 	defer srv.Close()
 
 	c, err := NewClient(Config{Endpoint: srv.URL, Token: "tok", Namespace: "team-a"})
@@ -100,7 +110,7 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSchedule: %v", err)
 	}
-	if created.ID != "sched_1" || gotMethod != http.MethodPost || gotPath != "/api/v1/schedules" {
+	if created.ID != "sched_1" || gotMethod != http.MethodPost || gotPath != testSchedulesPath {
 		t.Fatalf("unexpected create result: %+v (%s %s)", created, gotMethod, gotPath)
 	}
 

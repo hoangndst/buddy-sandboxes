@@ -127,7 +127,7 @@ func NextCronRun(cronExpr, timezone string, after time.Time) (time.Time, error) 
 	}
 	tz := strings.TrimSpace(timezone)
 	if tz == "" {
-		tz = "UTC"
+		tz = defaultScheduleTimezone
 	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
@@ -159,6 +159,8 @@ func ValidateScheduleFields(cronExpr, timezone, concurrencyPolicy string, starti
 	return nil
 }
 
+const defaultScheduleTimezone = "UTC"
+
 // CreateSchedule persists a new schedule and computes its initial next_run_at.
 func (p *Postgres) CreateSchedule(ctx context.Context, s Schedule) (*Schedule, error) {
 	s.Namespace = strings.TrimSpace(s.Namespace)
@@ -166,7 +168,7 @@ func (p *Postgres) CreateSchedule(ctx context.Context, s Schedule) (*Schedule, e
 	s.CronExpr = strings.TrimSpace(s.CronExpr)
 	s.Timezone = strings.TrimSpace(s.Timezone)
 	if s.Timezone == "" {
-		s.Timezone = "UTC"
+		s.Timezone = defaultScheduleTimezone
 	}
 	s.AgentID = strings.TrimSpace(s.AgentID)
 	s.WorkspaceName = strings.TrimSpace(s.WorkspaceName)
@@ -255,32 +257,14 @@ func (p *Postgres) ListSchedules(ctx context.Context, namespace string) ([]Sched
 	return items, rows.Err()
 }
 
-// UpdateSchedule applies partial updates to a schedule and recomputes next_run_at when cron/timezone/resume changes.
-func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, patch SchedulePatch) (*Schedule, error) {
-	tx, err := p.Pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	cur, err := scanSchedule(tx.QueryRow(ctx,
-		`SELECT `+scheduleColumns+` FROM agent_schedules WHERE namespace = $1 AND id = $2 FOR UPDATE`,
-		strings.TrimSpace(namespace), strings.TrimSpace(id),
-	))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("lock schedule: %w", err)
-	}
-
+// applySchedulePatch mutates cur in place and reports whether next_run_at must be recomputed.
+func applySchedulePatch(cur *Schedule, patch SchedulePatch, now time.Time) (bool, error) {
 	recomputeNext := false
 	if patch.Name != nil {
 		cur.Name = strings.TrimSpace(*patch.Name)
 	}
 	if patch.CronExpr != nil {
-		v := strings.TrimSpace(*patch.CronExpr)
-		if v != cur.CronExpr {
+		if v := strings.TrimSpace(*patch.CronExpr); v != cur.CronExpr {
 			cur.CronExpr = v
 			recomputeNext = true
 		}
@@ -288,7 +272,7 @@ func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, pat
 	if patch.Timezone != nil {
 		v := strings.TrimSpace(*patch.Timezone)
 		if v == "" {
-			v = "UTC"
+			v = defaultScheduleTimezone
 		}
 		if v != cur.Timezone {
 			cur.Timezone = v
@@ -299,8 +283,7 @@ func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, pat
 		cur.AgentID = strings.TrimSpace(*patch.AgentID)
 	}
 	if patch.ThreadID != nil {
-		v := strings.TrimSpace(*patch.ThreadID)
-		if v == "" {
+		if v := strings.TrimSpace(*patch.ThreadID); v == "" {
 			cur.ThreadID = nil
 		} else {
 			cur.ThreadID = &v
@@ -329,15 +312,44 @@ func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, pat
 	if patch.Suspended != nil {
 		wasSuspended := cur.Suspended
 		cur.Suspended = *patch.Suspended
-		if wasSuspended && !cur.Suspended && !cur.NextRunAt.After(time.Now().UTC()) {
+		if wasSuspended && !cur.Suspended && !cur.NextRunAt.After(now) {
 			recomputeNext = true
 		}
 	}
 
 	if cur.Name == "" || cur.AgentID == "" || cur.Prompt == "" {
-		return nil, fmt.Errorf("name, agentId, and prompt cannot be empty")
+		return false, fmt.Errorf("name, agentId, and prompt cannot be empty")
 	}
-	if err := ValidateScheduleFields(cur.CronExpr, cur.Timezone, cur.ConcurrencyPolicy, cur.StartingDeadlineSeconds, cur.PreWakeSeconds); err != nil {
+	if err := ValidateScheduleFields(
+		cur.CronExpr, cur.Timezone, cur.ConcurrencyPolicy,
+		cur.StartingDeadlineSeconds, cur.PreWakeSeconds,
+	); err != nil {
+		return false, err
+	}
+	return recomputeNext, nil
+}
+
+// UpdateSchedule applies partial updates to a schedule and recomputes next_run_at when cron/timezone/resume changes.
+func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, patch SchedulePatch) (*Schedule, error) {
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	cur, err := scanSchedule(tx.QueryRow(ctx,
+		`SELECT `+scheduleColumns+` FROM agent_schedules WHERE namespace = $1 AND id = $2 FOR UPDATE`,
+		strings.TrimSpace(namespace), strings.TrimSpace(id),
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("lock schedule: %w", err)
+	}
+
+	recomputeNext, err := applySchedulePatch(&cur, patch, time.Now().UTC())
+	if err != nil {
 		return nil, err
 	}
 	if recomputeNext {

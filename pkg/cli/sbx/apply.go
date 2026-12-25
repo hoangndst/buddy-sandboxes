@@ -282,6 +282,13 @@ func runApply(ctx context.Context, c *client.Client, out io.Writer, raw []byte, 
 	return nil
 }
 
+const (
+	applyActionCreated          = "created"
+	applyActionCreatedDryRun    = "created (dry run)"
+	applyActionConfigured       = "configured"
+	applyActionConfiguredDryRun = "configured (dry run)"
+)
+
 func applyAgentDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, dryRun bool) (string, error) {
 	var spec agentManifestSpec
 	if doc.Spec.Kind != 0 {
@@ -307,7 +314,7 @@ func applyAgentDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 
 	if existing == nil {
 		if dryRun {
-			return "created (dry run)", nil
+			return applyActionCreatedDryRun, nil
 		}
 		_, err := c.CreateAgent(ctx, &apiv1.CreateAgentRequest{
 			Name:                       doc.Metadata.Name,
@@ -325,11 +332,11 @@ func applyAgentDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 		if err != nil {
 			return "", err
 		}
-		return "created", nil
+		return applyActionCreated, nil
 	}
 
 	if dryRun {
-		return "configured (dry run)", nil
+		return applyActionConfiguredDryRun, nil
 	}
 	name := doc.Metadata.Name
 	desc := spec.Description
@@ -353,7 +360,7 @@ func applyAgentDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 	if err != nil {
 		return "", err
 	}
-	return "configured", nil
+	return applyActionConfigured, nil
 }
 
 func applySkillDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, dryRun bool) (string, error) {
@@ -378,7 +385,7 @@ func applySkillDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 
 	if existing == nil {
 		if dryRun {
-			return "created (dry run)", nil
+			return applyActionCreatedDryRun, nil
 		}
 		_, err := c.CreateSkill(ctx, &apiv1.CreateSkillRequest{
 			Name:        doc.Metadata.Name,
@@ -389,11 +396,11 @@ func applySkillDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 		if err != nil {
 			return "", err
 		}
-		return "created", nil
+		return applyActionCreated, nil
 	}
 
 	if dryRun {
-		return "configured (dry run)", nil
+		return applyActionConfiguredDryRun, nil
 	}
 	desc := spec.Description
 	content := spec.Content
@@ -405,7 +412,7 @@ func applySkillDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 	if err != nil {
 		return "", err
 	}
-	return "configured", nil
+	return applyActionConfigured, nil
 }
 
 func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, dryRun bool) (string, error) {
@@ -439,7 +446,7 @@ func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelop
 
 	if existing == nil {
 		if dryRun {
-			return "created (dry run)", nil
+			return applyActionCreatedDryRun, nil
 		}
 		_, err := c.CreateSchedule(ctx, &client.CreateScheduleRequest{
 			Name:                    doc.Metadata.Name,
@@ -457,11 +464,11 @@ func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelop
 		if err != nil {
 			return "", err
 		}
-		return "created", nil
+		return applyActionCreated, nil
 	}
 
 	if dryRun {
-		return "configured (dry run)", nil
+		return applyActionConfiguredDryRun, nil
 	}
 	name := doc.Metadata.Name
 	cronExpr := spec.CronExpr
@@ -486,5 +493,5 @@ func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelop
 	if err != nil {
 		return "", err
 	}
-	return "configured", nil
+	return applyActionConfigured, nil
 }
