@@ -96,7 +96,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
       })].filter(Boolean).join(": ")
     : undefined;
   const taskCredentials = (credentials ?? []).filter((item) => item.id !== selectedAgent?.credentialId && ["openai", "anthropic"].includes(item.service) && item.scope !== "sandbox" && (!agentProvider || item.service === agentProvider));
-  const knownProviderHarness = ["codex", "claude", "claude-code", "opencode", "hermes"].includes(selectedHarness);
+  const knownProviderHarness = ["codex", "claude", "claude-code", "opencode", "hermes", "antigravity", "agy"].includes(selectedHarness);
   const needsCredential = Boolean(selectedAgent && !selectedAgent.credentialId && knownProviderHarness);
   const effectiveCredentialId = credentialId || selectedAgent?.credentialId || "";
   const enabledAgents = (agents ?? []).filter((agent) => agent.enabled !== false);

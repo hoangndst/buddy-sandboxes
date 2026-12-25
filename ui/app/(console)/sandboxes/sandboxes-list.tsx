@@ -85,6 +85,15 @@ function formatSandboxCredential(sandbox: SandboxListItem) {
   return "-";
 }
 
+function CreatedDate({ value }: { value?: string }) {
+  if (!value) return "-";
+  return (
+    <time dateTime={value} suppressHydrationWarning>
+      {new Date(value).toLocaleDateString()}
+    </time>
+  );
+}
+
 function shortImage(image?: string) {
   if (!image) return "-";
   const last = image.split("/").pop() || image;
@@ -347,7 +356,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                           className="hidden whitespace-nowrap text-right font-mono text-muted-foreground lg:table-cell"
                           title={item.createdAt ? new Date(item.createdAt).toISOString() : undefined}
                         >
-                          {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "-"}
+                          <CreatedDate value={item.createdAt} />
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-right">
                           <div className="inline-flex items-center justify-end gap-1">
@@ -419,7 +428,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                       {shortImage(item.image)}
                     </span>
                     <span className="shrink-0">
-                      {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "-"}
+                      <CreatedDate value={item.createdAt} />
                     </span>
                   </CardContent>
                 </Card>

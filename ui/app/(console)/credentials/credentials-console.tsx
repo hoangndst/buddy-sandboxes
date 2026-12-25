@@ -484,7 +484,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       <Field><FieldLabel htmlFor="edit-provider-auth-type">Authentication type (optional)</FieldLabel><Input id="edit-provider-auth-type" value={editAuthType} onChange={(event) => setEditAuthType(event.target.value)} placeholder="Leave blank to clear"/></Field>
       <div className="grid gap-4 sm:grid-cols-3">{[["edit-provider-rpm", "Requests / min", editRpm, setEditRpm, "requestsPerMinute"], ["edit-provider-tpm", "Tokens / min", editTpm, setEditTpm, "tokensPerMinute"], ["edit-provider-concurrent", "Concurrent jobs", editMaxConcurrent, setEditMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(editErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearEditError(key); }} placeholder="0" aria-invalid={Boolean(editErrors[key])}/>{editErrors[key] && <FieldDescription className="text-destructive">{editErrors[key]}</FieldDescription>}</Field>; })}</div>
     </FieldGroup></div><Separator /><DialogFooter className="pt-4"><Button type="button" variant="outline" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving" : "Save changes"}</Button></DialogFooter></form>}</DialogContent></Dialog>
-<Tabs value={kind} onValueChange={(next) => { if (next === "provider" || next === "git") setKind(next); }}>
+<Tabs value={kind} onValueChange={(next) => { if (next === "provider" || next === "git") { setKind(next); setServiceFilter("all"); } }}>
   <TabsList>
     <TabsTrigger value="provider">Provider keys <span className="ml-1.5 font-mono text-xs tabular-nums text-muted-foreground">{providerCount}</span></TabsTrigger>
     <TabsTrigger value="git">Git tokens <span className="ml-1.5 font-mono text-xs tabular-nums text-muted-foreground">{gitCount}</span></TabsTrigger>
@@ -506,7 +506,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
         />
       </InputGroup>
       <Select
-        items={{ all: "All types", openai: "OpenAI", anthropic: "Anthropic", github: "GitHub" }}
+        items={kind === "git" ? { all: "All types", github: "GitHub" } : { all: "All types", openai: "OpenAI", anthropic: "Anthropic" }}
         value={serviceFilter}
         onValueChange={(next) => { if (next) setServiceFilter(next); }}
       >
@@ -516,9 +516,14 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
         <SelectContent>
           <SelectGroup>
             <SelectItem value="all">All types</SelectItem>
-            <SelectItem value="openai">OpenAI</SelectItem>
-            <SelectItem value="anthropic">Anthropic</SelectItem>
-            <SelectItem value="github">GitHub</SelectItem>
+            {kind === "git" ? (
+              <SelectItem value="github">GitHub</SelectItem>
+            ) : (
+              <>
+                <SelectItem value="openai">OpenAI</SelectItem>
+                <SelectItem value="anthropic">Anthropic</SelectItem>
+              </>
+            )}
           </SelectGroup>
         </SelectContent>
       </Select>

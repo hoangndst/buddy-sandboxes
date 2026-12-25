@@ -375,7 +375,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Creating sandbox…" : "Create sandbox"}
           </Button>
-          <Button type="button" variant="outline" nativeButton={false} render={<Link href="/sandboxes"/>}>Cancel</Button>
+          <Button variant="outline" nativeButton={false} render={<Link href="/sandboxes"/>}>Cancel</Button>
         </div>
       </div>
     </form>
