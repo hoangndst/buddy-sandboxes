@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -73,7 +74,9 @@ func (a *tenantPolicyAdapter) UpdateNamespacePolicy(
 		return apiv1.NamespacePolicyResponse{}, err
 	}
 	if err := a.publisher.ApplyTenantPolicy(ctx, op, provPolicy, proof); err != nil {
-		return apiv1.NamespacePolicyResponse{}, err
+		if !apierrors.IsNotFound(err) || (op.Status != "pending" && op.Status != "retry_backoff") {
+			return apiv1.NamespacePolicyResponse{}, err
+		}
 	}
 	updated, err := a.store.GetTenantPolicy(ctx, namespace)
 	if err != nil {
@@ -105,13 +108,15 @@ func (a *tenantPolicyAdapter) SyncDefaultPolicyToExisting(
 	}
 	provPolicy := toProvisioningPolicy(policy)
 	updated := 0
+	var errs []error
 	for _, ns := range namespaces {
 		rec, err := a.store.GetTenantPolicy(ctx, ns)
 		if err != nil {
 			if errors.Is(err, provisioning.ErrOperation) {
 				continue
 			}
-			return updated, err
+			errs = append(errs, fmt.Errorf("namespace %s: %w", ns, err))
+			continue
 		}
 		if rec.CustomOverride {
 			continue
@@ -121,14 +126,16 @@ func (a *tenantPolicyAdapter) SyncDefaultPolicyToExisting(
 			if errors.Is(err, provisioning.ErrOperation) {
 				continue
 			}
-			return updated, err
+			errs = append(errs, fmt.Errorf("namespace %s: %w", ns, err))
+			continue
 		}
 		if err := a.publisher.ApplyTenantPolicy(ctx, op, provPolicy, proof); err != nil && !apierrors.IsNotFound(err) {
-			return updated, err
+			errs = append(errs, fmt.Errorf("namespace %s: %w", ns, err))
+			continue
 		}
 		updated++
 	}
-	return updated, nil
+	return updated, errors.Join(errs...)
 }
 
 func (a *tenantPolicyAdapter) SyncTenantQuotaLimit(ctx context.Context, tenantLimit int) error {

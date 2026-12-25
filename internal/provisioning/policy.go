@@ -19,7 +19,37 @@ type TenantPolicy struct {
 	DefaultLimits   map[string]string `json:"defaultLimits"`
 }
 
+var allowedTenantQuotaKeys = map[string]struct{}{
+	"pods":                   {},
+	"requests.cpu":           {},
+	"requests.memory":        {},
+	"limits.cpu":             {},
+	"limits.memory":          {},
+	"persistentvolumeclaims": {},
+	"requests.storage":       {},
+}
+
+var allowedTenantLimitKeys = map[string]struct{}{
+	"cpu":    {},
+	"memory": {},
+}
+
 func (p TenantPolicy) Validate() error {
+	for key := range p.ResourceQuota {
+		if _, ok := allowedTenantQuotaKeys[key]; !ok {
+			return fmt.Errorf("unsupported tenant resource quota key %q", key)
+		}
+	}
+	for key := range p.DefaultRequests {
+		if _, ok := allowedTenantLimitKeys[key]; !ok {
+			return fmt.Errorf("unsupported tenant default request key %q", key)
+		}
+	}
+	for key := range p.DefaultLimits {
+		if _, ok := allowedTenantLimitKeys[key]; !ok {
+			return fmt.Errorf("unsupported tenant default limit key %q", key)
+		}
+	}
 	requiredQuota := []string{"pods", "requests.cpu", "requests.memory", "limits.cpu", "limits.memory", "persistentvolumeclaims", "requests.storage"}
 	for _, name := range requiredQuota {
 		value := strings.TrimSpace(p.ResourceQuota[name])

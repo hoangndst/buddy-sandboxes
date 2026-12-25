@@ -213,6 +213,10 @@ func TestSettingsKubectlCLI(t *testing.T) {
 	if _, err := runRootCmd(t, srv.URL, "set", "settings"); err == nil {
 		t.Fatal("expected error for set settings with no flags")
 	}
+
+	if _, err := runRootCmd(t, srv.URL, "set", "settings", "--tenant-limit", "50", "--apply-to-existing"); err == nil {
+		t.Fatal("expected error for --apply-to-existing without policy flags")
+	}
 }
 
 func TestNamespacePolicyKubectlCLI(t *testing.T) {

@@ -269,6 +269,31 @@ func TestSystemSettingsTenantPolicyAndSync(t *testing.T) {
 		t.Fatalf("invalid PATCH settings status=%d, want 400", badRR.Code)
 	}
 
+	// PATCH with unknown quota key returns 400.
+	typoPolicy := cloneTestPolicy(defaultPolicy)
+	typoPolicy.ResourceQuota["request.cpu"] = "8"
+	typoPayload, _ := json.Marshal(apiv1.UpdateSystemSettingsRequest{
+		DefaultTenantPolicy: &typoPolicy,
+	})
+	typoReq := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/settings", bytes.NewReader(typoPayload))
+	typoRR := httptest.NewRecorder()
+	srv.router.ServeHTTP(typoRR, typoReq)
+	if typoRR.Code != http.StatusBadRequest {
+		t.Fatalf("unknown key PATCH settings status=%d, want 400", typoRR.Code)
+	}
+
+	// PATCH with applyToExisting=true and no defaultTenantPolicy returns 400.
+	applyOnlyPayload, _ := json.Marshal(apiv1.UpdateSystemSettingsRequest{
+		ProvisioningTenantLimit: &limit,
+		ApplyToExisting:         true,
+	})
+	applyOnlyReq := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/settings", bytes.NewReader(applyOnlyPayload))
+	applyOnlyRR := httptest.NewRecorder()
+	srv.router.ServeHTTP(applyOnlyRR, applyOnlyReq)
+	if applyOnlyRR.Code != http.StatusBadRequest {
+		t.Fatalf("applyToExisting without policy status=%d, want 400", applyOnlyRR.Code)
+	}
+
 	// PATCH surfaces sync failures clearly.
 	manager.syncLimitErr = errors.New("quota update forbidden")
 	failPayload, _ := json.Marshal(apiv1.UpdateSystemSettingsRequest{ProvisioningTenantLimit: &limit})
@@ -370,6 +395,17 @@ func TestNamespacePolicyEndpoints(t *testing.T) {
 	adminSrv.router.ServeHTTP(badRR, badReq)
 	if badRR.Code != http.StatusBadRequest {
 		t.Fatalf("invalid PATCH namespace policy status=%d, want 400", badRR.Code)
+	}
+
+	// PATCH with unknown quota key returns 400.
+	unknownBody, _ := json.Marshal(apiv1.UpdateNamespacePolicyRequest{
+		ResourceQuota: map[string]string{"requests.gpu": "bad"},
+	})
+	unknownReq := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/namespaces/buddy-alice/policy", bytes.NewReader(unknownBody))
+	unknownRR := httptest.NewRecorder()
+	adminSrv.router.ServeHTTP(unknownRR, unknownReq)
+	if unknownRR.Code != http.StatusBadRequest {
+		t.Fatalf("unknown key PATCH namespace policy status=%d, want 400", unknownRR.Code)
 	}
 
 	// DELETE resets to global defaultTenantPolicy and clears override.

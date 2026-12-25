@@ -323,6 +323,10 @@ func (h *IdentityHandlers) UpdateSystemSettings(w http.ResponseWriter, r *http.R
 	if !decodeIdentityRequest(w, r, &req) {
 		return
 	}
+	if req.ApplyToExisting && req.DefaultTenantPolicy == nil {
+		http.Error(w, "applyToExisting requires defaultTenantPolicy", http.StatusBadRequest)
+		return
+	}
 	updated, err := settingsStore.UpdateSystemSettings(r.Context(), actorID, identity.SystemSettingsPatch{
 		DefaultMaxOwnedNamespaces:   req.DefaultMaxOwnedNamespaces,
 		ProvisioningEnabled:         req.ProvisioningEnabled,

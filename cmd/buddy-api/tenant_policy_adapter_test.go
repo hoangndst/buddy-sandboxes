@@ -15,9 +15,10 @@ import (
 )
 
 type fakePolicyStore struct {
-	records   map[string]provisioning.NamespacePolicyRecord
-	lastFlags map[string]bool
-	updated   []string
+	records    map[string]provisioning.NamespacePolicyRecord
+	statusByNS map[string]string
+	lastFlags  map[string]bool
+	updated    []string
 }
 
 func (f *fakePolicyStore) GetTenantPolicy(_ context.Context, namespace string) (provisioning.NamespacePolicyRecord, error) {
@@ -56,7 +57,7 @@ func (f *fakePolicyStore) UpdateTenantPolicy(
 	}
 	f.lastFlags[namespace] = customOverride
 	f.updated = append(f.updated, namespace)
-	return provisioning.Operation{ID: rec.OperationID, Namespace: namespace}, "proof-" + namespace, nil
+	return provisioning.Operation{ID: rec.OperationID, Namespace: namespace, Status: f.statusByNS[namespace]}, "proof-" + namespace, nil
 }
 
 type fakePolicyPublisher struct {
@@ -178,5 +179,63 @@ func TestTenantPolicyAdapter(t *testing.T) {
 	}
 	if store.lastFlags["ns-default"] {
 		t.Fatalf("expected customOverride=false after reset")
+	}
+}
+
+func TestTenantPolicyAdapterPendingNotFoundAndPartialSyncErrors(t *testing.T) {
+	ctx := context.Background()
+	notFoundErr := apierrors.NewNotFound(schema.GroupResource{Group: "sandboxes.buddy.io", Resource: "tenants"}, "op-p")
+	boomErr := errors.New("api server timeout")
+
+	store := &fakePolicyStore{
+		records: map[string]provisioning.NamespacePolicyRecord{
+			"ns-pending": {Namespace: "ns-pending", OperationID: "op-p", PolicyVersion: "v1"},
+			"ns-backoff": {Namespace: "ns-backoff", OperationID: "op-b", PolicyVersion: "v1"},
+			"ns-ready":   {Namespace: "ns-ready", OperationID: "op-r", PolicyVersion: "v1"},
+			"ns-fail":    {Namespace: "ns-fail", OperationID: "op-f", PolicyVersion: "v1"},
+			"ns-ok":      {Namespace: "ns-ok", OperationID: "op-o", PolicyVersion: "v1"},
+		},
+		statusByNS: map[string]string{
+			"ns-pending": "pending",
+			"ns-backoff": "retry_backoff",
+			"ns-ready":   "ready",
+			"ns-fail":    "ready",
+			"ns-ok":      "ready",
+		},
+	}
+	pub := &fakePolicyPublisher{
+		applyErrByNS: map[string]error{
+			"ns-pending": notFoundErr,
+			"ns-backoff": notFoundErr,
+			"ns-ready":   notFoundErr,
+			"ns-fail":    boomErr,
+		},
+	}
+	adapter := newTenantPolicyAdapter(store, pub)
+
+	// pending and retry_backoff tolerate NotFound.
+	if _, err := adapter.UpdateNamespacePolicy(ctx, "admin-1", "ns-pending", testSamplePolicy(), true); err != nil {
+		t.Fatalf("expected pending NotFound to be ignored, got %v", err)
+	}
+	if _, err := adapter.UpdateNamespacePolicy(ctx, "admin-1", "ns-backoff", testSamplePolicy(), true); err != nil {
+		t.Fatalf("expected retry_backoff NotFound to be ignored, got %v", err)
+	}
+	// ready returns NotFound.
+	if _, err := adapter.UpdateNamespacePolicy(ctx, "admin-1", "ns-ready", testSamplePolicy(), true); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected ready NotFound error, got %v", err)
+	}
+
+	// SyncDefaultPolicyToExisting continues past failed namespace and returns joined error.
+	delete(pub.applyErrByNS, "ns-ready")
+	for ns, rec := range store.records {
+		rec.CustomOverride = false
+		store.records[ns] = rec
+	}
+	count, err := adapter.SyncDefaultPolicyToExisting(ctx, "admin-1", testSamplePolicy())
+	if !errors.Is(err, boomErr) {
+		t.Fatalf("expected joined error containing %v, got %v", boomErr, err)
+	}
+	if count != 4 {
+		t.Fatalf("expected 4 succeeding namespaces despite 1 failure, got %d", count)
 	}
 }

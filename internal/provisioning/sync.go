@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -126,18 +127,22 @@ func (p *Publisher) ApplyTenantPolicy(ctx context.Context, op Operation, policy 
 	if err := policy.Validate(); err != nil {
 		return fmt.Errorf("invalid tenant policy: %w", err)
 	}
-	var t api.Tenant
 	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: op.Namespace}
-	if err := p.Client.Get(ctx, key, &t); err != nil {
-		return err
-	}
-	if op.ID != "" && t.Spec.OperationID != op.ID {
-		return fmt.Errorf("tenant %s operation mismatch", op.Namespace)
-	}
-	t.Spec.PolicyDigest = policy.Digest()
-	t.Spec.Proof = proof
-	t.Spec.Policy = policy.ToAPIPolicy()
-	return p.Client.Update(ctx, &t)
+	digest := policy.Digest()
+	apiPolicy := policy.ToAPIPolicy()
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var t api.Tenant
+		if err := p.Client.Get(ctx, key, &t); err != nil {
+			return err
+		}
+		if op.ID != "" && t.Spec.OperationID != op.ID {
+			return fmt.Errorf("tenant %s operation mismatch", op.Namespace)
+		}
+		t.Spec.PolicyDigest = digest
+		t.Spec.Proof = proof
+		t.Spec.Policy = apiPolicy
+		return p.Client.Update(ctx, &t)
+	})
 }
 
 // SyncTenantQuotaLimit updates the installation-level tenant count ResourceQuota to tenantLimit.
@@ -145,20 +150,22 @@ func (p *Publisher) SyncTenantQuotaLimit(ctx context.Context, tenantLimit int) e
 	if tenantLimit < 1 {
 		return fmt.Errorf("tenant quota limit must be at least 1")
 	}
-	var q corev1.ResourceQuota
 	key := client.ObjectKey{Namespace: p.systemNamespace(), Name: QuotaName}
-	if err := p.Client.Get(ctx, key, &q); err != nil {
-		return err
-	}
 	desired := resource.MustParse(strconv.Itoa(tenantLimit))
-	if q.Spec.Hard == nil {
-		q.Spec.Hard = corev1.ResourceList{}
-	}
-	if current, ok := q.Spec.Hard[TenantCount]; ok && current.Cmp(desired) == 0 {
-		return nil
-	}
-	q.Spec.Hard[TenantCount] = desired
-	return p.Client.Update(ctx, &q)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var q corev1.ResourceQuota
+		if err := p.Client.Get(ctx, key, &q); err != nil {
+			return err
+		}
+		if q.Spec.Hard == nil {
+			q.Spec.Hard = corev1.ResourceList{}
+		}
+		if current, ok := q.Spec.Hard[TenantCount]; ok && current.Cmp(desired) == 0 {
+			return nil
+		}
+		q.Spec.Hard[TenantCount] = desired
+		return p.Client.Update(ctx, &q)
+	})
 }
 
 // GetNamespaceQuotaUsage returns the used and hard resource maps from a tenant's capacity ResourceQuota.

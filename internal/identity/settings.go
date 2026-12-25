@@ -55,9 +55,39 @@ type SystemSettingsPatch struct {
 	DefaultTenantPolicy         *apiv1.TenantPolicy `json:"defaultTenantPolicy,omitempty"`
 }
 
+var allowedTenantQuotaKeys = map[string]struct{}{
+	"pods":                   {},
+	"requests.cpu":           {},
+	"requests.memory":        {},
+	"limits.cpu":             {},
+	"limits.memory":          {},
+	"persistentvolumeclaims": {},
+	"requests.storage":       {},
+}
+
+var allowedTenantLimitKeys = map[string]struct{}{
+	"cpu":    {},
+	"memory": {},
+}
+
 // ValidateTenantPolicy validates required quota keys, Kubernetes quantities,
 // and request/limit relationships for a tenant namespace policy.
 func ValidateTenantPolicy(p apiv1.TenantPolicy) error {
+	for key := range p.ResourceQuota {
+		if _, ok := allowedTenantQuotaKeys[key]; !ok {
+			return fmt.Errorf("%w: unsupported tenant resource quota key %q", ErrInvalidSetting, key)
+		}
+	}
+	for key := range p.DefaultRequests {
+		if _, ok := allowedTenantLimitKeys[key]; !ok {
+			return fmt.Errorf("%w: unsupported tenant default request key %q", ErrInvalidSetting, key)
+		}
+	}
+	for key := range p.DefaultLimits {
+		if _, ok := allowedTenantLimitKeys[key]; !ok {
+			return fmt.Errorf("%w: unsupported tenant default limit key %q", ErrInvalidSetting, key)
+		}
+	}
 	for _, name := range requiredTenantQuotaKeys {
 		value := strings.TrimSpace(p.ResourceQuota[name])
 		if value == "" {

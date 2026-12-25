@@ -215,6 +215,9 @@ func newSetSettingsCmd(opt *RootOptions) *cobra.Command {
 				hasSettingChange = true
 			}
 			patch, hasPolicyChange := buildPolicyPatch(cmd, &pf)
+			if applyToExisting && !hasPolicyChange {
+				return fmt.Errorf("--apply-to-existing requires at least one policy flag")
+			}
 			if !hasSettingChange && !hasPolicyChange {
 				return fmt.Errorf("at least one settings or policy flag must be specified")
 			}
