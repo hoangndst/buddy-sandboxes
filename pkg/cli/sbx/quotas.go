@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/pflag"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	"github.com/hoangndst/buddy-sandboxes/pkg/client"
 )
 
 type policyFlags struct {
@@ -112,50 +113,73 @@ func mergeClientTenantPolicy(base *apiv1.TenantPolicy, patch apiv1.UpdateNamespa
 	return out
 }
 
-func newAdminCmd(opts ...*RootOptions) *cobra.Command {
-	opt := resolveOptions(opts)
-	cmd := &cobra.Command{
-		Use:   "admin",
-		Short: "Administrator operations for platform settings and tenant namespace quotas",
+func runGetSettings(cmd *cobra.Command, c *client.Client, name, output string) error {
+	if name != "" {
+		return fmt.Errorf("settings resource does not accept a name argument")
 	}
-	cmd.AddCommand(newAdminSettingsCmd(opt))
-	cmd.AddCommand(newAdminNamespaceCmd(opt))
-	return cmd
+	settings, err := c.GetSystemSettings(cmd.Context())
+	if err != nil {
+		return err
+	}
+	return writeSystemSettings(cmd.OutOrStdout(), settings, output)
 }
 
-func newAdminSettingsCmd(opt *RootOptions) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "settings",
-		Short: "Inspect and update runtime platform settings and default tenant quota policy",
+func runGetNamespacePolicy(cmd *cobra.Command, c *client.Client, namespace, output string) error {
+	if strings.TrimSpace(namespace) == "" {
+		return fmt.Errorf("namespace-policy resource requires <namespace>")
 	}
-	cmd.AddCommand(newAdminSettingsGetCmd(opt))
-	cmd.AddCommand(newAdminSettingsSetCmd(opt))
-	return cmd
+	policy, err := c.GetNamespacePolicy(cmd.Context(), namespace)
+	if err != nil {
+		return err
+	}
+	return writeNamespacePolicy(cmd.OutOrStdout(), policy, output)
 }
 
-func newAdminSettingsGetCmd(opt *RootOptions) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "get",
-		Short: "Get current runtime platform settings",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			c, err := opt.GetClient()
-			if err != nil {
+func runDeleteNamespacePolicy(cmd *cobra.Command, c *client.Client, names []string, output string) error {
+	if output == outputJSON && len(names) != 1 {
+		return fmt.Errorf("-o json requires exactly 1 namespace for namespace-policy")
+	}
+	ctx := cmd.Context()
+	var hasErrors bool
+	for _, ns := range names {
+		policy, err := c.ResetNamespacePolicy(ctx, ns)
+		if err != nil {
+			if output == outputJSON {
 				return err
 			}
-			settings, err := c.GetSystemSettings(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return writeSystemSettings(cmd.OutOrStdout(), settings, output)
-		},
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error resetting namespace policy for %q: %v\n", ns, err)
+			hasErrors = true
+			continue
+		}
+		if output == outputJSON {
+			return writeJSONOutput(cmd.OutOrStdout(), policy)
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "namespace policy for %q reset to global default\n", ns)
 	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format (json)")
-	return cmd
+	if hasErrors {
+		return fmt.Errorf("one or more namespace policy resets failed")
+	}
+	return nil
 }
 
-func newAdminSettingsSetCmd(opt *RootOptions) *cobra.Command {
+func runDeleteUserQuotas(cmd *cobra.Command, c *client.Client, userIDs []string) error {
+	ctx := cmd.Context()
+	var hasErrors bool
+	for _, userID := range userIDs {
+		if _, err := c.SetUserQuota(ctx, userID, nil); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error resetting quota for user %q: %v\n", userID, err)
+			hasErrors = true
+			continue
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "user quota override for %q reset to global default\n", userID)
+	}
+	if hasErrors {
+		return fmt.Errorf("one or more user quota resets failed")
+	}
+	return nil
+}
+
+func newSetSettingsCmd(opt *RootOptions) *cobra.Command {
 	var (
 		maxOwnedNamespaces  int
 		provisioningEnabled bool
@@ -166,9 +190,10 @@ func newAdminSettingsSetCmd(opt *RootOptions) *cobra.Command {
 		pf                  policyFlags
 	)
 	cmd := &cobra.Command{
-		Use:   "set",
-		Short: "Update runtime platform settings and default tenant quota policy",
-		Args:  cobra.NoArgs,
+		Use:     "settings",
+		Aliases: []string{resourceSetting},
+		Short:   "Update runtime platform settings and default tenant quota policy",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			fs := cmd.Flags()
 			var req apiv1.UpdateSystemSettingsRequest
@@ -228,58 +253,16 @@ func newAdminSettingsSetCmd(opt *RootOptions) *cobra.Command {
 	return cmd
 }
 
-func newAdminNamespaceCmd(opt *RootOptions) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:     "namespace",
-		Aliases: []string{"namespaces"},
-		Short:   "Manage per-namespace tenant quota policies",
-	}
-	cmd.AddCommand(newAdminNamespacePolicyCmd(opt))
-	return cmd
-}
-
-func newAdminNamespacePolicyCmd(opt *RootOptions) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "policy",
-		Short: "Inspect, override, or reset a managed namespace's quota policy",
-	}
-	cmd.AddCommand(newAdminNamespacePolicyGetCmd(opt))
-	cmd.AddCommand(newAdminNamespacePolicySetCmd(opt))
-	cmd.AddCommand(newAdminNamespacePolicyResetCmd(opt))
-	return cmd
-}
-
-func newAdminNamespacePolicyGetCmd(opt *RootOptions) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "get <namespace>",
-		Short: "Get effective quota policy and usage for a managed namespace",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := opt.GetClient()
-			if err != nil {
-				return err
-			}
-			policy, err := c.GetNamespacePolicy(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return writeNamespacePolicy(cmd.OutOrStdout(), policy, output)
-		},
-	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format (json)")
-	return cmd
-}
-
-func newAdminNamespacePolicySetCmd(opt *RootOptions) *cobra.Command {
+func newSetNamespacePolicyCmd(opt *RootOptions) *cobra.Command {
 	var (
 		output string
 		pf     policyFlags
 	)
 	cmd := &cobra.Command{
-		Use:   "set <namespace>",
-		Short: "Override quota policy values for a managed namespace",
-		Args:  cobra.ExactArgs(1),
+		Use:     "namespace-policy <namespace>",
+		Aliases: []string{resourceNSPolicy, resourceNSPolicyCompact},
+		Short:   "Override quota policy values for a managed namespace",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			patch, changed := buildPolicyPatch(cmd, &pf)
 			if !changed {
@@ -298,28 +281,6 @@ func newAdminNamespacePolicySetCmd(opt *RootOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format (json)")
 	bindPolicyFlags(cmd.Flags(), &pf)
-	return cmd
-}
-
-func newAdminNamespacePolicyResetCmd(opt *RootOptions) *cobra.Command {
-	var output string
-	cmd := &cobra.Command{
-		Use:   "reset <namespace>",
-		Short: "Reset a managed namespace's quota policy to the global default",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := opt.GetClient()
-			if err != nil {
-				return err
-			}
-			policy, err := c.ResetNamespacePolicy(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return writeNamespacePolicy(cmd.OutOrStdout(), policy, output)
-		},
-	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format (json)")
 	return cmd
 }
 

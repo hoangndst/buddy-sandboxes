@@ -68,3 +68,19 @@ func (c *Client) ResetNamespacePolicy(
 	}
 	return &out, nil
 }
+
+// SetUserQuota sets or clears a user's owned-namespace quota override (admin only).
+// Passing nil for maxOwnedNamespaces clears the override so the global default applies.
+func (c *Client) SetUserQuota(
+	ctx context.Context,
+	userID string,
+	maxOwnedNamespaces *int,
+) (*apiv1.User, error) {
+	var out apiv1.User
+	path := "/api/v1/admin/users/" + url.PathEscape(userID) + "/quota"
+	req := apiv1.UpdateUserQuotaRequest{MaxOwnedNamespaces: maxOwnedNamespaces}
+	if err := c.doJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

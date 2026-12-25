@@ -16,12 +16,14 @@ Configure specific features on resources
 Set modifies properties of platform resources.
 
 Supported subcommands:
-  - role        (update a user's platform role)
-  - user        (enable or disable a user account)
-  - secret      (update a stored credential's metadata or API key)
-  - namespace   (update a namespace display name)
-  - member-role (update a namespace member role or transfer ownership)
-  - schedule    (suspend or resume a schedule)
+  - role             (update a user's platform role)
+  - user             (enable/disable a user account or update their owned-namespace quota)
+  - settings         (alias: setting; update runtime platform settings and default tenant quota policy)
+  - namespace-policy (aliases: ns-policy, nspolicy; override quota policy values for a managed namespace)
+  - secret           (update a stored credential's metadata or API key)
+  - namespace        (update a namespace display name)
+  - member-role      (update a namespace member role or transfer ownership)
+  - schedule         (suspend or resume a schedule)
 
 ### Examples
 
@@ -37,6 +39,18 @@ Supported subcommands:
 
   # Re-enable a user account
   buddy-sbx set user usr_alice --enable
+
+  # Set a per-user owned namespace quota override
+  buddy-sbx set user usr_alice --max-owned-namespaces 10
+
+  # Reset a user's quota override back to the global default
+  buddy-sbx set user usr_alice --reset-quota
+
+  # Update global platform settings and default tenant policy
+  buddy-sbx set settings --tenant-limit 50 --pods 40 --apply-to-existing
+
+  # Override quota policy for a managed namespace
+  buddy-sbx set namespace-policy buddy-alice --pods 60 --default-cpu-limit 2
 ```
 
 ### Options
@@ -61,9 +75,11 @@ Supported subcommands:
 * [buddy-sbx set execution](../buddy-sbx_set_execution/)	 - Submit an input response for a waiting execution
 * [buddy-sbx set member-role](../buddy-sbx_set_member-role/)	 - Update a namespace member role or transfer ownership
 * [buddy-sbx set namespace](../buddy-sbx_set_namespace/)	 - Update a namespace display name
+* [buddy-sbx set namespace-policy](../buddy-sbx_set_namespace-policy/)	 - Override quota policy values for a managed namespace
 * [buddy-sbx set role](../buddy-sbx_set_role/)	 - Update a user's role
 * [buddy-sbx set schedule](../buddy-sbx_set_schedule/)	 - Update a schedule's suspended state
 * [buddy-sbx set secret](../buddy-sbx_set_secret/)	 - Update or rotate a provider credential by ID
+* [buddy-sbx set settings](../buddy-sbx_set_settings/)	 - Update runtime platform settings and default tenant quota policy
 * [buddy-sbx set thread](../buddy-sbx_set_thread/)	 - Update a thread title or status
-* [buddy-sbx set user](../buddy-sbx_set_user/)	 - Enable or disable a user account
+* [buddy-sbx set user](../buddy-sbx_set_user/)	 - Enable, disable, or update owned-namespace quota for a user account
 

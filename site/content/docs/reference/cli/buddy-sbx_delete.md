@@ -25,8 +25,10 @@ Supported resource types:
   - schedules   (aliases: schedule)
   - namespaces  (aliases: namespace, ns)
   - members     (aliases: member)
-  - invitations (aliases: invitation, invite)
-  - account     (aliases: me)
+  - invitations      (aliases: invitation, invite)
+  - account          (aliases: me)
+  - namespace-policy (aliases: namespace-policies, ns-policy, nspolicy; reset override to global default)
+  - user-quota       (alias: user-quotas; reset user override to global default)
 
 ```
 buddy-sbx delete <resource> <name...> [flags]
@@ -67,6 +69,12 @@ buddy-sbx delete <resource> <name...> [flags]
 
   # Delete your own account and solely-owned namespaces
   buddy-sbx delete account --yes
+
+  # Reset a managed namespace's quota policy override to the global default
+  buddy-sbx delete namespace-policy buddy-alice
+
+  # Reset a user's owned-namespace quota override to the global default
+  buddy-sbx delete user-quota usr_alice
 ```
 
 ### Options
@@ -75,6 +83,7 @@ buddy-sbx delete <resource> <name...> [flags]
       --credential-id string   Credential ID to delete (for secrets)
   -h, --help                   help for delete
       --name string            Named credential key (for secrets)
+  -o, --output string          Output format (json, for namespace-policy)
       --repo string            Repository URL for Git credentials
   -s, --sandbox string         Target sandbox for child resources (sessions)
   -u, --user string            Target user ID (for token revocation or admin sandbox deletion)

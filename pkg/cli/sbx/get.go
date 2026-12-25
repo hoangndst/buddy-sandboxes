@@ -42,8 +42,10 @@ Supported resource types:
   - schedules  (aliases: schedule)
   - namespaces (aliases: namespace, ns)
   - members    (aliases: member)
-  - audit      (namespace audit events)
-  - provisioning (administrator user operation)`,
+  - audit            (namespace audit events)
+  - provisioning     (administrator user operation)
+  - settings         (alias: setting; administrator runtime platform settings)
+  - namespace-policy (aliases: namespace-policies, ns-policy, nspolicy; administrator namespace quota policy)`,
 		Example: `  # List all sandboxes
   buddy-sbx get sandboxes
 
@@ -73,6 +75,12 @@ Supported resource types:
 
   # Check a personal namespace operation
   buddy-sbx get provisioning op_01jfa3
+
+  # Get runtime platform settings (admin only)
+  buddy-sbx get settings
+
+  # Get effective quota policy and usage for a managed namespace (admin only)
+  buddy-sbx get namespace-policy buddy-alice
 
   # List executions for a task
   buddy-sbx get executions --task task_01jfa3
@@ -159,9 +167,14 @@ Supported resource types:
 				return runGetMembers(cmd, c, resourceName, flagOutput)
 			case "audit":
 				return runGetAudit(cmd, c, resourceName, flagOutput)
+			case resourceSettings, resourceSetting:
+				return runGetSettings(cmd, c, resourceName, flagOutput)
+			case resourceNamespacePolicy, resourceNamespacePolicies, resourceNSPolicy, resourceNSPolicyCompact:
+				return runGetNamespacePolicy(cmd, c, resourceName, flagOutput)
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
-					"secrets, users, tasks, executions, agents, schedules, namespaces (ns), members, audit, provisioning", args[0])
+					"secrets, users, tasks, executions, agents, schedules, namespaces (ns), members, audit, "+
+					"provisioning, settings, namespace-policy", args[0])
 			}
 		},
 	}
@@ -486,7 +499,7 @@ func runGetUsers(cmd *cobra.Command, c *client.Client, name, output string) erro
 	}
 
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(w, "ID\tDISPLAY NAME\tNAMESPACE\tROLE\tSTATUS\tCREATED"); err != nil {
+	if _, err := fmt.Fprintln(w, "ID\tDISPLAY NAME\tNAMESPACE\tROLE\tSTATUS\tMAX NAMESPACES\tCREATED"); err != nil {
 		return err
 	}
 	for _, u := range users {
@@ -494,9 +507,13 @@ func runGetUsers(cmd *cobra.Command, c *client.Client, name, output string) erro
 		if u.Disabled {
 			status = "disabled"
 		}
+		maxNS := fmt.Sprintf("%d/%d", u.OwnedNamespaces, u.EffectiveMaxOwnedNamespaces)
+		if u.MaxOwnedNamespaces != nil {
+			maxNS = fmt.Sprintf("%d/%d (override)", u.OwnedNamespaces, u.EffectiveMaxOwnedNamespaces)
+		}
 		created := u.Created.Local().Format("2006-01-02 15:04:05 MST")
-		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			u.ID, u.DisplayName, u.Namespace, u.Role, status, created); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			u.ID, u.DisplayName, u.Namespace, u.Role, status, maxNS, created); err != nil {
 			return err
 		}
 	}

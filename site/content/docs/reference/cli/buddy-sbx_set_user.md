@@ -1,7 +1,7 @@
 ---
 title: "buddy-sbx set user"
 linkTitle: "user"
-description: "Enable or disable a user account"
+description: "Enable, disable, or update owned-namespace quota for a user account"
 slug: "buddy-sbx_set_user"
 ---
 
@@ -9,7 +9,7 @@ slug: "buddy-sbx_set_user"
 
 ## buddy-sbx set user
 
-Enable or disable a user account
+Enable, disable, or update owned-namespace quota for a user account
 
 ```
 buddy-sbx set user <user-id> [flags]
@@ -18,9 +18,11 @@ buddy-sbx set user <user-id> [flags]
 ### Options
 
 ```
-      --disable   Disable the user account
-      --enable    Enable the user account
-  -h, --help      help for user
+      --disable                    Disable the user account
+      --enable                     Enable the user account
+  -h, --help                       help for user
+      --max-owned-namespaces int   Set per-user owned namespace quota override
+      --reset-quota                Reset per-user owned namespace quota override to global default
 ```
 
 ### Options inherited from parent commands

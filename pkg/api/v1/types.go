@@ -126,7 +126,7 @@ type User struct {
 	Disabled                    bool      `json:"disabled"`
 	Created                     time.Time `json:"created"`
 	MaxOwnedNamespaces          *int      `json:"maxOwnedNamespaces,omitempty"`
-	EffectiveMaxOwnedNamespaces int       `json:"effectiveMaxOwnedNamespaces,omitempty"`
+	EffectiveMaxOwnedNamespaces int       `json:"effectiveMaxOwnedNamespaces"`
 	OwnedNamespaces             int       `json:"ownedNamespaces"`
 }
 

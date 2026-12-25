@@ -19,12 +19,14 @@ func newSetCmd(opts ...*RootOptions) *cobra.Command {
 		Long: `Set modifies properties of platform resources.
 
 Supported subcommands:
-  - role        (update a user's platform role)
-  - user        (enable or disable a user account)
-  - secret      (update a stored credential's metadata or API key)
-  - namespace   (update a namespace display name)
-  - member-role (update a namespace member role or transfer ownership)
-  - schedule    (suspend or resume a schedule)`,
+  - role             (update a user's platform role)
+  - user             (enable/disable a user account or update their owned-namespace quota)
+  - settings         (alias: setting; update runtime platform settings and default tenant quota policy)
+  - namespace-policy (aliases: ns-policy, nspolicy; override quota policy values for a managed namespace)
+  - secret           (update a stored credential's metadata or API key)
+  - namespace        (update a namespace display name)
+  - member-role      (update a namespace member role or transfer ownership)
+  - schedule         (suspend or resume a schedule)`,
 		Example: `  # Update a user's role to admin
   buddy-sbx set role usr_alice admin
 
@@ -35,11 +37,25 @@ Supported subcommands:
   buddy-sbx set user usr_alice --disable
 
   # Re-enable a user account
-  buddy-sbx set user usr_alice --enable`,
+  buddy-sbx set user usr_alice --enable
+
+  # Set a per-user owned namespace quota override
+  buddy-sbx set user usr_alice --max-owned-namespaces 10
+
+  # Reset a user's quota override back to the global default
+  buddy-sbx set user usr_alice --reset-quota
+
+  # Update global platform settings and default tenant policy
+  buddy-sbx set settings --tenant-limit 50 --pods 40 --apply-to-existing
+
+  # Override quota policy for a managed namespace
+  buddy-sbx set namespace-policy buddy-alice --pods 60 --default-cpu-limit 2`,
 	}
 
 	cmd.AddCommand(newSetRoleCmd(opt))
 	cmd.AddCommand(newSetUserCmd(opt))
+	cmd.AddCommand(newSetSettingsCmd(opt))
+	cmd.AddCommand(newSetNamespacePolicyCmd(opt))
 	cmd.AddCommand(newSetSecretCmd(opt))
 	cmd.AddCommand(newSetNamespaceCmd(opt))
 	cmd.AddCommand(newSetMemberRoleCmd(opt))
@@ -59,7 +75,7 @@ func newSetRoleCmd(opts ...*RootOptions) *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			role := strings.ToLower(args[1])
-			if role != "admin" && role != "user" {
+			if role != roleAdmin && role != "user" {
 				return fmt.Errorf("invalid role %q; choose admin or user", args[1])
 			}
 			c, err := opt.GetClient()
@@ -78,40 +94,82 @@ func newSetRoleCmd(opts ...*RootOptions) *cobra.Command {
 func newSetUserCmd(opts ...*RootOptions) *cobra.Command {
 	opt := resolveOptions(opts)
 	var (
-		flagDisable bool
-		flagEnable  bool
+		flagDisable            bool
+		flagEnable             bool
+		flagMaxOwnedNamespaces int
+		flagResetQuota         bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "user <user-id>",
-		Short: "Enable or disable a user account",
+		Short: "Enable, disable, or update owned-namespace quota for a user account",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !flagDisable && !flagEnable {
-				return fmt.Errorf("must specify either --disable or --enable")
+			fs := cmd.Flags()
+			hasMaxQuota := fs.Changed("max-owned-namespaces")
+			hasStatus := flagDisable || flagEnable
+			hasQuota := hasMaxQuota || flagResetQuota
+
+			if !hasStatus && !hasQuota {
+				return fmt.Errorf("specify at least one flag: --enable, --disable, --max-owned-namespaces, or --reset-quota")
 			}
 			if flagDisable && flagEnable {
 				return fmt.Errorf("cannot specify both --disable and --enable")
 			}
+			if hasMaxQuota && flagResetQuota {
+				return fmt.Errorf("cannot specify both --max-owned-namespaces and --reset-quota")
+			}
+			if hasMaxQuota && flagMaxOwnedNamespaces < 0 {
+				return fmt.Errorf("--max-owned-namespaces must be non-negative")
+			}
+
 			c, err := opt.GetClient()
 			if err != nil {
 				return err
 			}
-			disabled := flagDisable
-			if err := c.SetUserDisabled(context.Background(), args[0], disabled); err != nil {
+			ctx := cmd.Context()
+			if hasStatus {
+				disabled := flagDisable
+				if err := c.SetUserDisabled(ctx, args[0], disabled); err != nil {
+					return err
+				}
+				action := "Enabled"
+				if disabled {
+					action = "Disabled"
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s user %s\n", action, args[0]); err != nil {
+					return err
+				}
+			}
+			if hasQuota {
+				var limit *int
+				if hasMaxQuota {
+					v := flagMaxOwnedNamespaces
+					limit = &v
+				}
+				updated, err := c.SetUserQuota(ctx, args[0], limit)
+				if err != nil {
+					return err
+				}
+				if limit == nil {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(),
+						"Reset quota override for user %s (effective max owned namespaces: %d)\n",
+						args[0], updated.EffectiveMaxOwnedNamespaces)
+					return err
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(),
+					"Updated quota for user %s to %d owned namespaces\n", args[0], *limit)
 				return err
 			}
-			action := "Enabled"
-			if disabled {
-				action = "Disabled"
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s user %s\n", action, args[0])
-			return err
+			return nil
 		},
 	}
 
 	cmd.Flags().BoolVar(&flagDisable, "disable", false, "Disable the user account")
 	cmd.Flags().BoolVar(&flagEnable, "enable", false, "Enable the user account")
+	cmd.Flags().IntVar(&flagMaxOwnedNamespaces, "max-owned-namespaces", 0, "Set per-user owned namespace quota override")
+	cmd.Flags().BoolVar(&flagResetQuota, "reset-quota", false,
+		"Reset per-user owned namespace quota override to global default")
 	return cmd
 }
 

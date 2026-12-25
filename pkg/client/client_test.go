@@ -665,3 +665,61 @@ func TestClientWSHeadersIncludesNamespace(t *testing.T) {
 		t.Fatalf("X-Buddy-Namespace = %q, want %q", got, "buddy-shared")
 	}
 }
+
+func TestSetUserQuota(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/admin/users/usr_bob/quota" {
+			http.NotFound(w, r)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, strings.TrimSpace(string(raw)))
+
+		var req apiv1.UpdateUserQuotaRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		eff := 3
+		if req.MaxOwnedNamespaces != nil {
+			eff = *req.MaxOwnedNamespaces
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(apiv1.User{
+			ID:                          "usr_bob",
+			MaxOwnedNamespaces:          req.MaxOwnedNamespaces,
+			EffectiveMaxOwnedNamespaces: eff,
+			OwnedNamespaces:             1,
+		})
+	}))
+	defer server.Close()
+
+	c, err := NewClient(Config{Endpoint: server.URL, Token: "admin-token"})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	limit := 10
+	updated, err := c.SetUserQuota(context.Background(), "usr_bob", &limit)
+	if err != nil {
+		t.Fatalf("SetUserQuota(10) failed: %v", err)
+	}
+	if updated.MaxOwnedNamespaces == nil ||
+		*updated.MaxOwnedNamespaces != 10 ||
+		updated.EffectiveMaxOwnedNamespaces != 10 {
+		t.Fatalf("unexpected user after set quota: %+v", updated)
+	}
+
+	reset, err := c.SetUserQuota(context.Background(), "usr_bob", nil)
+	if err != nil {
+		t.Fatalf("SetUserQuota(nil) failed: %v", err)
+	}
+	if reset.MaxOwnedNamespaces != nil || reset.EffectiveMaxOwnedNamespaces != 3 {
+		t.Fatalf("unexpected user after reset quota: %+v", reset)
+	}
+
+	if len(bodies) != 2 || bodies[0] != `{"maxOwnedNamespaces":10}` || bodies[1] != `{"maxOwnedNamespaces":null}` {
+		t.Fatalf("unexpected request bodies: %v", bodies)
+	}
+}
