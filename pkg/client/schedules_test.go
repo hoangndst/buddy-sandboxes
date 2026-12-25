@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 const (
@@ -23,12 +25,12 @@ func newMockScheduleServer(t *testing.T, now time.Time, gotMethod, gotPath *stri
 
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == testSchedulesPath:
-			var req CreateScheduleRequest
+			var req apiv1.CreateScheduleRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode create request: %v", err)
 			}
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(Schedule{
+			_ = json.NewEncoder(w).Encode(apiv1.ScheduleResponse{
 				ID:                "sched_1",
 				Namespace:         "team-a",
 				Name:              req.Name,
@@ -39,12 +41,13 @@ func newMockScheduleServer(t *testing.T, now time.Time, gotMethod, gotPath *stri
 				ConcurrencyPolicy: "Forbid",
 				PreWakeSeconds:    45,
 				NextRunAt:         now,
+				PreWokenForRunAt:  &now,
 				CreatedAt:         now,
 				UpdatedAt:         now,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == testSchedulesPath:
-			_ = json.NewEncoder(w).Encode(ListSchedulesResponse{
-				Items: []Schedule{{
+			_ = json.NewEncoder(w).Encode(apiv1.ListSchedulesResponse{
+				Schedules: []apiv1.ScheduleResponse{{
 					ID:        "sched_1",
 					Namespace: "team-a",
 					Name:      "nightly",
@@ -55,18 +58,18 @@ func newMockScheduleServer(t *testing.T, now time.Time, gotMethod, gotPath *stri
 				}},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == testScheduleIDPath:
-			_ = json.NewEncoder(w).Encode(Schedule{
+			_ = json.NewEncoder(w).Encode(apiv1.ScheduleResponse{
 				ID:        "sched_1",
 				Namespace: "team-a",
 				Name:      "nightly",
 			})
 		case r.Method == http.MethodPatch && r.URL.Path == testScheduleIDPath:
-			var req UpdateScheduleRequest
+			var req apiv1.UpdateScheduleRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode update request: %v", err)
 			}
 			suspended := req.Suspended != nil && *req.Suspended
-			_ = json.NewEncoder(w).Encode(Schedule{
+			_ = json.NewEncoder(w).Encode(apiv1.ScheduleResponse{
 				ID:        "sched_1",
 				Namespace: "team-a",
 				Name:      "nightly",
@@ -74,10 +77,9 @@ func newMockScheduleServer(t *testing.T, now time.Time, gotMethod, gotPath *stri
 			})
 		case r.Method == http.MethodPost && r.URL.Path == testScheduleIDPath+"/trigger":
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(TriggerScheduleResponse{
-				TaskID:     "task_1",
-				ScheduleID: "sched_1",
-				Status:     "scheduled",
+			_ = json.NewEncoder(w).Encode(apiv1.TaskResponse{
+				ID:     "task_1",
+				Status: apiv1.TaskStatePending,
 			})
 		case r.Method == http.MethodDelete && r.URL.Path == testScheduleIDPath:
 			w.WriteHeader(http.StatusNoContent)
@@ -100,7 +102,7 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	created, err := c.CreateSchedule(ctx, &CreateScheduleRequest{
+	created, err := c.CreateSchedule(ctx, &apiv1.CreateScheduleRequest{
 		Name:     "nightly",
 		CronExpr: "0 2 * * *",
 		Timezone: "UTC",
@@ -113,12 +115,15 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 	if created.ID != "sched_1" || gotMethod != http.MethodPost || gotPath != testSchedulesPath {
 		t.Fatalf("unexpected create result: %+v (%s %s)", created, gotMethod, gotPath)
 	}
+	if created.PreWokenForRunAt == nil || !created.PreWokenForRunAt.Equal(now) {
+		t.Fatalf("expected PreWokenForRunAt=%v, got %v", now, created.PreWokenForRunAt)
+	}
 
 	listed, err := c.ListSchedules(ctx)
 	if err != nil {
 		t.Fatalf("ListSchedules: %v", err)
 	}
-	if len(listed.Items) != 1 || listed.Items[0].Name != "nightly" {
+	if len(listed.Schedules) != 1 || listed.Schedules[0].Name != "nightly" {
 		t.Fatalf("unexpected list result: %+v", listed)
 	}
 
@@ -131,7 +136,7 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 	}
 
 	suspend := true
-	updated, err := c.UpdateSchedule(ctx, "sched_1", &UpdateScheduleRequest{Suspended: &suspend})
+	updated, err := c.UpdateSchedule(ctx, "sched_1", &apiv1.UpdateScheduleRequest{Suspended: &suspend})
 	if err != nil {
 		t.Fatalf("UpdateSchedule: %v", err)
 	}
@@ -143,7 +148,7 @@ func TestScheduleClientCRUDAndTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TriggerSchedule: %v", err)
 	}
-	if triggered.TaskID != "task_1" {
+	if triggered.ID != "task_1" || triggered.Status != apiv1.TaskStatePending {
 		t.Fatalf("unexpected trigger result: %+v", triggered)
 	}
 

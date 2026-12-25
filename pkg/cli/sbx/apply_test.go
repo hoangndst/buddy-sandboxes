@@ -13,17 +13,17 @@ import (
 	"time"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
-	"github.com/hoangndst/buddy-sandboxes/pkg/client"
 )
 
 type fakeGitOpsServer struct {
-	mu        sync.Mutex
-	agents    map[string]apiv1.AgentResponse
-	skills    map[string]apiv1.SkillResponse
-	schedules map[string]client.Schedule
-	creates   int
-	updates   int
-	srv       *httptest.Server
+	mu                sync.Mutex
+	agents            map[string]apiv1.AgentResponse
+	skills            map[string]apiv1.SkillResponse
+	schedules         map[string]apiv1.ScheduleResponse
+	lastSchedulePatch *apiv1.UpdateScheduleRequest
+	creates           int
+	updates           int
+	srv               *httptest.Server
 }
 
 func newFakeGitOpsServer(t *testing.T) *fakeGitOpsServer {
@@ -31,7 +31,7 @@ func newFakeGitOpsServer(t *testing.T) *fakeGitOpsServer {
 	f := &fakeGitOpsServer{
 		agents:    make(map[string]apiv1.AgentResponse),
 		skills:    make(map[string]apiv1.SkillResponse),
-		schedules: make(map[string]client.Schedule),
+		schedules: make(map[string]apiv1.ScheduleResponse),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/agents", f.handleAgents)
@@ -212,13 +212,13 @@ func (f *fakeGitOpsServer) handleSchedules(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "application/json")
 	switch r.Method {
 	case http.MethodGet:
-		items := make([]client.Schedule, 0, len(f.schedules))
+		items := make([]apiv1.ScheduleResponse, 0, len(f.schedules))
 		for _, s := range f.schedules {
 			items = append(items, s)
 		}
-		_ = json.NewEncoder(w).Encode(client.ListSchedulesResponse{Items: items})
+		_ = json.NewEncoder(w).Encode(apiv1.ListSchedulesResponse{Schedules: items})
 	case http.MethodPost:
-		var req client.CreateScheduleRequest
+		var req apiv1.CreateScheduleRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -237,7 +237,7 @@ func (f *fakeGitOpsServer) handleSchedules(w http.ResponseWriter, r *http.Reques
 			preWake = *req.PreWakeSeconds
 		}
 		suspended := req.Suspended != nil && *req.Suspended
-		s := client.Schedule{
+		s := apiv1.ScheduleResponse{
 			ID:                      id,
 			Namespace:               "team-a",
 			Name:                    req.Name,
@@ -278,11 +278,13 @@ func (f *fakeGitOpsServer) handleScheduleByID(w http.ResponseWriter, r *http.Req
 	case http.MethodGet:
 		_ = json.NewEncoder(w).Encode(s)
 	case http.MethodPatch:
-		var req client.UpdateScheduleRequest
+		var req apiv1.UpdateScheduleRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		patchCopy := req
+		f.lastSchedulePatch = &patchCopy
 		if req.CronExpr != nil {
 			s.CronExpr = *req.CronExpr
 		}
@@ -545,5 +547,39 @@ spec:
 	}
 	if fake.updates != 1 {
 		t.Fatalf("expected updates=1 after round-trip, got %d", fake.updates)
+	}
+
+	// 5. Updating with omitted optional concurrencyPolicy/timezone leaves them nil on PATCH.
+	minimalManifest := `apiVersion: buddy.io/v1alpha1
+kind: Schedule
+metadata:
+  name: nightly-audit
+spec:
+  cronExpr: "0 3 * * *"
+  agentId: agent-go
+  prompt: "Audit dependencies with omitted optional fields"
+`
+	minFile := filepath.Join(t.TempDir(), "schedule-minimal.yaml")
+	if err := os.WriteFile(minFile, []byte(minimalManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var minOut bytes.Buffer
+	applyMin := newApplyCmd(opts)
+	applyMin.SetOut(&minOut)
+	applyMin.SetArgs([]string{"-f", minFile})
+	if err := applyMin.Execute(); err != nil {
+		t.Fatalf("minimal schedule update failed: %v", err)
+	}
+	fake.mu.Lock()
+	patch := fake.lastSchedulePatch
+	fake.mu.Unlock()
+	if patch == nil {
+		t.Fatalf("expected captured schedule PATCH payload")
+	}
+	if patch.Timezone != nil {
+		t.Fatalf("expected omitted timezone to stay nil on PATCH, got %q", *patch.Timezone)
+	}
+	if patch.ConcurrencyPolicy != nil {
+		t.Fatalf("expected omitted concurrencyPolicy to stay nil on PATCH, got %q", *patch.ConcurrencyPolicy)
 	}
 }

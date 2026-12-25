@@ -134,7 +134,7 @@ func skillToManifest(s apiv1.SkillResponse) skillManifest {
 	}
 }
 
-func scheduleToManifest(s client.Schedule) scheduleManifest {
+func scheduleToManifest(s apiv1.ScheduleResponse) scheduleManifest {
 	suspended := s.Suspended
 	preWake := s.PreWakeSeconds
 	return scheduleManifest{
@@ -436,10 +436,10 @@ func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelop
 	if err != nil {
 		return "", err
 	}
-	var existing *client.Schedule
-	for i := range resp.Items {
-		if resp.Items[i].Name == doc.Metadata.Name {
-			existing = &resp.Items[i]
+	var existing *apiv1.ScheduleResponse
+	for i := range resp.Schedules {
+		if resp.Schedules[i].Name == doc.Metadata.Name {
+			existing = &resp.Schedules[i]
 			break
 		}
 	}
@@ -448,7 +448,7 @@ func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelop
 		if dryRun {
 			return applyActionCreatedDryRun, nil
 		}
-		_, err := c.CreateSchedule(ctx, &client.CreateScheduleRequest{
+		_, err := c.CreateSchedule(ctx, &apiv1.CreateScheduleRequest{
 			Name:                    doc.Metadata.Name,
 			CronExpr:                spec.CronExpr,
 			Timezone:                spec.Timezone,
@@ -472,24 +472,27 @@ func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelop
 	}
 	name := doc.Metadata.Name
 	cronExpr := spec.CronExpr
-	timezone := spec.Timezone
 	agentID := spec.AgentID
 	workspaceName := spec.WorkspaceName
 	prompt := spec.Prompt
-	concurrencyPolicy := spec.ConcurrencyPolicy
-	_, err = c.UpdateSchedule(ctx, existing.ID, &client.UpdateScheduleRequest{
+	patch := &apiv1.UpdateScheduleRequest{
 		Name:                    &name,
 		CronExpr:                &cronExpr,
-		Timezone:                &timezone,
 		AgentID:                 &agentID,
 		ThreadID:                spec.ThreadID,
 		WorkspaceName:           &workspaceName,
 		Prompt:                  &prompt,
-		ConcurrencyPolicy:       &concurrencyPolicy,
 		StartingDeadlineSeconds: spec.StartingDeadlineSeconds,
 		PreWakeSeconds:          spec.PreWakeSeconds,
 		Suspended:               spec.Suspended,
-	})
+	}
+	if tz := strings.TrimSpace(spec.Timezone); tz != "" {
+		patch.Timezone = &tz
+	}
+	if policy := strings.TrimSpace(spec.ConcurrencyPolicy); policy != "" {
+		patch.ConcurrencyPolicy = &policy
+	}
+	_, err = c.UpdateSchedule(ctx, existing.ID, patch)
 	if err != nil {
 		return "", err
 	}

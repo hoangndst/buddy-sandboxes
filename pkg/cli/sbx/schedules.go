@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	"github.com/hoangndst/buddy-sandboxes/pkg/client"
 )
 
@@ -59,7 +60,7 @@ func newCreateScheduleCmd(opts ...*RootOptions) *cobra.Command {
 				return err
 			}
 
-			req := &client.CreateScheduleRequest{
+			req := &apiv1.CreateScheduleRequest{
 				Name:              name,
 				CronExpr:          strings.TrimSpace(flagCron),
 				Timezone:          strings.TrimSpace(flagTimezone),
@@ -126,7 +127,7 @@ func newSetScheduleCmd(opts ...*RootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			updated, err := c.UpdateSchedule(cmd.Context(), id, &client.UpdateScheduleRequest{
+			updated, err := c.UpdateSchedule(cmd.Context(), id, &apiv1.UpdateScheduleRequest{
 				Suspended: &flagSuspend,
 			})
 			if err != nil {
@@ -150,7 +151,7 @@ func resolveScheduleID(ctx context.Context, c *client.Client, idOrName string) (
 	if err != nil {
 		return "", err
 	}
-	for _, s := range listResp.Items {
+	for _, s := range listResp.Schedules {
 		if s.ID == idOrName || s.Name == idOrName {
 			return s.ID, nil
 		}
@@ -167,9 +168,9 @@ func runGetSchedules(cmd *cobra.Command, c *client.Client, idOrName, output stri
 			if listErr != nil {
 				return err
 			}
-			for i := range listResp.Items {
-				if listResp.Items[i].Name == idOrName {
-					found := listResp.Items[i]
+			for i := range listResp.Schedules {
+				if listResp.Schedules[i].Name == idOrName {
+					found := listResp.Schedules[i]
 					s = &found
 					err = nil
 					break
@@ -205,7 +206,7 @@ func runGetSchedules(cmd *cobra.Command, c *client.Client, idOrName, output stri
 	if err != nil {
 		return err
 	}
-	items := resp.Items
+	items := resp.Schedules
 	if output == outputJSON {
 		data, err := json.MarshalIndent(items, "", "  ")
 		if err != nil {
@@ -246,7 +247,7 @@ func printScheduleHeader(w *tabwriter.Writer, isWide bool) {
 	_, _ = fmt.Fprintln(w, "SCHEDULE ID\tNAME\tCRON\tTIMEZONE\tAGENT\tSUSPENDED\tNEXT RUN")
 }
 
-func formatScheduleRow(w *tabwriter.Writer, s client.Schedule, isWide bool) {
+func formatScheduleRow(w *tabwriter.Writer, s apiv1.ScheduleResponse, isWide bool) {
 	nextRun := "-"
 	if !s.NextRunAt.IsZero() {
 		nextRun = s.NextRunAt.Format(time.RFC3339)
@@ -269,7 +270,7 @@ func runDeleteSchedules(cmd *cobra.Command, c *client.Client, names []string) er
 		err := c.DeleteSchedule(ctx, target)
 		if err != nil {
 			if listResp, listErr := c.ListSchedules(ctx); listErr == nil {
-				for _, s := range listResp.Items {
+				for _, s := range listResp.Schedules {
 					if s.Name == target {
 						err = c.DeleteSchedule(ctx, s.ID)
 						break

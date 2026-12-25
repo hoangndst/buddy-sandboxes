@@ -26,7 +26,8 @@ buddy-sbx create schedule <name> [flags]
   buddy-sbx create schedule hourly-review --cron "0 * * * *" --agent agent-go --prompt "Check open PRs"
 
   # Create a schedule in a specific timezone with pre-wake lead time
-  buddy-sbx create schedule morning-sync --cron "0 9 * * 1-5" --timezone America/New_York --agent agent-go --workspace repo-a --pre-wake 60 --prompt "Summarize overnight alerts"
+  buddy-sbx create schedule morning-sync --cron "0 9 * * 1-5" --timezone America/New_York \
+    --agent agent-go --workspace repo-a --pre-wake 60 --prompt "Summarize overnight alerts"
 ```
 
 ### Options
