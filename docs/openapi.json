@@ -1985,6 +1985,46 @@
         ],
         "type": "object"
       },
+      "NamespacePolicyResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "customOverride": {
+            "type": "boolean"
+          },
+          "hard": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/TenantPolicy"
+          },
+          "policyVersion": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "usage": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "namespace",
+          "policyVersion",
+          "customOverride",
+          "policy"
+        ],
+        "type": "object"
+      },
       "NamespaceProvisioningResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2986,6 +3026,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "defaultTenantPolicy": {
+            "$ref": "#/components/schemas/TenantPolicy"
+          },
           "provisioningConcurrentLimit": {
             "format": "int64",
             "type": "integer"
@@ -3143,6 +3186,35 @@
           "usedCostCents",
           "createdAt",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "TenantPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "defaultLimits": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "defaultRequests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resourceQuota": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "resourceQuota",
+          "defaultRequests",
+          "defaultLimits"
         ],
         "type": "object"
       },
@@ -3437,6 +3509,30 @@
         ],
         "type": "object"
       },
+      "UpdateNamespacePolicyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "defaultLimits": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "defaultRequests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "resourceQuota": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "UpdateNamespaceRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3508,9 +3604,15 @@
       "UpdateSystemSettingsRequest": {
         "additionalProperties": false,
         "properties": {
+          "applyToExisting": {
+            "type": "boolean"
+          },
           "defaultMaxOwnedNamespaces": {
             "format": "int64",
             "type": "integer"
+          },
+          "defaultTenantPolicy": {
+            "$ref": "#/components/schemas/TenantPolicy"
           },
           "provisioningConcurrentLimit": {
             "format": "int64",
@@ -4133,6 +4235,153 @@
         ]
       }
     },
+    "/api/v1/admin/namespaces/{namespace}/policy": {
+      "delete": {
+        "description": "Clears a managed namespace's custom policy override and resets it to the current global default tenant quota policy.",
+        "operationId": "resetNamespacePolicy",
+        "parameters": [
+          {
+            "description": "Managed tenant namespace name",
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "description": "Managed tenant namespace name",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespacePolicyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Reset managed namespace quota policy (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      },
+      "get": {
+        "description": "Returns the effective tenant quota policy, override status, and live ResourceQuota usage for a managed namespace.",
+        "operationId": "getNamespacePolicy",
+        "parameters": [
+          {
+            "description": "Managed tenant namespace name",
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "description": "Managed tenant namespace name",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespacePolicyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get managed namespace quota policy (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      },
+      "patch": {
+        "description": "Merges partial quota and default request/limit overrides onto a managed namespace's effective policy and marks it as a custom override.",
+        "operationId": "updateNamespacePolicy",
+        "parameters": [
+          {
+            "description": "Managed tenant namespace name",
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "description": "Managed tenant namespace name",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNamespacePolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespacePolicyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update managed namespace quota policy (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/provisioning/{operationID}": {
       "get": {
         "description": "Returns the current state and safe failure code for a personal namespace operation.",
@@ -4180,7 +4429,7 @@
     },
     "/api/v1/admin/settings": {
       "get": {
-        "description": "Returns runtime-configurable platform defaults and provisioning limits.",
+        "description": "Returns runtime-configurable platform defaults, provisioning limits, and the default tenant quota policy.",
         "operationId": "getSystemSettings",
         "responses": {
           "200": {
@@ -4211,7 +4460,7 @@
         ]
       },
       "patch": {
-        "description": "Updates runtime-configurable platform defaults and provisioning limits.",
+        "description": "Updates runtime-configurable platform defaults, provisioning limits, and the default tenant quota policy. Set applyToExisting to propagate default policy updates to managed namespaces without custom overrides.",
         "operationId": "updateSystemSettings",
         "requestBody": {
           "content": {

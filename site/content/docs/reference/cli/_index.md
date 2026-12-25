@@ -27,6 +27,7 @@ The following flags are available across all commands:
 
 | Command | Summary |
 | :--- | :--- |
+| [`buddy-sbx admin`](./buddy-sbx_admin/) | Administrator operations for platform settings and tenant namespace quotas |
 | [`buddy-sbx apply`](./buddy-sbx_apply/) | Apply Agent, Skill, or Schedule definitions from a YAML manifest |
 | [`buddy-sbx attach`](./buddy-sbx_attach/) | Attach to a detached supervisor session |
 | [`buddy-sbx config`](./buddy-sbx_config/) | Manage local connection contexts |

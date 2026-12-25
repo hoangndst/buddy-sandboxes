@@ -506,6 +506,24 @@ Tenant lives in the installation namespace. Its name is the assigned namespace.
 | `status` _[TenantStatus](#tenantstatus)_ |  |  |  |
 
 
+### TenantPolicySpec
+
+
+
+TenantPolicySpec defines inline ResourceQuota and LimitRange defaults for a tenant namespace.
+
+
+
+_Appears in:_
+- [TenantSpec](#tenantspec)
+
+| Field | Description | Default | Validation |
+| :--- | :--- | :--- | :--- |
+| `resourceQuota` _object (keys:string, values:string)_ |  |  |  |
+| `defaultRequests` _object (keys:string, values:string)_ |  |  |  |
+| `defaultLimits` _object (keys:string, values:string)_ |  |  |  |
+
+
 ### TenantSpec
 
 
@@ -525,6 +543,7 @@ _Appears in:_
 | `policyVersion` _string_ |  |  | Pattern: `^[a-zA-Z0-9]([-_.a-zA-Z0-9]\{0,61\}[a-zA-Z0-9])?$`<br /> |
 | `policyDigest` _string_ |  |  | Pattern: `^[0-9a-f]\{64\}$`<br /> |
 | `proof` _string_ |  |  | Pattern: `^[0-9a-f]\{64\}$`<br /> |
+| `policy` _[TenantPolicySpec](#tenantpolicyspec)_ |  |  |  |
 
 
 ### TenantStatus
