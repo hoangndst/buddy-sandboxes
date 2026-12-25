@@ -21,6 +21,8 @@ const (
 	resourceExecs      = "execs"
 	resourceAgents     = "agents"
 	resourceAgent      = "agent"
+	resourceSchedules  = "schedules"
+	resourceSchedule   = "schedule"
 
 	outputJSON = "json"
 	outputWide = "wide"

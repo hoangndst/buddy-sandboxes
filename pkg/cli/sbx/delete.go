@@ -33,6 +33,7 @@ Supported resource types:
   - tokens    (aliases: token)
   - tasks       (aliases: task)
   - agents      (aliases: agent)
+  - schedules   (aliases: schedule)
   - namespaces  (aliases: namespace, ns)
   - members     (aliases: member)
   - invitations (aliases: invitation, invite)
@@ -115,6 +116,9 @@ Supported resource types:
 			case resourceAgents, resourceAgent:
 				return runDeleteAgents(cmd, c, names)
 
+			case resourceSchedules, resourceSchedule:
+				return runDeleteSchedules(cmd, c, names)
+
 			case resourceThreads, resourceThread:
 				return runDeleteThreads(cmd, c, names)
 
@@ -160,7 +164,7 @@ Supported resource types:
 
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
-					"secrets, tokens, tasks, agents, namespaces (ns), members, invitations, account", args[0])
+					"secrets, tokens, tasks, agents, schedules, namespaces (ns), members, invitations, account", args[0])
 			}
 		},
 	}

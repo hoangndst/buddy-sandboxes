@@ -13,28 +13,33 @@ import (
 	"time"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	"github.com/hoangndst/buddy-sandboxes/pkg/client"
 )
 
 type fakeGitOpsServer struct {
-	mu      sync.Mutex
-	agents  map[string]apiv1.AgentResponse
-	skills  map[string]apiv1.SkillResponse
-	creates int
-	updates int
-	srv     *httptest.Server
+	mu        sync.Mutex
+	agents    map[string]apiv1.AgentResponse
+	skills    map[string]apiv1.SkillResponse
+	schedules map[string]client.Schedule
+	creates   int
+	updates   int
+	srv       *httptest.Server
 }
 
 func newFakeGitOpsServer(t *testing.T) *fakeGitOpsServer {
 	t.Helper()
 	f := &fakeGitOpsServer{
-		agents: make(map[string]apiv1.AgentResponse),
-		skills: make(map[string]apiv1.SkillResponse),
+		agents:    make(map[string]apiv1.AgentResponse),
+		skills:    make(map[string]apiv1.SkillResponse),
+		schedules: make(map[string]client.Schedule),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/agents", f.handleAgents)
 	mux.HandleFunc("/api/v1/agents/", f.handleAgentByID)
 	mux.HandleFunc("/api/v1/skills", f.handleSkills)
 	mux.HandleFunc("/api/v1/skills/", f.handleSkillByName)
+	mux.HandleFunc("/api/v1/schedules", f.handleSchedules)
+	mux.HandleFunc("/api/v1/schedules/", f.handleScheduleByID)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -201,6 +206,118 @@ func (f *fakeGitOpsServer) handleSkillByName(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+func (f *fakeGitOpsServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch r.Method {
+	case http.MethodGet:
+		items := make([]client.Schedule, 0, len(f.schedules))
+		for _, s := range f.schedules {
+			items = append(items, s)
+		}
+		_ = json.NewEncoder(w).Encode(client.ListSchedulesResponse{Items: items})
+	case http.MethodPost:
+		var req client.CreateScheduleRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		id := "sched-" + req.Name
+		tz := req.Timezone
+		if tz == "" {
+			tz = "UTC"
+		}
+		policy := req.ConcurrencyPolicy
+		if policy == "" {
+			policy = "Forbid"
+		}
+		preWake := 45
+		if req.PreWakeSeconds != nil {
+			preWake = *req.PreWakeSeconds
+		}
+		suspended := req.Suspended != nil && *req.Suspended
+		s := client.Schedule{
+			ID:                      id,
+			Namespace:               "team-a",
+			Name:                    req.Name,
+			CronExpr:                req.CronExpr,
+			Timezone:                tz,
+			AgentID:                 req.AgentID,
+			ThreadID:                req.ThreadID,
+			WorkspaceName:           req.WorkspaceName,
+			Prompt:                  req.Prompt,
+			ConcurrencyPolicy:       policy,
+			StartingDeadlineSeconds: req.StartingDeadlineSeconds,
+			PreWakeSeconds:          preWake,
+			Suspended:               suspended,
+			NextRunAt:               time.Unix(300, 0).UTC(),
+			CreatedAt:               time.Unix(100, 0).UTC(),
+			UpdatedAt:               time.Unix(200, 0).UTC(),
+		}
+		f.schedules[id] = s
+		f.creates++
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(s)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (f *fakeGitOpsServer) handleScheduleByID(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/schedules/")
+	s, ok := f.schedules[id]
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch r.Method {
+	case http.MethodGet:
+		_ = json.NewEncoder(w).Encode(s)
+	case http.MethodPatch:
+		var req client.UpdateScheduleRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.CronExpr != nil {
+			s.CronExpr = *req.CronExpr
+		}
+		if req.Timezone != nil && *req.Timezone != "" {
+			s.Timezone = *req.Timezone
+		}
+		if req.AgentID != nil {
+			s.AgentID = *req.AgentID
+		}
+		if req.WorkspaceName != nil {
+			s.WorkspaceName = *req.WorkspaceName
+		}
+		if req.Prompt != nil {
+			s.Prompt = *req.Prompt
+		}
+		if req.ConcurrencyPolicy != nil && *req.ConcurrencyPolicy != "" {
+			s.ConcurrencyPolicy = *req.ConcurrencyPolicy
+		}
+		if req.PreWakeSeconds != nil {
+			s.PreWakeSeconds = *req.PreWakeSeconds
+		}
+		if req.Suspended != nil {
+			s.Suspended = *req.Suspended
+		}
+		f.schedules[id] = s
+		f.updates++
+		_ = json.NewEncoder(w).Encode(s)
+	case http.MethodDelete:
+		delete(f.schedules, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 func TestApplyMultiDocDryRunUpsertAndRoundTrip(t *testing.T) {
 	fake := newFakeGitOpsServer(t)
 	opts := &RootOptions{Endpoint: fake.srv.URL, Token: "tok", Namespace: "team-a"}
@@ -326,5 +443,107 @@ spec:
 	}
 	if !strings.Contains(rtSkillOut.String(), "skill/lint-rules configured") {
 		t.Fatalf("expected skill configured on round-trip, got %q", rtSkillOut.String())
+	}
+}
+
+func TestApplyScheduleRoundTripV1AliasAndDryRun(t *testing.T) {
+	fake := newFakeGitOpsServer(t)
+	opts := &RootOptions{Endpoint: fake.srv.URL, Token: "tok", Namespace: "team-a"}
+
+	// Uses buddy.io/v1 alias to verify backward-compatible decoding.
+	manifest := `apiVersion: buddy.io/v1
+kind: Schedule
+metadata:
+  name: nightly-audit
+spec:
+  cronExpr: "0 2 * * *"
+  timezone: America/New_York
+  agentId: agent-reviewer
+  workspaceName: repo-main
+  prompt: Run nightly security audit.
+  concurrencyPolicy: Forbid
+  preWakeSeconds: 60
+  suspended: false
+`
+	file := filepath.Join(t.TempDir(), "schedule.yaml")
+	if err := os.WriteFile(file, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run previews create without writing.
+	var dryOut bytes.Buffer
+	applyDry := newApplyCmd(opts)
+	applyDry.SetOut(&dryOut)
+	applyDry.SetArgs([]string{"-f", file, "--dry-run"})
+	if err := applyDry.Execute(); err != nil {
+		t.Fatalf("dry-run apply failed: %v", err)
+	}
+	if fake.creates != 0 || fake.updates != 0 {
+		t.Fatalf("expected 0 writes on dry-run, got creates=%d updates=%d", fake.creates, fake.updates)
+	}
+	if !strings.Contains(dryOut.String(), "schedule/nightly-audit created (dry run)") {
+		t.Fatalf("unexpected dry-run output: %q", dryOut.String())
+	}
+
+	// 2. Real apply creates the schedule.
+	var createOut bytes.Buffer
+	applyCreate := newApplyCmd(opts)
+	applyCreate.SetOut(&createOut)
+	applyCreate.SetArgs([]string{"-f", file})
+	if err := applyCreate.Execute(); err != nil {
+		t.Fatalf("create apply failed: %v", err)
+	}
+	if fake.creates != 1 {
+		t.Fatalf("expected creates=1, got %d", fake.creates)
+	}
+	if !strings.Contains(createOut.String(), "schedule/nightly-audit created") {
+		t.Fatalf("unexpected create output: %q", createOut.String())
+	}
+
+	// 3. Dry-run on existing schedule previews configured without updating.
+	var dryUpdateOut bytes.Buffer
+	applyDryUpdate := newApplyCmd(opts)
+	applyDryUpdate.SetOut(&dryUpdateOut)
+	applyDryUpdate.SetArgs([]string{"-f", file, "--dry-run"})
+	if err := applyDryUpdate.Execute(); err != nil {
+		t.Fatalf("dry-run update failed: %v", err)
+	}
+	if fake.updates != 0 {
+		t.Fatalf("expected 0 updates on dry-run, got %d", fake.updates)
+	}
+	if !strings.Contains(dryUpdateOut.String(), "schedule/nightly-audit configured (dry run)") {
+		t.Fatalf("unexpected dry-run update output: %q", dryUpdateOut.String())
+	}
+
+	// 4. `get schedule nightly-audit -o yaml` emits canonical buddy.io/v1alpha1, strips server fields, and round-trips.
+	var schedYAML bytes.Buffer
+	getSched := newGetCmd(opts)
+	getSched.SetOut(&schedYAML)
+	getSched.SetArgs([]string{"schedule", "nightly-audit", "-o", "yaml"})
+	if err := getSched.Execute(); err != nil {
+		t.Fatalf("get schedule -o yaml failed: %v", err)
+	}
+	if !strings.Contains(schedYAML.String(), "apiVersion: buddy.io/v1alpha1") {
+		t.Fatalf("expected canonical apiVersion buddy.io/v1alpha1, got:\n%s", schedYAML.String())
+	}
+	for _, forbidden := range []string{"createdAt:", "updatedAt:", "\nid:", "namespace:", "nextRunAt:", "lastRunAt:"} {
+		if strings.Contains(schedYAML.String(), forbidden) {
+			t.Fatalf("exported schedule YAML leaked server-only field %q:\n%s", forbidden, schedYAML.String())
+		}
+	}
+
+	var rtOut bytes.Buffer
+	applyStdin := newApplyCmd(opts)
+	applyStdin.SetIn(bytes.NewReader(schedYAML.Bytes()))
+	applyStdin.SetOut(&rtOut)
+	applyStdin.SetArgs([]string{"-f", "-"})
+	if err := applyStdin.Execute(); err != nil {
+		t.Fatalf("schedule stdin round-trip failed: %v", err)
+	}
+	if !strings.Contains(rtOut.String(), "schedule/nightly-audit configured") {
+		t.Fatalf("expected schedule configured on round-trip, got %q", rtOut.String())
+	}
+	if fake.updates != 1 {
+		t.Fatalf("expected updates=1 after round-trip, got %d", fake.updates)
 	}
 }

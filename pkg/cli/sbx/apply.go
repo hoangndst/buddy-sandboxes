@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	gitopsAPIVersion = "buddy.io/v1alpha1"
-	gitopsKindAgent  = "Agent"
-	gitopsKindSkill  = "Skill"
-	outputYAML       = "yaml"
+	gitopsAPIVersion      = "buddy.io/v1alpha1"
+	gitopsAPIVersionAlias = "buddy.io/v1"
+	gitopsKindAgent       = "Agent"
+	gitopsKindSkill       = "Skill"
+	gitopsKindSchedule    = "Schedule"
+	outputYAML            = "yaml"
 )
 
 type manifestMeta struct {
@@ -65,6 +67,26 @@ type skillManifest struct {
 	Kind       string            `yaml:"kind"`
 	Metadata   manifestMeta      `yaml:"metadata"`
 	Spec       skillManifestSpec `yaml:"spec"`
+}
+
+type scheduleManifestSpec struct {
+	CronExpr                string  `yaml:"cronExpr"`
+	Timezone                string  `yaml:"timezone,omitempty"`
+	AgentID                 string  `yaml:"agentId"`
+	ThreadID                *string `yaml:"threadId,omitempty"`
+	WorkspaceName           string  `yaml:"workspaceName,omitempty"`
+	Prompt                  string  `yaml:"prompt"`
+	ConcurrencyPolicy       string  `yaml:"concurrencyPolicy,omitempty"`
+	StartingDeadlineSeconds *int    `yaml:"startingDeadlineSeconds,omitempty"`
+	PreWakeSeconds          *int    `yaml:"preWakeSeconds,omitempty"`
+	Suspended               *bool   `yaml:"suspended,omitempty"`
+}
+
+type scheduleManifest struct {
+	APIVersion string               `yaml:"apiVersion"`
+	Kind       string               `yaml:"kind"`
+	Metadata   manifestMeta         `yaml:"metadata"`
+	Spec       scheduleManifestSpec `yaml:"spec"`
 }
 
 func agentToManifest(a apiv1.AgentResponse) agentManifest {
@@ -112,6 +134,28 @@ func skillToManifest(s apiv1.SkillResponse) skillManifest {
 	}
 }
 
+func scheduleToManifest(s client.Schedule) scheduleManifest {
+	suspended := s.Suspended
+	preWake := s.PreWakeSeconds
+	return scheduleManifest{
+		APIVersion: gitopsAPIVersion,
+		Kind:       gitopsKindSchedule,
+		Metadata:   manifestMeta{Name: s.Name},
+		Spec: scheduleManifestSpec{
+			CronExpr:                s.CronExpr,
+			Timezone:                s.Timezone,
+			AgentID:                 s.AgentID,
+			ThreadID:                s.ThreadID,
+			WorkspaceName:           s.WorkspaceName,
+			Prompt:                  s.Prompt,
+			ConcurrencyPolicy:       s.ConcurrencyPolicy,
+			StartingDeadlineSeconds: s.StartingDeadlineSeconds,
+			PreWakeSeconds:          &preWake,
+			Suspended:               &suspended,
+		},
+	}
+}
+
 func marshalManifestsYAML(docs []any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -137,8 +181,8 @@ func newApplyCmd(opts ...*RootOptions) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "apply -f <file.yaml>",
-		Short: "Apply Agent or Skill definitions from a YAML manifest",
-		Long: `Apply creates or updates Agent and Skill resources in PostgreSQL via the
+		Short: "Apply Agent, Skill, or Schedule definitions from a YAML manifest",
+		Long: `Apply creates or updates Agent, Skill, and Schedule resources in PostgreSQL via the
 Buddy API using Kubernetes-style YAML manifests (apiVersion: buddy.io/v1alpha1).
 Supports multi-document YAML (---) and stdin (-f -).`,
 		Example: `  # Apply a single agent or multi-doc manifest
@@ -191,7 +235,7 @@ func decodeManifests(raw []byte) ([]manifestEnvelope, error) {
 		if env.APIVersion == "" && env.Kind == "" && env.Metadata.Name == "" {
 			continue
 		}
-		if env.APIVersion != gitopsAPIVersion {
+		if env.APIVersion != gitopsAPIVersion && env.APIVersion != gitopsAPIVersionAlias {
 			return nil, fmt.Errorf("unsupported apiVersion %q (expected %q)", env.APIVersion, gitopsAPIVersion)
 		}
 		if strings.TrimSpace(env.Metadata.Name) == "" {
@@ -225,8 +269,14 @@ func runApply(ctx context.Context, c *client.Client, out io.Writer, raw []byte, 
 				return err
 			}
 			_, _ = fmt.Fprintf(out, "skill/%s %s\n", doc.Metadata.Name, action)
+		case gitopsKindSchedule:
+			action, err := applyScheduleDoc(ctx, c, doc, dryRun)
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(out, "schedule/%s %s\n", doc.Metadata.Name, action)
 		default:
-			return fmt.Errorf("unsupported kind %q (supported: Agent, Skill)", doc.Kind)
+			return fmt.Errorf("unsupported kind %q (supported: Agent, Skill, Schedule)", doc.Kind)
 		}
 	}
 	return nil
@@ -351,6 +401,87 @@ func applySkillDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, 
 		Description: &desc,
 		Content:     &content,
 		Enabled:     spec.Enabled,
+	})
+	if err != nil {
+		return "", err
+	}
+	return "configured", nil
+}
+
+func applyScheduleDoc(ctx context.Context, c *client.Client, doc manifestEnvelope, dryRun bool) (string, error) {
+	var spec scheduleManifestSpec
+	if doc.Spec.Kind != 0 {
+		if err := doc.Spec.Decode(&spec); err != nil {
+			return "", fmt.Errorf("decode Schedule %q spec: %w", doc.Metadata.Name, err)
+		}
+	}
+	if strings.TrimSpace(spec.CronExpr) == "" {
+		return "", fmt.Errorf("schedule %q: spec.cronExpr is required", doc.Metadata.Name)
+	}
+	if strings.TrimSpace(spec.AgentID) == "" {
+		return "", fmt.Errorf("schedule %q: spec.agentId is required", doc.Metadata.Name)
+	}
+	if strings.TrimSpace(spec.Prompt) == "" {
+		return "", fmt.Errorf("schedule %q: spec.prompt is required", doc.Metadata.Name)
+	}
+
+	resp, err := c.ListSchedules(ctx)
+	if err != nil {
+		return "", err
+	}
+	var existing *client.Schedule
+	for i := range resp.Items {
+		if resp.Items[i].Name == doc.Metadata.Name {
+			existing = &resp.Items[i]
+			break
+		}
+	}
+
+	if existing == nil {
+		if dryRun {
+			return "created (dry run)", nil
+		}
+		_, err := c.CreateSchedule(ctx, &client.CreateScheduleRequest{
+			Name:                    doc.Metadata.Name,
+			CronExpr:                spec.CronExpr,
+			Timezone:                spec.Timezone,
+			AgentID:                 spec.AgentID,
+			ThreadID:                spec.ThreadID,
+			WorkspaceName:           spec.WorkspaceName,
+			Prompt:                  spec.Prompt,
+			ConcurrencyPolicy:       spec.ConcurrencyPolicy,
+			StartingDeadlineSeconds: spec.StartingDeadlineSeconds,
+			PreWakeSeconds:          spec.PreWakeSeconds,
+			Suspended:               spec.Suspended,
+		})
+		if err != nil {
+			return "", err
+		}
+		return "created", nil
+	}
+
+	if dryRun {
+		return "configured (dry run)", nil
+	}
+	name := doc.Metadata.Name
+	cronExpr := spec.CronExpr
+	timezone := spec.Timezone
+	agentID := spec.AgentID
+	workspaceName := spec.WorkspaceName
+	prompt := spec.Prompt
+	concurrencyPolicy := spec.ConcurrencyPolicy
+	_, err = c.UpdateSchedule(ctx, existing.ID, &client.UpdateScheduleRequest{
+		Name:                    &name,
+		CronExpr:                &cronExpr,
+		Timezone:                &timezone,
+		AgentID:                 &agentID,
+		ThreadID:                spec.ThreadID,
+		WorkspaceName:           &workspaceName,
+		Prompt:                  &prompt,
+		ConcurrencyPolicy:       &concurrencyPolicy,
+		StartingDeadlineSeconds: spec.StartingDeadlineSeconds,
+		PreWakeSeconds:          spec.PreWakeSeconds,
+		Suspended:               spec.Suspended,
 	})
 	if err != nil {
 		return "", err
