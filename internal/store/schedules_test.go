@@ -135,7 +135,7 @@ func TestScheduleCRUDAndPreWakeDedupPostgres(t *testing.T) {
 		t.Fatalf("CreateSchedule: %v", err)
 	}
 	if created.PreWakeAt == nil {
-		t.Fatal("expected generated pre_wake_at to be populated")
+		t.Fatal("expected pre_wake_at to be populated")
 	}
 
 	// Pre-wake should claim once at now (since due - 60s <= now).

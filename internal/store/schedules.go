@@ -161,6 +161,10 @@ func ValidateScheduleFields(cronExpr, timezone, concurrencyPolicy string, starti
 
 const defaultScheduleTimezone = "UTC"
 
+func computePreWakeAt(nextRunAt time.Time, preWakeSeconds int) time.Time {
+	return nextRunAt.UTC().Add(-time.Duration(preWakeSeconds) * time.Second)
+}
+
 // CreateSchedule persists a new schedule and computes its initial next_run_at.
 func (p *Postgres) CreateSchedule(ctx context.Context, s Schedule) (*Schedule, error) {
 	s.Namespace = strings.TrimSpace(s.Namespace)
@@ -193,16 +197,17 @@ func (p *Postgres) CreateSchedule(ctx context.Context, s Schedule) (*Schedule, e
 		s.NextRunAt = next
 	}
 
+	preWakeAt := computePreWakeAt(s.NextRunAt, s.PreWakeSeconds)
 	row := p.Pool.QueryRow(ctx, `
 		INSERT INTO agent_schedules (
 			id, namespace, user_id, name, cron_expr, timezone, agent_id, thread_id,
 			workspace_name, prompt, concurrency_policy, starting_deadline_seconds,
-			pre_wake_seconds, suspended, next_run_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
+			pre_wake_seconds, suspended, next_run_at, pre_wake_at, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW())
 		RETURNING `+scheduleColumns,
 		s.ID, s.Namespace, s.UserID, s.Name, s.CronExpr, s.Timezone, s.AgentID, s.ThreadID,
 		s.WorkspaceName, s.Prompt, s.ConcurrencyPolicy, s.StartingDeadlineSeconds,
-		s.PreWakeSeconds, s.Suspended, s.NextRunAt.UTC(),
+		s.PreWakeSeconds, s.Suspended, s.NextRunAt.UTC(), preWakeAt,
 	)
 	created, err := scanSchedule(row)
 	if err != nil {
@@ -361,6 +366,7 @@ func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, pat
 		cur.PreWokenForRunAt = nil
 	}
 
+	preWakeAt := computePreWakeAt(cur.NextRunAt, cur.PreWakeSeconds)
 	updated, err := scanSchedule(tx.QueryRow(ctx, `
 		UPDATE agent_schedules
 		SET name = $3,
@@ -375,14 +381,15 @@ func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, pat
 		    pre_wake_seconds = $12,
 		    suspended = $13,
 		    next_run_at = $14,
-		    pre_woken_for_run_at = $15,
+		    pre_wake_at = $15,
+		    pre_woken_for_run_at = $16,
 		    updated_at = NOW()
 		WHERE namespace = $1 AND id = $2
 		RETURNING `+scheduleColumns,
 		cur.Namespace, cur.ID, cur.Name, cur.CronExpr, cur.Timezone,
 		cur.AgentID, cur.ThreadID, cur.WorkspaceName, cur.Prompt,
 		cur.ConcurrencyPolicy, cur.StartingDeadlineSeconds, cur.PreWakeSeconds,
-		cur.Suspended, cur.NextRunAt.UTC(), cur.PreWokenForRunAt,
+		cur.Suspended, cur.NextRunAt.UTC(), preWakeAt, cur.PreWokenForRunAt,
 	))
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -523,13 +530,15 @@ func (p *Postgres) ClaimDueTriggerSchedules(ctx context.Context, now time.Time, 
 			return nil, fmt.Errorf("compute next_run_at for schedule %s: %w", s.ID, err)
 		}
 
+		nextPreWakeAt := computePreWakeAt(nextFutureRun, s.PreWakeSeconds)
+
 		// Check startingDeadlineSeconds.
 		if s.StartingDeadlineSeconds != nil && nowUTC.Sub(s.NextRunAt) > time.Duration(*s.StartingDeadlineSeconds)*time.Second {
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_schedules
-				SET next_run_at = $2, updated_at = NOW()
+				SET next_run_at = $2, pre_wake_at = $3, updated_at = NOW()
 				WHERE id = $1
-			`, s.ID, nextFutureRun); err != nil {
+			`, s.ID, nextFutureRun, nextPreWakeAt); err != nil {
 				return nil, fmt.Errorf("advance missed schedule %s: %w", s.ID, err)
 			}
 			results = append(results, ScheduleTriggerResult{
@@ -550,9 +559,9 @@ func (p *Postgres) ClaimDueTriggerSchedules(ctx context.Context, now time.Time, 
 		if len(activeTaskIDs) > 0 && s.ConcurrencyPolicy == ConcurrencyForbid {
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_schedules
-				SET next_run_at = $2, updated_at = NOW()
+				SET next_run_at = $2, pre_wake_at = $3, updated_at = NOW()
 				WHERE id = $1
-			`, s.ID, nextFutureRun); err != nil {
+			`, s.ID, nextFutureRun, nextPreWakeAt); err != nil {
 				return nil, fmt.Errorf("advance forbid schedule %s: %w", s.ID, err)
 			}
 			results = append(results, ScheduleTriggerResult{
@@ -574,7 +583,11 @@ func (p *Postgres) ClaimDueTriggerSchedules(ctx context.Context, now time.Time, 
 
 		userID, err := resolveScheduleUserIDTx(ctx, tx, s.Namespace, s.UserID)
 		if err != nil {
-			if _, updErr := tx.Exec(ctx, `UPDATE agent_schedules SET next_run_at = $2, updated_at = NOW() WHERE id = $1`, s.ID, nextFutureRun); updErr != nil {
+			if _, updErr := tx.Exec(ctx, `
+				UPDATE agent_schedules
+				SET next_run_at = $2, pre_wake_at = $3, updated_at = NOW()
+				WHERE id = $1
+			`, s.ID, nextFutureRun, nextPreWakeAt); updErr != nil {
 				return nil, fmt.Errorf("advance schedule %s after user resolution failure: %w", s.ID, updErr)
 			}
 			results = append(results, ScheduleTriggerResult{
@@ -596,17 +609,17 @@ func (p *Postgres) ClaimDueTriggerSchedules(ctx context.Context, now time.Time, 
 		if inserted {
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_schedules
-				SET next_run_at = $2, last_run_at = $3, last_task_id = $4, updated_at = NOW()
+				SET next_run_at = $2, pre_wake_at = $3, last_run_at = $4, last_task_id = $5, updated_at = NOW()
 				WHERE id = $1
-			`, s.ID, nextFutureRun, nowUTC, taskID); err != nil {
+			`, s.ID, nextFutureRun, nextPreWakeAt, nowUTC, taskID); err != nil {
 				return nil, fmt.Errorf("update schedule %s after trigger: %w", s.ID, err)
 			}
 		} else {
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_schedules
-				SET next_run_at = $2, updated_at = NOW()
+				SET next_run_at = $2, pre_wake_at = $3, updated_at = NOW()
 				WHERE id = $1
-			`, s.ID, nextFutureRun); err != nil {
+			`, s.ID, nextFutureRun, nextPreWakeAt); err != nil {
 				return nil, fmt.Errorf("advance duplicate schedule %s: %w", s.ID, err)
 			}
 		}

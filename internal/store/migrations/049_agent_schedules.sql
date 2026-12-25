@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS agent_schedules (
     pre_wake_seconds integer NOT NULL DEFAULT 45 CHECK (pre_wake_seconds >= 0 AND pre_wake_seconds <= 600),
     suspended boolean NOT NULL DEFAULT false,
     next_run_at timestamptz NOT NULL,
-    pre_wake_at timestamptz GENERATED ALWAYS AS (next_run_at - make_interval(secs => pre_wake_seconds)) STORED,
+    pre_wake_at timestamptz,
     pre_woken_for_run_at timestamptz,
     last_run_at timestamptz,
     last_task_id text REFERENCES tasks(id) ON DELETE SET NULL,
