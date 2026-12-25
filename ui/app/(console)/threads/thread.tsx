@@ -36,7 +36,6 @@ import {
 } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Table, TableBody, TableRow, TableCell } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 import { isActiveStatus } from "@/lib/status";
@@ -44,13 +43,13 @@ import { ThreadState, type Thread } from "./thread-state";
 import { WorkspaceExplorer } from "./workspace-explorer";
 
 function subscribeDesktopMedia(callback: () => void) {
-  const media = window.matchMedia("(min-width: 768px)");
+  const media = window.matchMedia("(min-width: 1024px)");
   media.addEventListener("change", callback);
   return () => media.removeEventListener("change", callback);
 }
 
 function getDesktopSnapshot() {
-  return window.matchMedia("(min-width: 768px)").matches;
+  return window.matchMedia("(min-width: 1024px)").matches;
 }
 
 function getServerDesktopSnapshot() {
@@ -183,11 +182,11 @@ export function Transcript({
           onClick={() => setFilesOpen((open) => !open)}
         >
           <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
-          Files
+          <span className="hidden sm:inline">Files</span>
         </Button>
       }
       header={
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           {agentHarnessId ? (
             <span className="inline-flex shrink-0 items-center">
               <HarnessIcon id={agentHarnessId} />
@@ -200,7 +199,9 @@ export function Transcript({
               </AvatarFallback>
             </Avatar>
           )}
-          <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
+          <h1 className="min-w-0 max-w-full wrap-anywhere text-sm font-medium" title={title}>
+            {title}
+          </h1>
           <ThreadComputePill
             warmState={thread.warmState}
             idleExpiresAt={thread.idleExpiresAt}
@@ -210,38 +211,37 @@ export function Transcript({
       }
       details={
         <div className="flex min-w-0 flex-col gap-4">
-          <Table>
-            <TableBody>
-              <TableRow>
-                <TableCell>Status</TableCell>
-                <TableCell>
-                  <ThreadState thread={thread} />
-                </TableCell>
-              </TableRow>
-              {[
-                ["Title", title],
-                ["Agent", thread.agentName],
-                ["Workspace", thread.workspaceName],
-                ["Namespace", thread.namespace],
-                [
-                  "Updated",
-                  thread.updatedAt
-                    ? new Date(thread.updatedAt).toLocaleString()
-                    : undefined,
-                ],
-                ["Thread ID", thread.id],
-              ]
-                .filter(([, v]) => v)
-                .map(([label, value]) => (
-                  <TableRow key={label}>
-                    <TableCell>{label}</TableCell>
-                    <TableCell className="whitespace-normal wrap-anywhere">
-                      {value}
-                    </TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
+          <dl className="flex flex-col gap-3 text-sm">
+            <div className="flex items-start justify-between gap-3">
+              <dt className="shrink-0 text-muted-foreground">Status</dt>
+              <dd>
+                <ThreadState thread={thread} />
+              </dd>
+            </div>
+            {[
+              ["Title", title],
+              ["Agent", thread.agentName],
+              ["Workspace", thread.workspaceName],
+              ["Namespace", thread.namespace],
+              [
+                "Updated",
+                thread.updatedAt
+                  ? new Date(thread.updatedAt).toLocaleString()
+                  : undefined,
+              ],
+              ["Thread ID", thread.id],
+            ]
+              .filter(([, v]) => v)
+              .map(([label, value]) => (
+                <div
+                  key={label}
+                  className="flex items-start justify-between gap-3"
+                >
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 wrap-anywhere text-right">{value}</dd>
+                </div>
+              ))}
+          </dl>
           {thread.agentId && (
             <Button
               variant="outline"

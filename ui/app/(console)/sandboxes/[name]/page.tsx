@@ -215,7 +215,7 @@ export default async function SandboxPage({
   ].filter((entry): entry is [string, string] => Boolean(entry[1]));
 
   const overview = (
-    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+    <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="flex min-w-0 flex-col gap-6">
         {(sandbox.failureReason || sandbox.failureMessage) && (
           <Alert variant="destructive">
@@ -284,14 +284,14 @@ export default async function SandboxPage({
           </CardHeader>
           <CardContent className="overflow-x-auto p-0">
             {events.length ? (
-              <Table>
+              <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Reason</TableHead>
-                    <TableHead>Message</TableHead>
-                    <TableHead className="text-right">Count</TableHead>
-                    <TableHead className="text-right">Last seen</TableHead>
+                    <TableHead className="w-20">Type</TableHead>
+                    <TableHead className="w-full min-w-0">Reason</TableHead>
+                    <TableHead className="hidden w-64 md:table-cell">Message</TableHead>
+                    <TableHead className="w-16 text-right">Count</TableHead>
+                    <TableHead className="hidden w-36 text-right sm:table-cell">Last seen</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -300,12 +300,12 @@ export default async function SandboxPage({
                       <TableCell>
                         <Badge variant={event.type === "Warning" ? "warning" : "muted"}>{event.type}</Badge>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">{event.reason}</TableCell>
-                      <TableCell className="max-w-80 truncate text-muted-foreground" title={event.message}>
+                      <TableCell className="min-w-0 whitespace-normal wrap-anywhere" title={event.reason}>{event.reason}</TableCell>
+                      <TableCell className="hidden whitespace-normal wrap-anywhere text-muted-foreground md:table-cell" title={event.message}>
                         {event.message}
                       </TableCell>
                       <TableCell className="text-right font-mono">{event.count}</TableCell>
-                      <TableCell className="whitespace-nowrap text-right font-mono text-muted-foreground">
+                      <TableCell className="hidden whitespace-nowrap text-right font-mono text-muted-foreground sm:table-cell">
                         {event.lastSeen ? new Date(event.lastSeen).toLocaleString() : "Not recorded"}
                       </TableCell>
                     </TableRow>
@@ -458,47 +458,46 @@ export default async function SandboxPage({
           <CardTitle>Workspace</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
-            <TableBody>
-              {[
-                [
-                  "Storage",
-                  sandbox.workspaceRef
-                    ? "Referenced persistent workspace"
-                    : sandbox.workspace
-                      ? sandbox.workspace.ephemeral
-                        ? "Ephemeral"
-                        : "Persistent"
-                      : "Default",
-                ],
-                ["Workspace reference", sandbox.workspaceRef],
-                [
-                  "Mount path",
-                  sandbox.effectiveWorkspace?.mountPath ??
-                    sandbox.workspace?.mountPath,
-                ],
-                ["Access", readOnly ? "Read only" : undefined],
-                ["Repository", sandbox.workspace?.git?.url],
-                ["Revision", sandbox.workspace?.git?.revision],
-                ["Repository subpath", sandbox.workspace?.git?.subpath],
-                [
-                  "Volume claim",
-                  sandbox.workspace?.persistentVolumeClaim
-                    ? `${sandbox.workspace.persistentVolumeClaim.claimName}${sandbox.workspace.persistentVolumeClaim.readOnly ? " (read only)" : ""}`
-                    : undefined,
-                ],
-              ]
-                .filter((entry): entry is [string, string] => Boolean(entry[1]))
-                .map(([label, value]) => (
-                  <TableRow key={label}>
-                    <TableCell className="w-48 text-muted-foreground">
-                      {label}
-                    </TableCell>
-                    <TableCell className="break-all font-mono">{value}</TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
+          <dl className="flex flex-col">
+            {[
+              [
+                "Storage",
+                sandbox.workspaceRef
+                  ? "Referenced persistent workspace"
+                  : sandbox.workspace
+                    ? sandbox.workspace.ephemeral
+                      ? "Ephemeral"
+                      : "Persistent"
+                    : "Default",
+              ],
+              ["Workspace reference", sandbox.workspaceRef],
+              [
+                "Mount path",
+                sandbox.effectiveWorkspace?.mountPath ??
+                  sandbox.workspace?.mountPath,
+              ],
+              ["Access", readOnly ? "Read only" : undefined],
+              ["Repository", sandbox.workspace?.git?.url],
+              ["Revision", sandbox.workspace?.git?.revision],
+              ["Repository subpath", sandbox.workspace?.git?.subpath],
+              [
+                "Volume claim",
+                sandbox.workspace?.persistentVolumeClaim
+                  ? `${sandbox.workspace.persistentVolumeClaim.claimName}${sandbox.workspace.persistentVolumeClaim.readOnly ? " (read only)" : ""}`
+                  : undefined,
+              ],
+            ]
+              .filter((entry): entry is [string, string] => Boolean(entry[1]))
+              .map(([label, value], index) => (
+                <Fragment key={label}>
+                  {index > 0 && <Separator />}
+                  <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                    <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                    <dd className="min-w-0 break-all font-mono text-sm sm:text-right">{value}</dd>
+                  </div>
+                </Fragment>
+              ))}
+          </dl>
         </CardContent>
       </Card>
       <Card>
@@ -506,70 +505,69 @@ export default async function SandboxPage({
           <CardTitle>Runtime and network</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
-            <TableBody>
-              {[
-                ["Runtime class", sandbox.runtimeClassName ?? "Default"],
-                [
-                  "Process namespace",
-                  sandbox.shareProcessNamespace ? "Shared" : "Isolated",
-                ],
-                [
-                  "Suspension",
-                  sandbox.suspensionPhase ??
-                    (sandbox.suspend ? "Suspended" : "Active"),
-                ],
-                ...(sandbox.network
-                  ? [
-                      [
-                        "Web access",
-                        sandbox.network.allowInternetWeb
-                          ? "Allowed"
-                          : "Blocked",
-                      ],
-                      ["DNS", sandbox.network.allowDNS ? "Allowed" : "Blocked"],
-                      [
-                        "Cluster internal access",
-                        sandbox.network.blockClusterInternal
-                          ? "Blocked"
-                          : "Allowed",
-                      ],
-                      [
-                        "Metadata service",
-                        sandbox.network.blockMetadataService
-                          ? "Blocked"
-                          : "Allowed",
-                      ],
-                      ...(sandbox.network.allowedDomains?.length
-                        ? [
-                            [
-                              "Allowed domains",
-                              sandbox.network.allowedDomains.join(", "),
-                            ],
-                          ]
-                        : []),
-                    ]
-                  : []),
-                ...(sandbox.mcpServers?.length
-                  ? [
-                      [
-                        "MCP servers",
-                        sandbox.mcpServers
-                          .map((server) => server.name)
-                          .join(", "),
-                      ],
-                    ]
-                  : []),
-              ].map(([label, value]) => (
-                <TableRow key={label}>
-                  <TableCell className="w-48 text-muted-foreground">
-                    {label}
-                  </TableCell>
-                  <TableCell className="break-all font-mono">{value}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <dl className="flex flex-col">
+            {[
+              ["Runtime class", sandbox.runtimeClassName ?? "Default"],
+              [
+                "Process namespace",
+                sandbox.shareProcessNamespace ? "Shared" : "Isolated",
+              ],
+              [
+                "Suspension",
+                sandbox.suspensionPhase ??
+                  (sandbox.suspend ? "Suspended" : "Active"),
+              ],
+              ...(sandbox.network
+                ? [
+                    [
+                      "Web access",
+                      sandbox.network.allowInternetWeb
+                        ? "Allowed"
+                        : "Blocked",
+                    ],
+                    ["DNS", sandbox.network.allowDNS ? "Allowed" : "Blocked"],
+                    [
+                      "Cluster internal access",
+                      sandbox.network.blockClusterInternal
+                        ? "Blocked"
+                        : "Allowed",
+                    ],
+                    [
+                      "Metadata service",
+                      sandbox.network.blockMetadataService
+                        ? "Blocked"
+                        : "Allowed",
+                    ],
+                    ...(sandbox.network.allowedDomains?.length
+                      ? [
+                          [
+                            "Allowed domains",
+                            sandbox.network.allowedDomains.join(", "),
+                          ],
+                        ]
+                      : []),
+                  ]
+                : []),
+              ...(sandbox.mcpServers?.length
+                ? [
+                    [
+                      "MCP servers",
+                      sandbox.mcpServers
+                        .map((server) => server.name)
+                        .join(", "),
+                    ],
+                  ]
+                : []),
+            ].map(([label, value], index) => (
+              <Fragment key={label}>
+                {index > 0 && <Separator />}
+                <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 break-all font-mono text-sm sm:text-right">{value}</dd>
+                </div>
+              </Fragment>
+            ))}
+          </dl>
         </CardContent>
       </Card>
     </div>

@@ -338,7 +338,7 @@ export function ThreadChat({
         <div
           className={cn(
             chatColumn,
-            "flex shrink-0 items-center justify-between gap-3 border-b pb-3",
+            "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b pb-3",
           )}
         >
           <div className="min-w-0 flex-1">{header}</div>
@@ -357,7 +357,7 @@ export function ThreadChat({
                 }
               >
                 <InfoIcon data-icon="inline-start" aria-hidden="true" />
-                Details
+                <span className="hidden sm:inline">Details</span>
               </SheetTrigger>
               <SheetContent className="w-[min(24rem,calc(100vw-1rem))] max-w-none overflow-y-auto p-0 sm:max-w-none">
                 <SheetHeader className="border-b">

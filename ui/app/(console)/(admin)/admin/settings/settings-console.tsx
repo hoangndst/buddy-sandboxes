@@ -62,6 +62,21 @@ import { toast } from "@/components/ui/toast";
 
 const accountRoles: Record<string, string> = { user: "User", admin: "Admin" };
 
+const userColumnVisibility: Record<string, string> = {
+  displayName: "w-full min-w-0 whitespace-normal",
+  email: "hidden min-w-0 whitespace-normal lg:table-cell lg:w-64",
+  namespace: "hidden w-44 xl:table-cell",
+  quota: "hidden w-16 xl:table-cell",
+  disabled: "w-24",
+  role: "hidden w-20 sm:table-cell",
+  created: "hidden w-24 xl:table-cell",
+  actions: "w-12",
+};
+
+function userColumnClass(id: string) {
+  return userColumnVisibility[id];
+}
+
 const actions = {
   account: "Account access",
   quota: "Namespace quota",
@@ -332,24 +347,36 @@ export function AdminSettingsConsole() {
     {
       accessorKey: "displayName",
       header: "Name",
-      cell: ({ row }) => (
-        <span className="block min-w-28 max-w-48 whitespace-normal wrap-anywhere">
-          {row.original.displayName || "-"}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const email = row.original.email;
+        const at = email.lastIndexOf("@");
+        return (
+          <span className="block min-w-0">
+            <span className="block truncate" title={row.original.displayName || undefined}>
+              {row.original.displayName || "-"}
+            </span>
+            <span className="mt-0.5 block min-w-0 wrap-anywhere text-muted-foreground lg:hidden" title={email}>
+              {at > 0 ? <>{email.slice(0, at)}<wbr />@{email.slice(at + 1)}</> : email}
+            </span>
+            <span className="mt-0.5 block text-muted-foreground sm:hidden">
+              {accountRoles[row.original.role] ?? row.original.role}
+            </span>
+          </span>
+        );
+      },
     },
     {
       accessorKey: "email",
       header: "Email",
       cell: ({ row }) => (
-        <span className="block min-w-44 max-w-72 whitespace-normal wrap-anywhere">{row.original.email}</span>
+        <span className="block min-w-0" title={row.original.email}>{row.original.email.includes("@") ? <>{row.original.email.slice(0, row.original.email.lastIndexOf("@"))}<wbr />@{row.original.email.slice(row.original.email.lastIndexOf("@") + 1)}</> : row.original.email}</span>
       ),
     },
     {
       accessorKey: "namespace",
       header: "Namespace",
       cell: ({ row }) => (
-        <code className="block max-w-56 wrap-anywhere whitespace-normal">
+        <code className="block truncate" title={row.original.namespace || undefined}>
           {row.original.namespace || "-"}
         </code>
       ),
@@ -378,11 +405,11 @@ export function AdminSettingsConsole() {
     {
       accessorKey: "created",
       header: "Created",
-      cell: ({ row }) => new Date(row.original.created).toLocaleDateString(),
+      cell: ({ row }) => <span className="whitespace-nowrap">{new Date(row.original.created).toLocaleDateString()}</span>,
     },
     {
       id: "actions",
-      header: "Actions",
+      header: () => <span className="sr-only">Actions</span>,
       cell: ({ row }) => (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -614,12 +641,12 @@ export function AdminSettingsConsole() {
         ) : (
           <>
             <div className="min-w-0 overflow-x-auto border">
-              <Table aria-label="Tenant users" className="min-w-[48rem]">
+              <Table aria-label="Tenant users" className="table-fixed">
                 <TableHeader>
                   {table.getHeaderGroups().map((group) => (
                     <TableRow key={group.id}>
                       {group.headers.map((header) => (
-                        <TableHead key={header.id}>
+                        <TableHead key={header.id} className={userColumnClass(header.column.id)}>
                           {flexRender(header.column.columnDef.header, header.getContext())}
                         </TableHead>
                       ))}
@@ -630,7 +657,7 @@ export function AdminSettingsConsole() {
                   {table.getRowModel().rows.map((row) => (
                     <TableRow key={row.id}>
                       {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id}>
+                        <TableCell key={cell.id} className={userColumnClass(cell.column.id)}>
                           {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </TableCell>
                       ))}

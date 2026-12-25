@@ -270,7 +270,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                   {token.current && <Badge variant="secondary">Current</Badge>}
                   {token.clientLabel && <span className="truncate text-sm text-foreground">{token.clientLabel}</span>}
                 </div>
-                <span className="break-all font-mono text-xs text-muted-foreground">{token.id}</span>
+                <span className="wrap-anywhere font-mono text-xs text-muted-foreground" title={token.id}>{token.id}</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <span title={new Date(token.createdAt).toLocaleString()}>Created {formatRelativeTime(token.createdAt)}</span>
                   <span title={token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : undefined}>Last used {token.lastUsedAt ? formatRelativeTime(token.lastUsedAt) : "Never"}</span>
@@ -288,13 +288,13 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           })}
         </div>
         <div className="hidden min-w-0 overflow-x-auto border md:block">
-          <Table className="min-w-[44rem]">
+          <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead>Credential</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead>Last used</TableHead>
-                <TableHead>Expires</TableHead>
+                <TableHead className="w-full min-w-0">Credential</TableHead>
+                <TableHead className="w-24 whitespace-nowrap">Created</TableHead>
+                <TableHead className="hidden w-24 whitespace-nowrap lg:table-cell">Last used</TableHead>
+                <TableHead className="hidden w-24 whitespace-nowrap xl:table-cell">Expires</TableHead>
                 <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
@@ -304,19 +304,20 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                 const expires = token.absoluteExpiresAt || token.expiresAt;
                 return (
                   <TableRow key={token.id}>
-                    <TableCell>
+                    <TableCell className="min-w-0">
                       <div className="flex min-w-0 flex-col gap-1">
-                        <span className="break-all font-mono text-xs">{token.id}</span>
+                        <span className="block truncate font-mono text-xs" title={token.id}>{token.id}</span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {token.clientLabel && <span className="text-sm text-muted-foreground">{token.clientLabel}</span>}
                           <Badge variant="outline">{token.kind}</Badge>
                           {token.current && <Badge variant="secondary">Current</Badge>}
+                          {!canRevoke && <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}
                         </div>
                       </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground" title={new Date(token.createdAt).toLocaleString()}>{formatRelativeTime(token.createdAt)}</TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground" title={token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : undefined}>{token.lastUsedAt ? formatRelativeTime(token.lastUsedAt) : "Never"}</TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground" title={expires ? new Date(expires).toLocaleString() : undefined}>{expires ? formatRelativeTime(expires) : "-"}</TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground lg:table-cell" title={token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : undefined}>{token.lastUsedAt ? formatRelativeTime(token.lastUsedAt) : "Never"}</TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground xl:table-cell" title={expires ? new Date(expires).toLocaleString() : undefined}>{expires ? formatRelativeTime(expires) : "-"}</TableCell>
                     <TableCell className="text-right">
                       {canRevoke ? (
                         <DropdownMenu>
@@ -329,9 +330,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
                         </DropdownMenu>
-                      ) : (
-                        <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>
-                      )}
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 );

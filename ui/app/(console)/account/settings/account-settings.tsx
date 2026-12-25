@@ -76,17 +76,17 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
           </Avatar>
           <div className="grid min-w-0 gap-0.5 wrap-anywhere">
             <CardTitle>{name}</CardTitle>
-            {name !== identity.email && <CardDescription>{identity.email}</CardDescription>}
+            {name !== identity.email && <CardDescription className="min-w-0">{identity.email.includes("@") ? <>{identity.email.slice(0, identity.email.lastIndexOf("@"))}<wbr />@{identity.email.slice(identity.email.lastIndexOf("@") + 1)}</> : identity.email}</CardDescription>}
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <Separator />
           <dl className="flex flex-col gap-3 text-sm">
             {accountId && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
                 <dt className="text-muted-foreground">Account ID</dt>
                 <dd className="flex min-w-0 items-center gap-2">
-                  <code className="wrap-anywhere text-xs">{accountId}</code>
+                  <code className="min-w-0 wrap-anywhere text-xs" title={accountId}>{accountId}</code>
                   <CopyButton value={accountId} label="Account ID" />
                 </dd>
               </div>

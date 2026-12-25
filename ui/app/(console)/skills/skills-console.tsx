@@ -182,14 +182,14 @@ export function SkillsConsole() {
             </Empty>
           ) : (
             <div className="min-w-0 overflow-x-auto border">
-              <Table className="min-w-[44rem]">
+              <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Skill</TableHead>
-                    <TableHead>Description</TableHead>
-                    <TableHead>Size</TableHead>
-                    <TableHead>Updated</TableHead>
-                    <TableHead>Enabled</TableHead>
+                    <TableHead className="w-full min-w-0">Skill</TableHead>
+                    <TableHead className="hidden w-64 lg:table-cell">Description</TableHead>
+                    <TableHead className="hidden w-24 lg:table-cell">Size</TableHead>
+                    <TableHead className="hidden w-24 sm:table-cell">Updated</TableHead>
+                    <TableHead className="w-16">Enabled</TableHead>
                     <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
@@ -199,12 +199,12 @@ export function SkillsConsole() {
                     const { lines } = skillStats(skill.content ?? "");
                     return (
                       <TableRow key={skill.id}>
-                        <TableCell>
-                          <Link className="font-mono font-medium hover:underline" href={href}>{skill.name}</Link>
+                        <TableCell className="min-w-0 whitespace-normal">
+                          <Link className="block wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
                         </TableCell>
-                        <TableCell className="max-w-96 truncate text-muted-foreground" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
-                        <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">{lines.toLocaleString()} lines</TableCell>
-                        <TableCell className="whitespace-nowrap text-muted-foreground" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
+                        <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
+                        <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
+                        <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
                         <TableCell>
                           <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />
                         </TableCell>

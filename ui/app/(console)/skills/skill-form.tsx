@@ -82,7 +82,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
   ];
 
   return (
-    <form onSubmit={save} className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+    <form onSubmit={save} className="grid min-w-0 gap-8 pb-20 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
         <FieldSet className="min-w-0">
           <SectionLegend step={1} title="Details" />
@@ -161,7 +161,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
         </FieldSet>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 lg:sticky lg:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
         <Card>
           <CardHeader>
             <CardTitle>Summary</CardTitle>
@@ -170,9 +170,9 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
           <CardContent className="flex flex-col gap-4">
             <dl className="flex flex-col gap-3 text-xs">
               {summaryRows.map(([label, value]) => (
-                <div key={label} className="flex items-center justify-between gap-3">
+                <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 truncate font-mono" title={value}>{value}</dd>
+                  <dd className="min-w-0 wrap-anywhere font-mono sm:text-right" title={value}>{value}</dd>
                 </div>
               ))}
             </dl>
@@ -187,7 +187,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
               </Alert>
             )}
           </CardContent>
-          <CardFooter className="flex flex-col gap-2">
+          <CardFooter className="hidden flex-col gap-2 xl:flex">
             <Button type="submit" className="w-full" disabled={busy || tooLarge || !draft.name.trim()}>
               {busy && <Spinner data-icon="inline-start" />}
               {busy ? "Saving…" : skill ? "Save changes" : "Create skill"}
@@ -195,6 +195,15 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
             <Button type="button" className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>Cancel</Button>
           </CardFooter>
         </Card>
+      </div>
+      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 py-3 backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
+        <div className="flex gap-2">
+          <Button type="submit" className="flex-1" disabled={busy || tooLarge || !draft.name.trim()}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {busy ? "Saving…" : skill ? "Save changes" : "Create skill"}
+          </Button>
+          <Button type="button" variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>Cancel</Button>
+        </div>
       </div>
     </form>
   );

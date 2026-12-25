@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -249,7 +249,19 @@ export function ThreadsBrowser({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [collapsed, setCollapsed] = useState(false);
+  const collapsedPreference = useRef<boolean | null>(null);
   const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 768px) and (max-width: 1023px)");
+    const apply = () => {
+      if (collapsedPreference.current !== null) return;
+      setCollapsed(media.matches);
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
 
   const displayedAgentId = isPending && pendingAgentId ? pendingAgentId : selectedAgentId;
   const displayedAgent = agents.find((a) => a.id === displayedAgentId) ?? activeAgent;
@@ -302,7 +314,13 @@ export function ThreadsBrowser({
               size="icon-xs"
               aria-label={collapsed ? "Expand agents panel" : "Collapse agents panel"}
               className="hidden text-muted-foreground md:inline-flex"
-              onClick={() => setCollapsed((v) => !v)}
+              onClick={() =>
+                setCollapsed((value) => {
+                  const next = !value;
+                  collapsedPreference.current = next;
+                  return next;
+                })
+              }
             >
               <SidebarSimpleIcon />
             </Button>
@@ -350,17 +368,17 @@ export function ThreadsBrowser({
 
       {/* Main threads pane */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-3 px-4 md:h-12 md:flex-nowrap">
+        <header className="flex min-h-12 shrink-0 flex-col items-stretch gap-2 px-4 py-2 lg:h-12 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-3 lg:py-0">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex size-5 shrink-0 items-center justify-center">
                 <HarnessIcon id={displayedAgent.harnessId} />
               </span>
               <div className="min-w-0">
-                <h1 className="truncate text-sm font-medium leading-tight">
+                <h1 className="wrap-anywhere text-sm font-medium leading-tight" title={displayedAgent.name}>
                   {displayedAgent.name}
                 </h1>
-                <p className="flex min-w-0 items-center gap-2 truncate text-xs leading-none text-muted-foreground">
+                <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-none text-muted-foreground">
                   <span>{harnessNames[displayedAgent.harnessId] || displayedAgent.harnessId}</span>
                   {displayedAgent.modelName && (
                     <span className="font-mono text-muted-foreground/80">
@@ -375,7 +393,7 @@ export function ThreadsBrowser({
               <h1 className="text-sm font-medium leading-tight">Threads</h1>
             </div>
           )}
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {displayedAgent && (
               <Link
                 href={`/agents/${encodeURIComponent(displayedAgent.id)}`}
@@ -453,13 +471,13 @@ export function ThreadsBrowser({
                   key={t.id}
                   href={"/threads/" + encodeURIComponent(t.id)}
                   prefetch={false}
-                  className="flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-muted/40"
+                  className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium leading-tight">
+                    <p className="wrap-anywhere text-sm font-medium leading-tight" title={t.title?.trim() || "Untitled thread"}>
                       {t.title?.trim() || "Untitled thread"}
                     </p>
-                    <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                    <p className="mt-0.5 wrap-anywhere font-mono text-xs text-muted-foreground" title={t.workspaceName || t.id}>
                       {t.workspaceName || t.id}
                     </p>
                   </div>

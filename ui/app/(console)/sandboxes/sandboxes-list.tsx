@@ -203,7 +203,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
           <InputGroup className="w-full sm:max-w-xs">
             <InputGroupAddon>
               <MagnifyingGlass aria-hidden="true" />
@@ -292,15 +292,15 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
         <>
           <Card className="hidden gap-0 pt-0 md:flex">
             <CardContent className="overflow-x-auto p-0">
-              <Table className="w-full">
+              <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Sandbox</TableHead>
-                    <TableHead>Image</TableHead>
-                    <TableHead className="hidden lg:table-cell">Credential</TableHead>
-                    <TableHead className="whitespace-nowrap">Phase</TableHead>
-                    <TableHead className="whitespace-nowrap text-right">Created</TableHead>
-                    <TableHead className="whitespace-nowrap text-right">Actions</TableHead>
+                    <TableHead className="w-full min-w-0">Sandbox</TableHead>
+                    <TableHead className="hidden w-36 lg:table-cell">Image</TableHead>
+                    <TableHead className="hidden w-32 xl:table-cell">Credential</TableHead>
+                    <TableHead className="w-28 whitespace-nowrap">Phase</TableHead>
+                    <TableHead className="hidden w-28 whitespace-nowrap text-right lg:table-cell">Created</TableHead>
+                    <TableHead className="w-32 whitespace-nowrap text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -311,9 +311,9 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                     const isSleeping = sandboxIsSleeping(item);
                     return (
                       <TableRow key={item.name}>
-                        <TableCell className="min-w-0 max-w-64">
+                        <TableCell className="min-w-0 whitespace-normal">
                           <Link
-                            className="block truncate font-mono font-medium hover:text-primary hover:underline"
+                            className="block wrap-anywhere font-mono font-medium hover:text-primary hover:underline"
                             href={`/sandboxes/${encoded}`}
                             title={item.name}
                           >
@@ -329,13 +329,13 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                           )}
                         </TableCell>
                         <TableCell
-                          className="max-w-52 truncate font-mono text-muted-foreground"
+                          className="hidden truncate font-mono text-muted-foreground lg:table-cell"
                           title={item.image || undefined}
                         >
                           {shortImage(item.image)}
                         </TableCell>
                         <TableCell
-                          className="hidden max-w-36 truncate text-muted-foreground lg:table-cell"
+                          className="hidden truncate text-muted-foreground xl:table-cell"
                           title={formatSandboxCredential(item)}
                         >
                           {formatSandboxCredential(item)}
@@ -344,7 +344,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                           <StatusBadge status={status} />
                         </TableCell>
                         <TableCell
-                          className="whitespace-nowrap text-right font-mono text-muted-foreground"
+                          className="hidden whitespace-nowrap text-right font-mono text-muted-foreground lg:table-cell"
                           title={item.createdAt ? new Date(item.createdAt).toISOString() : undefined}
                         >
                           {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : "-"}
@@ -399,7 +399,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                   <CardHeader>
                     <CardTitle className="min-w-0">
                       <Link
-                        className="block truncate font-mono hover:text-primary hover:underline"
+                        className="block wrap-anywhere font-mono hover:text-primary hover:underline"
                         href={`/sandboxes/${encoded}`}
                         title={item.name}
                       >

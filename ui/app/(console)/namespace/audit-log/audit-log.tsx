@@ -68,28 +68,53 @@ const outcomeLabels: Record<string, string> = {
   failed: "Failed",
 };
 
+const auditColumnVisibility: Record<string, string> = {
+  occurredAt: "w-24 whitespace-nowrap sm:w-36 lg:w-44",
+  actor: "hidden w-40 lg:table-cell",
+  action: "w-full min-w-0",
+  resource: "hidden w-52 xl:table-cell",
+  outcome: "w-24 whitespace-nowrap sm:w-28",
+};
+
+function auditColumnClass(id: string) {
+  return auditColumnVisibility[id];
+}
+
 const columns: ColumnDef<NamespaceAuditEvent>[] = [
   {
     accessorKey: "occurredAt",
     header: "Time",
-    cell: ({ row }) => new Date(row.original.occurredAt).toLocaleString(),
+    cell: ({ row }) => {
+      const occurredAt = new Date(row.original.occurredAt);
+      return (
+        <span className="block min-w-0" title={occurredAt.toLocaleString()}>
+          <span className="hidden whitespace-nowrap lg:inline">{occurredAt.toLocaleString()}</span>
+          <span className="flex flex-col lg:hidden">
+            <span>{occurredAt.toLocaleDateString()}</span>
+            <span className="text-muted-foreground">{occurredAt.toLocaleTimeString()}</span>
+          </span>
+        </span>
+      );
+    },
   },
   {
     id: "actor",
     header: "Actor",
     cell: ({ row: { original: item } }) => (
-      <div className="max-w-52 wrap-anywhere whitespace-normal">
-        {item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}
-        <span className="block text-muted-foreground">{item.actorType}</span>
+      <div className="min-w-0 max-w-52">
+        <span className="block truncate" title={item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}>
+          {item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}
+        </span>
+        <span className="block truncate text-muted-foreground">{item.actorType}</span>
       </div>
     ),
   },
-  { accessorKey: "action", header: "Action", cell: ({ row }) => <code>{row.original.action}</code> },
+  { accessorKey: "action", header: "Action", cell: ({ row }) => <code className="block truncate" title={row.original.action}>{row.original.action}</code> },
   {
     id: "resource",
     header: "Resource",
     cell: ({ row: { original: item } }) => (
-      <code className="block max-w-xs wrap-anywhere whitespace-normal">
+      <code className="block truncate" title={[item.resourceType, item.resourceId].filter(Boolean).join("/")}>
         {[item.resourceType, item.resourceId].filter(Boolean).join("/")}
       </code>
     ),
@@ -284,7 +309,7 @@ export function AuditLog({ namespace, namespaces }: {
             setResourceType(next === ALL_VALUE ? "" : (next ?? ""));
           }}
         >
-          <SelectTrigger className="w-36" aria-label="Filter by resource type">
+          <SelectTrigger className="w-full sm:w-36" aria-label="Filter by resource type">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -303,7 +328,7 @@ export function AuditLog({ namespace, namespaces }: {
             setOutcome(next === ALL_VALUE ? "" : (next ?? ""));
           }}
         >
-          <SelectTrigger className="w-32" aria-label="Filter by outcome">
+          <SelectTrigger className="w-full sm:w-32" aria-label="Filter by outcome">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -347,12 +372,12 @@ export function AuditLog({ namespace, namespaces }: {
         </Empty>
       ) : (
         <div className="min-w-0 overflow-x-auto border">
-          <Table aria-label="Audit log" className="min-w-[48rem]">
+          <Table aria-label="Audit log" className="table-fixed">
             <TableHeader>
               {table.getHeaderGroups().map((group) => (
                 <TableRow key={group.id}>
                   {group.headers.map((header) => (
-                    <TableHead key={header.id}>
+                    <TableHead key={header.id} className={auditColumnClass(header.column.id)}>
                       {flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
@@ -381,7 +406,7 @@ export function AuditLog({ namespace, namespaces }: {
                     )}
                     <TableRow>
                       {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id}>
+                        <TableCell key={cell.id} className={auditColumnClass(cell.column.id)}>
                           {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </TableCell>
                       ))}

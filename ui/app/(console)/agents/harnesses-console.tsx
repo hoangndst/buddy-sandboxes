@@ -109,29 +109,29 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
       </header>
       {harnesses.length ? (
         <div className="min-w-0 overflow-x-auto border">
-          <Table className="min-w-[48rem]" aria-label="Runtimes">
+          <Table className="table-fixed" aria-label="Runtimes">
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Image</TableHead>
-                <TableHead>Provider</TableHead>
-                <TableHead>Status</TableHead>
+                <TableHead className="w-full min-w-0">Name</TableHead>
+                <TableHead className="hidden w-24 sm:table-cell">Type</TableHead>
+                <TableHead className="hidden w-48 lg:table-cell">Image</TableHead>
+                <TableHead className="hidden w-28 lg:table-cell">Provider</TableHead>
+                <TableHead className="w-24">Status</TableHead>
                 <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {harnesses.map((item) => (
                 <TableRow key={item.id}>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
+                  <TableCell className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
                       <HarnessIcon id={item.id} />
-                      <span>{item.name || harnessNames[item.id] || item.id}</span>
+                      <span className="truncate" title={item.name || harnessNames[item.id] || item.id}>{item.name || harnessNames[item.id] || item.id}</span>
                     </div>
                   </TableCell>
-                  <TableCell>{item.builtin ? "Built-in" : "Custom"}</TableCell>
-                  <TableCell className="max-w-80 truncate text-muted-foreground" title={item.image}>{item.image}</TableCell>
-                  <TableCell>{item.provider || "-"}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{item.builtin ? "Built-in" : "Custom"}</TableCell>
+                  <TableCell className="hidden max-w-80 truncate text-muted-foreground lg:table-cell" title={item.image}>{item.image}</TableCell>
+                  <TableCell className="hidden lg:table-cell">{item.provider || "-"}</TableCell>
                   <TableCell>
                     <StatusBadge status={item.enabled ? "enabled" : "disabled"} label={item.enabled ? "Enabled" : "Disabled"} />
                   </TableCell>

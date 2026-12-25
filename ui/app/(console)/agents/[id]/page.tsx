@@ -37,6 +37,7 @@ function formatDuration(seconds: number) {
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
   const { id } = await params;
   try {
     const agent = await gatewayGet<Agent>(`agents/${encodeURIComponent(id)}`);
@@ -89,23 +90,23 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
       </div>
     </header>
     <Separator />
-    <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+    <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
       <section className="flex min-w-0 flex-col gap-6" aria-label="Agent instructions">
         {agent.description && <AgentMarkdownCard title="Description" content={agent.description}/>}
         {agent.systemPrompt && <AgentMarkdownCard title="System prompt" content={agent.systemPrompt} source/>}
         {agent.verificationCommand && <Card><CardHeader><CardTitle>Verification command</CardTitle><CardAction><CopyButton value={agent.verificationCommand} label="Command"/></CardAction></CardHeader><CardContent><code className="block break-all font-mono text-xs">{agent.verificationCommand}</code></CardContent></Card>}
         {!hasInstructions && <Empty className="border"><EmptyHeader><EmptyTitle>No instructions yet</EmptyTitle></EmptyHeader>{canEdit && <EmptyContent><Button variant="outline" nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}>Add instructions</Button></EmptyContent>}</Empty>}
       </section>
-      <aside className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-4" aria-label="Agent configuration">
+      <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4" aria-label="Agent configuration">
         <Card>
           <CardHeader><CardTitle>Details</CardTitle></CardHeader>
           <CardContent className="flex flex-col gap-4">
             {canEdit && <><AgentEnabledSwitch id={agent.id} enabled={agent.enabled !== false}/><Separator /></>}
             <dl className="flex flex-col gap-3 text-xs">
-              {rows.map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 truncate text-right">{value}</dd></div>)}
+              {rows.map(([label, value]) => <div key={label} className="flex items-start justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere text-right">{value}</dd></div>)}
             </dl>
             {activity.length > 0 && <><Separator /><dl className="flex flex-col gap-3 text-xs">
-              {activity.map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 truncate font-mono tabular-nums">{value}</dd></div>)}
+              {activity.map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere text-right font-mono tabular-nums">{value}</dd></div>)}
             </dl></>}
           </CardContent>
           {canEdit && <CardFooter><RemoveAgentButton id={agent.id} name={agent.name}/></CardFooter>}

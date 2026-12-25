@@ -40,7 +40,7 @@ function Content({ view }: { view: View }) {
     case "detail":
     case "execution":
       return (
-        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
           <Card><CardContent><TextSkeleton label="Loading content" /></CardContent></Card>
           <Card><CardContent><TableSkeleton label="Loading details" rows={6} /></CardContent></Card>
         </div>

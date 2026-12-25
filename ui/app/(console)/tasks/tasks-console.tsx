@@ -89,6 +89,22 @@ async function fetchTasks(
 
 const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_input", "verifying"]);
 
+const taskColumnVisibility: Record<string, string> = {
+  task: "w-full min-w-0 whitespace-normal",
+  status: "w-28 whitespace-nowrap",
+  action: "w-12",
+  namespace: "hidden w-36 lg:table-cell xl:w-44",
+  agent: "hidden w-36 lg:table-cell xl:w-44",
+  submitted: "hidden w-36 lg:table-cell lg:w-40",
+  workspace: "hidden w-36 xl:table-cell",
+  credential: "hidden w-32 2xl:table-cell",
+  usage: "hidden w-28 2xl:table-cell",
+};
+
+function taskColumnClass(id: string) {
+  return taskColumnVisibility[id];
+}
+
 function taskTokenTotal(task: Task): number {
   return (task.usedInputTokens ?? 0) + (task.usedOutputTokens ?? 0) + (task.usedCachedTokens ?? 0);
 }
@@ -204,25 +220,35 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         id: "task",
         header: "Task",
         cell: ({ row: { original: task } }) => (
-          <div className="min-w-44 max-w-[28rem]">
+          <div className="min-w-0">
             <Link className="line-clamp-2 font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
-            <span className="block truncate font-mono text-xs text-muted-foreground">{task.id}</span>
+            <span className="block truncate font-mono text-xs text-muted-foreground" title={task.id}>{task.id}</span>
           </div>
         ),
+      },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row: { original: task } }) => <div><StatusBadge status={task.status}/></div>,
+      },
+      {
+        id: "agent",
+        header: "Agent",
+        cell: ({ row: { original: task } }) => <div className="min-w-0">{task.agentId ? <Link className="block truncate hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`} title={task.agentName || "Unnamed agent"}>{task.agentName || "Unnamed agent"}</Link> : <span className="block truncate">{task.agentName || "-"}</span>}{task.modelName && <span className="block truncate text-xs text-muted-foreground" title={task.modelName}>{task.modelName}</span>}</div>,
+      },
+      {
+        id: "submitted",
+        header: "Submitted",
+        cell: ({ row: { original: task } }) => <div className="min-w-0 text-muted-foreground"><span className="block truncate" title={new Date(task.createdAt).toLocaleString()}>{formatRelativeTime(task.createdAt)}</span>{attributionLabel(task) && <span className="block truncate text-xs" title={attributionLabel(task)}>{attributionLabel(task)}</span>}</div>,
       },
       {
         id: "workspace",
         header: "Workspace",
         cell: ({ row: { original: task } }) => (
           task.workspaceName
-            ? <span className="font-mono text-xs">{task.workspaceName}</span>
-            : <span className="text-muted-foreground">Scratch workspace</span>
+            ? <span className="block truncate font-mono text-xs" title={task.workspaceName}>{task.workspaceName}</span>
+            : <span className="block truncate text-muted-foreground">Scratch workspace</span>
         ),
-      },
-      {
-        id: "agent",
-        header: "Agent",
-        cell: ({ row: { original: task } }) => <div>{task.agentId ? <Link className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{task.agentName || "Unnamed agent"}</Link> : task.agentName || "-"}{task.modelName && <span className="block text-xs text-muted-foreground">{task.modelName}</span>}</div>,
       },
       {
         id: "credential",
@@ -234,18 +260,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         header: "Usage",
         cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{task.maxTotalTokens ? <Progress className="mt-1 w-24" value={Math.min(100, (taskTokenTotal(task) / task.maxTotalTokens) * 100)}><ProgressTrack><ProgressIndicator /></ProgressTrack></Progress> : null}{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
       },
-      {
-        id: "status",
-        header: "Status",
-        cell: ({ row: { original: task } }) => <div><StatusBadge status={task.status}/></div>,
-      },
-      {
-        id: "submitted",
-        header: "Submitted",
-        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap text-muted-foreground"><span title={new Date(task.createdAt).toLocaleString()}>{formatRelativeTime(task.createdAt)}</span>{attributionLabel(task) && <span className="block text-xs">{attributionLabel(task)}</span>}</div>,
-      },
     ];
-    if (platform) base.splice(1, 0, { accessorKey: "namespace", header: "Namespace" });
+    if (platform) base.splice(1, 0, { accessorKey: "namespace", header: "Namespace", cell: ({ row }) => <span className="block truncate" title={row.original.namespace}>{row.original.namespace}</span> });
     return base;
   }, [platform]);
   const activeColumns = useMemo<ColumnDef<Task>[]>(
@@ -382,12 +398,12 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     }
     return (
       <div className="min-w-0 overflow-x-auto border">
-        <Table className="min-w-[56rem]" aria-label={table === history ? "Task history" : "Active runs"}>
+        <Table className="table-fixed" aria-label={table === history ? "Task history" : "Active runs"}>
           <TableHeader>
             {table.getHeaderGroups().map(group => (
               <TableRow key={group.id}>
                 {group.headers.map(header => (
-                  <TableHead key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</TableHead>
+                  <TableHead key={header.id} className={taskColumnClass(header.column.id)}>{flexRender(header.column.columnDef.header, header.getContext())}</TableHead>
                 ))}
               </TableRow>
             ))}
@@ -396,7 +412,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
             {table.getRowModel().rows.map(row => (
               <TableRow key={row.id}>
                 {row.getVisibleCells().map(cell => (
-                  <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
+                  <TableCell key={cell.id} className={taskColumnClass(cell.column.id)}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
                 ))}
               </TableRow>
             ))}

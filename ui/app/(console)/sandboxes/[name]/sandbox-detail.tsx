@@ -142,10 +142,10 @@ export function SandboxDetail({
 
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+      <header className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
         <div className="flex min-w-0 flex-col gap-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h1 className="truncate font-mono text-2xl font-medium tracking-tight" title={name}>
+            <h1 className="max-w-full wrap-anywhere font-mono text-xl font-medium tracking-tight sm:text-2xl" title={name}>
               {name}
             </h1>
             <Button
@@ -308,12 +308,12 @@ export function SandboxDetail({
       </AlertDialog>
 
       <Tabs value={tab} onValueChange={changeTab}>
-        <TabsList variant="line" className="no-scrollbar max-w-full justify-start overflow-x-auto">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="runtime">Runtime</TabsTrigger>
-          <TabsTrigger value="workspace">Workspace</TabsTrigger>
-          <TabsTrigger value="sessions">Sessions</TabsTrigger>
-          <TabsTrigger value="configuration">Configuration</TabsTrigger>
+        <TabsList variant="line" className="no-scrollbar w-full max-w-full justify-start overflow-x-auto">
+          <TabsTrigger className="flex-none shrink-0" value="overview">Overview</TabsTrigger>
+          <TabsTrigger className="flex-none shrink-0" value="runtime">Runtime</TabsTrigger>
+          <TabsTrigger className="flex-none shrink-0" value="workspace">Workspace</TabsTrigger>
+          <TabsTrigger className="flex-none shrink-0" value="sessions">Sessions</TabsTrigger>
+          <TabsTrigger aria-label="Configuration" className="flex-none shrink-0" value="configuration"><span aria-hidden="true" className="sm:hidden">Config</span><span aria-hidden="true" className="hidden sm:inline">Configuration</span></TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="pt-5">
           {overview}

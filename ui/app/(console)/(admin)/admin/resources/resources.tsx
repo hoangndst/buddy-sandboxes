@@ -163,26 +163,26 @@ export function Resources({
           </Button>
         ) : sandboxes.length ? (
           <div className="min-w-0 overflow-x-auto border">
-            <Table aria-label="Sandboxes" className="min-w-[40rem]">
+            <Table aria-label="Sandboxes" className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Image</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Created</TableHead>
+                  <TableHead className="w-full min-w-0">Name</TableHead>
+                  <TableHead className="hidden w-56 lg:table-cell">Image</TableHead>
+                  <TableHead className="w-28">Status</TableHead>
+                  <TableHead className="hidden w-24 md:table-cell">Created</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {sandboxes.map((item) => (
                   <TableRow key={item.name}>
-                    <TableCell className="font-medium">{item.name}</TableCell>
-                    <TableCell className="max-w-80 truncate text-muted-foreground" title={item.image || undefined}>
+                    <TableCell className="min-w-0 truncate font-medium" title={item.name}>{item.name}</TableCell>
+                    <TableCell className="hidden truncate text-muted-foreground lg:table-cell" title={item.image || undefined}>
                       {item.image ? item.image.split("/").pop() || item.image : "-"}
                     </TableCell>
                     <TableCell>
                       <StatusBadge status={item.phase} />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground" title={item.createdAt ? new Date(item.createdAt).toLocaleString() : undefined}>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell" title={item.createdAt ? new Date(item.createdAt).toLocaleString() : undefined}>
                       {item.createdAt ? formatRelativeTime(item.createdAt) : "-"}
                     </TableCell>
                   </TableRow>

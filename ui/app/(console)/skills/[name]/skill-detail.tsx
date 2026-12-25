@@ -132,7 +132,7 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Path in sandbox</span>
           <div className="flex items-center gap-1">
-            <code className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>{path}</code>
+            <code className="min-w-0 flex-1 wrap-anywhere font-mono text-xs" title={path}>{path}</code>
             <CopyButton value={path} label="Path" />
           </div>
         </div>

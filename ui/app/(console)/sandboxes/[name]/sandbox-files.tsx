@@ -569,10 +569,10 @@ export function SandboxFiles({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="grid min-w-0 gap-4 pt-0 md:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.4fr)]">
+      <CardContent className="grid min-w-0 gap-4 pt-0 lg:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.4fr)]">
         <section
           aria-label="Workspace file tree"
-          className={cn("min-w-0", selected?.type === "file" && "hidden md:block")}
+          className={cn("min-w-0", selected?.type === "file" && "hidden lg:block")}
         >
           <div
             className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border", dropTarget === activeDirectory && "ring-1 ring-primary")}
@@ -601,7 +601,7 @@ export function SandboxFiles({
 
         <section
           aria-label="File preview"
-          className={cn("min-w-0", selected?.type !== "file" && "hidden md:block")}
+          className={cn("min-w-0", selected?.type !== "file" && "hidden lg:block")}
         >
           <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden border bg-background">
             {selected?.type === "file" && (
@@ -611,7 +611,7 @@ export function SandboxFiles({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    className="shrink-0 md:hidden"
+                    className="shrink-0 lg:hidden"
                     aria-label="Back to file tree"
                     title="Back to files"
                     onClick={() => setSelected(null)}

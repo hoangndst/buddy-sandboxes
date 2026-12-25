@@ -45,9 +45,9 @@ export default async function SkillDetailPage({ params }: { params: Promise<{ na
           <SkillHeaderActions skill={skill} />
         </header>
         <Separator />
-        <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
+        <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
           <SkillContentView skill={skill} />
-          <aside className="min-w-0 lg:sticky lg:top-4" aria-label="Skill details">
+          <aside className="min-w-0 xl:sticky xl:top-4" aria-label="Skill details">
             <SkillDetailsCard skill={skill} />
           </aside>
         </div>
