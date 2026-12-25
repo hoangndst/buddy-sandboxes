@@ -494,6 +494,48 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 			}
 			d.sweepIdleSandboxes(ctx)
 			d.sweepWarmThreads(ctx)
+			d.sweepSchedules(ctx)
+		}
+	}
+}
+
+type scheduleDispatcherStore interface {
+	ClaimDuePreWakeSchedules(ctx context.Context, now time.Time, limit int) ([]store.PreWakeCandidate, error)
+	ClaimDueTriggerSchedules(ctx context.Context, now time.Time, limit int) ([]store.ScheduleTriggerResult, error)
+}
+
+func (d *TaskDispatcher) sweepSchedules(ctx context.Context) {
+	ss, ok := d.store.(scheduleDispatcherStore)
+	if !ok {
+		return
+	}
+	now := time.Now().UTC()
+	candidates, err := ss.ClaimDuePreWakeSchedules(ctx, now, 50)
+	if err != nil {
+		slog.Warn("schedule pre-wake pass failed", "error", err)
+	} else {
+		for _, c := range candidates {
+			if c.WarmSandboxName == "" || d.client == nil {
+				continue
+			}
+			go func(ns, sbxName, schedID string) {
+				wakeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if wakeErr := preWakeSandbox(wakeCtx, d.client, ns, sbxName); wakeErr != nil {
+					slog.Warn("schedule pre-wake sandbox failed", "scheduleId", schedID, "namespace", ns, "sandbox", sbxName, "error", wakeErr)
+				}
+			}(c.Namespace, c.WarmSandboxName, c.ScheduleID)
+		}
+	}
+
+	results, err := ss.ClaimDueTriggerSchedules(ctx, now, 50)
+	if err != nil {
+		slog.Warn("schedule trigger pass failed", "error", err)
+		return
+	}
+	for _, res := range results {
+		for _, tid := range res.CancelledTaskIDs {
+			d.CancelTaskExecution(tid)
 		}
 	}
 }

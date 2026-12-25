@@ -915,3 +915,63 @@ type ListNamespaceAuditResponse struct {
 	HasMore    bool                  `json:"hasMore"`
 	Total      *int                  `json:"total,omitempty"`
 }
+
+// ScheduleResponse represents a persisted recurring agent schedule.
+type ScheduleResponse struct {
+	ID                      string     `json:"id"`
+	Namespace               string     `json:"namespace"`
+	UserID                  *string    `json:"userId,omitempty"`
+	Name                    string     `json:"name"`
+	CronExpr                string     `json:"cronExpr"`
+	Timezone                string     `json:"timezone"`
+	AgentID                 string     `json:"agentId"`
+	ThreadID                *string    `json:"threadId,omitempty"`
+	WorkspaceName           string     `json:"workspaceName,omitempty"`
+	Prompt                  string     `json:"prompt"`
+	ConcurrencyPolicy       string     `json:"concurrencyPolicy"`
+	StartingDeadlineSeconds *int       `json:"startingDeadlineSeconds,omitempty"`
+	PreWakeSeconds          int        `json:"preWakeSeconds"`
+	Suspended               bool       `json:"suspended"`
+	NextRunAt               time.Time  `json:"nextRunAt"`
+	PreWakeAt               *time.Time `json:"preWakeAt,omitempty"`
+	PreWokenForRunAt        *time.Time `json:"preWokenForRunAt,omitempty"`
+	LastRunAt               *time.Time `json:"lastRunAt,omitempty"`
+	LastTaskID              *string    `json:"lastTaskId,omitempty"`
+	CreatedAt               time.Time  `json:"createdAt"`
+	UpdatedAt               time.Time  `json:"updatedAt"`
+}
+
+// CreateScheduleRequest defines the payload to create a recurring schedule.
+type CreateScheduleRequest struct {
+	Name                    string  `json:"name"`
+	CronExpr                string  `json:"cronExpr"`
+	Timezone                string  `json:"timezone,omitempty"`
+	AgentID                 string  `json:"agentId"`
+	ThreadID                *string `json:"threadId,omitempty"`
+	WorkspaceName           string  `json:"workspaceName,omitempty"`
+	Prompt                  string  `json:"prompt"`
+	ConcurrencyPolicy       string  `json:"concurrencyPolicy,omitempty"`
+	StartingDeadlineSeconds *int    `json:"startingDeadlineSeconds,omitempty"`
+	PreWakeSeconds          *int    `json:"preWakeSeconds,omitempty"`
+	Suspended               *bool   `json:"suspended,omitempty"`
+}
+
+// UpdateScheduleRequest defines the payload to update a recurring schedule.
+type UpdateScheduleRequest struct {
+	Name                    *string `json:"name,omitempty"`
+	CronExpr                *string `json:"cronExpr,omitempty"`
+	Timezone                *string `json:"timezone,omitempty"`
+	AgentID                 *string `json:"agentId,omitempty"`
+	ThreadID                *string `json:"threadId,omitempty"`
+	WorkspaceName           *string `json:"workspaceName,omitempty"`
+	Prompt                  *string `json:"prompt,omitempty"`
+	ConcurrencyPolicy       *string `json:"concurrencyPolicy,omitempty"`
+	StartingDeadlineSeconds *int    `json:"startingDeadlineSeconds,omitempty"`
+	PreWakeSeconds          *int    `json:"preWakeSeconds,omitempty"`
+	Suspended               *bool   `json:"suspended,omitempty"`
+}
+
+// ListSchedulesResponse represents a list of recurring schedules.
+type ListSchedulesResponse struct {
+	Schedules []ScheduleResponse `json:"schedules"`
+}

@@ -2135,6 +2135,35 @@ type DeleteSkillOutput struct {
 	Status int `status:"204"`
 }
 
+type ScheduleIDPathInput struct {
+	ID string `path:"id" doc:"Schedule identifier"`
+}
+
+type CreateScheduleInput struct {
+	Body apiv1.CreateScheduleRequest
+}
+
+type UpdateScheduleInput struct {
+	ID   string `path:"id" doc:"Schedule identifier"`
+	Body apiv1.UpdateScheduleRequest
+}
+
+type ScheduleOutput struct {
+	Body apiv1.ScheduleResponse
+}
+
+type ListSchedulesOutput struct {
+	Body apiv1.ListSchedulesResponse
+}
+
+type DeleteScheduleOutput struct {
+	Status int `status:"204"`
+}
+
+type TriggerScheduleOutput struct {
+	Body apiv1.TaskResponse
+}
+
 func registerPhase3OpenAPIRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "listAdminAgents",
@@ -2218,6 +2247,78 @@ func registerPhase3OpenAPIRoutes(api huma.API) {
 		Tags:          []string{"Skills"},
 	}, func(_ context.Context, _ *SkillNamePathInput) (*DeleteSkillOutput, error) {
 		return &DeleteSkillOutput{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listSchedules",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/schedules",
+		Summary:       "List schedules",
+		Description:   "Lists recurring agent schedules in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *struct{}) (*ListSchedulesOutput, error) {
+		return &ListSchedulesOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createSchedule",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/schedules",
+		Summary:       "Create schedule",
+		Description:   "Creates a recurring cron schedule for an agent in the active namespace.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *CreateScheduleInput) (*ScheduleOutput, error) {
+		return &ScheduleOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getSchedule",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/schedules/{id}",
+		Summary:       "Get schedule",
+		Description:   "Retrieves a recurring schedule by ID in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *ScheduleIDPathInput) (*ScheduleOutput, error) {
+		return &ScheduleOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateSchedule",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/schedules/{id}",
+		Summary:       "Update schedule",
+		Description:   "Updates a recurring schedule by ID in the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *UpdateScheduleInput) (*ScheduleOutput, error) {
+		return &ScheduleOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteSchedule",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/schedules/{id}",
+		Summary:       "Delete schedule",
+		Description:   "Deletes a recurring schedule by ID in the active namespace.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *ScheduleIDPathInput) (*DeleteScheduleOutput, error) {
+		return &DeleteScheduleOutput{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "triggerSchedule",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/schedules/{id}/trigger",
+		Summary:       "Trigger schedule",
+		Description:   "Manually triggers a recurring schedule immediately.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *ScheduleIDPathInput) (*TriggerScheduleOutput, error) {
+		return &TriggerScheduleOutput{}, nil
 	})
 }
 
