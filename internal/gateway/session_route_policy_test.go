@@ -326,3 +326,52 @@ func TestSessionTaskRouteAllowsExecutionInputAndSkills(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionRoutePolicyAdminNamespacePolicy(t *testing.T) {
+	store := &routePolicyStore{}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	policy := SessionRoutePolicy(store, next)
+	target := "/api/v1/admin/namespaces/buddy-alice/policy"
+
+	for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+		if !sessionRouteIsClassified(method, target) {
+			t.Fatalf("expected %s %s to be classified", method, target)
+		}
+		adminReq := httptest.NewRequest(method, target, nil).WithContext(
+			WithPrincipal(context.Background(), identity.Principal{
+				ID: "admin", Role: identity.RoleAdmin, TokenKind: identity.TokenKindSession,
+			}),
+		)
+		adminRR := httptest.NewRecorder()
+		policy.ServeHTTP(adminRR, adminReq)
+		if adminRR.Code != http.StatusNoContent {
+			t.Fatalf("admin session %s %s status=%d, want 204", method, target, adminRR.Code)
+		}
+
+		userReq := httptest.NewRequest(method, target, nil).WithContext(
+			WithPrincipal(context.Background(), identity.Principal{
+				ID: "user", Role: identity.RoleUser, TokenKind: identity.TokenKindSession,
+			}),
+		)
+		userRR := httptest.NewRecorder()
+		policy.ServeHTTP(userRR, userReq)
+		if userRR.Code != http.StatusForbidden {
+			t.Fatalf("non-admin session %s %s status=%d, want 403", method, target, userRR.Code)
+		}
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, target},
+		{http.MethodGet, target + "/extra"},
+		{http.MethodGet, "/api/v1/admin/namespaces"},
+	} {
+		if sessionRouteAllowed(tc.method, tc.path) {
+			t.Fatalf("expected %s %s to be denied", tc.method, tc.path)
+		}
+	}
+}

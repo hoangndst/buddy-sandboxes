@@ -5,16 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const (
 	DefaultMaxOwnedNamespaces = 3
-	maxSettingOwnedNamespaces = 1000
-	maxSettingTenantLimit     = 100000
-	maxSettingConcurrentLimit = 1000
 )
 
 const (
@@ -22,35 +22,97 @@ const (
 	settingKeyProvisioningEnabled         = "provisioning.enabled"
 	settingKeyProvisioningTenantLimit     = "provisioning.tenantLimit"
 	settingKeyProvisioningConcurrentLimit = "provisioning.concurrentLimit"
+	settingKeyDefaultTenantPolicy         = "provisioning.defaultPolicy"
 )
+
+var requiredTenantQuotaKeys = []string{
+	"pods",
+	"requests.cpu",
+	"requests.memory",
+	"limits.cpu",
+	"limits.memory",
+	"persistentvolumeclaims",
+	"requests.storage",
+}
 
 var ErrInvalidSetting = errors.New("invalid system setting")
 
 // SystemSettings holds runtime-configurable platform defaults.
 type SystemSettings struct {
-	DefaultMaxOwnedNamespaces   int  `json:"defaultMaxOwnedNamespaces"`
-	ProvisioningEnabled         bool `json:"provisioningEnabled"`
-	ProvisioningTenantLimit     int  `json:"provisioningTenantLimit"`
-	ProvisioningConcurrentLimit int  `json:"provisioningConcurrentLimit"`
+	DefaultMaxOwnedNamespaces   int                 `json:"defaultMaxOwnedNamespaces"`
+	ProvisioningEnabled         bool                `json:"provisioningEnabled"`
+	ProvisioningTenantLimit     int                 `json:"provisioningTenantLimit"`
+	ProvisioningConcurrentLimit int                 `json:"provisioningConcurrentLimit"`
+	DefaultTenantPolicy         *apiv1.TenantPolicy `json:"defaultTenantPolicy,omitempty"`
 }
 
 // SystemSettingsPatch defines partial updates for runtime platform settings.
 type SystemSettingsPatch struct {
-	DefaultMaxOwnedNamespaces   *int  `json:"defaultMaxOwnedNamespaces,omitempty"`
-	ProvisioningEnabled         *bool `json:"provisioningEnabled,omitempty"`
-	ProvisioningTenantLimit     *int  `json:"provisioningTenantLimit,omitempty"`
-	ProvisioningConcurrentLimit *int  `json:"provisioningConcurrentLimit,omitempty"`
+	DefaultMaxOwnedNamespaces   *int                `json:"defaultMaxOwnedNamespaces,omitempty"`
+	ProvisioningEnabled         *bool               `json:"provisioningEnabled,omitempty"`
+	ProvisioningTenantLimit     *int                `json:"provisioningTenantLimit,omitempty"`
+	ProvisioningConcurrentLimit *int                `json:"provisioningConcurrentLimit,omitempty"`
+	DefaultTenantPolicy         *apiv1.TenantPolicy `json:"defaultTenantPolicy,omitempty"`
+}
+
+// ValidateTenantPolicy validates required quota keys, Kubernetes quantities,
+// and request/limit relationships for a tenant namespace policy.
+func ValidateTenantPolicy(p apiv1.TenantPolicy) error {
+	for _, name := range requiredTenantQuotaKeys {
+		value := strings.TrimSpace(p.ResourceQuota[name])
+		if value == "" {
+			return fmt.Errorf("%w: tenant resource quota %q is required", ErrInvalidSetting, name)
+		}
+		if name == "pods" || name == "persistentvolumeclaims" {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || count < 1 {
+				return fmt.Errorf("%w: tenant resource quota %q must be a positive integer", ErrInvalidSetting, name)
+			}
+			continue
+		}
+		qty, err := resource.ParseQuantity(value)
+		if err != nil || qty.Sign() <= 0 {
+			return fmt.Errorf("%w: tenant resource quota %q must be a positive Kubernetes quantity", ErrInvalidSetting, name)
+		}
+	}
+	for _, name := range []string{"cpu", "memory"} {
+		request, err := resource.ParseQuantity(strings.TrimSpace(p.DefaultRequests[name]))
+		if err != nil || request.Sign() <= 0 {
+			return fmt.Errorf("%w: tenant default request %q must be a positive Kubernetes quantity", ErrInvalidSetting, name)
+		}
+		limit, err := resource.ParseQuantity(strings.TrimSpace(p.DefaultLimits[name]))
+		if err != nil || limit.Sign() <= 0 || request.Cmp(limit) > 0 {
+			return fmt.Errorf("%w: tenant default limit %q must be positive and at least its default request", ErrInvalidSetting, name)
+		}
+		quotaRequest, err := resource.ParseQuantity(strings.TrimSpace(p.ResourceQuota["requests."+name]))
+		if err != nil || quotaRequest.Cmp(request) < 0 {
+			return fmt.Errorf("%w: tenant request quota for %q is below its default request", ErrInvalidSetting, name)
+		}
+		quotaLimit, err := resource.ParseQuantity(strings.TrimSpace(p.ResourceQuota["limits."+name]))
+		if err != nil || quotaLimit.Cmp(limit) < 0 {
+			return fmt.Errorf("%w: tenant limit quota for %q is below its default limit", ErrInvalidSetting, name)
+		}
+		if quotaRequest.Cmp(quotaLimit) > 0 {
+			return fmt.Errorf("%w: tenant request quota for %q exceeds its limit quota", ErrInvalidSetting, name)
+		}
+	}
+	return nil
 }
 
 func (p SystemSettingsPatch) validate() error {
-	if p.DefaultMaxOwnedNamespaces != nil && (*p.DefaultMaxOwnedNamespaces < 0 || *p.DefaultMaxOwnedNamespaces > maxSettingOwnedNamespaces) {
-		return fmt.Errorf("%w: defaultMaxOwnedNamespaces must be between 0 and %d", ErrInvalidSetting, maxSettingOwnedNamespaces)
+	if p.DefaultMaxOwnedNamespaces != nil && *p.DefaultMaxOwnedNamespaces < 0 {
+		return fmt.Errorf("%w: defaultMaxOwnedNamespaces must be non-negative", ErrInvalidSetting)
 	}
-	if p.ProvisioningTenantLimit != nil && (*p.ProvisioningTenantLimit < 0 || *p.ProvisioningTenantLimit > maxSettingTenantLimit) {
-		return fmt.Errorf("%w: provisioningTenantLimit must be between 0 and %d", ErrInvalidSetting, maxSettingTenantLimit)
+	if p.ProvisioningTenantLimit != nil && *p.ProvisioningTenantLimit < 0 {
+		return fmt.Errorf("%w: provisioningTenantLimit must be non-negative", ErrInvalidSetting)
 	}
-	if p.ProvisioningConcurrentLimit != nil && (*p.ProvisioningConcurrentLimit < 0 || *p.ProvisioningConcurrentLimit > maxSettingConcurrentLimit) {
-		return fmt.Errorf("%w: provisioningConcurrentLimit must be between 0 and %d", ErrInvalidSetting, maxSettingConcurrentLimit)
+	if p.ProvisioningConcurrentLimit != nil && *p.ProvisioningConcurrentLimit < 0 {
+		return fmt.Errorf("%w: provisioningConcurrentLimit must be non-negative", ErrInvalidSetting)
+	}
+	if p.DefaultTenantPolicy != nil {
+		if err := ValidateTenantPolicy(*p.DefaultTenantPolicy); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -99,6 +161,11 @@ func loadSystemSettings(ctx context.Context, q settingsQuerier) (SystemSettings,
 			var v int
 			if err := json.Unmarshal(raw, &v); err == nil && v >= 0 {
 				settings.ProvisioningConcurrentLimit = v
+			}
+		case settingKeyDefaultTenantPolicy:
+			var v apiv1.TenantPolicy
+			if err := json.Unmarshal(raw, &v); err == nil {
+				settings.DefaultTenantPolicy = &v
 			}
 		}
 	}
@@ -151,6 +218,11 @@ func (s *Store) UpdateSystemSettings(ctx context.Context, actorID string, patch 
 			return SystemSettings{}, fmt.Errorf("update %s: %w", settingKeyProvisioningConcurrentLimit, err)
 		}
 	}
+	if patch.DefaultTenantPolicy != nil {
+		if err := upsert(settingKeyDefaultTenantPolicy, *patch.DefaultTenantPolicy); err != nil {
+			return SystemSettings{}, fmt.Errorf("update %s: %w", settingKeyDefaultTenantPolicy, err)
+		}
+	}
 
 	updated, err := loadSystemSettings(ctx, tx)
 	if err != nil {
@@ -181,8 +253,8 @@ func (s *Store) UpdateSystemSettings(ctx context.Context, actorID string, patch 
 
 // UpdateUserQuota sets or clears (when maxOwnedNamespaces is nil) a user's owned-namespace quota override.
 func (s *Store) UpdateUserQuota(ctx context.Context, actorID, targetUserID string, maxOwnedNamespaces *int) (User, error) {
-	if maxOwnedNamespaces != nil && (*maxOwnedNamespaces < 0 || *maxOwnedNamespaces > maxSettingOwnedNamespaces) {
-		return User{}, fmt.Errorf("%w: maxOwnedNamespaces must be between 0 and %d", ErrInvalidSetting, maxSettingOwnedNamespaces)
+	if maxOwnedNamespaces != nil && *maxOwnedNamespaces < 0 {
+		return User{}, fmt.Errorf("%w: maxOwnedNamespaces must be non-negative", ErrInvalidSetting)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

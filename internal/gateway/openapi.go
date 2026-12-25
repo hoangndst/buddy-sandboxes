@@ -632,6 +632,19 @@ type UpdateSystemSettingsInput struct {
 	Body apiv1.UpdateSystemSettingsRequest
 }
 
+type NamespacePolicyInput struct {
+	Namespace string `path:"namespace" doc:"Managed tenant namespace name" minLength:"1" maxLength:"63"`
+}
+
+type UpdateNamespacePolicyInput struct {
+	Namespace string `path:"namespace" doc:"Managed tenant namespace name" minLength:"1" maxLength:"63"`
+	Body      apiv1.UpdateNamespacePolicyRequest
+}
+
+type NamespacePolicyOutput struct {
+	Body apiv1.NamespacePolicyResponse
+}
+
 type IssueUserTokenInput struct {
 	ID string `path:"id" doc:"Target user identifier"`
 }
@@ -1590,7 +1603,7 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/api/v1/admin/settings",
 		Summary:     "Get runtime system settings (Admin)",
-		Description: "Returns runtime-configurable platform defaults and provisioning limits.",
+		Description: "Returns runtime-configurable platform defaults, provisioning limits, and the default tenant quota policy.",
 		Tags:        []string{"Admin"},
 	}, func(ctx context.Context, input *struct{}) (*SystemSettingsOutput, error) {
 		return &SystemSettingsOutput{}, nil
@@ -1601,10 +1614,43 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/api/v1/admin/settings",
 		Summary:     "Update runtime system settings (Admin)",
-		Description: "Updates runtime-configurable platform defaults and provisioning limits.",
+		Description: "Updates runtime-configurable platform defaults, provisioning limits, and the default tenant quota policy. Set applyToExisting to propagate default policy updates to managed namespaces without custom overrides.",
 		Tags:        []string{"Admin"},
 	}, func(ctx context.Context, input *UpdateSystemSettingsInput) (*SystemSettingsOutput, error) {
 		return &SystemSettingsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getNamespacePolicy",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/admin/namespaces/{namespace}/policy",
+		Summary:     "Get managed namespace quota policy (Admin)",
+		Description: "Returns the effective tenant quota policy, override status, and live ResourceQuota usage for a managed namespace.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *NamespacePolicyInput) (*NamespacePolicyOutput, error) {
+		return &NamespacePolicyOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "updateNamespacePolicy",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/admin/namespaces/{namespace}/policy",
+		Summary:     "Update managed namespace quota policy (Admin)",
+		Description: "Merges partial quota and default request/limit overrides onto a managed namespace's effective policy and marks it as a custom override.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *UpdateNamespacePolicyInput) (*NamespacePolicyOutput, error) {
+		return &NamespacePolicyOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "resetNamespacePolicy",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/admin/namespaces/{namespace}/policy",
+		Summary:     "Reset managed namespace quota policy (Admin)",
+		Description: "Clears a managed namespace's custom policy override and resets it to the current global default tenant quota policy.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *NamespacePolicyInput) (*NamespacePolicyOutput, error) {
+		return &NamespacePolicyOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{

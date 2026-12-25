@@ -12,6 +12,7 @@ import (
 
 const (
 	pathSegmentAPI       = "api"
+	pathSegmentAdmin     = "admin"
 	pathSegmentTokens    = "tokens"
 	pathSegmentSandboxes = "sandboxes"
 )
@@ -126,6 +127,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return sessionAdminHarnessRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/settings"):
 		return path == "/api/v1/admin/settings" && (method == http.MethodGet || method == http.MethodPatch)
+	case routeInGroup(path, "/api/v1/admin/namespaces"):
+		return sessionAdminNamespaceRouteAllowed(method, path)
 	case path == "/api/v1/admin/agents" || path == "/api/v1/admin/tasks":
 		return method == http.MethodGet
 	case path == "/api/v1/git-credentials" && (method == http.MethodPut || method == http.MethodDelete):
@@ -198,6 +201,7 @@ func sessionRouteRequiresAdmin(path string) bool {
 		routeInGroup(path, "/api/v1/admin/provisioning") ||
 		routeInGroup(path, "/api/v1/admin/harnesses") ||
 		routeInGroup(path, "/api/v1/admin/settings") ||
+		routeInGroup(path, "/api/v1/admin/namespaces") ||
 		routeInGroup(path, "/api/v1/admin/agents") ||
 		routeInGroup(path, "/api/v1/admin/tasks")
 }
@@ -207,9 +211,21 @@ func sessionAdminProvisioningRouteAllowed(method, path string) bool {
 	return method == http.MethodGet && len(parts) == 5 && operationIDPattern.MatchString(parts[4])
 }
 
+func sessionAdminNamespaceRouteAllowed(method, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 6 &&
+		parts[0] == pathSegmentAPI &&
+		parts[1] == "v1" &&
+		parts[2] == pathSegmentAdmin &&
+		parts[3] == "namespaces" &&
+		parts[4] != "" &&
+		parts[5] == "policy" &&
+		(method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete)
+}
+
 func sessionAdminHarnessRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != "admin" || parts[3] != "harnesses" {
+	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != pathSegmentAdmin || parts[3] != "harnesses" {
 		return false
 	}
 	switch len(parts) {
@@ -224,7 +240,7 @@ func sessionAdminHarnessRouteAllowed(method, path string) bool {
 
 func sessionAdminUserRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != "admin" || parts[3] != "users" {
+	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != pathSegmentAdmin || parts[3] != "users" {
 		return false
 	}
 	switch len(parts) {
@@ -248,7 +264,7 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/namespaces"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true

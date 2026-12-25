@@ -130,20 +130,48 @@ type User struct {
 	OwnedNamespaces             int       `json:"ownedNamespaces"`
 }
 
+// TenantPolicy defines ResourceQuota and LimitRange defaults for a managed tenant namespace.
+type TenantPolicy struct {
+	ResourceQuota   map[string]string `json:"resourceQuota"`
+	DefaultRequests map[string]string `json:"defaultRequests"`
+	DefaultLimits   map[string]string `json:"defaultLimits"`
+}
+
 // SystemSettingsResponse represents runtime-configurable platform settings.
 type SystemSettingsResponse struct {
-	DefaultMaxOwnedNamespaces   int  `json:"defaultMaxOwnedNamespaces"`
-	ProvisioningEnabled         bool `json:"provisioningEnabled"`
-	ProvisioningTenantLimit     int  `json:"provisioningTenantLimit"`
-	ProvisioningConcurrentLimit int  `json:"provisioningConcurrentLimit"`
+	DefaultMaxOwnedNamespaces   int           `json:"defaultMaxOwnedNamespaces"`
+	ProvisioningEnabled         bool          `json:"provisioningEnabled"`
+	ProvisioningTenantLimit     int           `json:"provisioningTenantLimit"`
+	ProvisioningConcurrentLimit int           `json:"provisioningConcurrentLimit"`
+	DefaultTenantPolicy         *TenantPolicy `json:"defaultTenantPolicy,omitempty"`
 }
 
 // UpdateSystemSettingsRequest updates runtime-configurable platform settings.
 type UpdateSystemSettingsRequest struct {
-	DefaultMaxOwnedNamespaces   *int  `json:"defaultMaxOwnedNamespaces,omitempty"`
-	ProvisioningEnabled         *bool `json:"provisioningEnabled,omitempty"`
-	ProvisioningTenantLimit     *int  `json:"provisioningTenantLimit,omitempty"`
-	ProvisioningConcurrentLimit *int  `json:"provisioningConcurrentLimit,omitempty"`
+	DefaultMaxOwnedNamespaces   *int          `json:"defaultMaxOwnedNamespaces,omitempty"`
+	ProvisioningEnabled         *bool         `json:"provisioningEnabled,omitempty"`
+	ProvisioningTenantLimit     *int          `json:"provisioningTenantLimit,omitempty"`
+	ProvisioningConcurrentLimit *int          `json:"provisioningConcurrentLimit,omitempty"`
+	DefaultTenantPolicy         *TenantPolicy `json:"defaultTenantPolicy,omitempty"`
+	ApplyToExisting             bool          `json:"applyToExisting,omitempty"`
+}
+
+// NamespacePolicyResponse describes the effective quota policy and live usage for a namespace.
+type NamespacePolicyResponse struct {
+	Namespace      string            `json:"namespace"`
+	PolicyVersion  string            `json:"policyVersion"`
+	CustomOverride bool              `json:"customOverride"`
+	Policy         TenantPolicy      `json:"policy"`
+	Usage          map[string]string `json:"usage,omitempty"`
+	Hard           map[string]string `json:"hard,omitempty"`
+	UpdatedAt      *time.Time        `json:"updatedAt,omitempty"`
+}
+
+// UpdateNamespacePolicyRequest defines partial overrides merged onto a namespace's policy.
+type UpdateNamespacePolicyRequest struct {
+	ResourceQuota   map[string]string `json:"resourceQuota,omitempty"`
+	DefaultRequests map[string]string `json:"defaultRequests,omitempty"`
+	DefaultLimits   map[string]string `json:"defaultLimits,omitempty"`
 }
 
 // UpdateUserQuotaRequest sets or clears a user's owned-namespace quota override.

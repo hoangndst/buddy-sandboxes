@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -21,9 +22,10 @@ var userIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 var operationIDPattern = regexp.MustCompile(`^op_[a-z2-7]{26}$`)
 
 type IdentityHandlers struct {
-	store              IdentityDataStore
-	userProvisioner    provisioning.UserProvisioner
-	provisioningConfig provisioning.AdmissionConfig
+	store               IdentityDataStore
+	userProvisioner     provisioning.UserProvisioner
+	provisioningConfig  provisioning.AdmissionConfig
+	tenantPolicyManager TenantPolicyManager
 }
 
 func NewIdentityHandlers(store IdentityDataStore) *IdentityHandlers {
@@ -307,12 +309,7 @@ func (h *IdentityHandlers) GetSystemSettings(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Unable to load system settings", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, apiv1.SystemSettingsResponse{
-		DefaultMaxOwnedNamespaces:   settings.DefaultMaxOwnedNamespaces,
-		ProvisioningEnabled:         settings.ProvisioningEnabled,
-		ProvisioningTenantLimit:     settings.ProvisioningTenantLimit,
-		ProvisioningConcurrentLimit: settings.ProvisioningConcurrentLimit,
-	})
+	writeJSON(w, http.StatusOK, systemSettingsToResponse(settings))
 }
 
 // UpdateSystemSettings updates runtime-configurable platform settings.
@@ -331,6 +328,7 @@ func (h *IdentityHandlers) UpdateSystemSettings(w http.ResponseWriter, r *http.R
 		ProvisioningEnabled:         req.ProvisioningEnabled,
 		ProvisioningTenantLimit:     req.ProvisioningTenantLimit,
 		ProvisioningConcurrentLimit: req.ProvisioningConcurrentLimit,
+		DefaultTenantPolicy:         req.DefaultTenantPolicy,
 	})
 	if err != nil {
 		if errors.Is(err, identity.ErrInvalidSetting) {
@@ -340,12 +338,29 @@ func (h *IdentityHandlers) UpdateSystemSettings(w http.ResponseWriter, r *http.R
 		http.Error(w, "Unable to update system settings", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, apiv1.SystemSettingsResponse{
-		DefaultMaxOwnedNamespaces:   updated.DefaultMaxOwnedNamespaces,
-		ProvisioningEnabled:         updated.ProvisioningEnabled,
-		ProvisioningTenantLimit:     updated.ProvisioningTenantLimit,
-		ProvisioningConcurrentLimit: updated.ProvisioningConcurrentLimit,
-	})
+	if h.tenantPolicyManager != nil {
+		var syncErrs []string
+		if req.ProvisioningTenantLimit != nil {
+			if err := h.tenantPolicyManager.SyncTenantQuotaLimit(r.Context(), *req.ProvisioningTenantLimit); err != nil {
+				slog.Error("failed to sync tenant quota limit", "actorID", actorID, "tenantLimit", *req.ProvisioningTenantLimit, "error", err)
+				syncErrs = append(syncErrs, "sync tenant quota limit: "+err.Error())
+			}
+		}
+		if req.DefaultTenantPolicy != nil && req.ApplyToExisting {
+			synced, err := h.tenantPolicyManager.SyncDefaultPolicyToExisting(r.Context(), actorID, *req.DefaultTenantPolicy)
+			if err != nil {
+				slog.Error("failed to sync default tenant policy to existing namespaces", "actorID", actorID, "error", err)
+				syncErrs = append(syncErrs, "apply default policy to existing namespaces: "+err.Error())
+			} else {
+				slog.Info("synced default tenant policy to existing namespaces", "actorID", actorID, "count", synced)
+			}
+		}
+		if len(syncErrs) > 0 {
+			http.Error(w, "System settings saved, but failed to "+strings.Join(syncErrs, "; "), http.StatusInternalServerError)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, systemSettingsToResponse(updated))
 }
 
 // UpdateQuota sets or clears a user's owned-namespace quota override.

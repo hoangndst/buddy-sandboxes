@@ -98,6 +98,7 @@ type Server struct {
 	identityStore       IdentityDataStore
 	userGetter          IdentityUserGetter
 	identityHandlers    *IdentityHandlers
+	tenantPolicyManager TenantPolicyManager
 	namespaceHandlers   *NamespaceHandlers
 	deviceAuthHandlers  *DeviceAuthHandlers
 	githubOAuthHandlers *GitHubOAuthHandlers
@@ -142,6 +143,7 @@ type Config struct {
 	IdentityStore           IdentityDataStore
 	UserProvisioner         provisioning.UserProvisioner
 	PersonalTenantAdmission provisioning.AdmissionConfig
+	TenantPolicyManager     TenantPolicyManager
 	CLIVerificationURI      string
 	GitHubOAuthHandlers     *GitHubOAuthHandlers
 	TrustedProxyCIDRs       []string
@@ -192,6 +194,7 @@ func NewServer(cfg Config) *Server {
 		anthropicHandler:    cfg.AnthropicHandler,
 		brokerState:         cfg.BrokerState,
 		identityStore:       cfg.IdentityStore,
+		tenantPolicyManager: cfg.TenantPolicyManager,
 		userGetter:          cfg.UserGetter,
 		credentialHandlers:  cfg.Credentials,
 		providerCredentials: cfg.ProviderCredentials,
@@ -231,6 +234,9 @@ func NewServer(cfg Config) *Server {
 		}
 		s.identityHandlers = NewIdentityHandlers(cfg.IdentityStore)
 		s.identityHandlers.SetProvisioning(cfg.UserProvisioner, cfg.PersonalTenantAdmission)
+		if cfg.TenantPolicyManager != nil {
+			s.identityHandlers.SetTenantPolicyManager(cfg.TenantPolicyManager)
+		}
 		if configuredNSStore, ok := cfg.IdentityStore.(NamespaceMembershipStore); ok {
 			nsStore = configuredNSStore
 			s.handlers.SetUserNamespacesReader(configuredNSStore)
@@ -605,6 +611,44 @@ func NewServer(cfg Config) *Server {
 			})
 		})
 
+		sub.Route("/admin/namespaces", func(adminNS chi.Router) {
+			adminNS.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					actor, ok := PrincipalFromContext(r.Context())
+					if !ok || actor.Role != roleAdmin {
+						http.Error(w, "Forbidden", http.StatusForbidden)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			adminNS.Route("/{namespace}/policy", func(policy chi.Router) {
+				policy.Get("/", func(w http.ResponseWriter, r *http.Request) {
+					if s.identityHandlers == nil {
+						http.NotFound(w, r)
+						return
+					}
+					s.identityHandlers.GetNamespacePolicy(w, r, chi.URLParam(r, "namespace"))
+				})
+				policy.Patch("/", func(w http.ResponseWriter, r *http.Request) {
+					if s.identityHandlers == nil {
+						http.NotFound(w, r)
+						return
+					}
+					actor, _ := PrincipalFromContext(r.Context())
+					s.identityHandlers.UpdateNamespacePolicy(w, r, actor.ID, chi.URLParam(r, "namespace"))
+				})
+				policy.Delete("/", func(w http.ResponseWriter, r *http.Request) {
+					if s.identityHandlers == nil {
+						http.NotFound(w, r)
+						return
+					}
+					actor, _ := PrincipalFromContext(r.Context())
+					s.identityHandlers.ResetNamespacePolicy(w, r, actor.ID, chi.URLParam(r, "namespace"))
+				})
+			})
+		})
+
 		// 2b. Admin harnesses
 		sub.Get("/admin/agents", s.adminResources)
 		sub.Get("/admin/tasks", s.adminResources)
@@ -719,6 +763,14 @@ func NewServer(cfg Config) *Server {
 	}
 
 	return s
+}
+
+// SetTenantPolicyManager attaches a runtime tenant quota policy manager to the server.
+func (s *Server) SetTenantPolicyManager(manager TenantPolicyManager) {
+	s.tenantPolicyManager = manager
+	if s.identityHandlers != nil {
+		s.identityHandlers.SetTenantPolicyManager(manager)
+	}
 }
 
 func (s *Server) OverviewHandler(w http.ResponseWriter, r *http.Request) {
