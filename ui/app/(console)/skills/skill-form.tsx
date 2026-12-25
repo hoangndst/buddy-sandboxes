@@ -66,6 +66,14 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
     try {
       await skillRequest(skill?.name, skill ? "PATCH" : "POST", skill ? body : { name, ...body });
       toast.add({ title: skill ? "Skill updated" : "Skill created", type: "success" });
+      // Cache Components keep this form mounted after navigation. Reset so the
+      // next Create skill visit starts blank instead of restoring this save.
+      if (!skill) {
+        setDraft(initial ?? blankSkill);
+        setMode("write");
+      }
+      setError("");
+      setBusy(false);
       router.push(`/skills/${encodeURIComponent(skill?.name ?? name)}`);
       router.refresh();
     } catch (cause) {
