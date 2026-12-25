@@ -216,7 +216,7 @@ func TestACPDriverSessionLoadFallbackAndNumericID(t *testing.T) {
 					_, _ = fmt.Fprintf(proc.outW,
 						`{"jsonrpc":"2.0","id":%v,"error":{"code":-32002,"message":"session not found"}}`+"\n", id)
 				}()
-			case "session/new":
+			case methodSessionNew:
 				params, _ := req["params"].(map[string]any)
 				if _, ok := params["mcpServers"].([]any); !ok {
 					t.Errorf("session/new missing mcpServers array: %+v", params)
@@ -695,5 +695,190 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 	}
 	if isReadOnlySkillsPermission(emptyKind) {
 		t.Fatalf("expected empty kind to require approval")
+	}
+}
+
+func TestACPOpenToolClosesOnPromptResponse(t *testing.T) {
+	d := New(nil)
+	d.mu.Lock()
+	d.promptID = 1
+	d.mu.Unlock()
+
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-open-1",
+			"kind":          "edit",
+			"title":         "write: app.go",
+			"content": []any{
+				map[string]any{"type": "diff", "path": "app.go", "newText": "package main\n"},
+			},
+		},
+	})
+	ev := <-d.Events()
+	if ev.Type != drivers.EventToolCall {
+		t.Fatalf("expected tool_call, got %+v", ev)
+	}
+
+	// Final tool_call_update omits status: remains a delta and keeps tool open.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "tc-open-1",
+			"output":        "wrote app.go",
+		},
+	})
+	ev = <-d.Events()
+	if ev.Type != drivers.EventToolResult || ev.Data["delta"] != true || ev.Data["output"] != "wrote app.go" {
+		t.Fatalf("expected delta tool_result without premature close, got %+v", ev)
+	}
+
+	// Prompt response finishes the turn: flushes pending file_change and closes tc-open-1.
+	d.handleResponse(map[string]any{
+		"id":     float64(1),
+		"result": map[string]any{"stopReason": "end_turn"},
+	})
+	evFC := <-d.Events()
+	if evFC.Type != drivers.EventFileChange || evFC.Data["path"] != "app.go" || evFC.Data["id"] != "tc-open-1" {
+		t.Fatalf("expected flushed file_change for tc-open-1, got %+v", evFC)
+	}
+	assertSyntheticToolClose(t, <-d.Events(), "tc-open-1")
+	evStatus := <-d.Events()
+	if evStatus.Type != drivers.EventStatus || evStatus.Data["phase"] != statusCompleted {
+		t.Fatalf("expected completed status, got %+v", evStatus)
+	}
+}
+
+func TestACPOpenToolStreamingDeltasStayOpen(t *testing.T) {
+	d := New(nil)
+	d.mu.Lock()
+	d.promptID = 2
+	d.mu.Unlock()
+
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-stream-1",
+			"kind":          "execute",
+			"title":         "bash",
+		},
+	})
+	ev := <-d.Events()
+	if ev.Type != drivers.EventToolCall {
+		t.Fatalf("expected tool_call, got %+v", ev)
+	}
+
+	for _, chunk := range []string{"line 1\n", "line 2\n", "line 3\n"} {
+		d.handleUpdate(map[string]any{
+			"update": map[string]any{
+				"sessionUpdate": "tool_call_update",
+				"toolCallId":    "tc-stream-1",
+				"output":        chunk,
+			},
+		})
+		ev = <-d.Events()
+		if ev.Type != drivers.EventToolResult || ev.Data["delta"] != true || ev.Data["output"] != chunk {
+			t.Fatalf("expected delta chunk %q, got %+v", chunk, ev)
+		}
+		if _, hasStatus := ev.Data["status"]; hasStatus {
+			t.Fatalf("expected no premature status on streaming delta, got %+v", ev.Data)
+		}
+	}
+
+	// Prompt response closes the open streaming tool cleanly.
+	d.handleResponse(map[string]any{
+		"id":     float64(2),
+		"result": map[string]any{"stopReason": "end_turn"},
+	})
+	assertSyntheticToolClose(t, <-d.Events(), "tc-stream-1")
+	evStatus := <-d.Events()
+	if evStatus.Type != drivers.EventStatus || evStatus.Data["phase"] != statusCompleted {
+		t.Fatalf("expected completed status, got %+v", evStatus)
+	}
+}
+
+func TestACPOpenToolFlushesOnCancelAndEOF(t *testing.T) {
+	var proc *mockProc
+	d := New(func(_ context.Context, _ string, _ []string, _ string, _ []string) (drivers.Process, error) {
+		proc = newMockProc(func(line string) {
+			var req map[string]any
+			if json.Unmarshal([]byte(line), &req) != nil {
+				return
+			}
+			switch req["method"] {
+			case testMethodInitialize:
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"protocolVersion":1}}`+"\n", req["id"])
+				}()
+			case methodSessionNew:
+				go func() {
+					_, _ = fmt.Fprintf(proc.outW, `{"jsonrpc":"2.0","id":%v,"result":{"sessionId":"ses-eof"}}`+"\n", req["id"])
+				}()
+			}
+		})
+		return proc, nil
+	})
+	ctx := context.Background()
+	if err := d.Start(ctx, drivers.RunConfig{Binary: "/usr/local/bin/opencode", WorkDir: "/workspace"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SendPrompt(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tool 1 opened with pending file change then flushed via Cancel.
+	d.handleUpdate(map[string]any{
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-cancel-1",
+			"kind":          "edit",
+			"title":         "write: cancelled.go",
+			"content": []any{
+				map[string]any{"type": "diff", "path": "cancelled.go", "newText": "package main\n"},
+			},
+		},
+	})
+	<-d.Events()
+	if err := d.Cancel(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertSyntheticToolCloseWithStatus(t, <-d.Events(), "tc-cancel-1", statusCancelled)
+
+	// Tool 2 opened with pending file change then stream reaches EOF without session/prompt response.
+	_, _ = io.WriteString(proc.outW,
+		`{"jsonrpc":"2.0","method":"session/update",`+
+			`"params":{"update":{"sessionUpdate":"tool_call","toolCallId":"tc-eof-1","kind":"edit","title":"write: eof.go",`+
+			`"content":[{"type":"diff","path":"eof.go","newText":"package main\n"}]}}}`+"\n")
+	_ = proc.outW.Close()
+
+	evCall := <-d.Events()
+	if evCall.Type != drivers.EventToolCall {
+		t.Fatalf("expected tool_call for tc-eof-1, got %+v", evCall)
+	}
+	assertSyntheticToolCloseWithStatus(t, <-d.Events(), "tc-eof-1", drivers.PhaseFailed)
+	if _, ok := <-d.Events(); ok {
+		t.Fatalf("expected events channel closed after EOF")
+	}
+	_ = d.Close()
+}
+
+func assertSyntheticToolClose(t *testing.T, ev drivers.Event, toolID string) {
+	t.Helper()
+	assertSyntheticToolCloseWithStatus(t, ev, toolID, statusCompleted)
+}
+
+func assertSyntheticToolCloseWithStatus(t *testing.T, ev drivers.Event, toolID, wantStatus string) {
+	t.Helper()
+	if ev.Type != drivers.EventToolResult ||
+		ev.Data["id"] != toolID ||
+		ev.Data["key"] != "tool:"+toolID ||
+		ev.Data["status"] != wantStatus {
+		t.Fatalf("expected synthetic closing tool_result (%s) for %s, got %+v", wantStatus, toolID, ev)
+	}
+	if _, hasDelta := ev.Data["delta"]; hasDelta {
+		t.Fatalf("synthetic closing tool_result must not set delta: %+v", ev.Data)
+	}
+	if _, hasOutput := ev.Data["output"]; hasOutput {
+		t.Fatalf("synthetic closing tool_result must not overwrite output: %+v", ev.Data)
 	}
 }

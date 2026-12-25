@@ -23,7 +23,8 @@ Supported subcommands:
   - user        (enable or disable a user account)
   - secret      (update a stored credential's metadata or API key)
   - namespace   (update a namespace display name)
-  - member-role (update a namespace member role or transfer ownership)`,
+  - member-role (update a namespace member role or transfer ownership)
+  - schedule    (suspend or resume a schedule)`,
 		Example: `  # Update a user's role to admin
   buddy-sbx set role usr_alice admin
 
@@ -45,6 +46,7 @@ Supported subcommands:
 	cmd.AddCommand(newSetThreadCmd(opt))
 	cmd.AddCommand(newSetExecutionCmd(opt))
 	cmd.AddCommand(newSetAgentMemoryCmd(opt))
+	cmd.AddCommand(newSetScheduleCmd(opt))
 
 	return cmd
 }

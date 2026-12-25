@@ -686,6 +686,7 @@ func NewServer(cfg Config) *Server {
 			sub.Mount("/agents", s.taskHandlers.AgentRouter())
 			sub.Mount("/skills", s.taskHandlers.SkillRouter())
 			sub.Mount("/threads", s.taskHandlers.ThreadRouter())
+			sub.Mount("/schedules", s.taskHandlers.ScheduleRouter())
 		}
 
 		// 5. Sandboxes & Overview

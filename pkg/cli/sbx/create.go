@@ -28,6 +28,7 @@ func newCreateCmd(opts ...*RootOptions) *cobra.Command {
 
 Supported resource types:
   - agent     (register an autonomous agent configuration)
+  - schedule  (register a cron-triggered task schedule)
   - task      (create and dispatch an autonomous agent task)
   - secret     (store a provider credential or Git token)
   - namespace  (provision a new namespace owned by your account)
@@ -58,6 +59,7 @@ Supported resource types:
 	}
 
 	cmd.AddCommand(newCreateAgentCmd(opt))
+	cmd.AddCommand(newCreateScheduleCmd(opt))
 	cmd.AddCommand(newCreateThreadCmd(opt))
 	cmd.AddCommand(newCreateTaskCmd(opt))
 	cmd.AddCommand(newCreateSecretCmd(opt))

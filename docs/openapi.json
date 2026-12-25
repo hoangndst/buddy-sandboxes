@@ -573,6 +573,53 @@
         },
         "type": "object"
       },
+      "CreateScheduleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "concurrencyPolicy": {
+            "type": "string"
+          },
+          "cronExpr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preWakeSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "startingDeadlineSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "cronExpr",
+          "agentId",
+          "prompt"
+        ],
+        "type": "object"
+      },
       "CreateSessionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1552,6 +1599,24 @@
         "required": [
           "items",
           "total"
+        ],
+        "type": "object"
+      },
+      "ListSchedulesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "schedules"
         ],
         "type": "object"
       },
@@ -2549,6 +2614,98 @@
         ],
         "type": "object"
       },
+      "ScheduleResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "concurrencyPolicy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cronExpr": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastRunAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastTaskId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "nextRunAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "preWakeAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "preWakeSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "preWokenForRunAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "startingDeadlineSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "name",
+          "cronExpr",
+          "timezone",
+          "agentId",
+          "prompt",
+          "concurrencyPolicy",
+          "preWakeSeconds",
+          "suspended",
+          "nextRunAt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "SessionResponse": {
         "additionalProperties": false,
         "properties": {
@@ -3290,6 +3447,47 @@
         "required": [
           "displayName"
         ],
+        "type": "object"
+      },
+      "UpdateScheduleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "concurrencyPolicy": {
+            "type": "string"
+          },
+          "cronExpr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preWakeSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "startingDeadlineSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "workspaceName": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UpdateSkillRequest": {
@@ -8331,6 +8529,259 @@
         "summary": "Upload files to sandbox workspace",
         "tags": [
           "Sandboxes"
+        ]
+      }
+    },
+    "/api/v1/schedules": {
+      "get": {
+        "description": "Lists recurring agent schedules in the active namespace.",
+        "operationId": "listSchedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSchedulesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List schedules",
+        "tags": [
+          "Schedules"
+        ]
+      },
+      "post": {
+        "description": "Creates a recurring cron schedule for an agent in the active namespace.",
+        "operationId": "createSchedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create schedule",
+        "tags": [
+          "Schedules"
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}": {
+      "delete": {
+        "description": "Deletes a recurring schedule by ID in the active namespace.",
+        "operationId": "deleteSchedule",
+        "parameters": [
+          {
+            "description": "Schedule identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete schedule",
+        "tags": [
+          "Schedules"
+        ]
+      },
+      "get": {
+        "description": "Retrieves a recurring schedule by ID in the active namespace.",
+        "operationId": "getSchedule",
+        "parameters": [
+          {
+            "description": "Schedule identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get schedule",
+        "tags": [
+          "Schedules"
+        ]
+      },
+      "patch": {
+        "description": "Updates a recurring schedule by ID in the active namespace.",
+        "operationId": "updateSchedule",
+        "parameters": [
+          {
+            "description": "Schedule identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update schedule",
+        "tags": [
+          "Schedules"
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}/trigger": {
+      "post": {
+        "description": "Manually triggers a recurring schedule immediately.",
+        "operationId": "triggerSchedule",
+        "parameters": [
+          {
+            "description": "Schedule identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Trigger schedule",
+        "tags": [
+          "Schedules"
         ]
       }
     },

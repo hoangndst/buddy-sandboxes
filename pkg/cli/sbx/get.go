@@ -39,6 +39,7 @@ Supported resource types:
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
   - agents     (aliases: agent)
+  - schedules  (aliases: schedule)
   - namespaces (aliases: namespace, ns)
   - members    (aliases: member)
   - audit      (namespace audit events)
@@ -144,6 +145,8 @@ Supported resource types:
 				return runGetExecutions(cmd, c, flagTask, resourceName, flagOutput)
 			case resourceAgents, resourceAgent:
 				return runGetAgents(cmd, c, resourceName, flagOutput)
+			case resourceSchedules, resourceSchedule:
+				return runGetSchedules(cmd, c, resourceName, flagOutput)
 			case "skills", "skill":
 				return runGetSkills(cmd, c, resourceName, flagOutput)
 			case resourceThreads, resourceThread:
@@ -158,7 +161,7 @@ Supported resource types:
 				return runGetAudit(cmd, c, resourceName, flagOutput)
 			default:
 				return fmt.Errorf("unknown resource type %q; choose from: sandboxes (sbx), sessions (sess), "+
-					"secrets, users, tasks, executions, agents, namespaces (ns), members, audit, provisioning", args[0])
+					"secrets, users, tasks, executions, agents, schedules, namespaces (ns), members, audit, provisioning", args[0])
 			}
 		},
 	}

@@ -143,10 +143,12 @@ func (h *TaskHandlers) initRouter() chi.Router {
 	r.Mount("/api/v1/executions", h.ExecutionRouter())
 	r.Mount("/api/v1/agents", h.AgentRouter())
 	r.Mount("/api/v1/threads", h.ThreadRouter())
+	r.Mount("/api/v1/schedules", h.ScheduleRouter())
 	r.Mount("/tasks", h.TaskRouter())
 	r.Mount("/executions", h.ExecutionRouter())
 	r.Mount("/agents", h.AgentRouter())
 	r.Mount("/threads", h.ThreadRouter())
+	r.Mount("/schedules", h.ScheduleRouter())
 	return r
 }
 

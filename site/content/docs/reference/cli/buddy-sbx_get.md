@@ -23,6 +23,7 @@ Supported resource types:
   - tasks      (aliases: task)
   - executions (aliases: execution, execs)
   - agents     (aliases: agent)
+  - schedules  (aliases: schedule)
   - namespaces (aliases: namespace, ns)
   - members    (aliases: member)
   - audit      (namespace audit events)
