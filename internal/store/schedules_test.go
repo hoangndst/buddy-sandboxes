@@ -96,8 +96,8 @@ func setupScheduleTestPrereqs(t *testing.T, db *Postgres, userID string) (ns, ag
 	})
 
 	if _, err := db.Pool.Exec(ctx, `
-		INSERT INTO agents(id, name, harness_id, owner_kind, owner_namespace, enabled)
-		VALUES($1, $2, 'shell', 'namespace', $3, true)
+		INSERT INTO agents(id, name, harness_id, model_name, owner_kind, owner_namespace, enabled)
+		VALUES($1, $2, 'shell', 'gpt-5', 'namespace', $3, true)
 	`, agentID, "sched-agent", ns); err != nil {
 		t.Fatalf("insert agent: %v", err)
 	}
