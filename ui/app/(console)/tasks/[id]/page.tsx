@@ -12,7 +12,7 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Chats } from "@phosphor-icons/react/dist/ssr";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -143,12 +143,12 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
         {(latestResponseExecution || (rows.length > 0 && terminalTask)) && (
           <section className="min-w-0" aria-label="Response">
             <Card className="flex min-w-0 flex-col">
-              <CardHeader className="border-b">
-                <CardTitle>Response</CardTitle>
-                <CardAction className="flex items-center gap-2">
-                  <Badge variant="outline">{agentLabel}</Badge>
+              <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2 border-b">
+                <CardTitle className="min-w-0">Response</CardTitle>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+                  <Badge variant="outline" className="max-w-full min-w-0 shrink" title={agentLabel}>{agentLabel}</Badge>
                   {hasTaskResponse && <CopyResponseButton content={taskResponse!}/>}
-                </CardAction>
+                </div>
               </CardHeader>
               <CardContent className="flex min-w-0 flex-col">
                 {hasTaskResponse ? (

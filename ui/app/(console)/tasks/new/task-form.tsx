@@ -187,7 +187,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
           <SectionLegend step={2} title="Agent" />
           <Field>
             <FieldLabel htmlFor="task-agent">Agent</FieldLabel>
-            {agents === undefined ? <ControlSkeleton label="Loading agents" /> : (
+            {agents === undefined ? <ControlSkeleton id="task-agent" label="Loading agents" /> : (
               <Select value={agentId} onValueChange={(value) => { if (value) { setAgentId(value); setCredentialId(""); } }}>
                 <SelectTrigger id="task-agent" className="w-full">
                   <SelectValue placeholder="Choose an agent">{(value) => (value ? selectedAgent?.name || "Unavailable agent" : "Choose an agent")}</SelectValue>
@@ -225,7 +225,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
           {selectedAgent && (selectedHarness !== "shell" || selectedAgent.credentialId) && (
             <Field>
               <FieldLabel htmlFor="task-credential">Provider credential{needsCredential ? "" : " override"}</FieldLabel>
-              {credentials === undefined ? <ControlSkeleton label="Loading credentials" /> : (
+              {credentials === undefined ? <ControlSkeleton id="task-credential" label="Loading credentials" /> : (
                 <CredentialSelect
                   id="task-credential"
                   value={credentialId}

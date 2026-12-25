@@ -34,8 +34,13 @@ export function TextSkeleton({ label }: { label: string }) {
   );
 }
 
-export function ControlSkeleton({ label }: { label: string }) {
-  return <div role="status" aria-label={label}><Skeleton className="h-8 w-full" /></div>;
+export function ControlSkeleton({ label, id }: { label: string; id?: string }) {
+  return (
+    <div role="status" aria-label={label}>
+      {id ? <input id={id} disabled readOnly tabIndex={-1} aria-hidden="true" className="sr-only" /> : null}
+      <Skeleton className="h-8 w-full" />
+    </div>
+  );
 }
 
 export function SettingsSkeleton() {
