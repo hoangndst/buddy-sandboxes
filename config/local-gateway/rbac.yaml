@@ -27,6 +27,10 @@ rules:
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["get", "list"]
+- apiGroups: [""]
+  resources: ["resourcequotas"]
+  resourceNames: ["buddy-tenant-capacity"]
+  verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
