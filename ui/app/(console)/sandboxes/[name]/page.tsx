@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -13,6 +13,7 @@ import {
 } from "@phosphor-icons/react/dist/ssr";
 import type { SandboxDiagnosticsResponse } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
 import { CopyButton } from "@/components/copy-button";
+import { LocalTime } from "@/components/local-time";
 import { Button } from "@/components/ui/button";
 import {
   Item,
@@ -205,14 +206,14 @@ export default async function SandboxPage({
     ["Container image", sandbox.image],
     ["Namespace", sandbox.namespace ?? "default"],
   ].filter((entry): entry is [string, string] => Boolean(entry[1]));
-  const inlineRows = [
+  const inlineRows = ([
     ["Credential", credentialLabel],
     ["Storage", workspaceMountPath],
     ["Network", networkItems ? networkItems.map((item) => item.label).join(" / ") : undefined],
-    ["Created", sandbox.createdAt ? new Date(sandbox.createdAt).toLocaleString() : undefined],
-    ["Started", sandbox.startTime ? new Date(sandbox.startTime).toLocaleString() : undefined],
+    ["Created", sandbox.createdAt ? <LocalTime value={sandbox.createdAt} /> : undefined],
+    ["Started", sandbox.startTime ? <LocalTime value={sandbox.startTime} /> : undefined],
     ["Pod", sandbox.podName],
-  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  ] as [string, ReactNode][]).filter((entry): entry is [string, ReactNode] => Boolean(entry[1]));
 
   const overview = (
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
@@ -258,7 +259,7 @@ export default async function SandboxPage({
                       <span className="text-sm font-medium">{step.label}</span>
                     </div>
                     <span className={cn("font-mono text-xs text-muted-foreground", !isLast && "sm:pr-4")}>
-                      {step.time ? new Date(step.time).toLocaleString() : "Not recorded"}
+                      {step.time ? <LocalTime value={step.time} /> : "Not recorded"}
                     </span>
                   </li>
                 );
@@ -306,7 +307,7 @@ export default async function SandboxPage({
                       </TableCell>
                       <TableCell className="text-right font-mono">{event.count}</TableCell>
                       <TableCell className="hidden whitespace-nowrap text-right font-mono text-muted-foreground sm:table-cell">
-                        {event.lastSeen ? new Date(event.lastSeen).toLocaleString() : "Not recorded"}
+                        {event.lastSeen ? <LocalTime value={event.lastSeen} /> : "Not recorded"}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -371,7 +372,7 @@ export default async function SandboxPage({
                   {index > 0 && <Separator />}
                   <div className="flex items-center justify-between gap-4 px-4 py-3">
                     <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
-                    <dd className="min-w-0 truncate text-right font-mono text-xs" title={label === "Storage" || label === "Network" ? undefined : value}>
+                    <dd className="min-w-0 truncate text-right font-mono text-xs" title={typeof value === "string" && label !== "Storage" && label !== "Network" ? value : undefined}>
                       {label === "Storage" ? (
                         <span className="inline-flex items-center justify-end gap-1">
                           <span>{value}</span>

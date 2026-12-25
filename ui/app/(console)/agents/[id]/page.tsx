@@ -15,7 +15,7 @@ import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/em
 import { Separator } from "@/components/ui/separator";
 import { CopyButton } from "@/components/copy-button";
 import { ChatsIcon, PencilSimpleIcon } from "@phosphor-icons/react/dist/ssr";
-import { formatRelativeTime } from "@/lib/relative-time";
+import { RelativeTime } from "@/components/local-time";
 import { AgentEnabledSwitch, AgentMarkdownCard, RemoveAgentButton } from "./agent-detail";
 import { getConsoleIdentity } from "@/lib/console-identity";
 import { attributionLabel } from "@/lib/credential-label";
@@ -73,7 +73,7 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
   const activity: [string, React.ReactNode][] = [
     ...(agent.threadCount !== undefined ? [["Threads", agent.threadCount.toLocaleString()] as [string, React.ReactNode]] : []),
     ...(agent.taskCount !== undefined ? [["Tasks", agent.taskCount.toLocaleString()] as [string, React.ReactNode]] : []),
-    ...(agent.lastActiveAt ? [["Last active", <span key="active" title={new Date(agent.lastActiveAt).toLocaleString()}>{formatRelativeTime(agent.lastActiveAt)}</span>] as [string, React.ReactNode]] : []),
+    ...(agent.lastActiveAt ? [["Last active", <RelativeTime key="active" value={agent.lastActiveAt} />] as [string, React.ReactNode]] : []),
   ];
   const hasInstructions = Boolean(agent.description || agent.systemPrompt || agent.verificationCommand);
   return <ConsoleLayout breadcrumb={breadcrumb}><article className="mx-auto flex w-full max-w-6xl flex-col gap-6">

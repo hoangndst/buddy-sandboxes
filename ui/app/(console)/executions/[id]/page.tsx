@@ -14,6 +14,7 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { gatewayGet } from "@/lib/gateway";
+import { LocalTime } from "@/components/local-time";
 
 export const instant = false;
 
@@ -58,9 +59,9 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     { label: "Resolved credential", value: <CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/>, wide: true },
     { label: "Exit code", value: String(execution.exitCode ?? "-") },
     { label: "Verification", value: execution.verificationPassed === undefined ? "-" : execution.verificationPassed ? "Passed" : "Failed" },
-    { label: "Created", value: new Date(execution.createdAt).toLocaleString() },
-    { label: "Started", value: execution.startedAt ? new Date(execution.startedAt).toLocaleString() : "-" },
-    { label: "Completed", value: execution.completedAt ? new Date(execution.completedAt).toLocaleString() : "-" },
+    { label: "Created", value: <LocalTime value={execution.createdAt} /> },
+    { label: "Started", value: execution.startedAt ? <LocalTime value={execution.startedAt} /> : "-" },
+    { label: "Completed", value: execution.completedAt ? <LocalTime value={execution.completedAt} /> : "-" },
     ...(execution.errorMessage ? [{ label: "Error", value: execution.errorMessage, wide: true }] : []),
     ...(execution.diffStat ? [{ label: "Diff", value: execution.diffStat, wide: true }] : []),
   ];

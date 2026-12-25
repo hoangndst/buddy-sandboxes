@@ -38,14 +38,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
 import { readGatewayError } from "@/lib/gateway-error";
 import { sandboxDisplayStatus } from "@/lib/sandbox-status";
+import { shortSandboxImage } from "@/lib/sandbox-image";
 import { toast } from "@/components/ui/toast";
 
 const sandboxTabs = ["overview", "runtime", "workspace", "sessions", "configuration"] as const;
 
 function shortImage(image?: string) {
   if (!image) return undefined;
-  const last = image.split("/").pop() || image;
-  return last.replace(/^buddy-sandboxes-/, "");
+  return shortSandboxImage(image);
 }
 
 export function SandboxDetail({

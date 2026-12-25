@@ -192,7 +192,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
               {busy && <Spinner data-icon="inline-start" />}
               {busy ? "Saving…" : skill ? "Save changes" : "Create skill"}
             </Button>
-            <Button type="button" className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>Cancel</Button>
+            <Button className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>Cancel</Button>
           </CardFooter>
         </Card>
       </div>
@@ -202,7 +202,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Saving…" : skill ? "Save changes" : "Create skill"}
           </Button>
-          <Button type="button" variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>Cancel</Button>
+          <Button variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>Cancel</Button>
         </div>
       </div>
     </form>

@@ -10,6 +10,8 @@ import {
   Plus,
   TerminalWindow,
 } from "@phosphor-icons/react";
+import { LocalTime } from "@/components/local-time";
+import { shortSandboxImage } from "@/lib/sandbox-image";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,18 +88,12 @@ function formatSandboxCredential(sandbox: SandboxListItem) {
 }
 
 function CreatedDate({ value }: { value?: string }) {
-  if (!value) return "-";
-  return (
-    <time dateTime={value} suppressHydrationWarning>
-      {new Date(value).toLocaleDateString()}
-    </time>
-  );
+  return <LocalTime value={value} variant="date" />;
 }
 
 function shortImage(image?: string) {
   if (!image) return "-";
-  const last = image.split("/").pop() || image;
-  return last.replace(/^buddy-sandboxes-/, "");
+  return shortSandboxImage(image);
 }
 
 function classifyPhase(sandbox: SandboxListItem): Exclude<PhaseFilter, "all"> | "other" {
