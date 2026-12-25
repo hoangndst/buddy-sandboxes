@@ -5,6 +5,8 @@ import type { NamespaceSummary } from "@/lib/session";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch, invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
 import { Copy, UserPlus, Trash, DotsThree, UserMinus, Crown, SignOut } from "@phosphor-icons/react";
+import { CopyButton } from "@/components/copy-button";
+import { formatRelativeTime } from "@/lib/relative-time";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,14 +30,16 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SettingsSkeleton } from "@/components/loading-content";
-import { Empty, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -49,6 +53,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "@/components/ui/toast";
 
 const memberRoles = { member: "Member", admin: "Admin" };
+const roleLabels = { ...memberRoles, owner: "Owner" };
 
 type Member = { userId: string; email: string; displayName?: string; role: string; createdAt: string };
 type Invitation = {
@@ -345,7 +350,10 @@ export function NamespaceSettings({
   if (status === "loading") return <SettingsSkeleton />;
   if (status === "failed")
     return (
-      <Empty>
+      <Empty className="border">
+        <EmptyHeader>
+          <EmptyTitle>Could not load namespace settings</EmptyTitle>
+        </EmptyHeader>
         <Button
           variant="outline"
           onClick={() => {
@@ -364,41 +372,52 @@ export function NamespaceSettings({
     (member.userId === userId || isOwner || (role === "admin" && member.role === "member"));
   const showActions = members.some(canRemove);
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-5">
+    <div className="flex min-w-0 flex-col gap-6">
       <Card>
-        <CardContent className="grid gap-3">
+        <CardHeader>
+          <CardTitle>General</CardTitle>
+          <CardDescription>Display name and namespace ID.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
           {canManage ? (
-            <form onSubmit={rename} className="flex flex-col gap-2 sm:flex-row sm:items-end">
-              <Field className="min-w-0">
-                <FieldLabel htmlFor="namespace-name">Display name</FieldLabel>
-                <Input
-                  id="namespace-name"
-                  value={displayName}
-                  placeholder={namespace}
-                  onChange={(event) => setDisplayName(event.target.value)}
-                  maxLength={80}
-                  disabled={busy !== ""}
-                />
-              </Field>
-              <Button
-                type="submit"
-                disabled={busy !== "" || !displayName.trim() || displayName.trim() === savedName}
-              >
-                {busy === "rename" ? "Saving…" : "Save changes"}
-              </Button>
+            <form onSubmit={rename} className="flex flex-col gap-4">
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="namespace-name">Display name</FieldLabel>
+                  <Input
+                    id="namespace-name"
+                    value={displayName}
+                    placeholder={namespace}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                    maxLength={80}
+                    disabled={busy !== ""}
+                  />
+                </Field>
+              </FieldGroup>
+              <div>
+                <Button
+                  type="submit"
+                  disabled={busy !== "" || !displayName.trim() || displayName.trim() === savedName}
+                >
+                  {busy === "rename" && <Spinner data-icon="inline-start" />}
+                  Save changes
+                </Button>
+              </div>
             </form>
           ) : (
-            <h2 className="text-sm font-medium wrap-anywhere">{savedName || namespace}</h2>
+            <p className="text-sm font-medium wrap-anywhere">{savedName || namespace}</p>
           )}
-          <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-            Namespace ID <code className="wrap-anywhere">{namespace}</code>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="text-sm text-muted-foreground">Namespace ID</span>
+            <code className="min-w-0 wrap-anywhere text-xs">{namespace}</code>
+            <CopyButton value={namespace} label="Namespace ID" />
           </div>
         </CardContent>
       </Card>
       <Card>
         <CardHeader className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>
-            Members <span className="text-muted-foreground">({members.length})</span>
+            Members <span className="font-mono text-xs tabular-nums text-muted-foreground">{members.length}</span>
           </CardTitle>
           {canManage && (
             <Dialog
@@ -417,7 +436,7 @@ export function NamespaceSettings({
                 <UserPlus data-icon="inline-start" aria-hidden="true" />
                 Invite member
               </DialogTrigger>
-              <DialogContent className="sm:max-w-md" showCloseButton={busy !== "invite"}>
+              <DialogContent className="max-h-[min(90dvh,40rem)] overflow-y-auto sm:max-w-md" showCloseButton={busy !== "invite"}>
                 <DialogHeader>
                   <DialogTitle>{createdInvite ? "Invitation link" : "Invite member"}</DialogTitle>
                   <DialogDescription className="wrap-anywhere">
@@ -452,48 +471,51 @@ export function NamespaceSettings({
                     </DialogFooter>
                   </>
                 ) : (
-                  <form onSubmit={invite} className="grid gap-4">
-                    <Field>
-                      <FieldLabel htmlFor="invite-email">Email address</FieldLabel>
-                      <Input
-                        id="invite-email"
-                        type="email"
-                        autoComplete="off"
-                        required
-                        disabled={!!busy}
-                        value={inviteEmail}
-                        onChange={(event) => setInviteEmail(event.target.value)}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor="invite-role">Role</FieldLabel>
-                      {isOwner ? (
-                        <Select
-                          items={memberRoles}
-                          value={inviteRole}
+                  <form onSubmit={invite} className="flex flex-col gap-4">
+                    <FieldGroup>
+                      <Field>
+                        <FieldLabel htmlFor="invite-email">Email address</FieldLabel>
+                        <Input
+                          id="invite-email"
+                          type="email"
+                          autoComplete="off"
+                          required
                           disabled={!!busy}
-                          onValueChange={(value) => value && setInviteRole(value)}
-                        >
-                          <SelectTrigger id="invite-role" className="w-full">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectGroup>
-                              <SelectItem value="member">{memberRoles.member}</SelectItem>
-                              <SelectItem value="admin">{memberRoles.admin}</SelectItem>
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                      ) : (
-                        <Input id="invite-role" readOnly value="Member" />
-                      )}
-                    </Field>
+                          value={inviteEmail}
+                          onChange={(event) => setInviteEmail(event.target.value)}
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="invite-role">Role</FieldLabel>
+                        {isOwner ? (
+                          <Select
+                            items={memberRoles}
+                            value={inviteRole}
+                            disabled={!!busy}
+                            onValueChange={(value) => value && setInviteRole(value)}
+                          >
+                            <SelectTrigger id="invite-role" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectGroup>
+                                <SelectItem value="member">{memberRoles.member}</SelectItem>
+                                <SelectItem value="admin">{memberRoles.admin}</SelectItem>
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <Input id="invite-role" readOnly value="Member" />
+                        )}
+                      </Field>
+                    </FieldGroup>
                     <DialogFooter>
                       <DialogClose render={<Button type="button" variant="outline" disabled={!!busy} />}>
                         Cancel
                       </DialogClose>
                       <Button type="submit" disabled={!!busy || !inviteEmail.trim()}>
-                        {busy ? "Creating…" : "Create invite link"}
+                        {busy === "invite" && <Spinner data-icon="inline-start" />}
+                        Create invite link
                       </Button>
                     </DialogFooter>
                   </form>
@@ -502,14 +524,15 @@ export function NamespaceSettings({
             </Dialog>
           )}
         </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-5">
+        <CardContent className="flex flex-col gap-5">
           {members.length ? (
-            <Table aria-label="Members">
+            <div className="min-w-0 overflow-x-auto border">
+            <Table aria-label="Members" className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Member</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead className="hidden sm:table-cell">Joined</TableHead>
+                  <TableHead className="w-full min-w-0">Member</TableHead>
+                  <TableHead className="w-24 sm:w-32">Role</TableHead>
+                  <TableHead className="hidden w-24 md:table-cell">Joined</TableHead>
                   {showActions && (
                     <TableHead className="w-10">
                       <span className="sr-only">Actions</span>
@@ -522,14 +545,13 @@ export function NamespaceSettings({
                   const self = member.userId === userId;
                   return (
                     <TableRow key={member.userId}>
-                      <TableCell className="whitespace-normal wrap-anywhere">
-                        <span className="font-medium">{member.displayName || member.email}</span>
-                        {self && <span className="text-muted-foreground"> (you)</span>}
+                      <TableCell className="min-w-0 whitespace-normal">
+                        <span className="block break-words font-medium" title={member.displayName || member.email}>{member.displayName || member.email}{self ? " (you)" : ""}</span>
                         {member.displayName && (
-                          <span className="block text-muted-foreground">{member.email}</span>
+                          <span className="block min-w-0 text-muted-foreground" title={member.email}>{member.email.includes("@") ? <>{member.email.slice(0, member.email.lastIndexOf("@"))}<wbr />@{member.email.slice(member.email.lastIndexOf("@") + 1)}</> : member.email}</span>
                         )}
                       </TableCell>
-                      <TableCell className="capitalize">
+                      <TableCell>
                         {isOwner && !self && member.role !== "owner" ? (
                           <Select
                             items={memberRoles}
@@ -552,11 +574,11 @@ export function NamespaceSettings({
                             </SelectContent>
                           </Select>
                         ) : (
-                          member.role
+                          roleLabels[member.role as keyof typeof roleLabels] ?? member.role
                         )}
                       </TableCell>
-                      <TableCell className="hidden text-muted-foreground sm:table-cell">
-                        {new Date(member.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}
+                      <TableCell className="hidden text-muted-foreground md:table-cell" title={new Date(member.createdAt).toLocaleString()}>
+                        {formatRelativeTime(member.createdAt) || "-"}
                       </TableCell>
                       {showActions && (
                         <TableCell>
@@ -574,29 +596,31 @@ export function NamespaceSettings({
                               >
                                 <DotsThree aria-hidden="true" />
                               </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                {isOwner && !self && (
-                                  <DropdownMenuItem onClick={() => setTransferTarget(member)}>
-                                    <Crown aria-hidden="true" />
-                                    Transfer ownership
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onClick={() => setRemoveTarget(member)}
-                                >
-                                  {self ? (
-                                    <>
-                                      <SignOut aria-hidden="true" />
-                                      Leave namespace
-                                    </>
-                                  ) : (
-                                    <>
-                                      <UserMinus aria-hidden="true" />
-                                      Remove member
-                                    </>
+                              <DropdownMenuContent align="end" className="w-max min-w-44">
+                                <DropdownMenuGroup>
+                                  {isOwner && !self && (
+                                    <DropdownMenuItem onClick={() => setTransferTarget(member)}>
+                                      <Crown aria-hidden="true" />
+                                      Transfer ownership
+                                    </DropdownMenuItem>
                                   )}
-                                </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    variant="destructive"
+                                    onClick={() => setRemoveTarget(member)}
+                                  >
+                                    {self ? (
+                                      <>
+                                        <SignOut aria-hidden="true" />
+                                        Leave namespace
+                                      </>
+                                    ) : (
+                                      <>
+                                        <UserMinus aria-hidden="true" />
+                                        Remove member
+                                      </>
+                                    )}
+                                  </DropdownMenuItem>
+                                </DropdownMenuGroup>
                               </DropdownMenuContent>
                             </DropdownMenu>
                           )}
@@ -607,25 +631,29 @@ export function NamespaceSettings({
                 })}
               </TableBody>
             </Table>
+            </div>
           ) : (
-            <Empty>
-              <EmptyTitle>No members</EmptyTitle>
+            <Empty className="border">
+              <EmptyHeader>
+                <EmptyTitle>No members</EmptyTitle>
+              </EmptyHeader>
             </Empty>
           )}
           {canManage && pendingInvitations.length > 0 && (
-            <section className="grid min-w-0 gap-2">
+            <section className="flex min-w-0 flex-col gap-2">
               <h2 className="text-sm font-medium">Pending invitations</h2>
-              <Table aria-label="Pending invitations">
+              <div className="min-w-0 overflow-x-auto border">
+              <Table aria-label="Pending invitations" className="table-fixed">
                 <TableBody>
                   {pendingInvitations.map((item) => (
                     <TableRow key={item.id}>
-                      <TableCell className="whitespace-normal wrap-anywhere">
-                        {item.invitedEmail}
-                        <span className="block text-muted-foreground">
-                          Expires {new Date(item.expiresAt).toLocaleString()}
+                      <TableCell className="min-w-0 w-full whitespace-normal">
+                        <span className="block min-w-0" title={item.invitedEmail}>{item.invitedEmail.includes("@") ? <>{item.invitedEmail.slice(0, item.invitedEmail.lastIndexOf("@"))}<wbr />@{item.invitedEmail.slice(item.invitedEmail.lastIndexOf("@") + 1)}</> : item.invitedEmail}</span>
+                        <span className="block text-muted-foreground" title={new Date(item.expiresAt).toLocaleString()}>
+                          Expires {formatRelativeTime(item.expiresAt) || new Date(item.expiresAt).toLocaleString()}
                         </span>
                       </TableCell>
-                      <TableCell className="capitalize">{item.role}</TableCell>
+                      <TableCell>{roleLabels[item.role as keyof typeof roleLabels] ?? item.role}</TableCell>
                       <TableCell className="text-right">
                         {(isOwner || item.role === "member") && (
                           <Button
@@ -642,6 +670,7 @@ export function NamespaceSettings({
                   ))}
                 </TableBody>
               </Table>
+              </div>
             </section>
           )}
         </CardContent>
@@ -649,13 +678,13 @@ export function NamespaceSettings({
       {isOwner && (
         <>
           <Card>
-            <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="grid gap-1">
-                <CardTitle>Delete namespace</CardTitle>
-                <CardDescription>
-                  Permanently remove all resources and memberships in this namespace.
-                </CardDescription>
-              </div>
+            <CardHeader>
+              <CardTitle>Delete namespace</CardTitle>
+              <CardDescription>
+                Permanently remove all resources and memberships in this namespace.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
               <Button variant="destructive" disabled={!!busy} onClick={() => setDeleteOpen(true)}>
                 <Trash aria-hidden="true" data-icon="inline-start" />
                 Delete namespace

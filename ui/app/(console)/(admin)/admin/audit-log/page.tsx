@@ -31,7 +31,7 @@ export default async function AdminAuditPage({
         {namespace ? (
           <AuditLog key={namespace} namespace={namespace} namespaces={options} />
         ) : (
-          <Empty>
+          <Empty className="border">
             <EmptyHeader>
               <EmptyTitle>No namespaces available</EmptyTitle>
             </EmptyHeader>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -32,6 +32,11 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import {
   Select,
   SelectContent,
   SelectGroup,
@@ -40,6 +45,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -243,7 +249,19 @@ export function ThreadsBrowser({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [collapsed, setCollapsed] = useState(false);
+  const collapsedPreference = useRef<boolean | null>(null);
   const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 768px) and (max-width: 1023px)");
+    const apply = () => {
+      if (collapsedPreference.current !== null) return;
+      setCollapsed(media.matches);
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, []);
 
   const displayedAgentId = isPending && pendingAgentId ? pendingAgentId : selectedAgentId;
   const displayedAgent = agents.find((a) => a.id === displayedAgentId) ?? activeAgent;
@@ -257,18 +275,18 @@ export function ThreadsBrowser({
   };
 
   return (
-    <div className="flex min-h-[calc(100svh-3.5rem)] w-full flex-col md:flex-row">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col md:flex-row">
       {/* Collapsible agent rail */}
       <aside
         aria-label="Agents"
         className={cn(
-          "flex shrink-0 flex-col border-b transition-[width] duration-150 md:border-r md:border-b-0",
+          "flex shrink-0 flex-col transition-[width] duration-150 md:min-h-0",
           collapsed ? "md:w-14" : "md:w-56",
         )}
       >
         <div
           className={cn(
-            "flex items-center px-3 py-2.5 md:border-b",
+            "flex h-12 shrink-0 items-center px-3",
             collapsed ? "md:justify-center md:px-2" : "justify-between",
           )}
         >
@@ -296,31 +314,34 @@ export function ThreadsBrowser({
               size="icon-xs"
               aria-label={collapsed ? "Expand agents panel" : "Collapse agents panel"}
               className="hidden text-muted-foreground md:inline-flex"
-              onClick={() => setCollapsed((v) => !v)}
+              onClick={() =>
+                setCollapsed((value) => {
+                  const next = !value;
+                  collapsedPreference.current = next;
+                  return next;
+                })
+              }
             >
               <SidebarSimpleIcon />
             </Button>
           </div>
         </div>
 
-        <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
+        <Separator className="hidden md:block" />
+        <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
           {agents.map((agent) => {
             const active = displayedAgentId === agent.id;
             const count = agent.id === selectedAgentId ? total : countsByAgent.get(agent.id);
             return (
-              <button
+              <Button
                 key={agent.id}
                 type="button"
+                size="sm"
+                variant={active ? "secondary" : "ghost"}
                 title={collapsed ? agent.name : undefined}
                 aria-current={active ? "true" : undefined}
                 onClick={() => selectAgent(agent.id)}
-                className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted",
-                  collapsed && "md:justify-center md:px-1.5",
-                  active
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground",
-                )}
+                className={cn("shrink-0 justify-start text-left", collapsed && "md:justify-center")}
               >
                 <span className="flex size-5 shrink-0 items-center justify-center">
                   <HarnessIcon id={agent.harnessId} />
@@ -337,25 +358,27 @@ export function ThreadsBrowser({
                     )}
                   </>
                 )}
-              </button>
+              </Button>
             );
           })}
         </nav>
       </aside>
+      <Separator className="md:hidden" />
+      <Separator orientation="vertical" className="hidden md:block" />
 
       {/* Main threads pane */}
-      <section className="flex min-w-0 flex-1 flex-col bg-background">
-        <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <header className="flex min-h-12 shrink-0 flex-col items-stretch gap-2 px-4 py-2 lg:h-12 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-3 lg:py-0">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex size-5 shrink-0 items-center justify-center">
                 <HarnessIcon id={displayedAgent.harnessId} />
               </span>
               <div className="min-w-0">
-                <h1 className="truncate text-sm font-medium leading-tight">
+                <h1 className="wrap-anywhere text-sm font-medium leading-tight" title={displayedAgent.name}>
                   {displayedAgent.name}
                 </h1>
-                <p className="flex flex-wrap items-center gap-2 truncate text-xs text-muted-foreground">
+                <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-none text-muted-foreground">
                   <span>{harnessNames[displayedAgent.harnessId] || displayedAgent.harnessId}</span>
                   {displayedAgent.modelName && (
                     <span className="font-mono text-muted-foreground/80">
@@ -370,7 +393,7 @@ export function ThreadsBrowser({
               <h1 className="text-sm font-medium leading-tight">Threads</h1>
             </div>
           )}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {displayedAgent && (
               <Link
                 href={`/agents/${encodeURIComponent(displayedAgent.id)}`}
@@ -385,18 +408,21 @@ export function ThreadsBrowser({
             />
           </div>
         </header>
+        <Separator />
 
-        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
-          <div className="relative min-w-0 flex-1 sm:max-w-xs">
-            <MagnifyingGlassIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
+        <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+          <InputGroup className="w-full sm:max-w-xs">
+            <InputGroupAddon>
+              <MagnifyingGlassIcon aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="search"
               aria-label="Filter threads"
-              placeholder="Search threads..."
+              placeholder="Search threads"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="h-8 pl-8 text-xs"
             />
-          </div>
+          </InputGroup>
           <Tabs
             value={filter}
             onValueChange={(v) =>
@@ -416,6 +442,7 @@ export function ThreadsBrowser({
             </TabsList>
           </Tabs>
         </div>
+        <Separator />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {isPending ? (
@@ -444,13 +471,13 @@ export function ThreadsBrowser({
                   key={t.id}
                   href={"/threads/" + encodeURIComponent(t.id)}
                   prefetch={false}
-                  className="flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-muted/40"
+                  className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium leading-tight">
+                    <p className="wrap-anywhere text-sm font-medium leading-tight" title={t.title?.trim() || "Untitled thread"}>
                       {t.title?.trim() || "Untitled thread"}
                     </p>
-                    <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                    <p className="mt-0.5 wrap-anywhere font-mono text-xs text-muted-foreground" title={t.workspaceName || t.id}>
                       {t.workspaceName || t.id}
                     </p>
                   </div>

@@ -2,6 +2,7 @@ import { getConsoleIdentity, namespaceDisplayName } from "@/lib/console-identity
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
+import { Separator } from "@/components/ui/separator";
 import { NamespaceSettings } from "./namespace-settings";
 import { getSession } from "@/lib/session";
 
@@ -18,10 +19,11 @@ export default async function NamespaceSettingsPage() {
   const role = identity?.activeNamespaceRole ?? "member";
   return (
     <ConsoleLayout>
-      <div className="mx-auto w-full max-w-3xl">
-        <header className="mb-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+        <header>
           <h1 className="text-3xl font-medium tracking-tight">Namespace settings</h1>
         </header>
+        <Separator />
         <NamespaceSettings
           key={namespace + role}
           namespace={namespace}

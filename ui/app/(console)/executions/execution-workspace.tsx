@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "cn";
 
@@ -54,12 +53,12 @@ export function ExecutionWorkspace({
       onOpenChange={setDetailsOpen}
       className={cn(
         "grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(18rem,1fr)] gap-x-4 gap-y-2 overflow-y-auto lg:grid-rows-[auto_minmax(0,1fr)] lg:overflow-hidden",
-        detailsOpen ? "lg:grid-cols-[minmax(0,1fr)_18rem]" : "lg:grid-cols-1",
+        detailsOpen ? "xl:grid-cols-[minmax(0,1fr)_18rem]" : "xl:grid-cols-1",
       )}
     >
       <Tabs value={selectedTab} onValueChange={changeTab} className="contents">
         <div className="col-span-full flex min-w-0 items-center justify-between gap-2">
-          <TabsList className="min-w-0 max-w-full shrink overflow-x-auto">
+          <TabsList className="min-w-0 max-w-full shrink overflow-x-auto [&>*]:shrink-0">
             <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="response">Response</TabsTrigger>
             <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -67,7 +66,7 @@ export function ExecutionWorkspace({
           </TabsList>
           <div className="shrink-0">
             <Sheet>
-              <SheetTrigger render={<Button type="button" variant="outline" size="sm" className="lg:hidden" />}>
+              <SheetTrigger render={<Button type="button" variant="outline" size="sm" className="xl:hidden" />}>
                 <Info data-icon="inline-start" aria-hidden="true" />
                 Details
               </SheetTrigger>
@@ -82,7 +81,7 @@ export function ExecutionWorkspace({
               </SheetContent>
             </Sheet>
             {!detailsOpen && (
-              <CollapsibleTrigger render={<Button type="button" variant="outline" size="sm" className="hidden lg:inline-flex" />}>
+              <CollapsibleTrigger render={<Button type="button" variant="outline" size="sm" className="hidden xl:inline-flex" />}>
                 <Info data-icon="inline-start" aria-hidden="true" />
                 Details
               </CollapsibleTrigger>
@@ -103,7 +102,7 @@ export function ExecutionWorkspace({
         )}
       </Tabs>
       {detailsOpen && (
-        <CollapsibleContent className="hidden min-h-0 min-w-0 overflow-hidden lg:col-start-2 lg:row-start-2 lg:block">
+        <CollapsibleContent className="hidden min-h-0 min-w-0 overflow-hidden xl:col-start-2 xl:row-start-2 xl:block">
           <aside className="h-full min-w-0">
             <Card className="flex h-full min-h-0 min-w-0 flex-col">
               <CardHeader className="flex flex-row items-start justify-between gap-2">
@@ -125,15 +124,13 @@ export function ExecutionWorkspace({
 
 function ExecutionDetailTable({ details }: { details: Detail[] }) {
   return (
-    <Table className="table-fixed">
-      <TableBody>
-        {details.map(({ label, value, wide }) => (
-          <TableRow key={label}>
-            <TableCell className={cn("w-1/2 pl-0 text-muted-foreground", wide && "align-top")}>{label}</TableCell>
-            <TableCell className="w-1/2 min-w-0 whitespace-normal break-words pr-0 text-right [overflow-wrap:anywhere]">{value}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <dl className="flex flex-col gap-3 text-sm">
+      {details.map(({ label, value, wide }) => (
+        <div key={label} className={cn("flex gap-3", wide ? "flex-col" : "items-start justify-between")}>
+          <dt className="shrink-0 text-muted-foreground">{label}</dt>
+          <dd className={cn("min-w-0 wrap-anywhere", !wide && "text-right")}>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

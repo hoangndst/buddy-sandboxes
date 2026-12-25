@@ -2,19 +2,29 @@
 import Link from "next/link";
 import type { ComponentProps } from "react";
 import {
+  ArchiveIcon,
   CheckCircleIcon,
   ClockIcon,
+  MinusCircleIcon,
+  PauseCircleIcon,
+  ProhibitIcon,
+  QuestionIcon,
   SpinnerIcon,
   XCircleIcon,
-  PauseCircleIcon,
 } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { statusPresentation } from "@/lib/status";
+
+function statusKey(status?: string | null) {
+  return (status?.trim() || "").toLowerCase().replace(/[\s_-]+/g, "");
+}
+
 export function StatusIcon({
   status,
   ...props
 }: { status?: string | null } & ComponentProps<typeof CheckCircleIcon>) {
   const kind = statusPresentation(status).kind;
+  const key = statusKey(status);
   const Icon =
     kind === "running"
       ? SpinnerIcon
@@ -26,8 +36,14 @@ export function StatusIcon({
             ? XCircleIcon
             : kind === "paused"
               ? PauseCircleIcon
-              : null;
-  return Icon ? (
+              : key === "disabled"
+                ? ProhibitIcon
+                : key === "archived"
+                  ? ArchiveIcon
+                  : key === "skipped"
+                    ? MinusCircleIcon
+                    : QuestionIcon;
+  return (
     <Icon
       aria-hidden="true"
       {...props}
@@ -37,7 +53,7 @@ export function StatusIcon({
           : undefined
       }
     />
-  ) : null;
+  );
 }
 export function StatusBadge({
   status,

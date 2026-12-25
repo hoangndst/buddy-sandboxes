@@ -407,14 +407,14 @@ export function SandboxLogs({
             <TextSkeleton label="Loading pod events" />
           ) : diagnostics?.events?.length ? (
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Reason</TableHead>
-                    <TableHead>Message</TableHead>
-                    <TableHead className="text-right">Count</TableHead>
-                    <TableHead>Last seen</TableHead>
+                    <TableHead className="w-20">Type</TableHead>
+                    <TableHead className="w-full min-w-0">Reason</TableHead>
+                    <TableHead className="hidden w-64 md:table-cell">Message</TableHead>
+                    <TableHead className="w-16 text-right">Count</TableHead>
+                    <TableHead className="hidden w-36 sm:table-cell">Last seen</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -427,14 +427,14 @@ export function SandboxLogs({
                           {event.type || "Normal"}
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-xs">{event.reason}</TableCell>
-                      <TableCell className="max-w-xl break-words whitespace-normal">
+                      <TableCell className="min-w-0 whitespace-normal font-mono text-xs wrap-anywhere">{event.reason}</TableCell>
+                      <TableCell className="hidden max-w-xl break-words whitespace-normal md:table-cell">
                         {event.message}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
                         {event.count}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                      <TableCell className="hidden whitespace-nowrap text-xs text-muted-foreground sm:table-cell">
                         {formatTimestamp(event.lastSeen)}
                       </TableCell>
                     </TableRow>

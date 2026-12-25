@@ -341,7 +341,7 @@ export function ExecutionActivity({
             {rows.map(([key, frame]) => (
               <div key={key} className="space-y-1">
                 <p className="text-xs text-muted-foreground">
-                  Event #{frame.seq} · {frame.type}
+                  Event #{frame.seq}: {frame.type}
                 </p>
                 <CodeBlock size="sm">
                   <CodeBlockContent wrap className="max-h-48">
@@ -559,7 +559,7 @@ export function ExecutionActivity({
               <StatusBadge
                 key={key}
                 status={d.decision || "submitted"}
-                label={shortTarget ? `${decision} · ${shortTarget}` : decision}
+                label={shortTarget ? `${decision}: ${shortTarget}` : decision}
               />
             );
           }

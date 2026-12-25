@@ -10,7 +10,7 @@ import { readGatewayError } from "@/lib/gateway-error";
 import { attributionLabel, type Attribution } from "@/lib/credential-label";
 import { formatApiModeLabel, type DiscoveredCapabilities } from "@/lib/api-mode-compat";
 import Image from "next/image";
-import { DotsThreeIcon, EyeIcon, EyeSlashIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { GithubMark } from "@/components/icons/github-mark";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -19,11 +19,16 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
+import { formatRelativeTime } from "@/lib/relative-time";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CopyButton } from "@/components/copy-button";
 
-type Credential = Attribution & { id: string; service: string; name?: string; scope: string; repository?: string; baseUrl?: string; defaultModel?: string; authType?: string; apiMode?: string; discoveredCapabilities?: DiscoveredCapabilities; requestsPerMinute?: number; tokensPerMinute?: number; maxConcurrent?: number; updatedAt: string };
+type Credential = Attribution & { id: string; service: string; name?: string; scope: string; repository?: string; baseUrl?: string; defaultModel?: string; authType?: string; apiMode?: string; discoveredCapabilities?: DiscoveredCapabilities; requestsPerMinute?: number; tokensPerMinute?: number; maxConcurrent?: number; lastUsedAt?: string | null; expiresAt?: string | null; updatedAt: string };
 type CredentialErrors = Partial<Record<"name" | "value" | "baseUrl" | "defaultModel" | "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent" | "repository" | "gitValue", string>>;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 
@@ -44,6 +49,16 @@ function credentialTypeLabel(item: Credential): string {
   if (item.service === "anthropic") return "Anthropic";
   if (item.service === "github") return "GitHub";
   return item.service;
+}
+
+// expiryBadge flags credentials that have expired or will expire within two weeks.
+function expiryBadge(expiresAt: string) {
+  const time = Date.parse(expiresAt);
+  if (!Number.isFinite(time)) return null;
+  const remainingDays = Math.ceil((time - Date.now()) / (24 * 60 * 60 * 1000));
+  if (remainingDays <= 0) return <Badge variant="destructive">Expired</Badge>;
+  if (remainingDays <= 14) return <Badge variant="outline">{`In ${remainingDays}d`}</Badge>;
+  return null;
 }
 
 function utf8Length(value: string) {
@@ -139,6 +154,8 @@ function validateLimit(value: string) {
 
 export function CredentialsConsole({ canManageNamespace = false }: { canManageNamespace?: boolean }) {
   const [items, setItems] = useState<Credential[] | null>();
+  const [agentUsage, setAgentUsage] = useState<Record<string, number>>({});
+  const [kind, setKind] = useState<"provider" | "git">("provider");
   const [service, setService] = useState("openai");
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
@@ -200,10 +217,31 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
     });
   };
 
+  useEffect(() => {
+    let current = true;
+    gatewayClientFetch("/api/gateway/agents", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data = (await response.json()) as { agents?: { credentialId?: string | null }[] };
+        if (!current) return;
+        const counts: Record<string, number> = {};
+        for (const agent of data.agents ?? []) {
+          if (agent.credentialId) counts[agent.credentialId] = (counts[agent.credentialId] ?? 0) + 1;
+        }
+        setAgentUsage(counts);
+      })
+      .catch(() => {});
+    return () => { current = false; };
+  }, []);
+
+  const providerCount = useMemo(() => (items ?? []).filter((item) => !item.repository).length, [items]);
+  const gitCount = useMemo(() => (items ?? []).filter((item) => Boolean(item.repository)).length, [items]);
+
   const filteredItems = useMemo(() => {
     if (!items) return items;
     const term = search.trim().toLowerCase();
     return items.filter((item) => {
+      if (kind === "git" ? !item.repository : item.repository) return false;
       if (serviceFilter !== "all" && item.service !== serviceFilter) return false;
       if (!term) return true;
       return [item.name, item.id, item.service, item.defaultModel, item.baseUrl, item.repository]
@@ -212,7 +250,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
         .toLowerCase()
         .includes(term);
     });
-  }, [items, search, serviceFilter]);
+  }, [items, search, serviceFilter, kind]);
 
   function clearProviderError(key: keyof CredentialErrors) {
     setProviderErrors((current) => {
@@ -420,7 +458,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    <Dialog open={providerOpen} onOpenChange={(open) => { setProviderOpen(open); if (!open) { setProviderErrors({}); setShowProviderValue(false); } }}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Provider credentials</DialogTitle><DialogDescription>Stored encrypted; never shown again after saving.</DialogDescription></DialogHeader><form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={saveProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
+    <Dialog open={providerOpen} onOpenChange={(open) => { setProviderOpen(open); if (!open) { setProviderErrors({}); setShowProviderValue(false); } }}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:w-[calc(100%-2rem)] sm:max-w-2xl"><DialogHeader><DialogTitle>Provider credentials</DialogTitle><DialogDescription>Stored encrypted; never shown again after saving.</DialogDescription></DialogHeader><form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={saveProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel htmlFor="provider-service">API type</FieldLabel><Select value={service} onValueChange={(next) => { if (next) setService(next); }}><SelectTrigger id="provider-service" className="w-full"><SelectValue>{service === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI-compatible</>}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI-compatible</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem></SelectGroup></SelectContent></Select></Field>
       <Field data-invalid={Boolean(providerErrors.name)}><FieldLabel htmlFor="provider-name">Credential name *</FieldLabel><Input id="provider-name" value={name} onChange={(event) => { setName(event.target.value); clearProviderError("name"); }} maxLength={63} placeholder="openai-primary" required aria-invalid={Boolean(providerErrors.name)}/>{providerErrors.name && <FieldDescription className="text-destructive">{providerErrors.name}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(providerErrors.value)}><FieldLabel htmlFor="provider-value">API key *</FieldLabel><div className="relative"><Input id="provider-value" className="pr-9" type={showProviderValue ? "text" : "password"} autoComplete="new-password" value={value} onChange={(event) => { setValue(event.target.value); clearProviderError("value"); }} required aria-invalid={Boolean(providerErrors.value)}/><Button type="button" variant="ghost" size="icon-xs" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-label={showProviderValue ? "Hide API key" : "Show API key"} onClick={() => setShowProviderValue((v) => !v)}>{showProviderValue ? <EyeSlashIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}</Button></div><FieldDescription className={providerErrors.value ? "text-destructive" : undefined}>{providerErrors.value || "Stored encrypted; never shown again."}</FieldDescription></Field>
@@ -429,13 +467,13 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       {service === "openai" && <Field><FieldLabel htmlFor="provider-api-mode">API mode</FieldLabel><Select items={{ auto: "Auto (recommended)", responses: "Responses API", chat_completions: "Chat Completions" }} value={apiMode} onValueChange={(next) => { if (next) setApiMode(next); }}><SelectTrigger id="provider-api-mode" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="auto">Auto (recommended)</SelectItem><SelectItem value="responses">Responses API</SelectItem><SelectItem value="chat_completions">Chat Completions</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>Auto discovers endpoint support in the background and selects the best mode per runtime.</FieldDescription></Field>}
       <Field><FieldLabel htmlFor="provider-auth-type">Authentication type (optional)</FieldLabel><Input id="provider-auth-type" value={authType} onChange={(event) => setAuthType(event.target.value)} placeholder="For compatible providers"/></Field>
       <div className="grid gap-4 sm:grid-cols-3">{[["provider-rpm", "Requests / min", requestsPerMinute, setRequestsPerMinute, "requestsPerMinute"], ["provider-tpm", "Tokens / min", tokensPerMinute, setTokensPerMinute, "tokensPerMinute"], ["provider-concurrent", "Concurrent jobs", maxConcurrent, setMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(providerErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearProviderError(key); }} aria-invalid={Boolean(providerErrors[key])}/>{providerErrors[key] && <FieldDescription className="text-destructive">{providerErrors[key]}</FieldDescription>}</Field>; })}</div>
-      </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setProviderOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save provider key"}</Button></DialogFooter></form></DialogContent></Dialog>
-    <Dialog open={gitOpen} onOpenChange={(open) => { setGitOpen(open); if (!open) { setGitErrors({}); setShowGitValue(false); } }}><DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Git token</DialogTitle><DialogDescription>Use a token with access to this repository. Stored encrypted; never shown again.</DialogDescription></DialogHeader><form noValidate onSubmit={saveGit}><FieldGroup>
+      </FieldGroup></div><Separator /><DialogFooter className="pt-4"><Button type="button" variant="outline" onClick={() => setProviderOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving" : "Save provider key"}</Button></DialogFooter></form></DialogContent></Dialog>
+    <Dialog open={gitOpen} onOpenChange={(open) => { setGitOpen(open); if (!open) { setGitErrors({}); setShowGitValue(false); } }}><DialogContent className="max-h-[min(90dvh,40rem)] overflow-y-auto sm:max-w-lg"><DialogHeader><DialogTitle>Git token</DialogTitle><DialogDescription>Use a token with access to this repository. Stored encrypted; never shown again.</DialogDescription></DialogHeader><form noValidate onSubmit={saveGit}><FieldGroup>
       <Field data-invalid={Boolean(gitErrors.repository)}><FieldLabel htmlFor="git-repository">Repository URL *</FieldLabel><Input id="git-repository" type="text" inputMode="url" value={repository} onChange={(event) => { setRepository(event.target.value); clearGitError("repository"); }} placeholder="https://github.com/owner/repository" required aria-invalid={Boolean(gitErrors.repository)}/>{gitErrors.repository && <FieldDescription className="text-destructive">{gitErrors.repository}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(gitErrors.gitValue)}><FieldLabel htmlFor="git-value">Git credential *</FieldLabel><div className="relative"><Input id="git-value" className="pr-9" type={showGitValue ? "text" : "password"} autoComplete="new-password" value={gitValue} onChange={(event) => { setGitValue(event.target.value); clearGitError("gitValue"); }} required aria-invalid={Boolean(gitErrors.gitValue)}/><Button type="button" variant="ghost" size="icon-xs" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-label={showGitValue ? "Hide Git credential" : "Show Git credential"} onClick={() => setShowGitValue((v) => !v)}>{showGitValue ? <EyeSlashIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}</Button></div><FieldDescription className={gitErrors.gitValue ? "text-destructive" : undefined}>{gitErrors.gitValue || "Stored encrypted; never shown again."}</FieldDescription></Field>
-      <DialogFooter><Button type="button" variant="outline" onClick={() => setGitOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save Git credential"}</Button></DialogFooter>
+      <DialogFooter><Button type="button" variant="outline" onClick={() => setGitOpen(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving" : "Save Git credential"}</Button></DialogFooter>
     </FieldGroup></form></DialogContent></Dialog>
-    <Dialog open={Boolean(editing)} onOpenChange={(open) => { if (!open) { setEditing(null); setEditValue(""); setEditErrors({}); setShowEditValue(false); } }}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>Edit provider credential</DialogTitle><DialogDescription>Leave the key blank to keep the current one.</DialogDescription></DialogHeader>{editing && <form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={updateProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
+    <Dialog open={Boolean(editing)} onOpenChange={(open) => { if (!open) { setEditing(null); setEditValue(""); setEditErrors({}); setShowEditValue(false); } }}><DialogContent className="flex max-h-[min(90dvh,52rem)] flex-col overflow-hidden sm:w-[calc(100%-2rem)] sm:max-w-2xl"><DialogHeader><DialogTitle>Edit provider credential</DialogTitle><DialogDescription>Leave the key blank to keep the current one.</DialogDescription></DialogHeader>{editing && <form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={updateProvider}><div className="min-h-0 flex-1 overflow-y-auto pr-2"><FieldGroup className="pb-4">
       <Field><FieldLabel>API type</FieldLabel><div className="flex h-9 items-center gap-2 border bg-muted/40 px-3 text-sm">{editing.service === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>{credentialTypeLabel(editing)}</>}</div></Field>
       <Field data-invalid={Boolean(editErrors.name)}><FieldLabel htmlFor="edit-provider-name">Credential name *</FieldLabel><Input id="edit-provider-name" value={editName} onChange={(event) => { setEditName(event.target.value); clearEditError("name"); }} maxLength={63} required aria-invalid={Boolean(editErrors.name)}/>{editErrors.name && <FieldDescription className="text-destructive">{editErrors.name}</FieldDescription>}</Field>
       <Field data-invalid={Boolean(editErrors.value)}><FieldLabel htmlFor="edit-provider-value">Rotate secret key (optional)</FieldLabel><div className="relative"><Input id="edit-provider-value" className="pr-9" type={showEditValue ? "text" : "password"} autoComplete="new-password" value={editValue} onChange={(event) => { setEditValue(event.target.value); clearEditError("value"); }} placeholder="Leave blank to keep the current key" aria-invalid={Boolean(editErrors.value)}/><Button type="button" variant="ghost" size="icon-xs" className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-label={showEditValue ? "Hide secret key" : "Show secret key"} onClick={() => setShowEditValue((v) => !v)}>{showEditValue ? <EyeSlashIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}</Button></div>{editErrors.value && <FieldDescription className="text-destructive">{editErrors.value}</FieldDescription>}</Field>
@@ -445,39 +483,54 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       {editing.service === "openai" && <div className="flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={testingProvider || busy} onClick={() => void testProvider()}>{testingProvider ? "Testing…" : "Test saved connection"}</Button>{providerTest ? <><Badge variant={providerTest.connection === "reachable" ? "outline" : "destructive"}>Connection: {providerStatusLabel(providerTest.connection)}</Badge><Badge variant={providerTest.authentication === "rejected" ? "destructive" : "outline"}>Key: {providerStatusLabel(providerTest.authentication)}</Badge><Badge variant={providerTest.chatCompletions === "unsupported" ? "destructive" : "outline"}>Chat: {providerStatusLabel(providerTest.chatCompletions)}</Badge><Badge variant={providerTest.responsesApi === "unsupported" ? "destructive" : "outline"}>Responses: {providerStatusLabel(providerTest.responsesApi)}</Badge></> : editing.discoveredCapabilities && <><Badge variant={editing.discoveredCapabilities.chatCompletions === "unsupported" ? "destructive" : "outline"}>Chat: {providerStatusLabel(editing.discoveredCapabilities.chatCompletions ?? "unknown")}</Badge><Badge variant={editing.discoveredCapabilities.responsesApi === "unsupported" ? "destructive" : "outline"}>Responses: {providerStatusLabel(editing.discoveredCapabilities.responsesApi ?? "unknown")}</Badge></>}</div>}
       <Field><FieldLabel htmlFor="edit-provider-auth-type">Authentication type (optional)</FieldLabel><Input id="edit-provider-auth-type" value={editAuthType} onChange={(event) => setEditAuthType(event.target.value)} placeholder="Leave blank to clear"/></Field>
       <div className="grid gap-4 sm:grid-cols-3">{[["edit-provider-rpm", "Requests / min", editRpm, setEditRpm, "requestsPerMinute"], ["edit-provider-tpm", "Tokens / min", editTpm, setEditTpm, "tokensPerMinute"], ["edit-provider-concurrent", "Concurrent jobs", editMaxConcurrent, setEditMaxConcurrent, "maxConcurrent"]].map(([id, label, fieldValue, setFieldValue, errorKey]) => { const key = String(errorKey) as "requestsPerMinute" | "tokensPerMinute" | "maxConcurrent"; return <Field key={String(id)} data-invalid={Boolean(editErrors[key])}><FieldLabel htmlFor={String(id)}>{String(label)}</FieldLabel><Input id={String(id)} type="number" min="0" step="1" value={String(fieldValue)} onChange={(event) => { (setFieldValue as (value: string) => void)(event.target.value); clearEditError(key); }} placeholder="0" aria-invalid={Boolean(editErrors[key])}/>{editErrors[key] && <FieldDescription className="text-destructive">{editErrors[key]}</FieldDescription>}</Field>; })}</div>
-    </FieldGroup></div><DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save changes"}</Button></DialogFooter></form>}</DialogContent></Dialog>
+    </FieldGroup></div><Separator /><DialogFooter className="pt-4"><Button type="button" variant="outline" onClick={() => setEditing(null)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Saving" : "Save changes"}</Button></DialogFooter></form>}</DialogContent></Dialog>
+<Tabs value={kind} onValueChange={(next) => { if (next === "provider" || next === "git") { setKind(next); setServiceFilter("all"); } }}>
+  <TabsList>
+    <TabsTrigger value="provider">Provider keys <span className="ml-1.5 font-mono text-xs tabular-nums text-muted-foreground">{providerCount}</span></TabsTrigger>
+    <TabsTrigger value="git">Git tokens <span className="ml-1.5 font-mono text-xs tabular-nums text-muted-foreground">{gitCount}</span></TabsTrigger>
+  </TabsList>
+</Tabs>
 <div className="flex flex-wrap items-center justify-between gap-2">
   {items && items.length > 0 ? (
     <div className="flex min-w-0 flex-1 flex-wrap gap-2">
-      <Input
-        type="search"
-        aria-label="Search credentials"
-        placeholder="Filter by name, model, URL, or repo"
-        className="w-full sm:max-w-sm"
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-      />
+      <InputGroup className="w-full min-w-0 sm:max-w-xs sm:flex-1">
+        <InputGroupAddon>
+          <MagnifyingGlassIcon aria-hidden="true" />
+        </InputGroupAddon>
+        <InputGroupInput
+          type="search"
+          aria-label="Search credentials"
+          placeholder="Search credentials"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+      </InputGroup>
       <Select
-        items={{ all: "All types", openai: "OpenAI", anthropic: "Anthropic", github: "GitHub" }}
+        items={kind === "git" ? { all: "All types", github: "GitHub" } : { all: "All types", openai: "OpenAI", anthropic: "Anthropic" }}
         value={serviceFilter}
         onValueChange={(next) => { if (next) setServiceFilter(next); }}
       >
-        <SelectTrigger className="w-36" aria-label="Filter by API type">
+        <SelectTrigger className="w-full sm:w-36" aria-label="Filter by API type">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
             <SelectItem value="all">All types</SelectItem>
-            <SelectItem value="openai">OpenAI</SelectItem>
-            <SelectItem value="anthropic">Anthropic</SelectItem>
-            <SelectItem value="github">GitHub</SelectItem>
+            {kind === "git" ? (
+              <SelectItem value="github">GitHub</SelectItem>
+            ) : (
+              <>
+                <SelectItem value="openai">OpenAI</SelectItem>
+                <SelectItem value="anthropic">Anthropic</SelectItem>
+              </>
+            )}
           </SelectGroup>
         </SelectContent>
       </Select>
     </div>
   ) : <div />}
-  {canManageNamespace && <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:justify-end"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}>Add Git token</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}>Add provider key</Button></div>}
+  {canManageNamespace && <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:justify-end"><Button className="w-full sm:w-auto" variant="outline" onClick={() => setGitOpen(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add Git token</Button><Button className="w-full sm:w-auto" onClick={() => setProviderOpen(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add provider key</Button></div>}
 </div>
-{items === undefined ? <TableSkeleton label="Loading credentials" /> : items === null ? <LoadError title="Could not load credentials" message="Check your connection or retry." onRetry={retryLoad} /> : filteredItems && filteredItems.length ? <div className="min-w-0 overflow-x-auto border"><Table aria-label="Credentials" className="min-w-[46rem]"><TableHeader><TableRow><TableHead>API type</TableHead><TableHead>Name</TableHead><TableHead>Details</TableHead><TableHead>Updated</TableHead>{canManageNamespace && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{filteredItems.map((item) => <TableRow key={item.id}><TableCell className="min-w-36 pr-6"><span className="inline-flex items-center gap-1.5">{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubMark className="size-4 shrink-0" aria-hidden="true"/> : null}{credentialTypeLabel(item)}</span></TableCell><TableCell className="whitespace-normal wrap-anywhere min-w-48 max-w-60">{item.name ?? "-"}</TableCell><TableCell className="min-w-44 max-w-72 whitespace-normal wrap-anywhere text-muted-foreground"><span className="block">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="block text-xs">{item.baseUrl}</span>}{item.service === "openai" && item.discoveredCapabilities?.supportedApiModes?.length ? <span className="mt-1 flex flex-wrap gap-1">{item.discoveredCapabilities.supportedApiModes.map((mode) => <Badge key={mode} variant="outline" className="text-[10px] font-normal">{formatApiModeLabel(mode)}</Badge>)}</span> : null}</TableCell><TableCell><span>{new Date(item.updatedAt).toLocaleString()}</span>{attributionLabel(item) && <span className="block text-xs text-muted-foreground">by {attributionLabel(item)}</span>}</TableCell>{canManageNamespace && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${item.repository || item.name || item.id}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end">{!item.repository && <><DropdownMenuItem disabled={busy} onClick={() => openEdit(item)}>Edit</DropdownMenuItem><DropdownMenuSeparator /></>}<DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setTarget(item)}>Remove</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>{search.trim() || serviceFilter !== "all" ? "No matching credentials" : "No credentials configured"}</EmptyTitle>{!search.trim() && serviceFilter === "all" && <EmptyDescription>Add a provider key or Git token.</EmptyDescription>}</EmptyHeader></Empty>}
+{items === undefined ? <TableSkeleton label="Loading credentials" /> : items === null ? <LoadError title="Could not load credentials" message="Check your connection or retry." onRetry={retryLoad} /> : filteredItems && filteredItems.length ? <div className="min-w-0 overflow-x-auto border"><Table className="table-fixed" aria-label="Credentials"><TableHeader><TableRow><TableHead className="w-16 whitespace-nowrap sm:w-44">API type</TableHead><TableHead className="w-full min-w-0">Name</TableHead><TableHead className="hidden w-56 lg:table-cell">Details</TableHead><TableHead className="hidden w-28 xl:table-cell">Used by</TableHead><TableHead className="w-20">Expires</TableHead><TableHead className="hidden w-40 xl:table-cell">Updated</TableHead>{canManageNamespace && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{filteredItems.map((item) => <TableRow key={item.id}><TableCell className="pr-2 sm:pr-6"><span className="inline-flex items-center gap-1.5" title={credentialTypeLabel(item)}>{item.service === "openai" ? <Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/> : item.service === "anthropic" ? <Image src="/claude.svg" alt="" width={16} height={16} unoptimized/> : item.service === "github" ? <GithubMark className="size-4 shrink-0" aria-hidden="true"/> : null}<span className="sr-only sm:hidden">{credentialTypeLabel(item)}</span><span className="hidden sm:inline">{credentialTypeLabel(item)}</span></span></TableCell><TableCell className="min-w-0 truncate" title={item.name ?? undefined}>{item.name ?? "-"}</TableCell><TableCell className="hidden min-w-0 whitespace-normal wrap-anywhere text-muted-foreground lg:table-cell"><span className="block">{item.repository ?? item.defaultModel ?? "-"}</span>{item.baseUrl && <span className="flex min-w-0 items-center gap-1"><span className="block truncate text-xs">{item.baseUrl}</span><CopyButton value={item.baseUrl} label="Endpoint" /></span>}{item.service === "openai" && item.discoveredCapabilities?.supportedApiModes?.length ? <span className="mt-1 flex flex-wrap gap-1">{item.discoveredCapabilities.supportedApiModes.map((mode) => <Badge key={mode} variant="outline" className="text-[10px] font-normal">{formatApiModeLabel(mode)}</Badge>)}</span> : null}</TableCell><TableCell className="hidden whitespace-nowrap xl:table-cell"><span className="block">{(agentUsage[item.id] ?? 0).toLocaleString()} {(agentUsage[item.id] ?? 0) === 1 ? "agent" : "agents"}</span>{item.lastUsedAt ? <span className="block text-xs text-muted-foreground" title={new Date(item.lastUsedAt).toLocaleString()}>Used {formatRelativeTime(item.lastUsedAt)}</span> : <span className="block text-xs text-muted-foreground">Never used</span>}</TableCell><TableCell className="whitespace-nowrap">{item.expiresAt ? <span className="inline-flex flex-wrap items-center gap-2"><span title={new Date(item.expiresAt).toLocaleString()}>{new Date(item.expiresAt).toLocaleDateString()}</span>{expiryBadge(item.expiresAt)}</span> : <span className="text-muted-foreground">Never</span>}</TableCell><TableCell className="hidden xl:table-cell"><span>{new Date(item.updatedAt).toLocaleString()}</span>{attributionLabel(item) && <span className="block text-xs text-muted-foreground">by {attributionLabel(item)}</span>}</TableCell>{canManageNamespace && <TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${item.repository || item.name || item.id}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end">{!item.repository && <><DropdownMenuItem disabled={busy} onClick={() => openEdit(item)}>Edit</DropdownMenuItem><DropdownMenuSeparator /></>}<DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setTarget(item)}>Remove</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty><EmptyHeader><EmptyTitle>{search.trim() || serviceFilter !== "all" ? "No matching credentials" : "No credentials configured"}</EmptyTitle>{!search.trim() && serviceFilter === "all" && <EmptyDescription>Add a provider key or Git token.</EmptyDescription>}</EmptyHeader></Empty>}
   </div>;
 }

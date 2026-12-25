@@ -11,7 +11,7 @@ export default function ThreadsLoading() {
         className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-3 md:flex-row lg:px-6"
       >
         <aside className="flex shrink-0 flex-col border-b md:w-56 md:border-r md:border-b-0">
-          <div className="flex items-center justify-between px-3 py-2.5 md:border-b">
+          <div className="flex h-12 items-center justify-between px-3 md:border-b">
             <Skeleton className="h-3.5 w-14" />
             <Skeleton className="size-6" />
           </div>
@@ -25,7 +25,7 @@ export default function ThreadsLoading() {
           </div>
         </aside>
         <section className="flex min-w-0 flex-1 flex-col">
-          <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+          <header className="flex h-12 items-center justify-between gap-3 border-b px-4">
             <div className="flex items-center gap-2.5">
               <Skeleton className="size-5 shrink-0 rounded-full" />
               <div className="grid gap-1">

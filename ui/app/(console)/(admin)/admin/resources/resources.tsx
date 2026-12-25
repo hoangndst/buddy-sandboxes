@@ -9,6 +9,7 @@ import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
 import { StatusBadge } from "@/components/status-badge";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
+import { formatRelativeTime } from "@/lib/relative-time";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Select,
@@ -151,7 +152,7 @@ export function Resources({
       )}
       <TabsContent value="sandboxes" className="min-w-0">
         {!namespace ? (
-          <Empty>
+          <Empty className="border">
             <EmptyHeader>
               <EmptyTitle>No namespaces available</EmptyTitle>
             </EmptyHeader>
@@ -161,30 +162,28 @@ export function Resources({
             Retry loading sandboxes
           </Button>
         ) : sandboxes.length ? (
-          <div className="min-w-0 border">
-            <Table aria-label="Sandboxes">
+          <div className="min-w-0 overflow-x-auto border">
+            <Table aria-label="Sandboxes" className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Image</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Created</TableHead>
+                  <TableHead className="w-full min-w-0">Name</TableHead>
+                  <TableHead className="hidden w-56 lg:table-cell">Image</TableHead>
+                  <TableHead className="w-28">Status</TableHead>
+                  <TableHead className="hidden w-24 md:table-cell">Created</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {sandboxes.map((item) => (
                   <TableRow key={item.name}>
-                    <TableCell>{item.name}</TableCell>
-                    <TableCell className="max-w-80 whitespace-normal wrap-anywhere">
-                      {item.image || "-"}
+                    <TableCell className="min-w-0 truncate font-medium" title={item.name}>{item.name}</TableCell>
+                    <TableCell className="hidden truncate text-muted-foreground lg:table-cell" title={item.image || undefined}>
+                      {item.image ? item.image.split("/").pop() || item.image : "-"}
                     </TableCell>
                     <TableCell>
                       <StatusBadge status={item.phase} />
                     </TableCell>
-                    <TableCell>
-                      {item.createdAt
-                        ? new Date(item.createdAt).toLocaleDateString()
-                        : "-"}
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell" title={item.createdAt ? new Date(item.createdAt).toLocaleString() : undefined}>
+                      {item.createdAt ? formatRelativeTime(item.createdAt) : "-"}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -192,7 +191,7 @@ export function Resources({
             </Table>
           </div>
         ) : (
-          <Empty>
+          <Empty className="border">
             <EmptyHeader>
               <EmptyTitle>No sandboxes in this namespace</EmptyTitle>
             </EmptyHeader>

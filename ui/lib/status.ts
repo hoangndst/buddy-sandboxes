@@ -52,7 +52,7 @@ const states: Record<string, [string, StatusKind]> = {
   suspended: ["Sleeping", "paused"],
   sleeping: ["Sleeping", "paused"],
   idlecold: ["Sleeping", "paused"],
-  waitingforinputdetached: ["Parked ($0) · wakes on reply", "paused"],
+  waitingforinputdetached: ["Parked ($0), wakes on reply", "paused"],
   idlewarm: ["Warm", "success"],
   outputavailable: ["Completed", "success"],
   approvalresponded: ["Responded", "success"],

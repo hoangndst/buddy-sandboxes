@@ -7,16 +7,19 @@ import { LoadError } from "@/components/load-error";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
-import { LinkSimple } from "@phosphor-icons/react";
+import { DotsThreeIcon, LinkSimple, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { GithubMark } from "@/components/icons/github-mark";
+import { formatRelativeTime } from "@/lib/relative-time";
 
 type Token = { id: string; kind: string; clientLabel?: string; createdAt: string; expiresAt?: string; absoluteExpiresAt?: string; lastUsedAt?: string; current?: boolean };
 type ExternalIdentity = { provider: string; login?: string };
@@ -158,7 +161,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
     });
   };
 
-  return <div className="grid gap-8">
+  return <div className="flex min-w-0 flex-col gap-8">
     <AlertDialog open={Boolean(target)} onOpenChange={(open) => { if (!open && !busy) setTarget(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -173,23 +176,23 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    <section className="grid gap-4" aria-labelledby="connected-accounts-title">
-      <header className="grid gap-1">
-        <h2 id="connected-accounts-title" className="text-lg font-medium tracking-tight">Connected accounts</h2>
-      </header>
-      <Card size="sm">
-        <CardContent className="grid gap-4">
+    <section className="flex flex-col gap-4" aria-labelledby="connected-accounts-title">
+      <Card>
+        <CardHeader>
+          <CardTitle id="connected-accounts-title">Connected accounts</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
           {externalIdentities === null ? <div className="flex flex-wrap items-center justify-between gap-4">
             <p className="text-sm text-muted-foreground">Could not load connected accounts.</p>
             <Button size="sm" variant="outline" onClick={() => window.location.reload()}>Reload</Button>
-          </div> : <div className="grid gap-4">
+          </div> : <div className="flex flex-col gap-4">
             {externalIdentities.map((identity, index) => {
               const isGitHub = identity.provider.toLowerCase() === "github";
               const provider = isGitHub ? "GitHub" : identity.provider.charAt(0).toUpperCase() + identity.provider.slice(1);
               return <div key={`${identity.provider}:${identity.login ?? index}`} className="flex min-w-0 items-center justify-between gap-4">
                 <div className="flex min-w-0 items-center gap-3">
                   {isGitHub ? <GithubMark className="size-5 shrink-0" aria-hidden="true" /> : <LinkSimple className="size-5 shrink-0" aria-hidden="true" />}
-                  <div className="grid min-w-0 gap-0.5">
+                  <div className="flex min-w-0 flex-col gap-0.5">
                     <p className="font-medium">{provider}</p>
                     {identity.login && <p className="truncate text-sm text-muted-foreground">{isGitHub ? `@${identity.login}` : identity.login}</p>}
                   </div>
@@ -202,12 +205,12 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex min-w-0 items-center gap-3">
                   <GithubMark className="size-5 shrink-0" aria-hidden="true" />
-                  <div className="grid gap-0.5">
-                    <p className="font-medium">GitHub</p>
-                    <p className="text-sm text-muted-foreground">Sign in with GitHub.</p>
-                  </div>
+                  <p className="font-medium">GitHub</p>
                 </div>
-                <Button size="sm" variant="outline" disabled={linking} onClick={() => void linkGitHub()}>{linking ? "Opening GitHub…" : "Link account"}</Button>
+                <Button size="sm" variant="outline" disabled={linking} onClick={() => void linkGitHub()}>
+                  {linking && <Spinner data-icon="inline-start" />}
+                  {linking ? "Opening GitHub" : "Link account"}
+                </Button>
               </div>
             </>}
           </div>}
@@ -229,63 +232,114 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    <section className="grid gap-4" aria-labelledby="tokens-table-title">
+    <section className="flex min-w-0 flex-col gap-4" aria-labelledby="tokens-table-title">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="tokens-table-title" className="text-lg font-medium tracking-tight">Active sessions and tokens{tokens ? <span className="ml-2 font-mono text-sm font-normal text-muted-foreground">{tokens.length}</span> : null}</h2>
+        <h2 id="tokens-table-title" className="text-sm font-medium">Active sessions and tokens{tokens ? <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{tokens.length}</span> : null}</h2>
         {revocableOthers.length > 0 && (
           <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setRevokeOthersOpen(true)}>
-            {busy === "all-others" ? "Revoking…" : `Revoke other sessions (${revocableOthers.length})`}
+            {busy === "all-others" && <Spinner data-icon="inline-start" />}
+            {busy === "all-others" ? "Revoking" : `Revoke other sessions (${revocableOthers.length})`}
           </Button>
         )}
       </header>
       {tokens && tokens.length > 0 && (
-        <Input
-          type="search"
-          aria-label="Search sessions and tokens"
-          placeholder="Filter by ID, client label, or kind"
-          className="w-full sm:max-w-sm"
-          value={search}
-          onChange={(event) => {
-            setSearch(event.target.value);
-            setPage(0);
-          }}
-        />
+        <InputGroup className="w-full sm:max-w-xs">
+          <InputGroupAddon>
+            <MagnifyingGlassIcon aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
+            type="search"
+            aria-label="Search sessions and tokens"
+            placeholder="Search sessions and tokens"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(0);
+            }}
+          />
+        </InputGroup>
       )}
-      <Card><CardContent>{tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <LoadError title="Could not load tokens and sessions" message="Check your connection or retry." onRetry={retryLoad} /> : visibleTokens && visibleTokens.length ? <>
-        <div className="divide-y md:hidden">
+      {tokens === undefined ? <TableSkeleton label="Loading tokens" /> : tokens === null ? <LoadError title="Could not load tokens and sessions" message="Check your connection or retry." onRetry={retryLoad} /> : visibleTokens && visibleTokens.length ? <>
+        <div className="flex flex-col gap-3 md:hidden">
           {visibleTokens.map((token) => {
             const canRevoke = token.kind === "session" || token.kind === "cli";
             return (
-              <div key={token.id} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
+              <div key={token.id} className="flex flex-col gap-2 border p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant="outline">{token.kind}</Badge>
                   {token.current && <Badge variant="secondary">Current</Badge>}
                   {token.clientLabel && <span className="truncate text-sm text-foreground">{token.clientLabel}</span>}
                 </div>
-                <span className="break-all font-mono text-xs text-muted-foreground">{token.id}</span>
+                <span className="wrap-anywhere font-mono text-xs text-muted-foreground" title={token.id}>{token.id}</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                  <span>Created {new Date(token.createdAt).toLocaleDateString()}</span>
-                  <span>Last used {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</span>
+                  <span title={new Date(token.createdAt).toLocaleString()}>Created {formatRelativeTime(token.createdAt)}</span>
+                  <span title={token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : undefined}>Last used {token.lastUsedAt ? formatRelativeTime(token.lastUsedAt) : "Never"}</span>
                 </div>
-                <div className="pt-1">
-                  {canRevoke ? (
-                    <Button size="sm" variant="outline" className="w-full" disabled={busy !== ""} onClick={() => setTarget(token)}>
-                      {busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}
-                    </Button>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">Revoke via CLI</span>
-                  )}
-                </div>
+                {canRevoke ? (
+                  <Button size="sm" variant="outline" className="w-full" disabled={busy !== ""} onClick={() => setTarget(token)}>
+                    {busy === token.id && <Spinner data-icon="inline-start" />}
+                    {busy === token.id ? "Revoking" : token.current ? "Sign out" : "Revoke"}
+                  </Button>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Revoke via CLI</span>
+                )}
               </div>
             );
           })}
         </div>
-        <div className="hidden overflow-x-auto md:block"><Table className="w-full"><TableHeader><TableRow><TableHead>Credential</TableHead><TableHead>Created</TableHead><TableHead>Last used</TableHead><TableHead>Expires</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{visibleTokens.map((token) => {
-          const canRevoke = token.kind === "session" || token.kind === "cli";
-          return <TableRow key={token.id}><TableCell><span className="font-mono text-xs">{token.id}</span>{token.clientLabel && <span className="ml-2 text-sm text-muted-foreground">{token.clientLabel}</span>}<span className="ml-2"><Badge variant="outline">{token.kind}</Badge></span>{token.current && <Badge className="ml-2" variant="secondary">Current</Badge>}</TableCell><TableCell>{new Date(token.createdAt).toLocaleDateString()}</TableCell><TableCell>{token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "Never"}</TableCell><TableCell>{token.absoluteExpiresAt ? new Date(token.absoluteExpiresAt).toLocaleDateString() : token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : "-"}</TableCell><TableCell className="text-right">{canRevoke ? <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setTarget(token)}>{busy === token.id ? "Revoking…" : token.current ? "Sign out" : "Revoke"}</Button> : <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}</TableCell></TableRow>;
-        })}</TableBody></Table></div>
+        <div className="hidden min-w-0 overflow-x-auto border md:block">
+          <Table className="table-fixed">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-full min-w-0">Credential</TableHead>
+                <TableHead className="w-24 whitespace-nowrap">Created</TableHead>
+                <TableHead className="hidden w-24 whitespace-nowrap lg:table-cell">Last used</TableHead>
+                <TableHead className="hidden w-24 whitespace-nowrap xl:table-cell">Expires</TableHead>
+                <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visibleTokens.map((token) => {
+                const canRevoke = token.kind === "session" || token.kind === "cli";
+                const expires = token.absoluteExpiresAt || token.expiresAt;
+                return (
+                  <TableRow key={token.id}>
+                    <TableCell className="min-w-0">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <span className="block truncate font-mono text-xs" title={token.id}>{token.id}</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {token.clientLabel && <span className="text-sm text-muted-foreground">{token.clientLabel}</span>}
+                          <Badge variant="outline">{token.kind}</Badge>
+                          {token.current && <Badge variant="secondary">Current</Badge>}
+                          {!canRevoke && <span className="text-xs text-muted-foreground" title="API tokens cannot be revoked from a browser session">Revoke via CLI</span>}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground" title={new Date(token.createdAt).toLocaleString()}>{formatRelativeTime(token.createdAt)}</TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground lg:table-cell" title={token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : undefined}>{token.lastUsedAt ? formatRelativeTime(token.lastUsedAt) : "Never"}</TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground xl:table-cell" title={expires ? new Date(expires).toLocaleString() : undefined}>{expires ? formatRelativeTime(expires) : "-"}</TableCell>
+                    <TableCell className="text-right">
+                      {canRevoke ? (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${token.id}`} disabled={busy !== ""} />}>
+                            <DotsThreeIcon weight="bold" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuGroup>
+                              <DropdownMenuItem variant="destructive" onClick={() => setTarget(token)}>{token.current ? "Sign out" : "Revoke"}</DropdownMenuItem>
+                            </DropdownMenuGroup>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
         {pageCount > 1 && (
-          <div className="mt-4 flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
               Page {safePage + 1} of {pageCount}
             </span>
@@ -293,7 +347,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
             <Button variant="outline" size="sm" disabled={safePage >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>Next</Button>
           </div>
         )}
-      </> : <Empty><EmptyHeader><EmptyTitle>{term ? "No matching tokens or sessions" : "No active tokens or sessions"}</EmptyTitle></EmptyHeader></Empty>}</CardContent></Card>
+      </> : <Empty className="border"><EmptyHeader><EmptyTitle>{term ? "No matching tokens or sessions" : "No active tokens or sessions"}</EmptyTitle></EmptyHeader></Empty>}
     </section>
   </div>;
 }

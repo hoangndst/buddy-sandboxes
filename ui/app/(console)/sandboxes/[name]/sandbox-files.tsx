@@ -7,6 +7,7 @@ import {
   Archive,
   ArrowClockwise,
   ArrowLeft,
+  MagnifyingGlass,
   CaretRight,
   DownloadSimple,
   UploadSimple,
@@ -31,6 +32,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/copy-button";
+import { Separator } from "@/components/ui/separator";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -88,6 +93,12 @@ function codeLanguage(name: string) {
   return languages[extension] ?? "text";
 }
 
+const languageLabels: Record<string, string> = {
+  bash: "Shell", c: "C", cpp: "C++", css: "CSS", diff: "Diff", docker: "Dockerfile", go: "Go", html: "HTML", ini: "INI",
+  javascript: "JavaScript", jsx: "JSX", json: "JSON", markdown: "Markdown", python: "Python", rust: "Rust", sql: "SQL",
+  toml: "TOML", typescript: "TypeScript", tsx: "TSX", yaml: "YAML", text: "Plain text",
+};
+
 async function fetchDirectory(url: string, path: string, signal?: AbortSignal): Promise<ListFilesResponse> {
   const params = new URLSearchParams({ path });
   const response = await gatewayClientFetch(`${url}?${params}`, { cache: "no-store", signal });
@@ -112,6 +123,7 @@ export function SandboxFiles({
   const [activeDirectory, setActiveDirectory] = useState(".");
   const [selected, setSelected] = useState<FileEntry | null>(null);
   const [markdownMode, setMarkdownMode] = useState<"preview" | "raw">("preview");
+  const [filter, setFilter] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{ key: string; value?: ReadFileResponse; error?: string } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -231,7 +243,11 @@ export function SandboxFiles({
   }
 
   function renderTree(path: string, depth = 0): React.ReactNode {
-    const entries = directories[path]?.entries ?? [];
+    const query = filter.trim().toLowerCase();
+    // Folders always stay visible so matching files inside them can be reached.
+    const entries = (directories[path]?.entries ?? []).filter(
+      (entry) => !query || entry.type === "dir" || entry.name.toLowerCase().includes(query),
+    );
     return (
       <ul className="flex flex-col">
         {entries.map((entry) => {
@@ -457,11 +473,81 @@ export function SandboxFiles({
     <Card>
       <CardHeader className="border-b">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <CardTitle>Workspace</CardTitle>
+          <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-xs">
+            <CardTitle className="sr-only">Workspace</CardTitle>
+          <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
+            <BreadcrumbList className="flex-nowrap overflow-hidden">
+              <BreadcrumbItem className="min-w-0">
+                {pathSegments.length ? (
+                  <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(".")} />} className="max-w-36 truncate whitespace-nowrap">
+                    {displayRoot}
+                  </BreadcrumbLink>
+                ) : <BreadcrumbPage className="max-w-40 truncate whitespace-nowrap">{displayRoot}</BreadcrumbPage>}
+              </BreadcrumbItem>
+              {collapsedSegments.length > 0 && (
+                <>
+                  <BreadcrumbSeparator className="shrink-0" />
+                  <BreadcrumbItem className="shrink-0">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        aria-label="Show parent folders"
+                        className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        <BreadcrumbEllipsis className="size-4" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start">
+                        {collapsedSegments.map((segment, index) => {
+                          const segPath = pathSegments.slice(0, index + 1).join("/");
+                          return (
+                            <DropdownMenuItem
+                              key={segPath}
+                              onClick={() => openDirectory(segPath)}
+                            >
+                              <FolderIcon name={segment} className="size-3.5" />
+                              <span className="font-mono text-xs">{segment}</span>
+                            </DropdownMenuItem>
+                          );
+                        })}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </BreadcrumbItem>
+                </>
+              )}
+              {visibleSegments.map((segment, index) => {
+                const absoluteIndex = collapsedSegments.length + index;
+                const path = pathSegments.slice(0, absoluteIndex + 1).join("/");
+                const current = absoluteIndex === pathSegments.length - 1;
+                return (
+                  <Fragment key={path}>
+                    <BreadcrumbSeparator className="shrink-0" />
+                    <BreadcrumbItem className={current ? "shrink-0" : "min-w-0"}>
+                      {current ? (
+                        <BreadcrumbPage className="whitespace-nowrap">{segment}</BreadcrumbPage>
+                      ) : (
+                        <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(path)} />} className="max-w-32 truncate whitespace-nowrap">
+                          {segment}
+                        </BreadcrumbLink>
+                      )}
+                    </BreadcrumbItem>
+                  </Fragment>
+                );
+              })}
+            </BreadcrumbList>
+          </Breadcrumb>
             {readOnly && <Badge variant="outline">Read only</Badge>}
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <InputGroup className="w-full sm:w-56">
+              <InputGroupAddon>
+                <MagnifyingGlass aria-hidden="true" />
+              </InputGroupAddon>
+              <InputGroupInput
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="Filter files…"
+                aria-label="Filter loaded files"
+              />
+            </InputGroup>
             <input ref={fileInput} className="sr-only" type="file" onChange={uploadFile} aria-label="Choose a file to upload" />
             <input ref={archiveInput} className="sr-only" type="file" accept=".tar,application/x-tar" onChange={uploadArchive} aria-label="Choose a tar archive to upload" />
             <Button variant="outline" size="xs" disabled={loading || Boolean(uploading) || readOnly} onClick={() => fileInput.current?.click()}>
@@ -483,10 +569,10 @@ export function SandboxFiles({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="grid min-w-0 gap-4 pt-0 md:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.4fr)]">
+      <CardContent className="grid min-w-0 gap-4 pt-0 lg:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.4fr)]">
         <section
           aria-label="Workspace file tree"
-          className={cn("min-w-0", selected?.type === "file" && "hidden md:block")}
+          className={cn("min-w-0", selected?.type === "file" && "hidden lg:block")}
         >
           <div
             className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border", dropTarget === activeDirectory && "ring-1 ring-primary")}
@@ -494,67 +580,6 @@ export function SandboxFiles({
             onDragLeave={(event) => handleFileDragLeave(event, activeDirectory)}
             onDrop={(event) => handleFileDrop(event, activeDirectory)}
           >
-            <div className="flex h-10 shrink-0 items-center overflow-hidden border-b px-3">
-              <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
-                <BreadcrumbList className="flex-nowrap overflow-hidden">
-                  <BreadcrumbItem className="min-w-0">
-                    {pathSegments.length ? (
-                      <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(".")} />} className="max-w-36 truncate whitespace-nowrap">
-                        {displayRoot}
-                      </BreadcrumbLink>
-                    ) : <BreadcrumbPage className="max-w-40 truncate whitespace-nowrap">{displayRoot}</BreadcrumbPage>}
-                  </BreadcrumbItem>
-                  {collapsedSegments.length > 0 && (
-                    <>
-                      <BreadcrumbSeparator className="shrink-0" />
-                      <BreadcrumbItem className="shrink-0">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            aria-label="Show parent folders"
-                            className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                          >
-                            <BreadcrumbEllipsis className="size-4" />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="start">
-                            {collapsedSegments.map((segment, index) => {
-                              const segPath = pathSegments.slice(0, index + 1).join("/");
-                              return (
-                                <DropdownMenuItem
-                                  key={segPath}
-                                  onClick={() => openDirectory(segPath)}
-                                >
-                                  <FolderIcon name={segment} className="size-3.5" />
-                                  <span className="font-mono text-xs">{segment}</span>
-                                </DropdownMenuItem>
-                              );
-                            })}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </BreadcrumbItem>
-                    </>
-                  )}
-                  {visibleSegments.map((segment, index) => {
-                    const absoluteIndex = collapsedSegments.length + index;
-                    const path = pathSegments.slice(0, absoluteIndex + 1).join("/");
-                    const current = absoluteIndex === pathSegments.length - 1;
-                    return (
-                      <Fragment key={path}>
-                        <BreadcrumbSeparator className="shrink-0" />
-                        <BreadcrumbItem className={current ? "shrink-0" : "min-w-0"}>
-                          {current ? (
-                            <BreadcrumbPage className="whitespace-nowrap">{segment}</BreadcrumbPage>
-                          ) : (
-                            <BreadcrumbLink render={<button type="button" onClick={() => openDirectory(path)} />} className="max-w-32 truncate whitespace-nowrap">
-                              {segment}
-                            </BreadcrumbLink>
-                          )}
-                        </BreadcrumbItem>
-                      </Fragment>
-                    );
-                  })}
-                </BreadcrumbList>
-              </Breadcrumb>
-            </div>
             <div className="min-h-0 flex-1 overflow-auto">
             {root?.error ? (
               <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Workspace unavailable</EmptyTitle></EmptyHeader></Empty>
@@ -576,7 +601,7 @@ export function SandboxFiles({
 
         <section
           aria-label="File preview"
-          className={cn("min-w-0", selected?.type !== "file" && "hidden md:block")}
+          className={cn("min-w-0", selected?.type !== "file" && "hidden lg:block")}
         >
           <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden border bg-background">
             {selected?.type === "file" && (
@@ -586,7 +611,7 @@ export function SandboxFiles({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    className="shrink-0 md:hidden"
+                    className="shrink-0 lg:hidden"
                     aria-label="Back to file tree"
                     title="Back to files"
                     onClick={() => setSelected(null)}
@@ -595,42 +620,28 @@ export function SandboxFiles({
                   </Button>
                   <span className="max-w-[min(50vw,24rem)] truncate font-medium text-foreground">{selected.name}</span>
                   <span className="shrink-0">{formatSize(preview?.size ?? selected.size)}</span>
+                  {preview && !preview.isBinary && <Badge variant="outline" className="shrink-0">{languageLabels[codeLanguage(selected.name)] ?? "Plain text"}</Badge>}
                   {preview?.truncated && <Badge variant="outline">Preview limited to 1 MiB</Badge>}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {isMarkdown && preview && !preview.isBinary && (
-                    <div
-                      role="group"
+                    <ToggleGroup
                       aria-label="Markdown view mode"
-                      className="inline-flex shrink-0 items-center border p-0.5 text-[11px]"
+                      variant="outline"
+                      size="sm"
+                      spacing={0}
+                      value={[markdownMode]}
+                      onValueChange={(values) => {
+                        const next = values[0];
+                        if (next === "preview" || next === "raw") setMarkdownMode(next);
+                      }}
                     >
-                      <button
-                        type="button"
-                        aria-pressed={markdownMode === "preview"}
-                        onClick={() => setMarkdownMode("preview")}
-                        className={cn(
-                          "px-2 py-0.5 transition-colors",
-                          markdownMode === "preview"
-                            ? "bg-muted font-medium text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        Preview
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={markdownMode === "raw"}
-                        onClick={() => setMarkdownMode("raw")}
-                        className={cn(
-                          "px-2 py-0.5 transition-colors",
-                          markdownMode === "raw"
-                            ? "bg-muted font-medium text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        Raw
-                      </button>
-                    </div>
+                      <ToggleGroupItem value="preview">Preview</ToggleGroupItem>
+                      <ToggleGroupItem value="raw">Raw</ToggleGroupItem>
+                    </ToggleGroup>
+                  )}
+                  {preview && !preview.isBinary && preview.content !== undefined && (
+                    <CopyButton value={preview.content} label="File contents" />
                   )}
                   <Button variant="outline" size="icon-xs" aria-label="Download file" title="Download file" onClick={downloadSelected}>
                     <DownloadSimple aria-hidden="true" />
@@ -735,6 +746,17 @@ export function SandboxFiles({
               <Empty className="h-full min-h-40">
                 <EmptyHeader><EmptyTitle>Select a file</EmptyTitle></EmptyHeader>
               </Empty>
+            )}
+            {selected?.type === "file" && preview && !preview.isBinary && (
+              <>
+                <Separator />
+                <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-1.5 font-mono text-xs text-muted-foreground">
+                  <span className="min-w-0 truncate">{selected.path}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {highlightedLines.length.toLocaleString()} lines
+                  </span>
+                </div>
+              </>
             )}
           </div>
         </section>

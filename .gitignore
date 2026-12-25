@@ -32,6 +32,8 @@ AGENTS.md
 .buddy/
 .dev/
 skills/
+# console route, not local agent skills
+!ui/app/(console)/skills/
 .agents/
 .claude/
 .env

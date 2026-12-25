@@ -20,6 +20,7 @@ export const instant = false;
 type Execution = CredentialBinding & { id: string; taskId: string; attemptNumber: number; status: string; workspaceName: string; sandboxName?: string; resolvedCredentialId?: string; exitCode?: number; errorMessage?: string; verificationPassed?: boolean; verificationOutput?: string; diffStat?: string; response?: string; createdAt: string; startedAt?: string; completedAt?: string };
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  await connection();
   const { id } = await params;
   try {
     const execution = await gatewayGet<Execution>(`executions/${encodeURIComponent(id)}`);
@@ -54,7 +55,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
     { label: "Sandbox", value: execution.sandboxName ?? "-" },
-    { label: "Resolved credential", value: <CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/> },
+    { label: "Resolved credential", value: <CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/>, wide: true },
     { label: "Exit code", value: String(execution.exitCode ?? "-") },
     { label: "Verification", value: execution.verificationPassed === undefined ? "-" : execution.verificationPassed ? "Passed" : "Failed" },
     { label: "Created", value: new Date(execution.createdAt).toLocaleString() },

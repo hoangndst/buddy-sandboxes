@@ -48,7 +48,7 @@ export function RouteBreadcrumb() {
       <BreadcrumbList className="flex-nowrap whitespace-nowrap">
         {segments.map((segment, index) => {
           const href = `/${segments.slice(0, index + 1).join("/")}`;
-          const label = (segment === "new" && segments[0] === "sandboxes" ? "Create sandbox" : labels[segment]) ?? decodeURIComponent(segment).replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+          const label = (segment === "new" && segments[0] === "sandboxes" ? "Create sandbox" : segment === "new" && segments[0] === "tasks" ? "Submit task" : labels[segment]) ?? decodeURIComponent(segment).replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
           const current = index === segments.length - 1;
           const linkable = linkableRoutes.has(href);
 

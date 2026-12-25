@@ -19,7 +19,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { DotsThree, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
+import { DotsThree, MagnifyingGlassIcon, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -46,6 +46,8 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
   SelectContent,
@@ -59,6 +61,21 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "@/components/ui/toast";
 
 const accountRoles: Record<string, string> = { user: "User", admin: "Admin" };
+
+const userColumnVisibility: Record<string, string> = {
+  displayName: "w-full min-w-0 whitespace-normal",
+  email: "hidden min-w-0 whitespace-normal lg:table-cell lg:w-64",
+  namespace: "hidden w-44 xl:table-cell",
+  quota: "hidden w-16 xl:table-cell",
+  disabled: "w-24",
+  role: "hidden w-20 sm:table-cell",
+  created: "hidden w-24 xl:table-cell",
+  actions: "w-12",
+};
+
+function userColumnClass(id: string) {
+  return userColumnVisibility[id];
+}
 
 const actions = {
   account: "Account access",
@@ -330,24 +347,36 @@ export function AdminSettingsConsole() {
     {
       accessorKey: "displayName",
       header: "Name",
-      cell: ({ row }) => (
-        <span className="block min-w-28 max-w-48 whitespace-normal wrap-anywhere">
-          {row.original.displayName || "-"}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const email = row.original.email;
+        const at = email.lastIndexOf("@");
+        return (
+          <span className="block min-w-0">
+            <span className="block truncate" title={row.original.displayName || undefined}>
+              {row.original.displayName || "-"}
+            </span>
+            <span className="mt-0.5 block min-w-0 wrap-anywhere text-muted-foreground lg:hidden" title={email}>
+              {at > 0 ? <>{email.slice(0, at)}<wbr />@{email.slice(at + 1)}</> : email}
+            </span>
+            <span className="mt-0.5 block text-muted-foreground sm:hidden">
+              {accountRoles[row.original.role] ?? row.original.role}
+            </span>
+          </span>
+        );
+      },
     },
     {
       accessorKey: "email",
       header: "Email",
       cell: ({ row }) => (
-        <span className="block min-w-44 max-w-72 whitespace-normal wrap-anywhere">{row.original.email}</span>
+        <span className="block min-w-0" title={row.original.email}>{row.original.email.includes("@") ? <>{row.original.email.slice(0, row.original.email.lastIndexOf("@"))}<wbr />@{row.original.email.slice(row.original.email.lastIndexOf("@") + 1)}</> : row.original.email}</span>
       ),
     },
     {
       accessorKey: "namespace",
       header: "Namespace",
       cell: ({ row }) => (
-        <code className="block max-w-56 wrap-anywhere whitespace-normal">
+        <code className="block truncate" title={row.original.namespace || undefined}>
           {row.original.namespace || "-"}
         </code>
       ),
@@ -376,11 +405,11 @@ export function AdminSettingsConsole() {
     {
       accessorKey: "created",
       header: "Created",
-      cell: ({ row }) => new Date(row.original.created).toLocaleDateString(),
+      cell: ({ row }) => <span className="whitespace-nowrap">{new Date(row.original.created).toLocaleDateString()}</span>,
     },
     {
       id: "actions",
-      header: "Actions",
+      header: () => <span className="sr-only">Actions</span>,
       cell: ({ row }) => (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -451,9 +480,9 @@ export function AdminSettingsConsole() {
                   if (settings.provisioningEnabled && !provEnabled) setDisableProvisioning(true);
                   else void saveSettings();
                 }}
-                className="grid gap-4"
+                className="flex flex-col gap-4"
               >
-                <div className="grid gap-4 sm:grid-cols-4">
+                <FieldGroup className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <Field>
                     <FieldLabel htmlFor="sys-default-quota">Default namespace quota</FieldLabel>
                     <Input
@@ -488,10 +517,11 @@ export function AdminSettingsConsole() {
                     <FieldLabel htmlFor="sys-prov-enabled">Provisioning enabled</FieldLabel>
                     <Switch id="sys-prov-enabled" checked={provEnabled} onCheckedChange={setProvEnabled} />
                   </Field>
-                </div>
+                </FieldGroup>
                 <div className="flex justify-end">
                   <Button type="submit" disabled={busy !== ""}>
-                    {busy === "admin/settings" ? "Saving…" : "Save settings"}
+                    {busy === "admin/settings" && <Spinner data-icon="inline-start" />}
+                    {busy === "admin/settings" ? "Saving" : "Save settings"}
                   </Button>
                 </div>
               </form>
@@ -528,25 +558,29 @@ export function AdminSettingsConsole() {
         )}
       </TabsContent>
       <TabsContent value="users" className="grid min-w-0 gap-6">
-        <div className="flex flex-wrap justify-between gap-2">
-          <Input
-            type="search"
-            className="sm:max-w-sm"
-            value={search}
-            aria-label="Search users"
-            placeholder="Search by name, email, ID, or namespace"
-            onChange={(e) => {
-              setSearch(e.target.value);
-              table.setPageIndex(0);
-            }}
-          />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <InputGroup className="w-full sm:max-w-xs">
+            <InputGroupAddon>
+              <MagnifyingGlassIcon aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="search"
+              value={search}
+              aria-label="Search users"
+              placeholder="Search users"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                table.setPageIndex(0);
+              }}
+            />
+          </InputGroup>
           <Button onClick={() => setCreateOpen(true)}>
             <UserPlus data-icon="inline-start" aria-hidden="true" />
             Create user
           </Button>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogContent>
+          <DialogContent className="max-h-[min(90dvh,40rem)] overflow-y-auto sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Create user</DialogTitle>
               <DialogDescription>Choose an existing namespace.</DialogDescription>
@@ -599,20 +633,20 @@ export function AdminSettingsConsole() {
             Retry loading users
           </Button>
         ) : !table.getRowModel().rows.length ? (
-          <Empty>
+          <Empty className="border">
             <EmptyHeader>
               <EmptyTitle>{term ? "No matching users" : "No users"}</EmptyTitle>
             </EmptyHeader>
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 border">
-              <Table aria-label="Tenant users">
+            <div className="min-w-0 overflow-x-auto border">
+              <Table aria-label="Tenant users" className="table-fixed">
                 <TableHeader>
                   {table.getHeaderGroups().map((group) => (
                     <TableRow key={group.id}>
                       {group.headers.map((header) => (
-                        <TableHead key={header.id}>
+                        <TableHead key={header.id} className={userColumnClass(header.column.id)}>
                           {flexRender(header.column.columnDef.header, header.getContext())}
                         </TableHead>
                       ))}
@@ -623,7 +657,7 @@ export function AdminSettingsConsole() {
                   {table.getRowModel().rows.map((row) => (
                     <TableRow key={row.id}>
                       {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id}>
+                        <TableCell key={cell.id} className={userColumnClass(cell.column.id)}>
                           {flexRender(cell.column.columnDef.cell, cell.getContext())}
                         </TableCell>
                       ))}

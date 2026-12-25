@@ -16,6 +16,29 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { Spinner } from "@/components/ui/spinner";
+import { Separator } from "@/components/ui/separator";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+
+const shells = [
+  { value: "/bin/bash", label: "bash" },
+  { value: "/bin/sh", label: "sh" },
+  { value: "/bin/zsh", label: "zsh" },
+  { value: "/bin/ash", label: "ash" },
+] as const;
+
+function ToolbarButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<Button size="icon-xs" variant="ghost" aria-label={label} disabled={disabled} onClick={onClick} />}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 type TerminalStatus = "connecting" | "connected" | "disconnected" | "exited" | "unavailable";
 const terminalFonts = {
@@ -216,43 +239,85 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
 
   if (!sessionId) return <div className="flex min-h-0 flex-1 items-start justify-center pt-8">
     <Card className="w-full max-w-lg">
-      <CardHeader><CardTitle>Start terminal</CardTitle><CardDescription>Choose a shell available in this sandbox image.</CardDescription></CardHeader>
-      <CardContent><Field><FieldLabel htmlFor="terminal-shell">Shell</FieldLabel><Select items={{ "/bin/sh": "sh", "/bin/bash": "bash", "/bin/ash": "ash", "/bin/zsh": "zsh" }} value={command} onValueChange={(value) => { if (value) setCommand(value); }}><SelectTrigger id="terminal-shell" className="w-full"><SelectValue/></SelectTrigger><SelectContent><SelectGroup><SelectItem value="/bin/sh">sh</SelectItem><SelectItem value="/bin/bash">bash</SelectItem><SelectItem value="/bin/ash">ash</SelectItem><SelectItem value="/bin/zsh">zsh</SelectItem></SelectGroup></SelectContent></Select><FieldDescription>The selected shell must be installed in the container image.</FieldDescription></Field></CardContent>
-      <CardFooter><Button disabled={starting} onClick={() => void startSession()}>{starting ? "Starting…" : "Connect"}</Button></CardFooter>
+      <CardHeader>
+        <CardTitle>Start terminal</CardTitle>
+        <CardDescription>Opens an interactive shell in <code className="font-mono">{workingDir}</code>.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Field>
+          <FieldLabel id="terminal-shell-label">Shell</FieldLabel>
+          <ToggleGroup
+            aria-labelledby="terminal-shell-label"
+            variant="outline"
+            spacing={0}
+            value={[command]}
+            onValueChange={(values) => { const next = values[0]; if (next) setCommand(next); }}
+          >
+            {shells.map((shell) => (
+              <ToggleGroupItem key={shell.value} value={shell.value} className="font-mono">{shell.label}</ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <FieldDescription>Must exist in the image.</FieldDescription>
+        </Field>
+      </CardContent>
+      <CardFooter className="justify-end">
+        <Button disabled={starting} onClick={() => void startSession()}>
+          {starting ? <Spinner data-icon="inline-start" /> : <TerminalWindow data-icon="inline-start" aria-hidden="true" />}
+          {starting ? "Connecting…" : "Connect"}
+        </Button>
+      </CardFooter>
     </Card>
   </div>;
 
-  return <div ref={frame} className={`flex min-h-0 flex-1 flex-col ${fullscreen ? "bg-background p-3" : ""}`}>
-    <Card className="flex min-h-0 flex-1 flex-col"><CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><StatusBadge status={status} label={status === "disconnected" ? "Connection lost" : undefined}/><span className="font-mono text-xs text-muted-foreground">{sessionId ?? command}</span></div><div className="flex flex-wrap items-center gap-2">
-        <Popover>
-          <PopoverTrigger render={<Button size="icon-xs" variant="outline" aria-label="Terminal settings" title="Terminal settings"/>}><SlidersHorizontal aria-hidden="true"/></PopoverTrigger>
-          <PopoverContent align="end" className="w-60">
-            <Field>
-              <FieldLabel htmlFor="terminal-font">Font family</FieldLabel>
-              <Select value={font} onValueChange={(value) => { if (value === "system" || value === "cascadia" || value === "menlo" || value === "courier") setFont(value); }}>
-                <SelectTrigger id="terminal-font" size="sm" className="w-full"><SelectValue style={{ fontFamily: terminalFonts[font] }}>{terminalFontLabels[font]}</SelectValue></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="system"><span style={{ fontFamily: terminalFonts.system }}>{terminalFontLabels.system}</span></SelectItem>
-                  <SelectItem value="cascadia"><span style={{ fontFamily: terminalFonts.cascadia }}>{terminalFontLabels.cascadia}</span></SelectItem>
-                  <SelectItem value="menlo"><span style={{ fontFamily: terminalFonts.menlo }}>{terminalFontLabels.menlo}</span></SelectItem>
-                  <SelectItem value="courier"><span style={{ fontFamily: terminalFonts.courier }}>{terminalFontLabels.courier}</span></SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-medium">Font size</span>
-              <div className="flex items-center gap-1">
-                <Button size="icon-xs" variant="outline" aria-label="Decrease terminal font size" disabled={fontSize <= 10} onClick={() => setFontSize((size) => Math.max(10, size - 2))}><Minus aria-hidden="true"/></Button>
-                <span aria-live="polite" className="min-w-8 text-center tabular-nums">{fontSize}px</span>
-                <Button size="icon-xs" variant="outline" aria-label="Increase terminal font size" disabled={fontSize >= 24} onClick={() => setFontSize((size) => Math.min(24, size + 2))}><Plus aria-hidden="true"/></Button>
-              </div>
-            </div>
-          </PopoverContent>
-        </Popover>
-        <Button size="icon-xs" variant="outline" aria-label="Change shell" title="Change shell" onClick={() => router.push(`/sandboxes/${encodeURIComponent(name)}/terminal`)}><TerminalWindow aria-hidden="true"/></Button><Button size="icon-xs" variant="outline" aria-label="Reconnect" title="Reconnect" onClick={connect} disabled={status === "connecting"}><ArrowClockwise aria-hidden="true"/></Button><Button size="icon-xs" variant="outline" aria-label={fullscreen ? "Exit full screen" : "Enter full screen"} title={fullscreen ? "Exit full screen" : "Enter full screen"} onClick={() => void toggleFullscreen()}>{fullscreen ? <ArrowsIn aria-hidden="true"/> : <ArrowsOut aria-hidden="true"/>}</Button>
-      </div></div>
-      <div ref={host} aria-label={`Terminal for ${name}`} className={`${hostClassName} w-full min-w-0 overflow-hidden bg-background font-mono`} />
+  return <div ref={frame} className={cn("flex min-h-0 flex-1 flex-col", fullscreen && "bg-background p-3")}>
+    <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0"><CardContent className="flex min-h-0 flex-1 flex-col px-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <StatusBadge status={status} label={status === "disconnected" ? "Connection lost" : undefined}/>
+          <span className="truncate font-mono text-xs text-muted-foreground">{sessionId}</span>
+        </div>
+        <TooltipProvider>
+          <div className="flex items-center gap-0.5">
+            <Popover>
+              <Tooltip>
+                <TooltipTrigger render={<PopoverTrigger render={<Button size="icon-xs" variant="ghost" aria-label="Terminal settings"/>}/>}>
+                  <SlidersHorizontal aria-hidden="true"/>
+                </TooltipTrigger>
+                <TooltipContent>Terminal settings</TooltipContent>
+              </Tooltip>
+              <PopoverContent align="end" className="w-60">
+                <Field>
+                  <FieldLabel htmlFor="terminal-font">Font family</FieldLabel>
+                  <Select value={font} onValueChange={(value) => { if (value === "system" || value === "cascadia" || value === "menlo" || value === "courier") setFont(value); }}>
+                    <SelectTrigger id="terminal-font" size="sm" className="w-full"><SelectValue style={{ fontFamily: terminalFonts[font] }}>{terminalFontLabels[font]}</SelectValue></SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="system"><span style={{ fontFamily: terminalFonts.system }}>{terminalFontLabels.system}</span></SelectItem>
+                        <SelectItem value="cascadia"><span style={{ fontFamily: terminalFonts.cascadia }}>{terminalFontLabels.cascadia}</span></SelectItem>
+                        <SelectItem value="menlo"><span style={{ fontFamily: terminalFonts.menlo }}>{terminalFontLabels.menlo}</span></SelectItem>
+                        <SelectItem value="courier"><span style={{ fontFamily: terminalFonts.courier }}>{terminalFontLabels.courier}</span></SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldLabel>Font size</FieldLabel>
+                  <div className="flex items-center gap-1">
+                    <Button size="icon-xs" variant="outline" aria-label="Decrease terminal font size" disabled={fontSize <= 10} onClick={() => setFontSize((size) => Math.max(10, size - 2))}><Minus aria-hidden="true"/></Button>
+                    <span aria-live="polite" className="min-w-10 text-center font-mono text-xs tabular-nums">{fontSize}px</span>
+                    <Button size="icon-xs" variant="outline" aria-label="Increase terminal font size" disabled={fontSize >= 24} onClick={() => setFontSize((size) => Math.min(24, size + 2))}><Plus aria-hidden="true"/></Button>
+                  </div>
+                </Field>
+              </PopoverContent>
+            </Popover>
+            <ToolbarButton label="Change shell" onClick={() => router.push(`/sandboxes/${encodeURIComponent(name)}/terminal`)}><TerminalWindow aria-hidden="true"/></ToolbarButton>
+            <ToolbarButton label="Reconnect" onClick={connect} disabled={status === "connecting"}><ArrowClockwise aria-hidden="true"/></ToolbarButton>
+            <ToolbarButton label={fullscreen ? "Exit full screen" : "Enter full screen"} onClick={() => void toggleFullscreen()}>{fullscreen ? <ArrowsIn aria-hidden="true"/> : <ArrowsOut aria-hidden="true"/>}</ToolbarButton>
+          </div>
+        </TooltipProvider>
+      </div>
+      <Separator />
+      <div ref={host} aria-label={`Terminal for ${name}`} className={cn(hostClassName, "w-full min-w-0 overflow-hidden bg-background font-mono")} />
     </CardContent></Card>
   </div>;
 }

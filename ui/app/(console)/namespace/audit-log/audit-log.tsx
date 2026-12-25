@@ -1,12 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
   Select,
@@ -20,6 +20,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { toast } from "@/components/ui/toast";
+import { Switch } from "@/components/ui/switch";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { CaretDown, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { CodeBlock, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle, CodeBlockActions } from "@/components/ui/code-block";
 
 type NamespaceAuditEvent = {
   eventId: string;
@@ -64,28 +68,53 @@ const outcomeLabels: Record<string, string> = {
   failed: "Failed",
 };
 
+const auditColumnVisibility: Record<string, string> = {
+  occurredAt: "w-24 whitespace-nowrap sm:w-36 lg:w-44",
+  actor: "hidden w-40 lg:table-cell",
+  action: "w-full min-w-0",
+  resource: "hidden w-52 xl:table-cell",
+  outcome: "w-24 whitespace-nowrap sm:w-28",
+};
+
+function auditColumnClass(id: string) {
+  return auditColumnVisibility[id];
+}
+
 const columns: ColumnDef<NamespaceAuditEvent>[] = [
   {
     accessorKey: "occurredAt",
     header: "Time",
-    cell: ({ row }) => new Date(row.original.occurredAt).toLocaleString(),
+    cell: ({ row }) => {
+      const occurredAt = new Date(row.original.occurredAt);
+      return (
+        <span className="block min-w-0" title={occurredAt.toLocaleString()}>
+          <span className="hidden whitespace-nowrap lg:inline">{occurredAt.toLocaleString()}</span>
+          <span className="flex flex-col lg:hidden">
+            <span>{occurredAt.toLocaleDateString()}</span>
+            <span className="text-muted-foreground">{occurredAt.toLocaleTimeString()}</span>
+          </span>
+        </span>
+      );
+    },
   },
   {
     id: "actor",
     header: "Actor",
     cell: ({ row: { original: item } }) => (
-      <div className="max-w-52 wrap-anywhere whitespace-normal">
-        {item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}
-        <span className="block text-muted-foreground">{item.actorType}</span>
+      <div className="min-w-0 max-w-52">
+        <span className="block truncate" title={item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}>
+          {item.actorDisplayName || item.actorEmail || item.actorUserId || "System"}
+        </span>
+        <span className="block truncate text-muted-foreground">{item.actorType}</span>
       </div>
     ),
   },
-  { accessorKey: "action", header: "Action", cell: ({ row }) => <code>{row.original.action}</code> },
+  { accessorKey: "action", header: "Action", cell: ({ row }) => <code className="block truncate" title={row.original.action}>{row.original.action}</code> },
   {
     id: "resource",
     header: "Resource",
     cell: ({ row: { original: item } }) => (
-      <code className="block max-w-xs wrap-anywhere whitespace-normal">
+      <code className="block truncate" title={[item.resourceType, item.resourceId].filter(Boolean).join("/")}>
         {[item.resourceType, item.resourceId].filter(Boolean).join("/")}
       </code>
     ),
@@ -100,6 +129,23 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
     ),
   },
 ];
+
+// eventDetails returns the fields the API provides for one event, for the expandable detail view.
+function eventDetails(item: NamespaceAuditEvent) {
+  return {
+    eventId: item.eventId,
+    occurredAt: item.occurredAt,
+    actor: {
+      type: item.actorType,
+      name: item.actorDisplayName || item.actorEmail || item.actorUserId || "System",
+      userId: item.actorUserId || undefined,
+    },
+    action: item.action,
+    resource: { type: item.resourceType, id: item.resourceId || undefined, name: item.resourceName || undefined },
+    outcome: item.outcome,
+    statusCode: item.statusCode,
+  };
+}
 
 export function AuditLog({ namespace, namespaces }: {
   namespace: string;
@@ -116,6 +162,8 @@ export function AuditLog({ namespace, namespaces }: {
   const [appliedSearch, setAppliedSearch] = useState("");
   const [total, setTotal] = useState<number | null>(null);
   const [retry, setRetry] = useState(0);
+  const [live, setLive] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const pageIndex = cursors.length - 1;
   const cursor = cursors[pageIndex];
 
@@ -138,6 +186,13 @@ export function AuditLog({ namespace, namespaces }: {
     setPage(undefined);
     setCursors(history);
   }
+
+  // Live mode refreshes the current page silently (no skeleton) every 15 seconds.
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => setRetry((n) => n + 1), 15000);
+    return () => clearInterval(timer);
+  }, [live]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -216,7 +271,7 @@ export function AuditLog({ namespace, namespaces }: {
           </Select>
         )}
         <form
-          className="w-full sm:max-w-sm"
+          className="w-full sm:max-w-xs"
           onSubmit={(event) => {
             event.preventDefault();
             const trimmed = search.trim();
@@ -226,21 +281,25 @@ export function AuditLog({ namespace, namespaces }: {
             }
           }}
         >
-          <Input
-            type="search"
-            aria-label="Search audit events"
-            placeholder="Filter by actor, action, or resource"
-            className="w-full"
-            value={search}
-            onChange={(event) => {
-              const next = event.target.value;
-              setSearch(next);
-              if (!next.trim() && appliedSearch) {
-                navigate([""]);
-                setAppliedSearch("");
-              }
-            }}
-          />
+          <InputGroup className="w-full">
+            <InputGroupAddon>
+              <MagnifyingGlassIcon aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupInput
+              type="search"
+              aria-label="Search audit events"
+              placeholder="Search audit events"
+              value={search}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSearch(next);
+                if (!next.trim() && appliedSearch) {
+                  navigate([""]);
+                  setAppliedSearch("");
+                }
+              }}
+            />
+          </InputGroup>
         </form>
         <Select
           items={resourceLabels}
@@ -250,7 +309,7 @@ export function AuditLog({ namespace, namespaces }: {
             setResourceType(next === ALL_VALUE ? "" : (next ?? ""));
           }}
         >
-          <SelectTrigger className="w-36" aria-label="Filter by resource type">
+          <SelectTrigger className="w-full sm:w-36" aria-label="Filter by resource type">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -269,7 +328,7 @@ export function AuditLog({ namespace, namespaces }: {
             setOutcome(next === ALL_VALUE ? "" : (next ?? ""));
           }}
         >
-          <SelectTrigger className="w-32" aria-label="Filter by outcome">
+          <SelectTrigger className="w-full sm:w-32" aria-label="Filter by outcome">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -280,6 +339,10 @@ export function AuditLog({ namespace, namespaces }: {
             </SelectGroup>
           </SelectContent>
         </Select>
+        <Field orientation="horizontal" className="ml-auto w-auto">
+          <Switch id="audit-live" checked={live} onCheckedChange={setLive} />
+          <FieldLabel htmlFor="audit-live">Live</FieldLabel>
+        </Field>
       </div>
 
       {page === undefined ? (
@@ -295,7 +358,7 @@ export function AuditLog({ namespace, namespaces }: {
           Retry loading audit log
         </Button>
       ) : matches.length === 0 ? (
-        <Empty>
+        <Empty className="border">
           <EmptyHeader>
             <EmptyTitle>
               {hasActiveFilter ? "No matching audit events" : "No audit events"}
@@ -309,28 +372,74 @@ export function AuditLog({ namespace, namespaces }: {
         </Empty>
       ) : (
         <div className="min-w-0 overflow-x-auto border">
-          <Table aria-label="Audit log">
+          <Table aria-label="Audit log" className="table-fixed">
             <TableHeader>
               {table.getHeaderGroups().map((group) => (
                 <TableRow key={group.id}>
                   {group.headers.map((header) => (
-                    <TableHead key={header.id}>
+                    <TableHead key={header.id} className={auditColumnClass(header.column.id)}>
                       {flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
+                  <TableHead className="w-10">
+                    <span className="sr-only">Event details</span>
+                  </TableHead>
                 </TableRow>
               ))}
             </TableHeader>
             <TableBody>
-              {table.getRowModel().rows.map((row) => (
-                <TableRow key={row.id}>
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
+              {table.getRowModel().rows.map((row, index, rows) => {
+                const day = new Date(row.original.occurredAt).toLocaleDateString();
+                const previousDay = index > 0 ? new Date(rows[index - 1].original.occurredAt).toLocaleDateString() : "";
+                const isOpen = Boolean(expanded[row.id]);
+                return (
+                  <Fragment key={row.id}>
+                    {day !== previousDay && (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={columns.length + 1} className="bg-muted/50 text-xs font-medium text-muted-foreground">
+                          {day}
+                          <span className="ml-2 font-normal tabular-nums">
+                            {rows.filter((other) => new Date(other.original.occurredAt).toLocaleDateString() === day).length} events
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    <TableRow>
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell key={cell.id} className={auditColumnClass(cell.column.id)}>
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </TableCell>
+                      ))}
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-expanded={isOpen}
+                          aria-label={isOpen ? "Hide event details" : "Show event details"}
+                          onClick={() => setExpanded((current) => ({ ...current, [row.id]: !isOpen }))}
+                        >
+                          <CaretDown aria-hidden="true" className={isOpen ? "rotate-180 transition-transform" : "transition-transform"} />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                    {isOpen && (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={columns.length + 1}>
+                          <CodeBlock size="sm">
+                            <CodeBlockHeader>
+                              <CodeBlockTitle>Event</CodeBlockTitle>
+                              <CodeBlockActions>
+                                <CodeBlockCopyButton value={JSON.stringify(eventDetails(row.original), null, 2)} />
+                              </CodeBlockActions>
+                            </CodeBlockHeader>
+                            <CodeBlockContent>{JSON.stringify(eventDetails(row.original), null, 2)}</CodeBlockContent>
+                          </CodeBlock>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -362,8 +471,9 @@ export function AuditLog({ namespace, namespaces }: {
           </Select>
         </div>
         <div className="flex items-center gap-2">
-          <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
-            Page {pageIndex + 1}{total !== null ? ` · ${total.toLocaleString()} total` : ""}
+          <span aria-live="polite" className="mr-2 inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <span>Page {pageIndex + 1}</span>
+            {total !== null && <Badge variant="outline">{total.toLocaleString()} total</Badge>}
           </span>
           <Button
             variant="outline"

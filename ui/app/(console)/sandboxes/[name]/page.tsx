@@ -1,23 +1,67 @@
-import { sandboxDisplayStatus } from "@/lib/sandbox-status";
-import { StatusBadge } from "@/components/status-badge";
-export const instant = false;
-
+import { Fragment } from "react";
+import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
+import {
+  ArrowRight,
+  CaretRight,
+  Chats,
+  Globe,
+  Info,
+  ShieldCheck,
+  WarningCircle,
+} from "@phosphor-icons/react/dist/ssr";
+import type { SandboxDiagnosticsResponse } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
+import { CopyButton } from "@/components/copy-button";
+import { Button } from "@/components/ui/button";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item";
+import { Separator } from "@/components/ui/separator";
+import { cn } from "cn";
 import { ConsoleLayout } from "@/app/console-layout";
 import { SandboxDetail } from "@/app/(console)/sandboxes/[name]/sandbox-detail";
 import { SandboxSessions } from "@/app/(console)/sandboxes/[name]/sandbox-sessions";
 import { SandboxFiles } from "@/app/(console)/sandboxes/[name]/sandbox-files";
-import { gatewayGet } from "@/lib/gateway";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SandboxBreadcrumb } from "@/app/(console)/sandboxes/[name]/sandbox-breadcrumb";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
-import { SandboxBreadcrumb } from "@/app/(console)/sandboxes/[name]/sandbox-breadcrumb";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { gatewayGet } from "@/lib/gateway";
+import { sandboxDisplayStatus } from "@/lib/sandbox-status";
+
+export const instant = false;
+
+// Zero-width break opportunities so long identifiers wrap at separators instead of mid-word.
+function wrapLong(text: string) {
+  return text.replace(/([/=:._-])/g, "$1\u200b");
+}
 
 type Workspace = {
   ephemeral: boolean;
@@ -73,12 +117,17 @@ export default async function SandboxPage({
 }: PageProps<"/sandboxes/[name]">) {
   await connection();
   const { name } = await params;
-  const sandbox = await gatewayGet<Sandbox>(
-    `sandboxes/${encodeURIComponent(name)}`,
-  );
+  const [sandbox, diagnostics] = await Promise.all([
+    gatewayGet<Sandbox>(`sandboxes/${encodeURIComponent(name)}`),
+    gatewayGet<SandboxDiagnosticsResponse>(
+      `sandboxes/${encodeURIComponent(name)}/diagnostics`,
+    ).catch(() => null),
+  ]);
   if (!sandbox) redirect("/login");
   if (!sandbox.name) notFound();
+
   const running = sandbox.phase?.toLowerCase() === "running";
+  const displayStatus = sandboxDisplayStatus(sandbox);
   const readOnly =
     sandbox.effectiveWorkspace?.readOnly ??
     Boolean(sandbox.workspace?.persistentVolumeClaim?.readOnly);
@@ -96,224 +145,447 @@ export default async function SandboxPage({
       ? `${sandbox.credentialName} (${sandbox.credentialService})`
       : sandbox.credentialName
     : (sandbox.credentialId ?? undefined);
-  const details = (
-    <Card>
-      <CardHeader>
-        <CardTitle>Environment details</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableBody>
-            {[
-              ["Container image", sandbox.image],
-              ["Namespace", sandbox.namespace ?? "default"],
-              ["Provider credential", credentialLabel],
-              [
-                "Created",
-                sandbox.createdAt
-                  ? new Date(sandbox.createdAt).toLocaleString()
-                  : undefined,
-              ],
-              [
-                "Started",
-                sandbox.startTime
-                  ? new Date(sandbox.startTime).toLocaleString()
-                  : undefined,
-              ],
-              ["Pod", sandbox.podName],
-              ["Pod address", sandbox.podIP],
-              ["Failure reason", sandbox.failureReason],
-              ["Failure details", sandbox.failureMessage],
+  const storageKind = sandbox.workspaceRef
+    ? "Persistent"
+    : sandbox.workspace
+      ? sandbox.workspace.ephemeral ? "Ephemeral" : "Persistent"
+      : "Default";
+  const storageDetail =
+    storageKind === "Persistent"
+      ? "Persistent workspace: files survive suspend and restart."
+      : storageKind === "Ephemeral"
+        ? "Ephemeral workspace: files are lost when the sandbox stops."
+        : "Default workspace.";
+  const networkItems = sandbox.network
+    ? [
+        {
+          icon: Globe,
+          label: sandbox.network.allowInternetWeb ? "Web" : "No web",
+          detail: sandbox.network.allowInternetWeb
+            ? "Web allowed: outbound internet access is enabled."
+            : "Web blocked: outbound internet access is disabled.",
+        },
+        {
+          icon: ShieldCheck,
+          label: sandbox.network.blockClusterInternal ? "Isolated" : "Cluster",
+          detail: sandbox.network.blockClusterInternal
+            ? "Cluster blocked: internal cluster network access is blocked."
+            : "Cluster allowed: internal cluster network access is enabled.",
+        },
+      ]
+    : undefined;
+  const threadId = sandbox.labels?.["sandboxes.buddy.io/thread-id"];
+  const labelEntries = Object.entries(sandbox.labels ?? {});
+  const events = [...(diagnostics?.events ?? [])]
+    .sort((a, b) => (b.lastSeen ? Date.parse(b.lastSeen) : 0) - (a.lastSeen ? Date.parse(a.lastSeen) : 0))
+    .slice(0, 5);
+  const suspended = displayStatus.toLowerCase() === "sleeping";
+  const created = { label: "Created", time: sandbox.createdAt, done: true, current: false };
+  const lifecycle: { label: string; time?: string; done: boolean; current: boolean }[] =
+    suspended
+      ? [
+          created,
+          { label: "Running", time: sandbox.startTime, done: true, current: false },
+          { label: "Suspended", done: true, current: true },
+        ]
+      : running
+        ? [created, { label: "Running", time: sandbox.startTime, done: true, current: true }]
+        : sandbox.startTime
+          ? [
+              created,
+              { label: "Running", time: sandbox.startTime, done: true, current: false },
+              { label: displayStatus, done: true, current: true },
             ]
-              .filter((entry): entry is [string, string] => Boolean(entry[1]))
-              .map(([label, value]) => (
-                <TableRow key={label}>
-                  <TableCell className="w-48 text-muted-foreground">
-                    {label}
-                  </TableCell>
-                  <TableCell className="break-all">{value}</TableCell>
-                </TableRow>
+          : [
+              created,
+              { label: displayStatus, done: true, current: true },
+              { label: "Running", done: false, current: false },
+            ];
+  const stackedRows = [
+    ["Container image", sandbox.image],
+    ["Namespace", sandbox.namespace ?? "default"],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+  const inlineRows = [
+    ["Credential", credentialLabel],
+    ["Storage", workspaceMountPath],
+    ["Network", networkItems ? networkItems.map((item) => item.label).join(" / ") : undefined],
+    ["Created", sandbox.createdAt ? new Date(sandbox.createdAt).toLocaleString() : undefined],
+    ["Started", sandbox.startTime ? new Date(sandbox.startTime).toLocaleString() : undefined],
+    ["Pod", sandbox.podName],
+  ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+
+  const overview = (
+    <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="flex min-w-0 flex-col gap-6">
+        {(sandbox.failureReason || sandbox.failureMessage) && (
+          <Alert variant="destructive">
+            <WarningCircle aria-hidden="true" />
+            <AlertTitle>{sandbox.failureReason || "Sandbox error"}</AlertTitle>
+            {sandbox.failureMessage && (
+              <AlertDescription>{sandbox.failureMessage}</AlertDescription>
+            )}
+          </Alert>
+        )}
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Lifecycle</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ol className="flex flex-col gap-4 sm:flex-row sm:gap-0">
+              {lifecycle.map((step, index) => {
+                const isLast = index === lifecycle.length - 1;
+                return (
+                  <li
+                    key={step.label}
+                    aria-current={step.current ? "step" : undefined}
+                    className={cn(
+                      "flex min-w-0 flex-col gap-1.5",
+                      isLast ? "sm:shrink-0" : "sm:flex-1",
+                    )}
+                  >
+                    <div className="flex items-center">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-2 shrink-0",
+                          step.current ? "bg-success" : step.done ? "bg-muted-foreground" : "border border-muted-foreground",
+                        )}
+                      />
+                      {!isLast && <Separator className="mx-3 hidden flex-1 sm:block" />}
+                    </div>
+                    <div className={cn("flex items-center gap-2", !isLast && "sm:pr-4")}>
+                      <span className="text-sm font-medium">{step.label}</span>
+                    </div>
+                    <span className={cn("font-mono text-xs text-muted-foreground", !isLast && "sm:pr-4")}>
+                      {step.time ? new Date(step.time).toLocaleString() : "Not recorded"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </CardContent>
+        </Card>
+
+        <Card className="gap-0 pb-0">
+          <CardHeader className="border-b">
+            <CardTitle>Recent pod events</CardTitle>
+            <CardAction>
+              <Button
+                nativeButton={false}
+                variant="link"
+                size="sm"
+                render={<Link href={`/sandboxes/${encodeURIComponent(name)}?tab=runtime`} />}
+              >
+                View all in Runtime
+                <ArrowRight data-icon="inline-end" aria-hidden="true" />
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="overflow-x-auto p-0">
+            {events.length ? (
+              <Table className="table-fixed">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-20">Type</TableHead>
+                    <TableHead className="w-full min-w-0">Reason</TableHead>
+                    <TableHead className="hidden w-64 md:table-cell">Message</TableHead>
+                    <TableHead className="w-16 text-right">Count</TableHead>
+                    <TableHead className="hidden w-36 text-right sm:table-cell">Last seen</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {events.map((event, index) => (
+                    <TableRow key={`${event.reason}-${event.lastSeen ?? ""}-${index}`}>
+                      <TableCell>
+                        <Badge variant={event.type === "Warning" ? "warning" : "muted"}>{event.type}</Badge>
+                      </TableCell>
+                      <TableCell className="min-w-0 whitespace-normal wrap-anywhere" title={event.reason}>{event.reason}</TableCell>
+                      <TableCell className="hidden whitespace-normal wrap-anywhere text-muted-foreground md:table-cell" title={event.message}>
+                        {event.message}
+                      </TableCell>
+                      <TableCell className="text-right font-mono">{event.count}</TableCell>
+                      <TableCell className="hidden whitespace-nowrap text-right font-mono text-muted-foreground sm:table-cell">
+                        {event.lastSeen ? new Date(event.lastSeen).toLocaleString() : "Not recorded"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>No recent pod events</EmptyTitle>
+                  <EmptyDescription>
+                    Events appear while the sandbox pod is scheduled.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
+          </CardContent>
+        </Card>
+
+        {threadId && (
+          <section aria-labelledby="linked-activity" className="flex flex-col gap-3">
+            <h2 id="linked-activity" className="text-sm font-medium">Linked activity</h2>
+            <ItemGroup className="flex flex-col gap-3">
+              <Item variant="outline" render={<Link href={`/threads/${encodeURIComponent(threadId)}`} />}>
+                <ItemMedia variant="icon">
+                  <Chats aria-hidden="true" />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle>Thread</ItemTitle>
+                  <ItemDescription className="truncate font-mono">{threadId}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <CaretRight aria-hidden="true" />
+                </ItemActions>
+              </Item>
+            </ItemGroup>
+          </section>
+        )}
+      </div>
+
+      <div className="flex min-w-0 flex-col gap-6">
+        <Card className="gap-0 pb-0">
+          <CardHeader className="border-b">
+            <CardTitle>Environment</CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            <TooltipProvider>
+            <dl className="flex flex-col">
+              {stackedRows.map(([label, value]) => (
+                <Fragment key={label}>
+                  <div className="flex flex-col gap-1 px-4 py-3">
+                    <dt className="text-xs text-muted-foreground">{label}</dt>
+                    <dd className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 break-words font-mono text-xs">{wrapLong(value)}</span>
+                      {label === "Container image" && <CopyButton value={value} label="Container image" />}
+                    </dd>
+                  </div>
+                  <Separator />
+                </Fragment>
               ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+              {inlineRows.map(([label, value], index) => (
+                <Fragment key={label}>
+                  {index > 0 && <Separator />}
+                  <div className="flex items-center justify-between gap-4 px-4 py-3">
+                    <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
+                    <dd className="min-w-0 truncate text-right font-mono text-xs" title={label === "Storage" || label === "Network" ? undefined : value}>
+                      {label === "Storage" ? (
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <span>{value}</span>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={storageDetail}
+                                />
+                              }
+                            >
+                              <Info aria-hidden="true" />
+                            </TooltipTrigger>
+                            <TooltipContent>{storageDetail}</TooltipContent>
+                          </Tooltip>
+                        </span>
+                      ) : label === "Network" && networkItems ? (
+                        <span className="inline-flex flex-wrap justify-end gap-1.5">
+                          {networkItems.map((item) => (
+                            <Tooltip key={item.label}>
+                              <TooltipTrigger
+                                render={
+                                  <Badge
+                                    variant="outline"
+                                    render={<button type="button" />}
+                                  />
+                                }
+                              >
+                                <item.icon data-icon="inline-start" aria-hidden="true" />
+                                {item.label}
+                              </TooltipTrigger>
+                              <TooltipContent>{item.detail}</TooltipContent>
+                            </Tooltip>
+                          ))}
+                        </span>
+                      ) : (
+                        value
+                      )}
+                    </dd>
+                  </div>
+                </Fragment>
+              ))}
+            </dl>
+            </TooltipProvider>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Labels</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {labelEntries.length ? (
+              <div className="flex flex-wrap gap-2">
+                {labelEntries.map(([key, value]) => (
+                  <Badge key={key} variant="outline" className="h-auto max-w-full py-1 font-mono whitespace-normal break-words">
+                    {wrapLong(key)}={wrapLong(value)}
+                  </Badge>
+                ))}
+              </div>
+            ) : (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>No labels</EmptyTitle>
+                  <EmptyDescription>
+                    This sandbox has no reported labels.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
   );
+
   const configuration = (
-    <div className="grid gap-6">
+    <div className="flex flex-col gap-6">
       <Card>
         <CardHeader>
           <CardTitle>Workspace</CardTitle>
         </CardHeader>
-        <CardContent>
-          <Table>
-            <TableBody>
-              {[
-                [
-                  "Storage",
-                  sandbox.workspaceRef
-                    ? "Referenced persistent workspace"
-                    : sandbox.workspace
-                      ? sandbox.workspace.ephemeral
-                        ? "Ephemeral"
-                        : "Persistent"
-                      : "Default",
-                ],
-                ["Workspace reference", sandbox.workspaceRef],
-                [
-                  "Mount path",
-                  sandbox.effectiveWorkspace?.mountPath ??
-                    sandbox.workspace?.mountPath,
-                ],
-                ["Access", readOnly ? "Read only" : undefined],
-                ["Repository", sandbox.workspace?.git?.url],
-                ["Revision", sandbox.workspace?.git?.revision],
-                ["Repository subpath", sandbox.workspace?.git?.subpath],
-                [
-                  "Volume claim",
-                  sandbox.workspace?.persistentVolumeClaim
-                    ? `${sandbox.workspace.persistentVolumeClaim.claimName}${sandbox.workspace.persistentVolumeClaim.readOnly ? " (read only)" : ""}`
-                    : undefined,
-                ],
-              ]
-                .filter((entry): entry is [string, string] => Boolean(entry[1]))
-                .map(([label, value]) => (
-                  <TableRow key={label}>
-                    <TableCell className="w-48 text-muted-foreground">
-                      {label}
-                    </TableCell>
-                    <TableCell className="break-all">{value}</TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
+        <CardContent className="p-0">
+          <dl className="flex flex-col">
+            {[
+              [
+                "Storage",
+                sandbox.workspaceRef
+                  ? "Referenced persistent workspace"
+                  : sandbox.workspace
+                    ? sandbox.workspace.ephemeral
+                      ? "Ephemeral"
+                      : "Persistent"
+                    : "Default",
+              ],
+              ["Workspace reference", sandbox.workspaceRef],
+              [
+                "Mount path",
+                sandbox.effectiveWorkspace?.mountPath ??
+                  sandbox.workspace?.mountPath,
+              ],
+              ["Access", readOnly ? "Read only" : undefined],
+              ["Repository", sandbox.workspace?.git?.url],
+              ["Revision", sandbox.workspace?.git?.revision],
+              ["Repository subpath", sandbox.workspace?.git?.subpath],
+              [
+                "Volume claim",
+                sandbox.workspace?.persistentVolumeClaim
+                  ? `${sandbox.workspace.persistentVolumeClaim.claimName}${sandbox.workspace.persistentVolumeClaim.readOnly ? " (read only)" : ""}`
+                  : undefined,
+              ],
+            ]
+              .filter((entry): entry is [string, string] => Boolean(entry[1]))
+              .map(([label, value], index) => (
+                <Fragment key={label}>
+                  {index > 0 && <Separator />}
+                  <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                    <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                    <dd className="min-w-0 break-all font-mono text-sm sm:text-right">{value}</dd>
+                  </div>
+                </Fragment>
+              ))}
+          </dl>
         </CardContent>
       </Card>
       <Card>
         <CardHeader>
           <CardTitle>Runtime and network</CardTitle>
         </CardHeader>
-        <CardContent>
-          <Table>
-            <TableBody>
-              {[
-                ["Runtime class", sandbox.runtimeClassName ?? "Default"],
-                [
-                  "Process namespace",
-                  sandbox.shareProcessNamespace ? "Shared" : "Isolated",
-                ],
-                [
-                  "Suspension",
-                  sandbox.suspensionPhase ??
-                    (sandbox.suspend ? "Suspended" : "Active"),
-                ],
-                ...(sandbox.network
-                  ? [
-                      [
-                        "Web access",
-                        sandbox.network.allowInternetWeb
-                          ? "Allowed"
-                          : "Blocked",
-                      ],
-                      ["DNS", sandbox.network.allowDNS ? "Allowed" : "Blocked"],
-                      [
-                        "Cluster internal access",
-                        sandbox.network.blockClusterInternal
-                          ? "Blocked"
-                          : "Allowed",
-                      ],
-                      [
-                        "Metadata service",
-                        sandbox.network.blockMetadataService
-                          ? "Blocked"
-                          : "Allowed",
-                      ],
-                      ...(sandbox.network.allowedDomains?.length
-                        ? [
-                            [
-                              "Allowed domains",
-                              sandbox.network.allowedDomains.join(", "),
-                            ],
-                          ]
-                        : []),
-                    ]
-                  : []),
-                ...(sandbox.mcpServers?.length
-                  ? [
-                      [
-                        "MCP servers",
-                        sandbox.mcpServers
-                          .map((server) => server.name)
-                          .join(", "),
-                      ],
-                    ]
-                  : []),
-              ].map(([label, value]) => (
-                <TableRow key={label}>
-                  <TableCell className="w-48 text-muted-foreground">
-                    {label}
-                  </TableCell>
-                  <TableCell className="break-all">{value}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Labels</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {Object.entries(sandbox.labels ?? {}).length ? (
-            <Table>
-              <TableBody>
-                {Object.entries(sandbox.labels ?? {}).map(([key, value]) => (
-                  <TableRow key={key}>
-                    <TableCell className="w-48 text-muted-foreground">
-                      {key}
-                    </TableCell>
-                    <TableCell className="break-all">{value}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          ) : (
-            <Empty>
-              <EmptyHeader>
-                <EmptyTitle>No labels</EmptyTitle>
-                <EmptyDescription>
-                  This sandbox has no reported labels.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          )}
+        <CardContent className="p-0">
+          <dl className="flex flex-col">
+            {[
+              ["Runtime class", sandbox.runtimeClassName ?? "Default"],
+              [
+                "Process namespace",
+                sandbox.shareProcessNamespace ? "Shared" : "Isolated",
+              ],
+              [
+                "Suspension",
+                sandbox.suspensionPhase ??
+                  (sandbox.suspend ? "Suspended" : "Active"),
+              ],
+              ...(sandbox.network
+                ? [
+                    [
+                      "Web access",
+                      sandbox.network.allowInternetWeb
+                        ? "Allowed"
+                        : "Blocked",
+                    ],
+                    ["DNS", sandbox.network.allowDNS ? "Allowed" : "Blocked"],
+                    [
+                      "Cluster internal access",
+                      sandbox.network.blockClusterInternal
+                        ? "Blocked"
+                        : "Allowed",
+                    ],
+                    [
+                      "Metadata service",
+                      sandbox.network.blockMetadataService
+                        ? "Blocked"
+                        : "Allowed",
+                    ],
+                    ...(sandbox.network.allowedDomains?.length
+                      ? [
+                          [
+                            "Allowed domains",
+                            sandbox.network.allowedDomains.join(", "),
+                          ],
+                        ]
+                      : []),
+                  ]
+                : []),
+              ...(sandbox.mcpServers?.length
+                ? [
+                    [
+                      "MCP servers",
+                      sandbox.mcpServers
+                        .map((server) => server.name)
+                        .join(", "),
+                    ],
+                  ]
+                : []),
+            ].map(([label, value], index) => (
+              <Fragment key={label}>
+                {index > 0 && <Separator />}
+                <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 break-all font-mono text-sm sm:text-right">{value}</dd>
+                </div>
+              </Fragment>
+            ))}
+          </dl>
         </CardContent>
       </Card>
     </div>
   );
+
   return (
     <ConsoleLayout breadcrumb={<SandboxBreadcrumb name={sandbox.name} />}>
       <div className="mx-auto w-full max-w-7xl">
-        <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div>
-            <h1 className="text-3xl font-medium tracking-tight">
-              {sandbox.name}
-            </h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Sandbox environment
-            </p>
-          </div>
-          <StatusBadge status={sandboxDisplayStatus(sandbox)} />
-        </header>
         <SandboxDetail
           name={name}
+          namespace={sandbox.namespace}
+          image={sandbox.image}
           phase={sandbox.phase}
           suspend={sandbox.suspend}
           suspensionPhase={sandbox.suspensionPhase}
           canSuspend={canSuspend}
           logsUrl={`/api/gateway/sandboxes/${encodeURIComponent(name)}/logs`}
-          overview={details}
+          overview={overview}
           workspace={
             <SandboxFiles
               key={`${name}:${workspaceMountPath}`}

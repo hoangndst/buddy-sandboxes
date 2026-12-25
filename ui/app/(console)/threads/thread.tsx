@@ -2,13 +2,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FolderOpenIcon } from "@phosphor-icons/react";
+import { FolderOpenIcon, PlusIcon } from "@phosphor-icons/react";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -17,6 +28,7 @@ import {
   DialogTrigger,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Separator } from "@/components/ui/separator";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -24,7 +36,6 @@ import {
 } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Table, TableBody, TableRow, TableCell } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
 import { isActiveStatus } from "@/lib/status";
@@ -32,13 +43,13 @@ import { ThreadState, type Thread } from "./thread-state";
 import { WorkspaceExplorer } from "./workspace-explorer";
 
 function subscribeDesktopMedia(callback: () => void) {
-  const media = window.matchMedia("(min-width: 768px)");
+  const media = window.matchMedia("(min-width: 1024px)");
   media.addEventListener("change", callback);
   return () => media.removeEventListener("change", callback);
 }
 
 function getDesktopSnapshot() {
-  return window.matchMedia("(min-width: 768px)").matches;
+  return window.matchMedia("(min-width: 1024px)").matches;
 }
 
 function getServerDesktopSnapshot() {
@@ -78,7 +89,7 @@ export function NewThread({ agentId }: { agentId: string }) {
   const [busy, setBusy] = useState(false);
   return (
     <Dialog>
-      <DialogTrigger render={<Button />}>New thread</DialogTrigger>
+      <DialogTrigger render={<Button />}><PlusIcon data-icon="inline-start" aria-hidden="true" />New thread</DialogTrigger>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New thread</DialogTitle>
@@ -171,11 +182,11 @@ export function Transcript({
           onClick={() => setFilesOpen((open) => !open)}
         >
           <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
-          Files
+          <span className="hidden sm:inline">Files</span>
         </Button>
       }
       header={
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           {agentHarnessId ? (
             <span className="inline-flex shrink-0 items-center">
               <HarnessIcon id={agentHarnessId} />
@@ -188,7 +199,9 @@ export function Transcript({
               </AvatarFallback>
             </Avatar>
           )}
-          <h1 className="min-w-0 truncate text-sm font-medium">{title}</h1>
+          <h1 className="min-w-0 max-w-full wrap-anywhere text-sm font-medium" title={title}>
+            {title}
+          </h1>
           <ThreadComputePill
             warmState={thread.warmState}
             idleExpiresAt={thread.idleExpiresAt}
@@ -198,38 +211,37 @@ export function Transcript({
       }
       details={
         <div className="flex min-w-0 flex-col gap-4">
-          <Table>
-            <TableBody>
-              <TableRow>
-                <TableCell>Status</TableCell>
-                <TableCell>
-                  <ThreadState thread={thread} />
-                </TableCell>
-              </TableRow>
-              {[
-                ["Title", title],
-                ["Agent", thread.agentName],
-                ["Workspace", thread.workspaceName],
-                ["Namespace", thread.namespace],
-                [
-                  "Updated",
-                  thread.updatedAt
-                    ? new Date(thread.updatedAt).toLocaleString()
-                    : undefined,
-                ],
-                ["Thread ID", thread.id],
-              ]
-                .filter(([, v]) => v)
-                .map(([label, value]) => (
-                  <TableRow key={label}>
-                    <TableCell>{label}</TableCell>
-                    <TableCell className="whitespace-normal wrap-anywhere">
-                      {value}
-                    </TableCell>
-                  </TableRow>
-                ))}
-            </TableBody>
-          </Table>
+          <dl className="flex flex-col gap-3 text-sm">
+            <div className="flex items-start justify-between gap-3">
+              <dt className="shrink-0 text-muted-foreground">Status</dt>
+              <dd>
+                <ThreadState thread={thread} />
+              </dd>
+            </div>
+            {[
+              ["Title", title],
+              ["Agent", thread.agentName],
+              ["Workspace", thread.workspaceName],
+              ["Namespace", thread.namespace],
+              [
+                "Updated",
+                thread.updatedAt
+                  ? new Date(thread.updatedAt).toLocaleString()
+                  : undefined,
+              ],
+              ["Thread ID", thread.id],
+            ]
+              .filter(([, v]) => v)
+              .map(([label, value]) => (
+                <div
+                  key={label}
+                  className="flex items-start justify-between gap-3"
+                >
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0 wrap-anywhere text-right">{value}</dd>
+                </div>
+              ))}
+          </dl>
           {thread.agentId && (
             <Button
               variant="outline"
@@ -241,7 +253,8 @@ export function Transcript({
               View agent
             </Button>
           )}
-          <div className="flex flex-col gap-2 border-t pt-4">
+          <Separator />
+          <div className="flex flex-col gap-2">
             <Button
               variant="outline"
               disabled={busyAction !== null}
@@ -273,31 +286,27 @@ export function Transcript({
             >
               {archived ? "Restore thread" : "Archive thread"}
             </Button>
-            <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-              <DialogTrigger
+            <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+              <AlertDialogTrigger
                 render={
                   <Button variant="destructive" disabled={busyAction !== null} />
                 }
               >
                 Delete thread
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Delete thread?</DialogTitle>
-                </DialogHeader>
-                <p className="text-sm text-muted-foreground">
-                  This permanently removes “{title}” and its conversation
-                  history.
-                </p>
-                <DialogFooter>
-                  <Button
-                    variant="outline"
-                    disabled={busyAction === "delete"}
-                    onClick={() => setDeleteOpen(false)}
-                  >
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete thread?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This permanently removes “{title}” and its conversation
+                    history.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={busyAction === "delete"}>
                     Cancel
-                  </Button>
-                  <Button
+                  </AlertDialogCancel>
+                  <AlertDialogAction
                     variant="destructive"
                     disabled={busyAction === "delete"}
                     onClick={async () => {
@@ -322,10 +331,10 @@ export function Transcript({
                     }}
                   >
                     Delete
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         </div>
       }
