@@ -1,7 +1,7 @@
 ---
 title: "buddy-sbx apply"
 linkTitle: "apply"
-description: "Apply Agent or Skill definitions from a YAML manifest"
+description: "Apply Agent, Skill, or Schedule definitions from a YAML manifest"
 slug: "buddy-sbx_apply"
 ---
 
@@ -9,11 +9,11 @@ slug: "buddy-sbx_apply"
 
 ## buddy-sbx apply
 
-Apply Agent or Skill definitions from a YAML manifest
+Apply Agent, Skill, or Schedule definitions from a YAML manifest
 
 ### Synopsis
 
-Apply creates or updates Agent and Skill resources in PostgreSQL via the
+Apply creates or updates Agent, Skill, and Schedule resources in PostgreSQL via the
 Buddy API using Kubernetes-style YAML manifests (apiVersion: buddy.io/v1alpha1).
 Supports multi-document YAML (---) and stdin (-f -).
 

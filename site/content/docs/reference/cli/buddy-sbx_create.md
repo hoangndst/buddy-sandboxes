@@ -17,6 +17,7 @@ Create provisions new platform resources.
 
 Supported resource types:
   - agent     (register an autonomous agent configuration)
+  - schedule  (register a cron-triggered task schedule)
   - task      (create and dispatch an autonomous agent task)
   - secret     (store a provider credential or Git token)
   - namespace  (provision a new namespace owned by your account)
@@ -72,6 +73,7 @@ Supported resource types:
 * [buddy-sbx create invitation](../buddy-sbx_create_invitation/)	 - Invite a user by email to join the active namespace
 * [buddy-sbx create membership](../buddy-sbx_create_membership/)	 - Accept a namespace invitation token
 * [buddy-sbx create namespace](../buddy-sbx_create_namespace/)	 - Provision a new namespace owned by your account
+* [buddy-sbx create schedule](../buddy-sbx_create_schedule/)	 - Create a recurring cron schedule
 * [buddy-sbx create secret](../buddy-sbx_create_secret/)	 - Store a credential for a supported service
 * [buddy-sbx create task](../buddy-sbx_create_task/)	 - Create and dispatch an autonomous agent task
 * [buddy-sbx create thread](../buddy-sbx_create_thread/)	 - Create a persistent multi-turn agent thread

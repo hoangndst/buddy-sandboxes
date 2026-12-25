@@ -21,6 +21,7 @@ Supported subcommands:
   - secret      (update a stored credential's metadata or API key)
   - namespace   (update a namespace display name)
   - member-role (update a namespace member role or transfer ownership)
+  - schedule    (suspend or resume a schedule)
 
 ### Examples
 
@@ -61,6 +62,7 @@ Supported subcommands:
 * [buddy-sbx set member-role](../buddy-sbx_set_member-role/)	 - Update a namespace member role or transfer ownership
 * [buddy-sbx set namespace](../buddy-sbx_set_namespace/)	 - Update a namespace display name
 * [buddy-sbx set role](../buddy-sbx_set_role/)	 - Update a user's role
+* [buddy-sbx set schedule](../buddy-sbx_set_schedule/)	 - Update a schedule's suspended state
 * [buddy-sbx set secret](../buddy-sbx_set_secret/)	 - Update or rotate a provider credential by ID
 * [buddy-sbx set thread](../buddy-sbx_set_thread/)	 - Update a thread title or status
 * [buddy-sbx set user](../buddy-sbx_set_user/)	 - Enable or disable a user account

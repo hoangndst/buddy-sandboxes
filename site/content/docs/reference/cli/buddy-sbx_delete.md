@@ -22,6 +22,7 @@ Supported resource types:
   - tokens    (aliases: token)
   - tasks       (aliases: task)
   - agents      (aliases: agent)
+  - schedules   (aliases: schedule)
   - namespaces  (aliases: namespace, ns)
   - members     (aliases: member)
   - invitations (aliases: invitation, invite)
