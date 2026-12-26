@@ -119,6 +119,8 @@ type Server struct {
 	taskStore           TaskStore
 	taskHandlers        *TaskHandlers
 	harnessHandlers     *HarnessHandlers
+	connectorStore      ConnectorStore
+	connectorHandlers   *ConnectorHandlers
 	taskDispatcher      *TaskDispatcher
 	imagePrePuller      *ImagePrePuller
 	dispatcherMu        sync.Mutex
@@ -159,6 +161,7 @@ type Config struct {
 	RateLimiter             *RateLimiter
 	TaskStore               TaskStore
 	TaskDispatcher          *TaskDispatcher
+	ConnectorStore          ConnectorStore
 	HarnessStore            store.HarnessStore
 	CustomHarnesses         CustomHarnessConfig
 	ImagePrePull            ImagePrePullConfig
@@ -268,6 +271,10 @@ func NewServer(cfg Config) *Server {
 	s.handlers.SetSessionTerminator(s.sessionHandlers)
 
 	s.taskStore = cfg.TaskStore
+	s.connectorStore = cfg.ConnectorStore
+	if s.connectorStore != nil {
+		s.connectorHandlers = NewConnectorHandlers(s.connectorStore)
+	}
 	if s.taskStore != nil {
 		if cfg.TaskDispatcher != nil {
 			s.taskDispatcher = cfg.TaskDispatcher
@@ -731,6 +738,12 @@ func NewServer(cfg Config) *Server {
 			sub.Mount("/skills", s.taskHandlers.SkillRouter())
 			sub.Mount("/threads", s.taskHandlers.ThreadRouter())
 			sub.Mount("/schedules", s.taskHandlers.ScheduleRouter())
+		}
+		if s.connectorHandlers != nil {
+			sub.Mount("/connector-credentials", s.connectorHandlers.CredentialRouter())
+			sub.Mount("/connectors", s.connectorHandlers.ConnectorRouter())
+			sub.Mount("/connector-bindings", s.connectorHandlers.BindingRouter())
+			sub.Mount("/connector-audit-events", s.connectorHandlers.AuditEventRouter())
 		}
 
 		// 5. Sandboxes & Overview
