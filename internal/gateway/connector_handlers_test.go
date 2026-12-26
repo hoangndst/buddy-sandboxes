@@ -314,7 +314,7 @@ func (m *memConnectorStore) DeleteConnectorBinding(_ context.Context, namespace,
 	return nil
 }
 
-func (m *memConnectorStore) ListConnectorAuditEvents(_ context.Context, namespace string, filter ConnectorAuditFilter) ([]ConnectorAuditEventRecord, error) {
+func (m *memConnectorStore) ListConnectorAuditEvents(_ context.Context, namespace string, filter ConnectorAuditFilter) ([]ConnectorAuditEventRecord, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	filtered := make([]ConnectorAuditEventRecord, 0, len(m.audits))
@@ -334,11 +334,11 @@ func (m *memConnectorStore) ListConnectorAuditEvents(_ context.Context, namespac
 		if filter.Cursor != "" {
 			cursorTS, cursorID, err := connectors.DecodeAuditCursor(filter.Cursor)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			id, err := strconv.ParseInt(e.ID, 10, 64)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if e.CreatedAt.After(cursorTS) || (e.CreatedAt.Equal(cursorTS) && id >= cursorID) {
 				continue
@@ -352,10 +352,15 @@ func (m *memConnectorStore) ListConnectorAuditEvents(_ context.Context, namespac
 		}
 		return filtered[i].CreatedAt.After(filtered[j].CreatedAt)
 	})
+	var nextCursor string
 	if filter.Limit > 0 && len(filtered) > filter.Limit {
+		last := filtered[filter.Limit-1]
+		if id, err := strconv.ParseInt(last.ID, 10, 64); err == nil {
+			nextCursor = connectors.EncodeAuditCursor(last.CreatedAt, id)
+		}
 		filtered = filtered[:filter.Limit]
 	}
-	return filtered, nil
+	return filtered, nextCursor, nil
 }
 
 func newConnectorTestRouter(s connectorStore) chi.Router {
@@ -713,6 +718,38 @@ func TestConnectorAuditEventsPaginationAndServerRoutes(t *testing.T) {
 	}
 	if len(page2.Events) != 1 || page2.Events[0].ID != "1" || page2.NextCursor != "" {
 		t.Fatalf("unexpected page2: %+v", page2)
+	}
+
+	// Verify limit=200 preserves nextCursor when more than 200 events exist.
+	msMax := newMemConnectorStore()
+	for i := 1; i <= 205; i++ {
+		msMax.audits = append(msMax.audits, ConnectorAuditEventRecord{
+			ID:            strconv.Itoa(i),
+			Namespace:     "buddy-team",
+			ConnectorSlug: "github-api",
+			Method:        "GET",
+			Path:          "/repos/x",
+			Decision:      "allow",
+			StatusCode:    200,
+			CreatedAt:     base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	routerMax := newConnectorTestRouter(msMax)
+	rrMax1 := doConnectorReq(routerMax, http.MethodGet, "/api/v1/connector-audit-events?limit=200", nil, "buddy-team", identity.NamespaceRoleMember, "user-member")
+	if rrMax1.Code != http.StatusOK {
+		t.Fatalf("max limit page 1 status=%d body=%s", rrMax1.Code, rrMax1.Body.String())
+	}
+	maxPage1 := mustDecodeConnectorJSON[ListConnectorAuditEventsResponse](t, rrMax1)
+	if len(maxPage1.Events) != 200 || maxPage1.NextCursor == "" {
+		t.Fatalf("expected 200 events and non-empty nextCursor, got len=%d cursor=%q", len(maxPage1.Events), maxPage1.NextCursor)
+	}
+	rrMax2 := doConnectorReq(routerMax, http.MethodGet, "/api/v1/connector-audit-events?limit=200&cursor="+maxPage1.NextCursor, nil, "buddy-team", identity.NamespaceRoleMember, "user-member")
+	if rrMax2.Code != http.StatusOK {
+		t.Fatalf("max limit page 2 status=%d body=%s", rrMax2.Code, rrMax2.Body.String())
+	}
+	maxPage2 := mustDecodeConnectorJSON[ListConnectorAuditEventsResponse](t, rrMax2)
+	if len(maxPage2.Events) != 5 || maxPage2.NextCursor != "" {
+		t.Fatalf("expected 5 remaining events and empty nextCursor, got len=%d cursor=%q", len(maxPage2.Events), maxPage2.NextCursor)
 	}
 
 	// Verify Server mounts all connector routes and session route policy classifies them.

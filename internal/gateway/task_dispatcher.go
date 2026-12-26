@@ -517,6 +517,12 @@ func (d *TaskDispatcher) SetConnectorStore(cs ConnectorCapabilityLifecycle) {
 	d.connectorStore = cs
 }
 
+func (d *TaskDispatcher) getConnectorStore() ConnectorCapabilityLifecycle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.connectorStore
+}
+
 // SetHarnesses sets the harness reader used to resolve harnesses and record execution snapshots.
 func (d *TaskDispatcher) SetHarnesses(harnesses HarnessReader) {
 	d.mu.Lock()
@@ -834,6 +840,7 @@ func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
 				)
 			}
 		}
+		revokeSandboxConnectorCapabilitiesDetached(ctx, d.getConnectorStore(), sbx.Namespace, sbx.Name, cleanResourceID(execID))
 		if exec.Status == statusSucceeded || exec.Status == statusBudgetExceeded {
 			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
 				slog.Warn("failed to delete leaked terminal execution sandbox",
@@ -923,7 +930,7 @@ func (d *TaskDispatcher) cleanupOrphanSandbox(ctx context.Context, orphan store.
 			if d.brokerCapabilities != nil {
 				_ = d.brokerCapabilities.RevokeSandbox(ctx, orphan.Namespace, sbxName, cleanResourceID(orphan.ID))
 			}
-			revokeSandboxConnectorCapabilitiesDetached(ctx, d.connectorStore, orphan.Namespace, sbxName, cleanResourceID(orphan.ID))
+			revokeSandboxConnectorCapabilitiesDetached(ctx, d.getConnectorStore(), orphan.Namespace, sbxName, cleanResourceID(orphan.ID))
 			if err := d.waitForSandboxDeleted(ctx, orphan.Namespace, sbxName); err != nil {
 				sandboxDeleted = false
 			}
@@ -1225,7 +1232,7 @@ func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, task *
 	if d.brokerCapabilities != nil {
 		_ = d.brokerCapabilities.RevokeSandbox(ctx, exec.Namespace, sbxName, cleanResourceID(exec.ID))
 	}
-	revokeSandboxConnectorCapabilitiesDetached(ctx, d.connectorStore, exec.Namespace, sbxName, cleanResourceID(exec.ID))
+	revokeSandboxConnectorCapabilitiesDetached(ctx, d.getConnectorStore(), exec.Namespace, sbxName, cleanResourceID(exec.ID))
 	sandboxDeleted := true
 	if d.client != nil {
 		sbx := &sandboxesv1alpha1.Sandbox{}
@@ -1401,7 +1408,7 @@ func (d *TaskDispatcher) revokeRunnerCapabilities(
 	if len(providerHash) > 0 && d.brokerCapabilities != nil {
 		_ = d.brokerCapabilities.Revoke(ctx, providerHash)
 	}
-	revokeConnectorCapabilityDetached(ctx, d.connectorStore, connectorHash, namespace, sandboxName)
+	revokeConnectorCapabilityDetached(ctx, d.getConnectorStore(), connectorHash, namespace, sandboxName)
 }
 
 func (d *TaskDispatcher) activateRunnerCapabilities(
@@ -1417,8 +1424,8 @@ func (d *TaskDispatcher) activateRunnerCapabilities(
 			return fmt.Errorf("unable to activate provider capability: %w", err)
 		}
 	}
-	if len(connectorHash) > 0 && d.connectorStore != nil {
-		if err := d.connectorStore.ActivateCapability(ctx, connectorHash, string(sbx.UID)); err != nil {
+	if cs := d.getConnectorStore(); len(connectorHash) > 0 && cs != nil {
+		if err := cs.ActivateCapability(ctx, connectorHash, string(sbx.UID)); err != nil {
 			d.revokeRunnerCapabilities(ctx, providerHash, connectorHash, sbx.Namespace, sbx.Name)
 			_ = d.client.Delete(ctx, sbx)
 			return fmt.Errorf("unable to activate connector capability: %w", err)
@@ -1548,7 +1555,7 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunnerWithPlan(
 					podName:                 current.Status.PodName,
 					brokerCapabilities:      d.brokerCapabilities,
 					capabilityHash:          capabilityHash,
-					connectorCapabilities:   d.connectorStore,
+					connectorCapabilities:   d.getConnectorStore(),
 					connectorCapabilityHash: connectorCapHash,
 				}, nil
 			}

@@ -191,7 +191,7 @@ type ConnectorStore interface {
 	ListConnectorBindings(ctx context.Context, namespace string, filter ConnectorBindingFilter) ([]ConnectorBindingRecord, error)
 	DeleteConnectorBinding(ctx context.Context, namespace, id string) error
 
-	ListConnectorAuditEvents(ctx context.Context, namespace string, filter ConnectorAuditFilter) ([]ConnectorAuditEventRecord, error)
+	ListConnectorAuditEvents(ctx context.Context, namespace string, filter ConnectorAuditFilter) ([]ConnectorAuditEventRecord, string, error)
 }
 
 type connectorStore = ConnectorStore
@@ -874,24 +874,19 @@ func (h *ConnectorHandlers) ListAuditEventsHandler(w http.ResponseWriter, r *htt
 		Slug:     slug,
 		TaskID:   strings.TrimSpace(q.Get("taskId")),
 		Decision: strings.TrimSpace(q.Get("decision")),
-		Limit:    limit + 1,
+		Limit:    limit,
 		Cursor:   cursor,
 	}
-	rows, err := cs.ListConnectorAuditEvents(r.Context(), actor.namespace, filter)
+	rows, nextCursor, err := cs.ListConnectorAuditEvents(r.Context(), actor.namespace, filter)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
 	out := ListConnectorAuditEventsResponse{
-		Events: make([]ConnectorAuditEventResponse, 0, len(rows)),
+		Events:     make([]ConnectorAuditEventResponse, 0, len(rows)),
+		NextCursor: nextCursor,
 	}
 	for i := range rows {
-		if i == limit {
-			if id, err := strconv.ParseInt(rows[i-1].ID, 10, 64); err == nil {
-				out.NextCursor = connectors.EncodeAuditCursor(rows[i-1].CreatedAt, id)
-			}
-			break
-		}
 		out.Events = append(out.Events, connectorAuditEventToResponse(&rows[i]))
 	}
 	writeJSON(w, http.StatusOK, out)

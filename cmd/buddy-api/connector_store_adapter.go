@@ -2,12 +2,31 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/gateway"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
+
+func mapConnectorError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, connectors.ErrNotFound):
+		return fmt.Errorf("%w: %s", store.ErrNotFound, err.Error())
+	case errors.Is(err, connectors.ErrCredentialInUse), errors.Is(err, connectors.ErrConflict):
+		return fmt.Errorf("%w: %s", store.ErrConflict, err.Error())
+	case errors.Is(err, connectors.ErrInvalidInput):
+		return fmt.Errorf("%w: %s", store.ErrInvalidInput, err.Error())
+	default:
+		return err
+	}
+}
 
 type connectorStoreAdapter struct {
 	store *connectors.Store
@@ -33,7 +52,7 @@ func (a *connectorStoreAdapter) CreateConnectorCredential(ctx context.Context, i
 		CreatedBy:  in.ActorUserID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	return toGatewayCredentialRecord(cred), nil
 }
@@ -41,7 +60,7 @@ func (a *connectorStoreAdapter) CreateConnectorCredential(ctx context.Context, i
 func (a *connectorStoreAdapter) ListConnectorCredentials(ctx context.Context, namespace string) ([]gateway.ConnectorCredentialRecord, error) {
 	creds, err := a.store.ListCredentials(ctx, namespace)
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	out := make([]gateway.ConnectorCredentialRecord, 0, len(creds))
 	for i := range creds {
@@ -63,13 +82,13 @@ func (a *connectorStoreAdapter) UpdateConnectorCredential(ctx context.Context, n
 		UpdatedBy:  in.ActorUserID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	return toGatewayCredentialRecord(cred), nil
 }
 
 func (a *connectorStoreAdapter) DeleteConnectorCredential(ctx context.Context, namespace, id string) error {
-	return a.store.DeleteCredential(ctx, namespace, id)
+	return mapConnectorError(a.store.DeleteCredential(ctx, namespace, id))
 }
 
 func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.CreateConnectorInput) (*gateway.ConnectorRecord, error) {
@@ -91,7 +110,7 @@ func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.
 		CreatedBy:    in.ActorUserID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	return toGatewayConnectorRecord(conn), nil
 }
@@ -99,7 +118,7 @@ func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.
 func (a *connectorStoreAdapter) ListConnectors(ctx context.Context, namespace string) ([]gateway.ConnectorRecord, error) {
 	conns, err := a.store.ListConnectors(ctx, namespace)
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	out := make([]gateway.ConnectorRecord, 0, len(conns))
 	for i := range conns {
@@ -111,7 +130,7 @@ func (a *connectorStoreAdapter) ListConnectors(ctx context.Context, namespace st
 func (a *connectorStoreAdapter) GetConnectorBySlug(ctx context.Context, namespace, slug string) (*gateway.ConnectorRecord, error) {
 	conn, err := a.store.GetConnector(ctx, namespace, slug)
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	return toGatewayConnectorRecord(conn), nil
 }
@@ -130,13 +149,13 @@ func (a *connectorStoreAdapter) UpdateConnector(ctx context.Context, namespace, 
 		UpdatedBy:    in.ActorUserID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	return toGatewayConnectorRecord(conn), nil
 }
 
 func (a *connectorStoreAdapter) DeleteConnector(ctx context.Context, namespace, slug string) error {
-	return a.store.DeleteConnector(ctx, namespace, slug)
+	return mapConnectorError(a.store.DeleteConnector(ctx, namespace, slug))
 }
 
 func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in gateway.CreateConnectorBindingInput) (*gateway.ConnectorBindingRecord, error) {
@@ -145,7 +164,7 @@ func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in g
 	if connectorID == "" && connectorSlug != "" {
 		conn, err := a.store.GetConnector(ctx, in.Namespace, connectorSlug)
 		if err != nil {
-			return nil, err
+			return nil, mapConnectorError(err)
 		}
 		connectorID = conn.ID
 		connectorSlug = conn.Slug
@@ -163,7 +182,7 @@ func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in g
 		CreatedBy:   in.ActorUserID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	return &gateway.ConnectorBindingRecord{
 		ID:            b.ID,
@@ -181,7 +200,7 @@ func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in g
 func (a *connectorStoreAdapter) ListConnectorBindings(ctx context.Context, namespace string, filter gateway.ConnectorBindingFilter) ([]gateway.ConnectorBindingRecord, error) {
 	bindings, err := a.store.ListBindings(ctx, namespace, filter.TargetType, filter.TargetID)
 	if err != nil {
-		return nil, err
+		return nil, mapConnectorError(err)
 	}
 	slugByID := make(map[string]string)
 	if conns, err := a.store.ListConnectors(ctx, namespace); err == nil {
@@ -207,10 +226,10 @@ func (a *connectorStoreAdapter) ListConnectorBindings(ctx context.Context, names
 }
 
 func (a *connectorStoreAdapter) DeleteConnectorBinding(ctx context.Context, namespace, id string) error {
-	return a.store.DeleteBinding(ctx, namespace, id)
+	return mapConnectorError(a.store.DeleteBinding(ctx, namespace, id))
 }
 
-func (a *connectorStoreAdapter) ListConnectorAuditEvents(ctx context.Context, namespace string, filter gateway.ConnectorAuditFilter) ([]gateway.ConnectorAuditEventRecord, error) {
+func (a *connectorStoreAdapter) ListConnectorAuditEvents(ctx context.Context, namespace string, filter gateway.ConnectorAuditFilter) ([]gateway.ConnectorAuditEventRecord, string, error) {
 	page, err := a.store.ListAuditEvents(ctx, connectors.AuditEventFilter{
 		Namespace: namespace,
 		Slug:      filter.Slug,
@@ -220,7 +239,7 @@ func (a *connectorStoreAdapter) ListConnectorAuditEvents(ctx context.Context, na
 		Cursor:    filter.Cursor,
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", mapConnectorError(err)
 	}
 	out := make([]gateway.ConnectorAuditEventRecord, 0, len(page.Events))
 	for _, ev := range page.Events {
@@ -238,7 +257,7 @@ func (a *connectorStoreAdapter) ListConnectorAuditEvents(ctx context.Context, na
 			CreatedAt:     ev.CreatedAt,
 		})
 	}
-	return out, nil
+	return out, page.NextCursor, nil
 }
 
 func toGatewayCredentialRecord(c *connectors.Credential) *gateway.ConnectorCredentialRecord {
