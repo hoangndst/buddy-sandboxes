@@ -6,7 +6,11 @@ Buddy Sandboxes runs untrusted agent workloads and brokers credentials. Please r
 
 **Do not open a public GitHub issue, discussion, or pull request for a security report.**
 
-GitHub private vulnerability reporting is not enabled on this repository.
+Use GitHub private vulnerability reporting:
+
+https://github.com/hoangndst/buddy-sandboxes/security/advisories/new
+
+If you cannot use that form, email:
 
 Hoang Nguyen <hoangndst@gmail.com>
 
