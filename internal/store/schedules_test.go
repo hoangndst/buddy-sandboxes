@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -319,15 +320,36 @@ func TestResolveScheduleUserIDTxFailClosedPostgres(t *testing.T) {
 	if _, err := check(nil); err == nil {
 		t.Fatal("expected error for nil preferred owner")
 	}
-	if got, err := check(&userID); err != nil || got != userID {
-		t.Fatalf("expected active member %q, got %q err=%v", userID, got, err)
+
+	// Regular member with tenant_memberships row resolves via membership branch.
+	memberID := "member-" + userID
+	strangerID := "stranger-" + userID
+	adminID := "admin-" + userID
+	t.Cleanup(func() {
+		cleanCtx := context.WithoutCancel(ctx)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{memberID, strangerID, adminID})
+	})
+
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users(id, email, display_name, role, namespace, disabled)
+		VALUES($1, $2, 'Member', 'user', $3, false)
+	`, memberID, memberID+"@example.com", ns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO tenant_memberships(namespace, user_id, role)
+		VALUES($1, $2, 'member')
+	`, ns, memberID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := check(&memberID); err != nil || got != memberID {
+		t.Fatalf("expected active non-admin member %q, got %q err=%v", memberID, got, err)
 	}
 
 	// Non-member fails closed.
-	strangerID := "stranger-" + userID
 	if _, err := db.Pool.Exec(ctx, `
-		INSERT INTO users(id, email, password_hash, role, namespace, disabled)
-		VALUES($1, $2, 'hash', 'user', $3, false)
+		INSERT INTO users(id, email, display_name, role, namespace, disabled)
+		VALUES($1, $2, 'Stranger', 'user', $3, false)
 	`, strangerID, strangerID+"@example.com", ns); err != nil {
 		t.Fatal(err)
 	}
@@ -336,10 +358,9 @@ func TestResolveScheduleUserIDTxFailClosedPostgres(t *testing.T) {
 	}
 
 	// Platform admin succeeds without tenant_memberships row.
-	adminID := "admin-" + userID
 	if _, err := db.Pool.Exec(ctx, `
-		INSERT INTO users(id, email, password_hash, role, namespace, disabled)
-		VALUES($1, $2, 'hash', 'admin', NULL, false)
+		INSERT INTO users(id, email, display_name, role, namespace, disabled)
+		VALUES($1, $2, 'Admin', 'admin', NULL, false)
 	`, adminID, adminID+"@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -347,11 +368,11 @@ func TestResolveScheduleUserIDTxFailClosedPostgres(t *testing.T) {
 		t.Fatalf("expected platform admin %q to resolve, got %q err=%v", adminID, got, err)
 	}
 
-	// Disabled member fails closed.
-	if _, err := db.Pool.Exec(ctx, `UPDATE users SET disabled = true WHERE id = $1`, userID); err != nil {
+	// Disabled regular member fails closed.
+	if _, err := db.Pool.Exec(ctx, `UPDATE users SET disabled = true WHERE id = $1`, memberID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := check(&userID); err == nil {
-		t.Fatal("expected error for disabled user")
+	if _, err := check(&memberID); err == nil {
+		t.Fatal("expected error for disabled member")
 	}
 }
