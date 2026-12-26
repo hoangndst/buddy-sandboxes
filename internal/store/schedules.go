@@ -765,21 +765,29 @@ func cancelActiveScheduleTasksTx(ctx context.Context, tx pgx.Tx, taskIDs []strin
 }
 
 func resolveScheduleUserIDTx(ctx context.Context, tx pgx.Tx, namespace string, preferred *string) (string, error) {
-	if preferred != nil && strings.TrimSpace(*preferred) != "" {
-		return strings.TrimSpace(*preferred), nil
+	if preferred == nil || strings.TrimSpace(*preferred) == "" {
+		return "", fmt.Errorf("schedule owner is missing for namespace %s", namespace)
 	}
-	var fallback string
+	userID := strings.TrimSpace(*preferred)
+	var valid string
 	err := tx.QueryRow(ctx, `
-		SELECT user_id
-		FROM namespace_memberships
-		WHERE namespace = $1
-		ORDER BY created_at ASC
-		LIMIT 1
-	`, namespace).Scan(&fallback)
+		SELECT u.id
+		FROM users u
+		WHERE u.id = $2
+		  AND u.disabled = false
+		  AND (
+			u.role = 'admin'
+			OR EXISTS (
+				SELECT 1
+				FROM tenant_memberships nm
+				WHERE nm.namespace = $1 AND nm.user_id = u.id
+			)
+		  )
+	`, namespace, userID).Scan(&valid)
 	if err != nil {
-		return "", fmt.Errorf("resolve schedule owner for namespace %s: %w", namespace, err)
+		return "", fmt.Errorf("resolve schedule owner %s for namespace %s: %w", userID, namespace, err)
 	}
-	return fallback, nil
+	return valid, nil
 }
 
 func enqueueScheduledTaskTx(ctx context.Context, tx pgx.Tx, s Schedule, userID, idempotencyKey string) (string, string, bool, error) {

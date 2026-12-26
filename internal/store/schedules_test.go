@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -90,6 +91,9 @@ func setupScheduleTestPrereqs(t *testing.T, db *Postgres, userID string) (ns, ag
 
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name) VALUES($1) ON CONFLICT DO NOTHING`, ns); err != nil {
 		t.Fatalf("insert namespace: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner') ON CONFLICT DO NOTHING`, ns, userID); err != nil {
+		t.Fatalf("insert tenant membership: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.Pool.Exec(t.Context(), `DELETE FROM namespace_registry WHERE name=$1`, ns)
@@ -296,5 +300,79 @@ func TestScheduleConcurrentSkipLockedPostgres(t *testing.T) {
 	wg.Wait()
 	if claimed != 1 {
 		t.Fatalf("expected exactly 1 claimed trigger across concurrent replicas, got %d", claimed)
+	}
+}
+
+func TestResolveScheduleUserIDTxFailClosedPostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ns, _, _ := setupScheduleTestPrereqs(t, db, userID)
+	ctx := t.Context()
+
+	check := func(preferred *string) (string, error) {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		return resolveScheduleUserIDTx(ctx, tx, ns, preferred)
+	}
+
+	if _, err := check(nil); err == nil {
+		t.Fatal("expected error for nil preferred owner")
+	}
+
+	// Regular member with tenant_memberships row resolves via membership branch.
+	memberID := "member-" + userID
+	strangerID := "stranger-" + userID
+	adminID := "admin-" + userID
+	t.Cleanup(func() {
+		cleanCtx := context.WithoutCancel(ctx)
+		_, _ = db.Pool.Exec(cleanCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{memberID, strangerID, adminID})
+	})
+
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users(id, email, display_name, role, namespace, disabled)
+		VALUES($1, $2, 'Member', 'user', $3, false)
+	`, memberID, memberID+"@example.com", ns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO tenant_memberships(namespace, user_id, role)
+		VALUES($1, $2, 'member')
+	`, ns, memberID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := check(&memberID); err != nil || got != memberID {
+		t.Fatalf("expected active non-admin member %q, got %q err=%v", memberID, got, err)
+	}
+
+	// Non-member fails closed.
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users(id, email, display_name, role, namespace, disabled)
+		VALUES($1, $2, 'Stranger', 'user', $3, false)
+	`, strangerID, strangerID+"@example.com", ns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(&strangerID); err == nil {
+		t.Fatal("expected error for user without tenant_memberships row")
+	}
+
+	// Platform admin succeeds without tenant_memberships row.
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users(id, email, display_name, role, namespace, disabled)
+		VALUES($1, $2, 'Admin', 'admin', NULL, false)
+	`, adminID, adminID+"@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := check(&adminID); err != nil || got != adminID {
+		t.Fatalf("expected platform admin %q to resolve, got %q err=%v", adminID, got, err)
+	}
+
+	// Disabled regular member fails closed.
+	if _, err := db.Pool.Exec(ctx, `UPDATE users SET disabled = true WHERE id = $1`, memberID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(&memberID); err == nil {
+		t.Fatal("expected error for disabled member")
 	}
 }

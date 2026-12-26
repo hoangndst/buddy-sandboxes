@@ -167,7 +167,9 @@ func (p *RunPlan) SetProviderEnv(env map[string]string) error {
 	if err := json.Unmarshal(p.TaskJSON, &spec); err != nil {
 		return fmt.Errorf("unmarshal task spec for provider env: %w", err)
 	}
-	spec.ProviderEnv = make(map[string]string, len(env))
+	if spec.ProviderEnv == nil {
+		spec.ProviderEnv = make(map[string]string, len(env))
+	}
 	for k, v := range env {
 		spec.ProviderEnv[k] = v
 	}
