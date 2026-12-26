@@ -91,7 +91,7 @@ func rejectSessionRoute(store IdentityDataStore, p identity.Principal, w http.Re
 }
 
 func sessionRouteAllowed(method, path string) bool {
-	return sessionAuthRouteAllowed(method, path) || sessionManagementRouteAllowed(method, path) || sessionNamespaceRouteAllowed(method, path) || sessionSandboxRouteAllowed(method, path) || sessionTaskRouteAllowed(method, path)
+	return sessionAuthRouteAllowed(method, path) || sessionManagementRouteAllowed(method, path) || sessionNamespaceRouteAllowed(method, path) || sessionSandboxRouteAllowed(method, path) || sessionTaskRouteAllowed(method, path) || sessionConnectorRouteAllowed(method, path)
 }
 
 func sessionAuthRouteAllowed(method, path string) bool {
@@ -270,6 +270,11 @@ func sessionRouteIsClassified(method, route string) bool {
 		return true
 	case routeInGroup(route, "/api/v1/git-credentials"):
 		return true
+	case routeInGroup(route, "/api/v1/connector-credentials"),
+		routeInGroup(route, "/api/v1/connectors"),
+		routeInGroup(route, "/api/v1/connector-bindings"),
+		routeInGroup(route, "/api/v1/connector-audit-events"):
+		return true
 	case routeInGroup(route, "/api/v1/ws-tickets"):
 		return true
 	case routeInGroup(route, "/api/v1/sandboxes"):
@@ -388,4 +393,37 @@ func sessionScheduleRouteAllowed(method string, parts []string) bool {
 	default:
 		return false
 	}
+}
+
+func sessionConnectorRouteAllowed(method, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 3 || parts[0] != pathSegmentAPI || parts[1] != "v1" {
+		return false
+	}
+	switch parts[2] {
+	case "connector-credentials":
+		switch len(parts) {
+		case 3:
+			return method == http.MethodGet || method == http.MethodPost
+		case 4:
+			return method == http.MethodPatch || method == http.MethodDelete
+		}
+	case "connectors":
+		switch len(parts) {
+		case 3:
+			return method == http.MethodGet || method == http.MethodPost
+		case 4:
+			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+		}
+	case "connector-bindings":
+		switch len(parts) {
+		case 3:
+			return method == http.MethodGet || method == http.MethodPost
+		case 4:
+			return method == http.MethodDelete
+		}
+	case "connector-audit-events":
+		return len(parts) == 3 && method == http.MethodGet
+	}
+	return false
 }

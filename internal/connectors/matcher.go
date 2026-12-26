@@ -1,0 +1,203 @@
+package connectors
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+const connectorPathPrefix = "/c/"
+
+// DefaultPolicyEvaluator evaluates connector and binding rules with AND semantics.
+type DefaultPolicyEvaluator struct{}
+
+// Evaluate returns true only when both connectorRules and bindingRules allow the method and path.
+func (DefaultPolicyEvaluator) Evaluate(connectorRules, bindingRules []Rule, method, path string) bool {
+	return EvaluateRules(connectorRules, method, path) && EvaluateRules(bindingRules, method, path)
+}
+
+// EvaluateRules evaluates a rule set against a method and path (excluding query).
+// Default-deny: explicit deny wins over allow, and unmatched requests are denied.
+func EvaluateRules(rules []Rule, method, path string) bool {
+	allowed := false
+	for _, rule := range rules {
+		if !MatchRule(rule, method, path) {
+			continue
+		}
+		if rule.Effect == EffectDeny {
+			return false
+		}
+		if rule.Effect == EffectAllow {
+			allowed = true
+		}
+	}
+	return allowed
+}
+
+// MatchRule reports whether a single rule matches the HTTP method and path.
+func MatchRule(rule Rule, method, path string) bool {
+	if !methodMatches(rule.Methods, method) {
+		return false
+	}
+	return MatchPathPattern(rule.PathPattern, path)
+}
+
+func methodMatches(allowed []string, method string) bool {
+	upper := strings.ToUpper(method)
+	for _, m := range allowed {
+		candidate := strings.ToUpper(m)
+		if candidate == "*" || candidate == upper {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchPathPattern matches a case-sensitive anchored segment-glob pattern against a path.
+// "*" matches a single segment; "**" matches zero or more remaining segments.
+func MatchPathPattern(pattern, path string) bool {
+	if !strings.HasPrefix(pattern, "/") || !strings.HasPrefix(path, "/") {
+		return false
+	}
+	patSegs := splitPathSegments(pattern)
+	pathSegs := splitPathSegments(path)
+	return matchSegments(patSegs, pathSegs)
+}
+
+func splitPathSegments(p string) []string {
+	trimmed := strings.TrimPrefix(p, "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
+}
+
+func matchSegments(pat, path []string) bool {
+	if len(pat) == 0 {
+		return len(path) == 0
+	}
+	if pat[0] == "**" {
+		if matchSegments(pat[1:], path) {
+			return true
+		}
+		if len(path) > 0 {
+			return matchSegments(pat, path[1:])
+		}
+		return false
+	}
+	if len(path) == 0 {
+		return false
+	}
+	if pat[0] == "*" {
+		if path[0] == "" {
+			return false
+		}
+		return matchSegments(pat[1:], path[1:])
+	}
+	if pat[0] != path[0] {
+		return false
+	}
+	return matchSegments(pat[1:], path[1:])
+}
+
+// ParseConnectorRequestPath strictly validates a /c/<slug>/<upstream-path> request
+// and returns the connector slug and canonical upstream path (preserving trailing slash).
+func ParseConnectorRequestPath(r *http.Request) (string, string, error) {
+	if r == nil || r.URL == nil {
+		return "", "", fmt.Errorf("%w: missing request URL", ErrInvalidPath)
+	}
+	if r.URL.RawPath != "" {
+		return "", "", fmt.Errorf("%w: encoded path is forbidden", ErrInvalidPath)
+	}
+	if r.URL.Fragment != "" || r.URL.RawFragment != "" {
+		return "", "", fmt.Errorf("%w: fragment is forbidden", ErrInvalidPath)
+	}
+	if r.RequestURI != "" {
+		rawURI := r.RequestURI
+		if strings.Contains(rawURI, "#") {
+			return "", "", fmt.Errorf("%w: fragment is forbidden", ErrInvalidPath)
+		}
+		rawPathPart := rawURI
+		if idx := strings.IndexByte(rawURI, '?'); idx >= 0 {
+			rawPathPart = rawURI[:idx]
+		}
+		if err := validateRawRequestPath(rawPathPart); err != nil {
+			return "", "", err
+		}
+	}
+	if err := validateCleanPathString(r.URL.Path); err != nil {
+		return "", "", err
+	}
+	if !strings.HasPrefix(r.URL.Path, connectorPathPrefix) {
+		return "", "", fmt.Errorf("%w: path must start with %s", ErrInvalidPath, connectorPathPrefix)
+	}
+	rest := strings.TrimPrefix(r.URL.Path, connectorPathPrefix)
+	if rest == "" {
+		return "", "", fmt.Errorf("%w: missing connector slug", ErrInvalidPath)
+	}
+	var slug, upstreamPath string
+	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+		slug = rest[:idx]
+		upstreamPath = rest[idx:]
+	} else {
+		slug = rest
+		upstreamPath = "/"
+	}
+	if err := ValidateSlug(slug); err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrInvalidPath, err)
+	}
+	return slug, upstreamPath, nil
+}
+
+func validateRawRequestPath(rawPath string) error {
+	if err := validateCleanPathString(rawPath); err != nil {
+		return err
+	}
+	lower := strings.ToLower(rawPath)
+	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return fmt.Errorf("%w: encoded slash is forbidden", ErrInvalidPath)
+	}
+	return nil
+}
+
+func validateCleanPathString(p string) error {
+	if !strings.HasPrefix(p, "/") {
+		return fmt.Errorf("%w: path must start with /", ErrInvalidPath)
+	}
+	for i := 0; i < len(p); i++ {
+		b := p[i]
+		if b < 0x20 || b == 0x7f {
+			return fmt.Errorf("%w: control character is forbidden", ErrInvalidPath)
+		}
+		if b == '\\' {
+			return fmt.Errorf("%w: backslash is forbidden", ErrInvalidPath)
+		}
+		if b == '?' || b == '#' {
+			return fmt.Errorf("%w: query or fragment in path is forbidden", ErrInvalidPath)
+		}
+	}
+	if strings.Contains(p, "//") {
+		return fmt.Errorf("%w: double slash is forbidden", ErrInvalidPath)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "." {
+			return fmt.Errorf("%w: dot segment is forbidden", ErrInvalidPath)
+		}
+	}
+	return nil
+}
+
+// JoinUpstreamURL joins a validated upstream base URL with the request suffix
+// (preserving trailing slash) and forwards the raw query string verbatim.
+func JoinUpstreamURL(upstream *url.URL, suffix, rawQuery string) string {
+	trimmedSuffix := strings.TrimPrefix(suffix, "/")
+	joinedPath := strings.TrimRight(upstream.Path, "/") + "/" + trimmedSuffix
+	target := url.URL{
+		Scheme:   upstream.Scheme,
+		Host:     upstream.Host,
+		Path:     joinedPath,
+		RawQuery: rawQuery,
+	}
+	return target.String()
+}

@@ -1,0 +1,733 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+)
+
+type memConnectorCred struct {
+	meta   ConnectorCredentialRecord
+	secret string
+}
+
+type memConnectorStore struct {
+	mu         sync.Mutex
+	creds      map[string]*memConnectorCred
+	connectors map[string]*ConnectorRecord
+	bindings   map[string]*ConnectorBindingRecord
+	audits     []ConnectorAuditEventRecord
+}
+
+func newMemConnectorStore() *memConnectorStore {
+	return &memConnectorStore{
+		creds:      make(map[string]*memConnectorCred),
+		connectors: make(map[string]*ConnectorRecord),
+		bindings:   make(map[string]*ConnectorBindingRecord),
+	}
+}
+
+func (m *memConnectorStore) CreateConnectorCredential(_ context.Context, in CreateConnectorCredentialInput) (*ConnectorCredentialRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.creds {
+		if c.meta.Namespace == in.Namespace && c.meta.Name == in.Name {
+			return nil, store.ErrConflict
+		}
+	}
+	now := time.Now().UTC()
+	rec := ConnectorCredentialRecord{
+		ID:         in.ID,
+		Namespace:  in.Namespace,
+		Name:       in.Name,
+		AuthType:   in.AuthType,
+		HeaderName: in.HeaderName,
+		QueryParam: in.QueryParam,
+		Username:   in.Username,
+		KeyVersion: 1,
+		CreatedBy:  in.ActorUserID,
+		UpdatedBy:  in.ActorUserID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	m.creds[rec.ID] = &memConnectorCred{meta: rec, secret: in.Value}
+	cp := rec
+	return &cp, nil
+}
+
+func (m *memConnectorStore) ListConnectorCredentials(_ context.Context, namespace string) ([]ConnectorCredentialRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ConnectorCredentialRecord, 0)
+	for _, c := range m.creds {
+		if c.meta.Namespace == namespace {
+			out = append(out, c.meta)
+		}
+	}
+	return out, nil
+}
+
+func (m *memConnectorStore) UpdateConnectorCredential(_ context.Context, namespace, id string, in UpdateConnectorCredentialInput) (*ConnectorCredentialRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.creds[id]
+	if !ok || c.meta.Namespace != namespace {
+		return nil, store.ErrNotFound
+	}
+	if in.Name != nil {
+		for otherID, other := range m.creds {
+			if otherID != id && other.meta.Namespace == namespace && other.meta.Name == *in.Name {
+				return nil, store.ErrConflict
+			}
+		}
+		c.meta.Name = *in.Name
+	}
+	if in.AuthType != nil {
+		c.meta.AuthType = *in.AuthType
+	}
+	if in.HeaderName != nil {
+		c.meta.HeaderName = *in.HeaderName
+	}
+	if in.QueryParam != nil {
+		c.meta.QueryParam = *in.QueryParam
+	}
+	if in.Username != nil {
+		c.meta.Username = *in.Username
+	}
+	if in.Value != nil {
+		c.secret = *in.Value
+		c.meta.KeyVersion++
+	}
+	c.meta.UpdatedBy = in.ActorUserID
+	c.meta.UpdatedAt = time.Now().UTC()
+	cp := c.meta
+	return &cp, nil
+}
+
+func (m *memConnectorStore) DeleteConnectorCredential(_ context.Context, namespace, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.creds[id]
+	if !ok || c.meta.Namespace != namespace {
+		return store.ErrNotFound
+	}
+	for _, conn := range m.connectors {
+		if conn.Namespace == namespace && conn.CredentialID == id {
+			return store.ErrConflict
+		}
+	}
+	delete(m.creds, id)
+	return nil
+}
+
+func (m *memConnectorStore) CreateConnector(_ context.Context, in CreateConnectorInput) (*ConnectorRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, conn := range m.connectors {
+		if conn.Namespace == in.Namespace && conn.Slug == in.Slug {
+			return nil, store.ErrConflict
+		}
+	}
+	cred, ok := m.creds[in.CredentialID]
+	if !ok || cred.meta.Namespace != in.Namespace {
+		return nil, store.ErrNotFound
+	}
+	now := time.Now().UTC()
+	rec := ConnectorRecord{
+		ID:           in.ID,
+		Namespace:    in.Namespace,
+		Slug:         in.Slug,
+		DisplayName:  in.DisplayName,
+		Description:  in.Description,
+		UpstreamURL:  in.UpstreamURL,
+		CredentialID: in.CredentialID,
+		Rules:        cloneConnectorRules(in.Rules),
+		Enabled:      in.Enabled,
+		RateLimitRPS: in.RateLimitRPS,
+		CreatedBy:    in.ActorUserID,
+		UpdatedBy:    in.ActorUserID,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	m.connectors[rec.ID] = &rec
+	cp := rec
+	return &cp, nil
+}
+
+func (m *memConnectorStore) ListConnectors(_ context.Context, namespace string) ([]ConnectorRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ConnectorRecord, 0)
+	for _, conn := range m.connectors {
+		if conn.Namespace == namespace {
+			out = append(out, *conn)
+		}
+	}
+	return out, nil
+}
+
+func (m *memConnectorStore) GetConnectorBySlug(_ context.Context, namespace, slug string) (*ConnectorRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, conn := range m.connectors {
+		if conn.Namespace == namespace && conn.Slug == slug {
+			cp := *conn
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
+func (m *memConnectorStore) UpdateConnector(_ context.Context, namespace, slug string, in UpdateConnectorInput) (*ConnectorRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var target *ConnectorRecord
+	for _, conn := range m.connectors {
+		if conn.Namespace == namespace && conn.Slug == slug {
+			target = conn
+			break
+		}
+	}
+	if target == nil {
+		return nil, store.ErrNotFound
+	}
+	if in.DisplayName != nil {
+		target.DisplayName = *in.DisplayName
+	}
+	if in.Description != nil {
+		target.Description = *in.Description
+	}
+	if in.UpstreamURL != nil {
+		target.UpstreamURL = *in.UpstreamURL
+	}
+	if in.CredentialID != nil {
+		cred, ok := m.creds[*in.CredentialID]
+		if !ok || cred.meta.Namespace != namespace {
+			return nil, store.ErrNotFound
+		}
+		target.CredentialID = *in.CredentialID
+	}
+	if in.Rules != nil {
+		target.Rules = cloneConnectorRules(*in.Rules)
+	}
+	if in.Enabled != nil {
+		target.Enabled = *in.Enabled
+	}
+	if in.RateLimitRPS != nil {
+		target.RateLimitRPS = in.RateLimitRPS
+	}
+	target.UpdatedBy = in.ActorUserID
+	target.UpdatedAt = time.Now().UTC()
+	cp := *target
+	return &cp, nil
+}
+
+func (m *memConnectorStore) DeleteConnector(_ context.Context, namespace, slug string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, conn := range m.connectors {
+		if conn.Namespace == namespace && conn.Slug == slug {
+			delete(m.connectors, id)
+			for bid, b := range m.bindings {
+				if b.Namespace == namespace && b.ConnectorID == id {
+					delete(m.bindings, bid)
+				}
+			}
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+func (m *memConnectorStore) CreateConnectorBinding(_ context.Context, in CreateConnectorBindingInput) (*ConnectorBindingRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var conn *ConnectorRecord
+	for _, c := range m.connectors {
+		if c.Namespace != in.Namespace {
+			continue
+		}
+		if (in.ConnectorID != "" && c.ID == in.ConnectorID) || (in.ConnectorSlug != "" && c.Slug == in.ConnectorSlug) {
+			conn = c
+			break
+		}
+	}
+	if conn == nil {
+		return nil, store.ErrNotFound
+	}
+	rec := ConnectorBindingRecord{
+		ID:            in.ID,
+		Namespace:     in.Namespace,
+		ConnectorID:   conn.ID,
+		ConnectorSlug: conn.Slug,
+		TargetType:    in.TargetType,
+		TargetID:      in.TargetID,
+		Rules:         cloneConnectorRules(in.Rules),
+		CreatedBy:     in.ActorUserID,
+		CreatedAt:     time.Now().UTC(),
+	}
+	m.bindings[rec.ID] = &rec
+	cp := rec
+	return &cp, nil
+}
+
+func (m *memConnectorStore) ListConnectorBindings(_ context.Context, namespace string, filter ConnectorBindingFilter) ([]ConnectorBindingRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ConnectorBindingRecord, 0)
+	for _, b := range m.bindings {
+		if b.Namespace != namespace {
+			continue
+		}
+		if filter.TargetType != "" && b.TargetType != filter.TargetType {
+			continue
+		}
+		if filter.TargetID != "" && b.TargetID != filter.TargetID {
+			continue
+		}
+		out = append(out, *b)
+	}
+	return out, nil
+}
+
+func (m *memConnectorStore) DeleteConnectorBinding(_ context.Context, namespace, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bindings[id]
+	if !ok || b.Namespace != namespace {
+		return store.ErrNotFound
+	}
+	delete(m.bindings, id)
+	return nil
+}
+
+func (m *memConnectorStore) ListConnectorAuditEvents(_ context.Context, namespace string, filter ConnectorAuditFilter) ([]ConnectorAuditEventRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	filtered := make([]ConnectorAuditEventRecord, 0, len(m.audits))
+	for _, e := range m.audits {
+		if e.Namespace != namespace {
+			continue
+		}
+		if filter.Slug != "" && e.ConnectorSlug != filter.Slug {
+			continue
+		}
+		if filter.TaskID != "" && e.TaskID != filter.TaskID {
+			continue
+		}
+		if filter.Decision != "" && e.Decision != filter.Decision {
+			continue
+		}
+		if filter.Cursor != "" {
+			cursorTS, cursorID, err := connectors.DecodeAuditCursor(filter.Cursor)
+			if err != nil {
+				return nil, err
+			}
+			id, err := strconv.ParseInt(e.ID, 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			if e.CreatedAt.After(cursorTS) || (e.CreatedAt.Equal(cursorTS) && id >= cursorID) {
+				continue
+			}
+		}
+		filtered = append(filtered, e)
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].CreatedAt.Equal(filtered[j].CreatedAt) {
+			return filtered[i].ID > filtered[j].ID
+		}
+		return filtered[i].CreatedAt.After(filtered[j].CreatedAt)
+	})
+	if filter.Limit > 0 && len(filtered) > filter.Limit {
+		filtered = filtered[:filter.Limit]
+	}
+	return filtered, nil
+}
+
+func newConnectorTestRouter(s connectorStore) chi.Router {
+	h := NewConnectorHandlers(s)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-credentials", h.CredentialRouter())
+	r.Mount("/api/v1/connectors", h.ConnectorRouter())
+	r.Mount("/api/v1/connector-bindings", h.BindingRouter())
+	r.Mount("/api/v1/connector-audit-events", h.AuditEventRouter())
+	return r
+}
+
+func doConnectorReq(router http.Handler, method, target string, body any, ns, nsRole, userID string) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, target, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	ctx := WithPrincipal(req.Context(), identity.Principal{
+		ID:        userID,
+		Namespace: ns,
+		Role:      identity.RoleUser,
+	})
+	ctx = WithTenantNamespace(ctx, ns)
+	ctx = WithNamespaceRole(ctx, nsRole)
+	req = req.WithContext(ctx)
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	return rr
+}
+
+func mustDecodeConnectorJSON[T any](t *testing.T, rr *httptest.ResponseRecorder) T {
+	t.Helper()
+	var out T
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal response: %v (body=%s)", err, rr.Body.String())
+	}
+	return out
+}
+
+func TestConnectorCRUDLifecycleAndSecretRedaction(t *testing.T) {
+	const (
+		initialSecret = "super-secret-token-value-1"
+		rotatedSecret = "rotated-secret-value-2"
+		ns            = "buddy-team"
+	)
+	ms := newMemConnectorStore()
+	router := newConnectorTestRouter(ms)
+
+	// Create credential
+	rr := doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "github-token",
+		"authType": "bearer",
+		"value":    initialSecret,
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), initialSecret) {
+		t.Fatal("create credential response leaked raw secret")
+	}
+	cred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if cred.KeyVersion != 1 {
+		t.Fatalf("keyVersion=%d, want 1", cred.KeyVersion)
+	}
+
+	// List credentials must never expose secret
+	rr = doConnectorReq(router, http.MethodGet, "/api/v1/connector-credentials", nil, ns, identity.NamespaceRoleMember, "user-member")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list credentials status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), initialSecret) {
+		t.Fatal("list credentials response leaked raw secret")
+	}
+
+	// Rotate credential secret
+	rr = doConnectorReq(router, http.MethodPatch, "/api/v1/connector-credentials/"+cred.ID, map[string]any{
+		"value": rotatedSecret,
+	}, ns, identity.NamespaceRoleOwner, "user-owner")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("rotate credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), rotatedSecret) || strings.Contains(rr.Body.String(), initialSecret) {
+		t.Fatal("rotate credential response leaked raw secret")
+	}
+	rotated := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if rotated.KeyVersion != 2 {
+		t.Fatalf("rotated keyVersion=%d, want 2", rotated.KeyVersion)
+	}
+	ms.mu.Lock()
+	storedSecret := ms.creds[cred.ID].secret
+	ms.mu.Unlock()
+	if storedSecret != rotatedSecret {
+		t.Fatalf("stored secret did not rotate immediately")
+	}
+
+	// Create connector referencing credential
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "github-api",
+		"displayName":  "GitHub API",
+		"upstreamUrl":  "https://api.github.com",
+		"credentialId": cred.ID,
+		"rules": []map[string]any{
+			{"methods": []string{"get"}, "pathPattern": "/repos/**", "effect": "allow"},
+			{"methods": []string{"DELETE"}, "pathPattern": "/repos/*/issues/**", "effect": "deny"},
+		},
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create connector status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	conn := mustDecodeConnectorJSON[ConnectorResponse](t, rr)
+	if !conn.Enabled {
+		t.Fatal("expected connector enabled by default")
+	}
+
+	// Deleting in-use credential must return 409 Conflict
+	rr = doConnectorReq(router, http.MethodDelete, "/api/v1/connector-credentials/"+cred.ID, nil, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("delete in-use credential status=%d, want 409 body=%s", rr.Code, rr.Body.String())
+	}
+
+	// Immediate disable via PATCH
+	rr = doConnectorReq(router, http.MethodPatch, "/api/v1/connectors/github-api", map[string]any{
+		"enabled": false,
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("disable connector status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	rr = doConnectorReq(router, http.MethodGet, "/api/v1/connectors/github-api", nil, ns, identity.NamespaceRoleMember, "user-member")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get connector status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	conn = mustDecodeConnectorJSON[ConnectorResponse](t, rr)
+	if conn.Enabled {
+		t.Fatal("expected connector to be immediately disabled")
+	}
+
+	// Cross-tenant isolation: another namespace cannot view this connector.
+	rr = doConnectorReq(router, http.MethodGet, "/api/v1/connectors/github-api", nil, "other-ns", identity.NamespaceRoleAdmin, "user-other")
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant get connector status=%d, want 404", rr.Code)
+	}
+
+	// Create and filter bindings
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connector-bindings", map[string]any{
+		"connectorSlug": "github-api",
+		"targetType":    "agent",
+		"targetId":      "agent-1",
+		"rules": []map[string]any{
+			{"methods": []string{"GET"}, "pathPattern": "/repos/org/**", "effect": "allow"},
+		},
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create binding status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	binding := mustDecodeConnectorJSON[ConnectorBindingResponse](t, rr)
+
+	rr = doConnectorReq(router, http.MethodGet, "/api/v1/connector-bindings?targetType=agent&targetId=agent-1", nil, ns, identity.NamespaceRoleMember, "user-member")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list bindings status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	bindingList := mustDecodeConnectorJSON[ListConnectorBindingsResponse](t, rr)
+	if len(bindingList.Bindings) != 1 || bindingList.Bindings[0].ID != binding.ID {
+		t.Fatalf("unexpected bindings list: %+v", bindingList.Bindings)
+	}
+
+	// Delete binding, then connector, then credential succeeds
+	if rr = doConnectorReq(router, http.MethodDelete, "/api/v1/connector-bindings/"+binding.ID, nil, ns, identity.NamespaceRoleAdmin, "user-admin"); rr.Code != http.StatusNoContent {
+		t.Fatalf("delete binding status=%d", rr.Code)
+	}
+	if rr = doConnectorReq(router, http.MethodDelete, "/api/v1/connectors/github-api", nil, ns, identity.NamespaceRoleAdmin, "user-admin"); rr.Code != http.StatusNoContent {
+		t.Fatalf("delete connector status=%d", rr.Code)
+	}
+	if rr = doConnectorReq(router, http.MethodDelete, "/api/v1/connector-credentials/"+cred.ID, nil, ns, identity.NamespaceRoleAdmin, "user-admin"); rr.Code != http.StatusNoContent {
+		t.Fatalf("delete unused credential status=%d, want 204", rr.Code)
+	}
+}
+
+func TestConnectorEnumAlignment(t *testing.T) {
+	const ns = "buddy-team"
+	ms := newMemConnectorStore()
+	router := newConnectorTestRouter(ms)
+
+	rr := doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":       "query-cred",
+		"authType":   "query",
+		"queryParam": "api_key",
+		"value":      "q-secret",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create query credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "q-secret") {
+		t.Fatal("query credential leaked secret")
+	}
+	qCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if qCred.QueryParam != "api_key" {
+		t.Fatalf("queryParam=%q, want api_key", qCred.QueryParam)
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "basic-cred",
+		"authType": "basic",
+		"username": "svc-user",
+		"value":    "b-secret",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create basic credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "b-secret") {
+		t.Fatal("basic credential leaked secret")
+	}
+	bCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if bCred.Username != "svc-user" {
+		t.Fatalf("username=%q, want svc-user", bCred.Username)
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "sandbox-api",
+		"upstreamUrl":  "https://api.example.com",
+		"credentialId": qCred.ID,
+		"rules":        []map[string]any{{"methods": []string{"GET"}, "pathPattern": "/v1/**", "effect": "allow"}},
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create connector status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connector-bindings", map[string]any{
+		"connectorSlug": "sandbox-api",
+		"targetType":    "sandbox",
+		"targetId":      "sbx-1",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create sandbox binding status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	sbxBinding := mustDecodeConnectorJSON[ConnectorBindingResponse](t, rr)
+	if sbxBinding.TargetType != "sandbox" {
+		t.Fatalf("targetType=%q, want sandbox", sbxBinding.TargetType)
+	}
+}
+
+func TestConnectorRBACMemberDeniedMutationsAllowedReads(t *testing.T) {
+	ms := newMemConnectorStore()
+	router := newConnectorTestRouter(ms)
+	const ns = "buddy-team"
+
+	mutations := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c1", "authType": "bearer", "value": "tok"}},
+		{http.MethodPatch, "/api/v1/connector-credentials/ccred_1", map[string]any{"name": "c2"}},
+		{http.MethodDelete, "/api/v1/connector-credentials/ccred_1", nil},
+		{http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1"}},
+		{http.MethodPatch, "/api/v1/connectors/gh", map[string]any{"enabled": false}},
+		{http.MethodDelete, "/api/v1/connectors/gh", nil},
+		{http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "task", "targetId": "t1"}},
+		{http.MethodDelete, "/api/v1/connector-bindings/cbind_1", nil},
+	}
+	for _, tc := range mutations {
+		rr := doConnectorReq(router, tc.method, tc.path, tc.body, ns, identity.NamespaceRoleMember, "user-member")
+		if rr.Code != http.StatusForbidden {
+			t.Errorf("member %s %s status=%d, want 403", tc.method, tc.path, rr.Code)
+		}
+	}
+
+	reads := []string{
+		"/api/v1/connector-credentials",
+		"/api/v1/connectors",
+		"/api/v1/connector-bindings",
+		"/api/v1/connector-audit-events",
+	}
+	for _, path := range reads {
+		rr := doConnectorReq(router, http.MethodGet, path, nil, ns, identity.NamespaceRoleMember, "user-member")
+		if rr.Code != http.StatusOK {
+			t.Errorf("member GET %s status=%d, want 200", path, rr.Code)
+		}
+	}
+}
+
+func TestConnectorValidationErrors(t *testing.T) {
+	ms := newMemConnectorStore()
+	router := newConnectorTestRouter(ms)
+	const ns = "buddy-team"
+
+	badRequests := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"cred missing name", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"authType": "bearer", "value": "tok"}},
+		{"cred bad authType", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "api_key", "value": "tok"}},
+		{"cred forbidden header", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "header", "headerName": "Host", "value": "tok"}},
+		{"cred header missing headerName", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "header", "value": "tok"}},
+		{"cred query missing queryParam", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "query", "value": "tok"}},
+		{"cred basic missing username", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "basic", "value": "tok"}},
+		{"conn bad slug", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "Bad_Slug", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1"}},
+		{"conn http url", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "http://api.github.com", "credentialId": "ccred_1"}},
+		{"conn non-443 port", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com:8443", "credentialId": "ccred_1"}},
+		{"conn raw ip", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://127.0.0.1", "credentialId": "ccred_1"}},
+		{"conn internal suffix", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://svc.cluster.local", "credentialId": "ccred_1"}},
+		{"conn path traversal rule", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1", "rules": []map[string]any{{"methods": []string{"GET"}, "pathPattern": "/repos/../secret", "effect": "allow"}}}},
+		{"conn invalid rule effect", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1", "rules": []map[string]any{{"methods": []string{"GET"}, "pathPattern": "/repos/**", "effect": "permit"}}}},
+		{"binding bad targetType namespace", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "namespace", "targetId": "ns1"}},
+		{"binding bad targetType schedule", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "schedule", "targetId": "s1"}},
+		{"binding missing connector", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"targetType": "task", "targetId": "t1"}},
+		{"bindings filter bad targetType", http.MethodGet, "/api/v1/connector-bindings?targetType=unknown", nil},
+		{"audit bad limit", http.MethodGet, "/api/v1/connector-audit-events?limit=201", nil},
+		{"audit bad cursor", http.MethodGet, "/api/v1/connector-audit-events?cursor=not-valid", nil},
+		{"audit bad slug", http.MethodGet, "/api/v1/connector-audit-events?slug=INVALID!", nil},
+	}
+	for _, tc := range badRequests {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := doConnectorReq(router, tc.method, tc.path, tc.body, ns, identity.NamespaceRoleAdmin, "user-admin")
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status=%d, want 400 body=%s", tc.name, rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestConnectorAuditEventsPaginationAndServerRoutes(t *testing.T) {
+	ms := newMemConnectorStore()
+	base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	ms.audits = []ConnectorAuditEventRecord{
+		{ID: "1", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/a", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(1 * time.Second)},
+		{ID: "2", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "POST", Path: "/repos/b", Decision: "deny", StatusCode: 403, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "3", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/c", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(3 * time.Second)},
+		{ID: "4", Namespace: "other-ns", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/d", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(4 * time.Second)},
+	}
+
+	router := newConnectorTestRouter(ms)
+	rr := doConnectorReq(router, http.MethodGet, "/api/v1/connector-audit-events?slug=github-api&taskId=t1&limit=2", nil, "buddy-team", identity.NamespaceRoleMember, "user-member")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("page 1 status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var page1 ListConnectorAuditEventsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &page1); err != nil {
+		t.Fatalf("unmarshal page1: %v", err)
+	}
+	if len(page1.Events) != 2 || page1.Events[0].ID != "3" || page1.Events[1].ID != "2" || page1.NextCursor == "" {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+
+	rr = doConnectorReq(router, http.MethodGet, "/api/v1/connector-audit-events?slug=github-api&taskId=t1&limit=2&cursor="+page1.NextCursor, nil, "buddy-team", identity.NamespaceRoleMember, "user-member")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("page 2 status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var page2 ListConnectorAuditEventsResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &page2); err != nil {
+		t.Fatalf("unmarshal page2: %v", err)
+	}
+	if len(page2.Events) != 1 || page2.Events[0].ID != "1" || page2.NextCursor != "" {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+
+	// Verify Server mounts all connector routes and session route policy classifies them.
+	server := NewServer(Config{
+		Auth:           NewStaticTokenAuthenticator(map[string]string{"api-token": "default"}),
+		IdentityStore:  newMemIdentityStore(),
+		ConnectorStore: ms,
+	})
+	err := chi.Walk(server.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if strings.HasPrefix(route, "/api/v1/connector") && !sessionRouteIsClassified(method, route) {
+			t.Errorf("connector route lacks session policy: %s %s", method, route)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("chi.Walk failed: %v", err)
+	}
+}

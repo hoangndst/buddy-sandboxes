@@ -1,0 +1,378 @@
+package connectors
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+)
+
+const (
+	AuthBearer = "bearer"
+	AuthHeader = "header"
+	AuthQuery  = "query"
+	AuthBasic  = "basic"
+
+	TargetAgent   = "agent"
+	TargetTask    = "task"
+	TargetSandbox = "sandbox"
+	TargetThread  = "thread"
+
+	StatePending = "pending"
+	StateActive  = "active"
+	StateRevoked = "revoked"
+	StateExpired = "expired"
+
+	DecisionAllow = "allow"
+	DecisionDeny  = "deny"
+	DecisionError = "error"
+
+	EffectAllow = "allow"
+	EffectDeny  = "deny"
+)
+
+var (
+	ErrNotFound         = store.ErrNotFound
+	ErrConflict         = store.ErrConflict
+	ErrInvalidInput     = store.ErrInvalidInput
+	ErrCredentialInUse  = fmt.Errorf("%w: credential is in use by a connector", store.ErrConflict)
+	ErrUnauthorized     = errors.New("connector unauthorized")
+	ErrAccessDenied     = errors.New("connector access denied")
+	ErrInvalidPath      = errors.New("invalid connector path")
+	ErrAuditUnavailable = errors.New("connector audit write failed")
+
+	slugRegexp       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	headerNameRegexp = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+
+	forbiddenAuthHeaders = map[string]struct{}{
+		"host":                    {},
+		"content-length":          {},
+		"transfer-encoding":       {},
+		"connection":              {},
+		"keep-alive":              {},
+		"proxy-authenticate":      {},
+		"proxy-authorization":     {},
+		"proxy-connection":        {},
+		"te":                      {},
+		"trailer":                 {},
+		"upgrade":                 {},
+		"cookie":                  {},
+		"set-cookie":              {},
+		"forwarded":               {},
+		"x-forwarded-for":         {},
+		"x-forwarded-host":        {},
+		"x-forwarded-proto":       {},
+		"x-buddy-connector-token": {},
+	}
+
+	internalHostSuffixes = []string{
+		".local",
+		".internal",
+		".svc",
+		".cluster.local",
+		".localhost",
+		".arpa",
+		".home.arpa",
+	}
+
+	validRuleMethods = map[string]struct{}{
+		"*":       {},
+		"GET":     {},
+		"POST":    {},
+		"PUT":     {},
+		"PATCH":   {},
+		"DELETE":  {},
+		"HEAD":    {},
+		"OPTIONS": {},
+	}
+)
+
+// Rule defines an allow or deny policy rule for a connector or binding.
+type Rule struct {
+	Methods     []string `json:"methods"`
+	PathPattern string   `json:"pathPattern"`
+	Effect      string   `json:"effect"`
+}
+
+// Credential stores metadata for an encrypted connector credential.
+// Secret values and ciphertext are never serialized in JSON responses.
+type Credential struct {
+	ID         string     `json:"id"`
+	Namespace  string     `json:"namespace"`
+	Name       string     `json:"name"`
+	AuthType   string     `json:"authType"`
+	HeaderName string     `json:"headerName,omitempty"`
+	QueryParam string     `json:"queryParam,omitempty"`
+	Username   string     `json:"username,omitempty"`
+	KeyVersion int        `json:"-"`
+	Ciphertext []byte     `json:"-"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	CreatedBy  string     `json:"createdBy,omitempty"`
+	UpdatedBy  string     `json:"updatedBy,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+}
+
+// CredentialSecret holds a decrypted credential value for outbound injection.
+type CredentialSecret struct {
+	ID         string
+	Namespace  string
+	AuthType   string
+	HeaderName string
+	QueryParam string
+	Username   string
+	Value      string
+}
+
+// Connector defines a declarative outbound API connector within a namespace.
+type Connector struct {
+	ID           string    `json:"id"`
+	Namespace    string    `json:"namespace"`
+	Slug         string    `json:"slug"`
+	DisplayName  string    `json:"displayName"`
+	Description  string    `json:"description,omitempty"`
+	UpstreamURL  string    `json:"upstreamUrl"`
+	CredentialID string    `json:"credentialId,omitempty"`
+	Enabled      bool      `json:"enabled"`
+	Rules        []Rule    `json:"rules"`
+	RateLimitRPS int       `json:"rateLimitRps"`
+	CreatedBy    string    `json:"createdBy,omitempty"`
+	UpdatedBy    string    `json:"updatedBy,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// Binding grants a target (agent, task, sandbox, or thread) access to a connector.
+type Binding struct {
+	ID          string    `json:"id"`
+	Namespace   string    `json:"namespace"`
+	ConnectorID string    `json:"connectorId"`
+	TargetType  string    `json:"targetType"`
+	TargetID    string    `json:"targetId"`
+	Enabled     bool      `json:"enabled"`
+	Rules       []Rule    `json:"rules"`
+	CreatedBy   string    `json:"createdBy,omitempty"`
+	UpdatedBy   string    `json:"updatedBy,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// Capability represents an issued connector gateway token bound to a sandbox execution.
+type Capability struct {
+	ID           string     `json:"id"`
+	TokenHash    []byte     `json:"-"`
+	Namespace    string     `json:"namespace"`
+	SandboxName  string     `json:"sandboxName"`
+	SandboxUID   string     `json:"sandboxUid,omitempty"`
+	CreationID   string     `json:"creationId"`
+	TaskID       string     `json:"taskId,omitempty"`
+	ExecutionID  string     `json:"executionId,omitempty"`
+	AgentID      string     `json:"agentId,omitempty"`
+	ThreadID     string     `json:"threadId,omitempty"`
+	State        string     `json:"state"`
+	ConnectorIDs []string   `json:"connectorIds,omitempty"`
+	ExpiresAt    time.Time  `json:"expiresAt"`
+	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+}
+
+// AuditEvent records a single connector gateway decision.
+type AuditEvent struct {
+	ID            int64     `json:"-"`
+	EventID       string    `json:"eventId"`
+	Namespace     string    `json:"namespace"`
+	ConnectorID   string    `json:"connectorId,omitempty"`
+	ConnectorSlug string    `json:"connectorSlug,omitempty"`
+	CapabilityID  string    `json:"capabilityId,omitempty"`
+	TaskID        string    `json:"taskId,omitempty"`
+	ExecutionID   string    `json:"executionId,omitempty"`
+	SandboxName   string    `json:"sandboxName,omitempty"`
+	Method        string    `json:"method"`
+	Path          string    `json:"path"`
+	Decision      string    `json:"decision"`
+	StatusCode    int       `json:"statusCode"`
+	Reason        string    `json:"reason,omitempty"`
+	LatencyMS     int       `json:"latencyMs"`
+	BytesIn       int64     `json:"bytesIn"`
+	BytesOut      int64     `json:"bytesOut"`
+	RequestID     string    `json:"requestId,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// Authenticator validates a raw connector capability token.
+type Authenticator interface {
+	AuthenticateToken(ctx context.Context, rawToken string) (Capability, error)
+}
+
+// SecretProvider decrypts and returns a connector credential secret.
+type SecretProvider interface {
+	ResolveSecret(ctx context.Context, namespace, credentialID string) (CredentialSecret, error)
+}
+
+// PolicyEvaluator evaluates connector and binding rules for a request.
+type PolicyEvaluator interface {
+	Evaluate(connectorRules, bindingRules []Rule, method, path string) bool
+}
+
+// UpstreamTransport executes an outbound HTTP request to an upstream connector.
+type UpstreamTransport interface {
+	RoundTrip(req *http.Request) (*http.Response, error)
+}
+
+// ConnectorResolver resolves an enabled connector and matching binding for a capability.
+type ConnectorResolver interface {
+	ResolveConnectorAndBinding(ctx context.Context, namespace, slug string, cap Capability) (Connector, Binding, error)
+}
+
+// AuditWriter persists a connector audit event.
+type AuditWriter interface {
+	WriteAuditEvent(ctx context.Context, event AuditEvent) error
+}
+
+// BuildAAD builds the length-prefixed AAD binding a ciphertext to its namespace and credential ID:
+// "v1" || uint32(len(namespace)) || namespace || uint32(len(credentialID)) || credentialID.
+func BuildAAD(namespace, credentialID string) []byte {
+	buf := make([]byte, 2+4+len(namespace)+4+len(credentialID))
+	copy(buf[0:2], "v1")
+	binary.BigEndian.PutUint32(buf[2:6], uint32(len(namespace)))
+	copy(buf[6:6+len(namespace)], namespace)
+	offset := 6 + len(namespace)
+	binary.BigEndian.PutUint32(buf[offset:offset+4], uint32(len(credentialID)))
+	copy(buf[offset+4:], credentialID)
+	return buf
+}
+
+// ValidateSlug checks that a connector slug is lowercase alphanumeric with hyphens.
+func ValidateSlug(slug string) error {
+	if !slugRegexp.MatchString(slug) {
+		return fmt.Errorf("%w: invalid connector slug %q", ErrInvalidInput, slug)
+	}
+	return nil
+}
+
+// ValidateTargetType checks that a binding target type is supported.
+func ValidateTargetType(targetType string) error {
+	switch targetType {
+	case TargetAgent, TargetTask, TargetSandbox, TargetThread:
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid target type %q", ErrInvalidInput, targetType)
+	}
+}
+
+// ValidateUpstreamURL enforces HTTPS port 443, public DNS hostnames, and no raw IPs or internal suffixes.
+func ValidateUpstreamURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: upstreamUrl is required", ErrInvalidInput)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid upstreamUrl: %v", ErrInvalidInput, err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return nil, fmt.Errorf("%w: upstreamUrl must use https scheme", ErrInvalidInput)
+	}
+	if parsed.User != nil {
+		return nil, fmt.Errorf("%w: upstreamUrl must not contain userinfo", ErrInvalidInput)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("%w: upstreamUrl must not contain query or fragment", ErrInvalidInput)
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" {
+		return nil, fmt.Errorf("%w: upstreamUrl host is required", ErrInvalidInput)
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return nil, fmt.Errorf("%w: upstreamUrl port must be 443", ErrInvalidInput)
+	}
+	if net.ParseIP(host) != nil {
+		return nil, fmt.Errorf("%w: upstreamUrl must not use a raw IP literal", ErrInvalidInput)
+	}
+	if host == "localhost" || !strings.Contains(host, ".") {
+		return nil, fmt.Errorf("%w: upstreamUrl must use a public fully qualified hostname", ErrInvalidInput)
+	}
+	for _, suffix := range internalHostSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return nil, fmt.Errorf("%w: upstreamUrl host suffix %q is forbidden", ErrInvalidInput, suffix)
+		}
+	}
+	return parsed, nil
+}
+
+// ValidateHeaderName checks that a custom auth header name is valid and not forbidden.
+func ValidateHeaderName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return fmt.Errorf("%w: headerName is required", ErrInvalidInput)
+	}
+	if !headerNameRegexp.MatchString(trimmed) {
+		return fmt.Errorf("%w: invalid headerName %q", ErrInvalidInput, trimmed)
+	}
+	if _, forbidden := forbiddenAuthHeaders[strings.ToLower(trimmed)]; forbidden {
+		return fmt.Errorf("%w: headerName %q is forbidden", ErrInvalidInput, trimmed)
+	}
+	return nil
+}
+
+// ValidateCredentialInput validates credential auth type parameters.
+func ValidateCredentialInput(authType, headerName, queryParam, username, secret string, requireSecret bool) error {
+	switch authType {
+	case AuthBearer:
+		// No extra field required.
+	case AuthHeader:
+		if err := ValidateHeaderName(headerName); err != nil {
+			return err
+		}
+	case AuthQuery:
+		if strings.TrimSpace(queryParam) == "" {
+			return fmt.Errorf("%w: queryParam is required for query auth", ErrInvalidInput)
+		}
+		if strings.ContainsAny(queryParam, " \t\r\n&=?#/") {
+			return fmt.Errorf("%w: invalid queryParam %q", ErrInvalidInput, queryParam)
+		}
+	case AuthBasic:
+		if strings.TrimSpace(username) == "" {
+			return fmt.Errorf("%w: username is required for basic auth", ErrInvalidInput)
+		}
+	default:
+		return fmt.Errorf("%w: invalid authType %q", ErrInvalidInput, authType)
+	}
+	if requireSecret && secret == "" {
+		return fmt.Errorf("%w: secret value is required", ErrInvalidInput)
+	}
+	return nil
+}
+
+// ValidateRules validates a list of connector or binding policy rules.
+func ValidateRules(rules []Rule) error {
+	for i, rule := range rules {
+		if len(rule.Methods) == 0 {
+			return fmt.Errorf("%w: rule %d must specify at least one method", ErrInvalidInput, i)
+		}
+		for _, m := range rule.Methods {
+			if _, ok := validRuleMethods[strings.ToUpper(m)]; !ok {
+				return fmt.Errorf("%w: rule %d has invalid method %q", ErrInvalidInput, i, m)
+			}
+		}
+		if rule.Effect != EffectAllow && rule.Effect != EffectDeny {
+			return fmt.Errorf("%w: rule %d effect must be %q or %q", ErrInvalidInput, i, EffectAllow, EffectDeny)
+		}
+		if !strings.HasPrefix(rule.PathPattern, "/") {
+			return fmt.Errorf("%w: rule %d pathPattern must start with /", ErrInvalidInput, i)
+		}
+		if err := validateCleanPathString(rule.PathPattern); err != nil {
+			return fmt.Errorf("%w: rule %d invalid pathPattern: %v", ErrInvalidInput, i, err)
+		}
+	}
+	return nil
+}
