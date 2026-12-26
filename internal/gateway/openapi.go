@@ -2145,6 +2145,7 @@ func RegisterOpenAPIOperations(api huma.API) {
 		}{}, nil
 	})
 	registerPhase3OpenAPIRoutes(api)
+	registerConnectorOpenAPIRoutes(api)
 }
 
 type AdminResourceQueryInput struct {
@@ -2386,6 +2387,249 @@ func registerPhase3OpenAPIRoutes(api huma.API) {
 		Tags:          []string{"Schedules"},
 	}, func(_ context.Context, _ *ListScheduleRunsInput) (*ListTasksOutput, error) {
 		return &ListTasksOutput{}, nil
+	})
+}
+
+// Connector OpenAPI Inputs and Outputs
+
+type ListConnectorCredentialsOutput struct {
+	Body ListConnectorCredentialsResponse
+}
+
+type CreateConnectorCredentialOpenAPIInput struct {
+	Body CreateConnectorCredentialRequest
+}
+
+type UpdateConnectorCredentialOpenAPIInput struct {
+	ID   string `path:"id" doc:"Connector credential identifier" minLength:"1"`
+	Body UpdateConnectorCredentialRequest
+}
+
+type ConnectorCredentialIDPathInput struct {
+	ID string `path:"id" doc:"Connector credential identifier" minLength:"1"`
+}
+
+type ConnectorCredentialOutput struct {
+	Body ConnectorCredentialResponse
+}
+
+type ListConnectorsOutput struct {
+	Body ListConnectorsResponse
+}
+
+type CreateConnectorOpenAPIInput struct {
+	Body CreateConnectorRequest
+}
+
+type UpdateConnectorOpenAPIInput struct {
+	Slug string `path:"slug" doc:"Connector slug (lowercase alphanumeric and hyphens)" minLength:"1" maxLength:"63"`
+	Body UpdateConnectorRequest
+}
+
+type ConnectorSlugPathInput struct {
+	Slug string `path:"slug" doc:"Connector slug (lowercase alphanumeric and hyphens)" minLength:"1" maxLength:"63"`
+}
+
+type ConnectorOutput struct {
+	Body ConnectorResponse
+}
+
+type ListConnectorBindingsInput struct {
+	TargetType string `query:"targetType" enum:"agent,task,sandbox,thread" doc:"Filter bindings by target type (agent, task, sandbox, or thread)"`
+	TargetID   string `query:"targetId" doc:"Filter bindings by target identifier"`
+}
+
+type ListConnectorBindingsOutput struct {
+	Body ListConnectorBindingsResponse
+}
+
+type CreateConnectorBindingOpenAPIInput struct {
+	Body CreateConnectorBindingRequest
+}
+
+type ConnectorBindingIDPathInput struct {
+	ID string `path:"id" doc:"Connector binding identifier" minLength:"1"`
+}
+
+type ConnectorBindingOutput struct {
+	Body ConnectorBindingResponse
+}
+
+type ListConnectorAuditEventsInput struct {
+	Slug     string `query:"slug" doc:"Filter audit events by connector slug"`
+	TaskID   string `query:"taskId" doc:"Filter audit events by task identifier"`
+	Decision string `query:"decision" enum:"allow,deny,error" doc:"Filter audit events by decision (allow, deny, or error)"`
+	Limit    int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum number of audit events to return (1-200, default 50)"`
+	Cursor   string `query:"cursor" doc:"Base64url-encoded pipe-delimited pagination cursor (createdAt|id) returned as nextCursor"`
+}
+
+type ListConnectorAuditEventsOutput struct {
+	Body ListConnectorAuditEventsResponse
+}
+
+type ConnectorNoContentOutput struct {
+	Status int `status:"204"`
+}
+
+func registerConnectorOpenAPIRoutes(api huma.API) {
+	// --- Connector Credentials ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "listConnectorCredentials",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connector-credentials",
+		Summary:       "List connector credentials",
+		Description:   "Lists metadata for encrypted connector credentials in the active namespace. Secret values and ciphertext are never returned. Accessible to namespace members, admins, and owners.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *struct{}) (*ListConnectorCredentialsOutput, error) {
+		return &ListConnectorCredentialsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createConnectorCredential",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/connector-credentials",
+		Summary:       "Create connector credential",
+		Description:   "Creates an encrypted credential for outbound connector authentication. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *CreateConnectorCredentialOpenAPIInput) (*ConnectorCredentialOutput, error) {
+		return &ConnectorCredentialOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateConnectorCredential",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/connector-credentials/{id}",
+		Summary:       "Update connector credential",
+		Description:   "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *UpdateConnectorCredentialOpenAPIInput) (*ConnectorCredentialOutput, error) {
+		return &ConnectorCredentialOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteConnectorCredential",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/connector-credentials/{id}",
+		Summary:       "Delete connector credential",
+		Description:   "Deletes a connector credential in the active namespace when no connector references it. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ConnectorCredentialIDPathInput) (*ConnectorNoContentOutput, error) {
+		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
+	})
+
+	// --- Connectors ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "listConnectors",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connectors",
+		Summary:       "List connectors",
+		Description:   "Lists declarative outbound API connectors in the active namespace. Accessible to namespace members, admins, and owners.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *struct{}) (*ListConnectorsOutput, error) {
+		return &ListConnectorsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createConnector",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/connectors",
+		Summary:       "Create connector",
+		Description:   "Creates a declarative outbound API connector with HTTPS upstream URL validation and default-deny allow/deny path policy rules. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *CreateConnectorOpenAPIInput) (*ConnectorOutput, error) {
+		return &ConnectorOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getConnector",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connectors/{slug}",
+		Summary:       "Get connector",
+		Description:   "Retrieves a declarative connector definition by slug in the active namespace. Accessible to namespace members, admins, and owners.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*ConnectorOutput, error) {
+		return &ConnectorOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateConnector",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/connectors/{slug}",
+		Summary:       "Update connector",
+		Description:   "Partially updates a declarative connector definition, credential reference, enabled flag, rate limit, or allow/deny policy rules. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *UpdateConnectorOpenAPIInput) (*ConnectorOutput, error) {
+		return &ConnectorOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteConnector",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/connectors/{slug}",
+		Summary:       "Delete connector",
+		Description:   "Deletes a declarative connector by slug in the active namespace. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*ConnectorNoContentOutput, error) {
+		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
+	})
+
+	// --- Connector Bindings ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "listConnectorBindings",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connector-bindings",
+		Summary:       "List connector bindings",
+		Description:   "Lists connector bindings in the active namespace, optionally filtered by targetType (agent, task, sandbox, thread) and targetId. Accessible to namespace members, admins, and owners.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ListConnectorBindingsInput) (*ListConnectorBindingsOutput, error) {
+		return &ListConnectorBindingsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createConnectorBinding",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/connector-bindings",
+		Summary:       "Create connector binding",
+		Description:   "Binds a connector to a target (agent, task, sandbox, or thread) with optional narrowing allow/deny policy rules evaluated with AND semantics against the connector rules. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *CreateConnectorBindingOpenAPIInput) (*ConnectorBindingOutput, error) {
+		return &ConnectorBindingOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteConnectorBinding",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/connector-bindings/{id}",
+		Summary:       "Delete connector binding",
+		Description:   "Deletes a connector binding by ID in the active namespace. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ConnectorBindingIDPathInput) (*ConnectorNoContentOutput, error) {
+		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
+	})
+
+	// --- Connector Audit Events ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "listConnectorAuditEvents",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connector-audit-events",
+		Summary:       "List connector audit events",
+		Description:   "Lists append-only connector gateway audit events in the active namespace using cursor pagination. Cursors are base64url-encoded pipe-delimited values in the form createdAt|id (UTC RFC3339Nano timestamp and numeric event ID). Limit must be between 1 and 200 (default 50). Accessible to namespace members, admins, and owners.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ListConnectorAuditEventsInput) (*ListConnectorAuditEventsOutput, error) {
+		return &ListConnectorAuditEventsOutput{}, nil
 	})
 }
 

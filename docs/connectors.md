@@ -1,0 +1,267 @@
+# Declarative Connector Gateway
+
+The declarative connector gateway lets sandboxed agents call external HTTPS APIs (such as GitHub, GitLab, and Linear) without ever receiving raw upstream credentials inside the sandbox container. Operators define encrypted credentials, declarative connector specs, policy rules, and target bindings through `buddy-api`. At runtime, `buddy-connector-gateway` authenticates short-lived capability tokens, evaluates method and path policies, injects upstream authentication headers or query parameters, records append-only audit events, and forwards requests over HTTPS.
+
+## Architecture Overview
+
+Connector traffic is split across three components with distinct trust boundaries:
+
+| Component | Role | Responsibilities |
+| --- | --- | --- |
+| `buddy-api` | Control plane | Manages connector credentials, connector definitions, bindings, and audit event queries. Encrypts secrets at rest with envelope keyset encryption (AAD bound to `namespace` and `credentialId`). Issues and revokes short-lived sandbox capability tokens tied to a sandbox creation ID and UID. |
+| `buddy-connector-gateway` | Data plane | Standalone HTTP proxy serving `/c/<slug>/<upstream-path>`. Validates capability tokens, resolves matching connector and binding records, enforces default-deny allow/deny path policies, injects outbound credentials, enforces per-connector rate limits, writes fail-closed audit events, and forwards requests to validated public HTTPS upstreams. |
+| `buddy-egress-gateway` | Network egress boundary | Controls general outbound HTTP/HTTPS egress from sandbox pods based on sandbox network policy and domain allowlists. Independent from authenticated connector proxying; connector requests route directly to `buddy-connector-gateway` over cluster-internal networking when `spec.network.allowAPIBroker` is enabled. |
+
+```mermaid
+flowchart LR
+    Agent["Sandbox Pod (Agent)"] -->|"POST /c/{slug}/{path} + BUDDY_BROKER_TOKEN"| CG["buddy-connector-gateway (Data Plane)"]
+    User["Operator / Client"] -->|"CRUD /api/v1/connector-*"| API["buddy-api (Control Plane)"]
+    API -->|"Encrypted creds, specs, bindings, capabilities"| DB[("PostgreSQL")]
+    CG -->|"Auth token, resolve policy, decrypt secret, write audit"| DB
+    CG -->|"HTTPS:443 + injected auth"| Upstream["External HTTPS API"]
+    Agent -.->|"General egress (if allowed)"| EG["buddy-egress-gateway"]
+```
+
+### Request Security Model
+
+- Upstream URLs must use `https` on port `443` with a public fully qualified DNS hostname. Raw IP literals, userinfo, query strings, fragments, and internal suffixes (`.local`, `.internal`, `.svc`, `.cluster.local`, `.localhost`, `.arpa`, `.home.arpa`) are rejected.
+- Request paths must start with `/c/<slug>/`. Encoded slashes (`%2f`, `%5c`), dot segments (`.` or `..`), backslashes, double slashes, control characters, and fragments are rejected.
+- Outbound redirects are disabled (`http.ErrUseLastResponse`) so injected credentials are never forwarded to a redirect target.
+- Only an explicit allowlist of request headers is forwarded upstream: `Accept`, `Accept-Encoding`, `Content-Type`, `User-Agent`, `If-None-Match`, `If-Modified-Since`, and `X-Request-Id`.
+- Secrets are scrubbed from error logs before logging.
+- Policy rules are evaluated with AND semantics: both the connector's `rules` and the binding's `rules` must allow the request. Evaluation is default-deny, and any matching `deny` rule overrides all `allow` rules.
+
+## Namespace RBAC
+
+All connector endpoints are scoped to the caller's active namespace.
+
+| Role | Allowed Operations |
+| --- | --- |
+| `owner`, `admin` | Create, update, and delete connector credentials, connectors, and connector bindings. All read operations. |
+| `member` | List connector credentials (metadata only; secret values and ciphertext are never returned), list and get connectors, list connector bindings, and list connector audit events. |
+
+Unauthenticated requests return `401 Unauthorized`. Mutation attempts by a `member` return `403 Forbidden`.
+
+## API Endpoints
+
+All endpoints are served by `buddy-api` under `/api/v1`:
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/connector-credentials` | List connector credential metadata |
+| `POST` | `/api/v1/connector-credentials` | Create an encrypted connector credential |
+| `PATCH` | `/api/v1/connector-credentials/{id}` | Update metadata or rotate secret value |
+| `DELETE` | `/api/v1/connector-credentials/{id}` | Delete an unreferenced credential |
+| `GET` | `/api/v1/connectors` | List connectors |
+| `POST` | `/api/v1/connectors` | Create a connector |
+| `GET` | `/api/v1/connectors/{slug}` | Get a connector by slug |
+| `PATCH` | `/api/v1/connectors/{slug}` | Update a connector |
+| `DELETE` | `/api/v1/connectors/{slug}` | Delete a connector |
+| `GET` | `/api/v1/connector-bindings` | List bindings (`?targetType=&targetId=`) |
+| `POST` | `/api/v1/connector-bindings` | Bind a connector to a target |
+| `DELETE` | `/api/v1/connector-bindings/{id}` | Delete a binding |
+| `GET` | `/api/v1/connector-audit-events` | List audit events (`?slug=&taskId=&decision=&limit=&cursor=`) |
+
+### Supported Enum Values
+
+- Credential `authType`: `bearer`, `header`, `query`, `basic`.
+  - `bearer`: injects `Authorization: Bearer <value>`.
+  - `header`: injects `<headerName>: <value>` (no prefix is added). Forbidden headers include `Host`, `Cookie`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Forwarded`, `X-Forwarded-*`, and `X-Buddy-Connector-Token`.
+  - `query`: appends `<queryParam>=<value>` to the upstream query string.
+  - `basic`: injects HTTP Basic auth using `username` and `value`.
+- Binding `targetType`: `agent`, `task`, `sandbox`, `thread`.
+- Rule `effect`: `allow`, `deny`.
+- Rule `methods`: `*`, `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
+- Audit `decision`: `allow`, `deny`, `error`.
+
+### Audit Event Pagination
+
+`GET /api/v1/connector-audit-events` uses cursor pagination:
+
+- `limit`: integer from `1` to `200` (default `50`).
+- `cursor`: opaque base64url-encoded pipe-delimited string encoding `createdAt|id`, where `createdAt` is a UTC `RFC3339Nano` timestamp and `id` is the numeric event ID. Pass the `nextCursor` value from the previous response unchanged.
+
+## Example Connector Configurations
+
+The examples below use `curl` with `BUDDY_API_URL` and `BUDDY_TOKEN` set for a namespace `owner` or `admin`.
+
+### GitHub (Bearer Auth)
+
+1. Create the credential:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connector-credentials" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "github-bot-token",
+    "authType": "bearer",
+    "value": "ghp_replace_with_token"
+  }'
+```
+
+2. Create a read-mostly connector allowing issues and pull requests while denying deletions:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connectors" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "slug": "github",
+    "displayName": "GitHub REST API",
+    "description": "Access issues and pull requests for selected repositories.",
+    "upstreamUrl": "https://api.github.com",
+    "credentialId": "ccred_replace_with_id",
+    "enabled": true,
+    "rateLimitRps": 20,
+    "rules": [
+      {
+        "methods": ["GET"],
+        "pathPattern": "/repos/acme/*/issues",
+        "effect": "allow"
+      },
+      {
+        "methods": ["GET", "POST"],
+        "pathPattern": "/repos/acme/*/pulls/**",
+        "effect": "allow"
+      },
+      {
+        "methods": ["DELETE"],
+        "pathPattern": "/**",
+        "effect": "deny"
+      }
+    ]
+  }'
+```
+
+3. Bind the connector to an agent (narrowing permissions further):
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connector-bindings" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "connectorSlug": "github",
+    "targetType": "agent",
+    "targetId": "agent_replace_with_id",
+    "rules": [
+      {
+        "methods": ["GET"],
+        "pathPattern": "/repos/acme/**",
+        "effect": "allow"
+      }
+    ]
+  }'
+```
+
+### GitLab (`PRIVATE-TOKEN` Header Auth)
+
+GitLab accepts personal and project access tokens via the `PRIVATE-TOKEN` header. Use `authType: "header"` with `headerName: "PRIVATE-TOKEN"`.
+
+1. Create the credential:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connector-credentials" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "gitlab-read-token",
+    "authType": "header",
+    "headerName": "PRIVATE-TOKEN",
+    "value": "glpat_replace_with_token"
+  }'
+```
+
+2. Create the connector:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connectors" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "slug": "gitlab",
+    "displayName": "GitLab API v4",
+    "upstreamUrl": "https://gitlab.com/api/v4",
+    "credentialId": "ccred_replace_with_id",
+    "enabled": true,
+    "rules": [
+      {
+        "methods": ["GET"],
+        "pathPattern": "/projects/*/merge_requests",
+        "effect": "allow"
+      },
+      {
+        "methods": ["GET"],
+        "pathPattern": "/projects/*/issues",
+        "effect": "allow"
+      }
+    ]
+  }'
+```
+
+### Linear (`Authorization` Header Auth)
+
+Linear API keys are passed directly in the `Authorization` header without a `Bearer ` prefix. Use `authType: "header"` with `headerName: "Authorization"`. (For Linear OAuth tokens that require a `Bearer ` prefix, use `authType: "bearer"` instead.)
+
+1. Create the credential:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connector-credentials" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "linear-api-key",
+    "authType": "header",
+    "headerName": "Authorization",
+    "value": "lin_api_replace_with_key"
+  }'
+```
+
+2. Create the connector:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connectors" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "slug": "linear",
+    "displayName": "Linear GraphQL API",
+    "upstreamUrl": "https://api.linear.app",
+    "credentialId": "ccred_replace_with_id",
+    "enabled": true,
+    "rules": [
+      {
+        "methods": ["POST"],
+        "pathPattern": "/graphql",
+        "effect": "allow"
+      }
+    ]
+  }'
+```
+
+## Sandbox Pod Environment Contract
+
+When a sandbox execution has one or more bound connectors, `buddy-api` enables `spec.network.allowAPIBroker: true`, issues a short-lived execution-bounded capability token, and injects the following environment variables into the sandbox pod:
+
+| Variable | Description |
+| --- | --- |
+| `BUDDY_BROKER_URL` | Base URL of the `buddy-connector-gateway` service (default `http://buddy-connector-gateway.buddy-sandboxes-system.svc:8080`, configurable via `CONNECTOR_GATEWAY_URL`). |
+| `BUDDY_BROKER_TOKEN` | Short-lived capability token bound to the sandbox execution. Send it as `X-Buddy-Connector-Token` (or `Authorization: Bearer <token>`) on every request to `BUDDY_BROKER_URL`. |
+| `BUDDY_CONNECTOR_SLUGS` | Sorted, comma-separated list of connector slugs bound to the execution (for example, `github,gitlab,linear`). |
+
+Example call from inside a sandbox pod:
+
+```bash
+curl -sS "$BUDDY_BROKER_URL/c/github/repos/acme/app/issues" \
+  -H "X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN"
+```
+
+When the execution finishes, exceeds its budget, or is swept after expiration, `buddy-api` revokes the capability token so it cannot be reused.
+
+## Current v1 Limitations
+
+- **No `/mcp/` proxy route**: Only HTTP REST/API requests under `/c/<slug>/<upstream-path>` are supported in v1.
+- **No `path_token` authentication**: Supported credential `authType` values are `bearer`, `header`, `query`, and `basic`. Token substitution inside URL path segments is not supported.
+- **No GraphQL operation filtering**: Policy rules match on HTTP method and path pattern only. For GraphQL connectors such as Linear (`/graphql`), v1 cannot distinguish queries from mutations inside the request body.
+- **Fail-closed audit writes (`503 Service Unavailable`)**: `buddy-connector-gateway` persists each audit event before returning the response. If the database audit write fails, the gateway fails closed with HTTP `503` instead of returning the upstream response or proceeding silently.
+- **`BytesOut` is always `0`**: Because the fail-closed audit record is written before the upstream response body is streamed to the caller, the `bytesOut` audit field is recorded as `0` in v1.
