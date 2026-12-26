@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/controller"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gateway"
@@ -249,6 +250,7 @@ func main() {
 	gitCredentials := credentials.NewGitStore(database.Pool, keySet)
 	userProvisioner := provisioning.NewStore(database.Pool)
 	brokerCapabilities := credentials.NewCapabilities(database.Pool)
+	connectorStore := newConnectorStore(database, keySet)
 
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 	log := ctrl.Log.WithName("main")
@@ -313,6 +315,7 @@ func main() {
 	sandboxState := gateway.NewMultiSandboxStateCache(k8sClient, identityStore)
 	sandboxState.SetInvalidationHandler(func(namespace, sandboxName, creationID string) {
 		_ = brokerCapabilities.RevokeSandbox(context.Background(), namespace, sandboxName, creationID)
+		revokeSandboxConnectors(connectorStore, namespace, sandboxName, creationID)
 		credentialStore.Revoke(namespace, sandboxName, creationID)
 	})
 	providerHandler, err := gateway.NewOpenAIProxy(gateway.OpenAIProxyConfig{
@@ -393,6 +396,8 @@ func main() {
 		GitCredentials:          gitCredentials,
 		GitBrokerHandler:        gitCredentialHandler,
 		BrokerCapabilities:      brokerCapabilities,
+		ConnectorStore:          newConnectorStoreAdapter(connectorStore),
+		ConnectorCapabilities:   connectorStore,
 		StorageReady:            database.Ready,
 		TaskStore:               database,
 		HarnessStore:            database,
@@ -434,6 +439,19 @@ func main() {
 		log.Error(err, "error encountered during graceful shutdown")
 	} else {
 		log.Info("gateway server cleanly terminated")
+	}
+}
+
+func newConnectorStore(database *store.Postgres, keySet *credentials.KeySet) *connectors.Store {
+	if database == nil || database.Pool == nil || keySet == nil {
+		return nil
+	}
+	return connectors.NewStore(database.Pool, keySet)
+}
+
+func revokeSandboxConnectors(cs *connectors.Store, namespace, sandboxName, creationID string) {
+	if cs != nil {
+		_ = cs.RevokeSandboxCapabilities(context.Background(), namespace, sandboxName, creationID)
 	}
 }
 

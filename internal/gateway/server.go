@@ -162,6 +162,7 @@ type Config struct {
 	TaskStore               TaskStore
 	TaskDispatcher          *TaskDispatcher
 	ConnectorStore          ConnectorStore
+	ConnectorCapabilities   ConnectorCapabilityLifecycle
 	HarnessStore            store.HarnessStore
 	CustomHarnesses         CustomHarnessConfig
 	ImagePrePull            ImagePrePullConfig
@@ -300,6 +301,9 @@ func NewServer(cfg Config) *Server {
 		}
 		if s.providerCredentials != nil || s.brokerCapabilities != nil {
 			s.taskDispatcher.SetCredentials(s.providerCredentials, s.brokerCapabilities)
+		}
+		if cfg.ConnectorCapabilities != nil {
+			s.taskDispatcher.SetConnectorStore(cfg.ConnectorCapabilities)
 		}
 		if cfg.HarnessStore != nil {
 			s.taskDispatcher.SetHarnesses(cfg.HarnessStore)

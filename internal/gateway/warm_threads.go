@@ -38,11 +38,13 @@ type warmThreadStore interface {
 }
 
 type warmThreadRunner struct {
-	namespace          string
-	name               string
-	podName            string
-	brokerCapabilities credentials.ProviderCapabilityLifecycle
-	capabilityHash     []byte
+	namespace               string
+	name                    string
+	podName                 string
+	brokerCapabilities      credentials.ProviderCapabilityLifecycle
+	capabilityHash          []byte
+	connectorCapabilities   ConnectorCapabilityLifecycle
+	connectorCapabilityHash []byte
 }
 
 func (r *warmThreadRunner) PodName() string     { return r.podName }
@@ -62,17 +64,20 @@ func (r *warmThreadRunner) Release(ctx context.Context, _ int, _ int, _ bool) er
 			)
 		}
 	}
+	revokeConnectorCapabilityDetached(releaseCtx, r.connectorCapabilities, r.connectorCapabilityHash, r.namespace, r.name)
 	return nil
 }
 
 type poolScratchRunner struct {
-	client             client.Client
-	namespace          string
-	name               string
-	leaseName          string
-	podName            string
-	brokerCapabilities credentials.ProviderCapabilityLifecycle
-	capabilityHash     []byte
+	client                  client.Client
+	namespace               string
+	name                    string
+	leaseName               string
+	podName                 string
+	brokerCapabilities      credentials.ProviderCapabilityLifecycle
+	capabilityHash          []byte
+	connectorCapabilities   ConnectorCapabilityLifecycle
+	connectorCapabilityHash []byte
 }
 
 func (r *poolScratchRunner) PodName() string     { return r.podName }
@@ -93,6 +98,7 @@ func (r *poolScratchRunner) Release(ctx context.Context, _ int, _ int, _ bool) e
 			)
 		}
 	}
+	revokeConnectorCapabilityDetached(releaseCtx, r.connectorCapabilities, r.connectorCapabilityHash, r.namespace, r.name)
 	if r.client == nil || r.leaseName == "" {
 		return nil
 	}
@@ -133,7 +139,7 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 
 	ws, ok := d.store.(warmThreadStore)
 	if !ok {
-		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+		return d.acquireDedicatedWorkspaceRunnerWithPlan(ctx, task, exec, profile, plan)
 	}
 	if len(task.TestOracle) > 0 || plan.IsCustomHarness {
 		if strings.TrimSpace(task.WorkspaceName) != "" {
@@ -141,7 +147,7 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 				d.suspendAndCompleteThread(ctx, ws, task.Namespace, th.ID, th.WarmSandboxName)
 			}
 		}
-		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+		return d.acquireDedicatedWorkspaceRunnerWithPlan(ctx, task, exec, profile, plan)
 	}
 
 	th, err := ws.GetThread(ctx, threadID)
@@ -163,19 +169,44 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 		return nil, err
 	}
 
+	creationID := cleanResourceID(sbx.Name)
+	if sbx.Annotations != nil && sbx.Annotations[sandboxCreationIDAnnotation] != "" {
+		creationID = sbx.Annotations[sandboxCreationIDAnnotation]
+	}
+	connectorCapHash, err := d.issueConnectorCapabilityForSandbox(ctx, task, exec, profile, plan, sbx, creationID)
+	if err != nil {
+		if len(capHash) > 0 && d.brokerCapabilities != nil {
+			_ = d.brokerCapabilities.Revoke(ctx, capHash)
+		}
+		return nil, err
+	}
+	connectorStore := d.getConnectorStore()
+	if len(connectorCapHash) > 0 && connectorStore != nil {
+		if err := connectorStore.ActivateCapability(ctx, connectorCapHash, string(sbx.UID)); err != nil {
+			if len(capHash) > 0 && d.brokerCapabilities != nil {
+				_ = d.brokerCapabilities.Revoke(ctx, capHash)
+			}
+			revokeConnectorCapabilityDetached(ctx, connectorStore, connectorCapHash, sbx.Namespace, sbx.Name)
+			return nil, fmt.Errorf("activate turn connector capability: %w", err)
+		}
+	}
+
 	if err := d.store.BindExecutionRunner(ctx, exec.ID, "", sbx.Name); err != nil {
 		if len(capHash) > 0 && d.brokerCapabilities != nil {
 			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
 		}
+		revokeConnectorCapabilityDetached(ctx, connectorStore, connectorCapHash, sbx.Namespace, sbx.Name)
 		return nil, fmt.Errorf("bind execution runner: %w", err)
 	}
 
 	return &warmThreadRunner{
-		namespace:          sbx.Namespace,
-		name:               sbx.Name,
-		podName:            sbx.Status.PodName,
-		brokerCapabilities: d.brokerCapabilities,
-		capabilityHash:     capHash,
+		namespace:               sbx.Namespace,
+		name:                    sbx.Name,
+		podName:                 sbx.Status.PodName,
+		brokerCapabilities:      d.brokerCapabilities,
+		capabilityHash:          capHash,
+		connectorCapabilities:   connectorStore,
+		connectorCapabilityHash: connectorCapHash,
 	}, nil
 }
 
@@ -655,10 +686,35 @@ func (d *TaskDispatcher) acquirePoolScratchRunner(
 		return nil, true, err
 	}
 
+	connectorCapHash, err := d.issueConnectorCapabilityForSandbox(ctx, task, exec, profile, plan, sbx, creationID)
+	if err != nil {
+		if len(capHash) > 0 && d.brokerCapabilities != nil {
+			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
+		}
+		leasePatch := client.MergeFrom(boundLease.DeepCopy())
+		boundLease.Spec.Released = true
+		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		return nil, true, err
+	}
+	connectorStore := d.getConnectorStore()
+	if len(connectorCapHash) > 0 && connectorStore != nil {
+		if err := connectorStore.ActivateCapability(ctx, connectorCapHash, string(sbx.UID)); err != nil {
+			if len(capHash) > 0 && d.brokerCapabilities != nil {
+				_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
+			}
+			revokeConnectorCapabilityDetached(ctx, connectorStore, connectorCapHash, sbx.Namespace, sbx.Name)
+			leasePatch := client.MergeFrom(boundLease.DeepCopy())
+			boundLease.Spec.Released = true
+			_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+			return nil, true, fmt.Errorf("activate pooled connector capability: %w", err)
+		}
+	}
+
 	if err := d.store.BindExecutionRunner(ctx, exec.ID, boundLease.Name, sbx.Name); err != nil {
 		if len(capHash) > 0 && d.brokerCapabilities != nil {
 			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
 		}
+		revokeConnectorCapabilityDetached(ctx, connectorStore, connectorCapHash, sbx.Namespace, sbx.Name)
 		leasePatch := client.MergeFrom(boundLease.DeepCopy())
 		boundLease.Spec.Released = true
 		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
@@ -666,13 +722,15 @@ func (d *TaskDispatcher) acquirePoolScratchRunner(
 	}
 
 	return &poolScratchRunner{
-		client:             d.client,
-		namespace:          task.Namespace,
-		name:               sbx.Name,
-		leaseName:          boundLease.Name,
-		podName:            boundLease.Status.BoundPodName,
-		brokerCapabilities: d.brokerCapabilities,
-		capabilityHash:     capHash,
+		client:                  d.client,
+		namespace:               task.Namespace,
+		name:                    sbx.Name,
+		leaseName:               boundLease.Name,
+		podName:                 boundLease.Status.BoundPodName,
+		brokerCapabilities:      d.brokerCapabilities,
+		capabilityHash:          capHash,
+		connectorCapabilities:   connectorStore,
+		connectorCapabilityHash: connectorCapHash,
 	}, true, nil
 }
 

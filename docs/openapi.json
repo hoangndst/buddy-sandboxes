@@ -283,6 +283,233 @@
         ],
         "type": "object"
       },
+      "ConnectorAuditEventResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connectorSlug": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "executionId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "statusCode": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "connectorSlug",
+          "method",
+          "path",
+          "decision",
+          "statusCode",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ConnectorBindingResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connectorId": {
+            "type": "string"
+          },
+          "connectorSlug": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "connectorId",
+          "connectorSlug",
+          "targetType",
+          "targetId",
+          "rules",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ConnectorCredentialResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "authType": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "headerName": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "keyVersion": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lastUsedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "queryParam": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "name",
+          "authType",
+          "keyVersion",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ConnectorResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "rateLimitRps": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": "string"
+          },
+          "upstreamUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "namespace",
+          "slug",
+          "upstreamUrl",
+          "credentialId",
+          "rules",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "ContainerDiagnostic": {
         "additionalProperties": false,
         "properties": {
@@ -428,6 +655,109 @@
         "required": [
           "name",
           "harnessId"
+        ],
+        "type": "object"
+      },
+      "CreateConnectorBindingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connectorId": {
+            "type": "string"
+          },
+          "connectorSlug": {
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetType",
+          "targetId"
+        ],
+        "type": "object"
+      },
+      "CreateConnectorCredentialRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "authType": {
+            "type": "string"
+          },
+          "headerName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "queryParam": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "authType",
+          "value"
+        ],
+        "type": "object"
+      },
+      "CreateConnectorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "credentialId": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "rateLimitRps": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "upstreamUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "upstreamUrl",
+          "credentialId",
+          "rules"
         ],
         "type": "object"
       },
@@ -1413,6 +1743,81 @@
         },
         "required": [
           "agents"
+        ],
+        "type": "object"
+      },
+      "ListConnectorAuditEventsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorAuditEventResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "ListConnectorBindingsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorBindingResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "type": "object"
+      },
+      "ListConnectorCredentialsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "credentials": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorCredentialResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "credentials"
+        ],
+        "type": "object"
+      },
+      "ListConnectorsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connectors": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "connectors"
         ],
         "type": "object"
       },
@@ -2454,6 +2859,32 @@
         },
         "type": "object"
       },
+      "Rule": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "type": "string"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pathPattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "methods",
+          "pathPattern",
+          "effect"
+        ],
+        "type": "object"
+      },
       "SandboxDiagnosticsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -3460,6 +3891,61 @@
           "verificationTimeoutSeconds": {
             "format": "int64",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateConnectorCredentialRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "authType": {
+            "type": "string"
+          },
+          "headerName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "queryParam": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateConnectorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "credentialId": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "rateLimitRps": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "type": "array"
+          },
+          "upstreamUrl": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -6103,6 +6589,622 @@
         "summary": "Check authenticated identity",
         "tags": [
           "Identity"
+        ]
+      }
+    },
+    "/api/v1/connector-audit-events": {
+      "get": {
+        "description": "Lists append-only connector gateway audit events in the active namespace using cursor pagination. Cursors are base64url-encoded pipe-delimited values in the form createdAt|id (UTC RFC3339Nano timestamp and numeric event ID). Limit must be between 1 and 200 (default 50). Accessible to namespace members, admins, and owners.",
+        "operationId": "listConnectorAuditEvents",
+        "parameters": [
+          {
+            "description": "Filter audit events by connector slug",
+            "explode": false,
+            "in": "query",
+            "name": "slug",
+            "schema": {
+              "description": "Filter audit events by connector slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter audit events by task identifier",
+            "explode": false,
+            "in": "query",
+            "name": "taskId",
+            "schema": {
+              "description": "Filter audit events by task identifier",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter audit events by decision (allow, deny, or error)",
+            "explode": false,
+            "in": "query",
+            "name": "decision",
+            "schema": {
+              "description": "Filter audit events by decision (allow, deny, or error)",
+              "enum": [
+                "allow",
+                "deny",
+                "error"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of audit events to return (1-200, default 50)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of audit events to return (1-200, default 50)",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Base64url-encoded pipe-delimited pagination cursor (createdAt|id) returned as nextCursor",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Base64url-encoded pipe-delimited pagination cursor (createdAt|id) returned as nextCursor",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConnectorAuditEventsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List connector audit events",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connector-bindings": {
+      "get": {
+        "description": "Lists connector bindings in the active namespace, optionally filtered by targetType (agent, task, sandbox, thread) and targetId. Accessible to namespace members, admins, and owners.",
+        "operationId": "listConnectorBindings",
+        "parameters": [
+          {
+            "description": "Filter bindings by target type (agent, task, sandbox, or thread)",
+            "explode": false,
+            "in": "query",
+            "name": "targetType",
+            "schema": {
+              "description": "Filter bindings by target type (agent, task, sandbox, or thread)",
+              "enum": [
+                "agent",
+                "task",
+                "sandbox",
+                "thread"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter bindings by target identifier",
+            "explode": false,
+            "in": "query",
+            "name": "targetId",
+            "schema": {
+              "description": "Filter bindings by target identifier",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConnectorBindingsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List connector bindings",
+        "tags": [
+          "Connectors"
+        ]
+      },
+      "post": {
+        "description": "Binds a connector to a target (agent, task, sandbox, or thread) with optional narrowing allow/deny policy rules evaluated with AND semantics against the connector rules. Requires namespace admin or owner role.",
+        "operationId": "createConnectorBinding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectorBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorBindingResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create connector binding",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connector-bindings/{id}": {
+      "delete": {
+        "description": "Deletes a connector binding by ID in the active namespace. Requires namespace admin or owner role.",
+        "operationId": "deleteConnectorBinding",
+        "parameters": [
+          {
+            "description": "Connector binding identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Connector binding identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete connector binding",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connector-credentials": {
+      "get": {
+        "description": "Lists metadata for encrypted connector credentials in the active namespace. Secret values and ciphertext are never returned. Accessible to namespace members, admins, and owners.",
+        "operationId": "listConnectorCredentials",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConnectorCredentialsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List connector credentials",
+        "tags": [
+          "Connectors"
+        ]
+      },
+      "post": {
+        "description": "Creates an encrypted credential for outbound connector authentication. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+        "operationId": "createConnectorCredential",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectorCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorCredentialResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create connector credential",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connector-credentials/{id}": {
+      "delete": {
+        "description": "Deletes a connector credential in the active namespace when no connector references it. Requires namespace admin or owner role.",
+        "operationId": "deleteConnectorCredential",
+        "parameters": [
+          {
+            "description": "Connector credential identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Connector credential identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete connector credential",
+        "tags": [
+          "Connectors"
+        ]
+      },
+      "patch": {
+        "description": "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+        "operationId": "updateConnectorCredential",
+        "parameters": [
+          {
+            "description": "Connector credential identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Connector credential identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateConnectorCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorCredentialResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update connector credential",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors": {
+      "get": {
+        "description": "Lists declarative outbound API connectors in the active namespace. Accessible to namespace members, admins, and owners.",
+        "operationId": "listConnectors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConnectorsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List connectors",
+        "tags": [
+          "Connectors"
+        ]
+      },
+      "post": {
+        "description": "Creates a declarative outbound API connector with HTTPS upstream URL validation and default-deny allow/deny path policy rules. Requires namespace admin or owner role.",
+        "operationId": "createConnector",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create connector",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/{slug}": {
+      "delete": {
+        "description": "Deletes a declarative connector by slug in the active namespace. Requires namespace admin or owner role.",
+        "operationId": "deleteConnector",
+        "parameters": [
+          {
+            "description": "Connector slug (lowercase alphanumeric and hyphens)",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Connector slug (lowercase alphanumeric and hyphens)",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Delete connector",
+        "tags": [
+          "Connectors"
+        ]
+      },
+      "get": {
+        "description": "Retrieves a declarative connector definition by slug in the active namespace. Accessible to namespace members, admins, and owners.",
+        "operationId": "getConnector",
+        "parameters": [
+          {
+            "description": "Connector slug (lowercase alphanumeric and hyphens)",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Connector slug (lowercase alphanumeric and hyphens)",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get connector",
+        "tags": [
+          "Connectors"
+        ]
+      },
+      "patch": {
+        "description": "Partially updates a declarative connector definition, credential reference, enabled flag, rate limit, or allow/deny policy rules. Requires namespace admin or owner role.",
+        "operationId": "updateConnector",
+        "parameters": [
+          {
+            "description": "Connector slug (lowercase alphanumeric and hyphens)",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Connector slug (lowercase alphanumeric and hyphens)",
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update connector",
+        "tags": [
+          "Connectors"
         ]
       }
     },
