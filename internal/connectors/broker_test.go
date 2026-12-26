@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -498,5 +500,287 @@ func TestAppendQueryParamStripsCallerSuppliedSecret(t *testing.T) {
 	gotNoQuery := appendQueryParam("https://api.example.com/v1/items", "api_key", "real-secret")
 	if gotNoQuery != "https://api.example.com/v1/items?api_key=real-secret" {
 		t.Fatalf("appendQueryParam(no query) = %q", gotNoQuery)
+	}
+}
+
+func TestBrokerPathTokenForwardingAndScrubbing(t *testing.T) {
+	const (
+		rawSecret         = "123456:ABC-DEF_ghi/jkl"
+		tgSendMessagePath = "/c/telegram/sendMessage"
+	)
+	escapedSecret := url.PathEscape(rawSecret)
+
+	t.Run("forwards escaped token and keeps AuditEvent.Path clean", func(t *testing.T) {
+		var seenURL string
+		audit := &fakeAudit{}
+		broker := NewBroker(BrokerConfig{
+			Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1", ExecutionID: "exec1"}},
+			Resolver: fakeResolver{
+				conn: Connector{
+					ID:           "c_tg",
+					Namespace:    "ns1",
+					Slug:         "telegram",
+					UpstreamURL:  "https://api.telegram.org/bot{token}",
+					CredentialID: "cred_tg",
+					Enabled:      true,
+					Rules:        []Rule{{Methods: []string{"POST"}, PathPattern: "/sendMessage", Effect: EffectAllow}},
+				},
+				binding: Binding{
+					ID:          "b_tg",
+					Namespace:   "ns1",
+					ConnectorID: "c_tg",
+					Enabled:     true,
+					Rules:       []Rule{{Methods: []string{"POST"}, PathPattern: "/sendMessage", Effect: EffectAllow}},
+				},
+			},
+			Secrets: fakeSecrets{secret: CredentialSecret{AuthType: AuthPathToken, Value: rawSecret}},
+			Audit:   audit,
+			TransportFactory: func(string) http.RoundTripper {
+				return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					seenURL = r.URL.String()
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+					}, nil
+				})
+			},
+		})
+
+		req := httptest.NewRequest(http.MethodPost, tgSendMessagePath, strings.NewReader(`{"chat_id":"1","text":"hi"}`))
+		req.RequestURI = tgSendMessagePath
+		req.Header.Set("Authorization", "Bearer cap-token")
+		rec := httptest.NewRecorder()
+		broker.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got status %d body=%s", rec.Code, rec.Body.String())
+		}
+		wantURL := "https://api.telegram.org/bot" + escapedSecret + "/sendMessage"
+		if seenURL != wantURL {
+			t.Fatalf("outbound URL = %q, want %q", seenURL, wantURL)
+		}
+		if audit.count() != 1 {
+			t.Fatalf("expected 1 audit event, got %d", audit.count())
+		}
+		ev := audit.events[0]
+		if ev.Path != "/sendMessage" || strings.Contains(ev.Path, rawSecret) || strings.Contains(ev.Path, escapedSecret) || strings.Contains(ev.Path, PathTokenPlaceholder) {
+			t.Fatalf("audit event path leaked or mutated: %q", ev.Path)
+		}
+	})
+
+	t.Run("scrubs raw and escaped token from *url.Error and logs", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		audit := &fakeAudit{}
+		broker := NewBroker(BrokerConfig{
+			Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1"}},
+			Resolver: fakeResolver{
+				conn: Connector{
+					ID:           "c_tg",
+					Namespace:    "ns1",
+					Slug:         "telegram",
+					UpstreamURL:  "https://api.telegram.org/bot{token}",
+					CredentialID: "cred_tg",
+					Enabled:      true,
+					Rules:        []Rule{{Methods: []string{"POST"}, PathPattern: "/sendMessage", Effect: EffectAllow}},
+				},
+				binding: Binding{
+					ID:          "b_tg",
+					Namespace:   "ns1",
+					ConnectorID: "c_tg",
+					Enabled:     true,
+					Rules:       []Rule{{Methods: []string{"POST"}, PathPattern: "/sendMessage", Effect: EffectAllow}},
+				},
+			},
+			Secrets: fakeSecrets{secret: CredentialSecret{AuthType: AuthPathToken, Value: rawSecret}},
+			Audit:   audit,
+			Logger:  logger,
+			TransportFactory: func(string) http.RoundTripper {
+				return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return nil, &url.Error{
+						Op:  "Post",
+						URL: r.URL.String(),
+						Err: errors.New("dial failed for raw=" + rawSecret + " esc=" + escapedSecret),
+					}
+				})
+			},
+		})
+
+		req := httptest.NewRequest(http.MethodPost, tgSendMessagePath, nil)
+		req.RequestURI = tgSendMessagePath
+		rec := httptest.NewRecorder()
+		broker.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("got %d, want 502", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), rawSecret) || strings.Contains(rec.Body.String(), escapedSecret) {
+			t.Fatalf("response leaked secret: %s", rec.Body.String())
+		}
+		logs := logBuf.String()
+		if strings.Contains(logs, rawSecret) || strings.Contains(logs, escapedSecret) {
+			t.Fatalf("logs leaked secret: %s", logs)
+		}
+		if !strings.Contains(logs, scrubbedMarker) {
+			t.Fatalf("expected redaction marker in logs: %s", logs)
+		}
+	})
+
+	t.Run("scrubs raw and escaped token from upstream 4xx/5xx bodies", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			authType   string
+			upURL      string
+			queryParam string
+			status     int
+		}{
+			{"path_token 404", AuthPathToken, "https://api.telegram.org/bot{token}", "", http.StatusNotFound},
+			{"path_token 500", AuthPathToken, "https://api.telegram.org/bot{token}", "", http.StatusInternalServerError},
+			{"query 401", AuthQuery, "https://api.example.com", "api_key", http.StatusUnauthorized},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				broker := NewBroker(BrokerConfig{
+					Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1"}},
+					Resolver: fakeResolver{
+						conn: Connector{
+							ID:           "c1",
+							Namespace:    "ns1",
+							Slug:         "svc",
+							UpstreamURL:  tc.upURL,
+							CredentialID: "cred1",
+							Enabled:      true,
+							Rules:        []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+						},
+						binding: Binding{
+							ID:          "b1",
+							Namespace:   "ns1",
+							ConnectorID: "c1",
+							Enabled:     true,
+							Rules:       []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+						},
+					},
+					Secrets: fakeSecrets{secret: CredentialSecret{AuthType: tc.authType, QueryParam: tc.queryParam, Value: rawSecret}},
+					Audit:   &fakeAudit{},
+					TransportFactory: func(string) http.RoundTripper {
+						return roundTripFunc(func(*http.Request) (*http.Response, error) {
+							body := `{"error":"bad url raw=` + rawSecret + ` path=` + escapedSecret + ` query=` + url.QueryEscape(rawSecret) + `"}`
+							return &http.Response{
+								StatusCode: tc.status,
+								Header:     http.Header{"Content-Type": []string{"application/json"}, "Content-Length": []string{"999"}},
+								Body:       io.NopCloser(strings.NewReader(body)),
+							}, nil
+						})
+					},
+				})
+
+				req := httptest.NewRequest(http.MethodGet, "/c/svc/check", nil)
+				req.RequestURI = "/c/svc/check"
+				rec := httptest.NewRecorder()
+				broker.ServeHTTP(rec, req)
+
+				if rec.Code != tc.status {
+					t.Fatalf("got %d, want %d", rec.Code, tc.status)
+				}
+				respBody := rec.Body.String()
+				if strings.Contains(respBody, rawSecret) || strings.Contains(respBody, escapedSecret) || strings.Contains(respBody, url.QueryEscape(rawSecret)) {
+					t.Fatalf("error body leaked secret: %s", respBody)
+				}
+				if !strings.Contains(respBody, scrubbedMarker) {
+					t.Fatalf("expected redaction marker in error body: %s", respBody)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects caller path containing secret value", func(t *testing.T) {
+		audit := &fakeAudit{}
+		broker := NewBroker(BrokerConfig{
+			Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1"}},
+			Resolver: fakeResolver{
+				conn: Connector{
+					ID:           "c_tg",
+					Namespace:    "ns1",
+					Slug:         "telegram",
+					UpstreamURL:  "https://api.telegram.org/bot{token}",
+					CredentialID: "cred_tg",
+					Enabled:      true,
+					Rules:        []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+				},
+				binding: Binding{
+					ID:          "b_tg",
+					Namespace:   "ns1",
+					ConnectorID: "c_tg",
+					Enabled:     true,
+					Rules:       []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+				},
+			},
+			Secrets: fakeSecrets{secret: CredentialSecret{AuthType: AuthPathToken, Value: "simple-secret"}},
+			Audit:   audit,
+			TransportFactory: func(string) http.RoundTripper {
+				return roundTripFunc(func(*http.Request) (*http.Response, error) {
+					t.Fatal("upstream must not be called when caller path contains secret")
+					return nil, nil
+				})
+			},
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/c/telegram/echo/simple-secret", nil)
+		req.RequestURI = "/c/telegram/echo/simple-secret"
+		rec := httptest.NewRecorder()
+		broker.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("got %d, want 400 body=%s", rec.Code, rec.Body.String())
+		}
+		if audit.count() != 1 || strings.Contains(audit.events[0].Path, "simple-secret") {
+			t.Fatalf("expected scrubbed audit path, got %+v", audit.events)
+		}
+	})
+
+	t.Run("rejects path_token connector missing placeholder at runtime", func(t *testing.T) {
+		broker := NewBroker(BrokerConfig{
+			Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1"}},
+			Resolver: fakeResolver{
+				conn: Connector{
+					ID:           "c_tg",
+					Namespace:    "ns1",
+					Slug:         "telegram",
+					UpstreamURL:  "https://api.telegram.org/bot",
+					CredentialID: "cred_tg",
+					Enabled:      true,
+					Rules:        []Rule{{Methods: []string{"POST"}, PathPattern: "/**", Effect: EffectAllow}},
+				},
+				binding: Binding{
+					ID:          "b_tg",
+					Namespace:   "ns1",
+					ConnectorID: "c_tg",
+					Enabled:     true,
+					Rules:       []Rule{{Methods: []string{"POST"}, PathPattern: "/**", Effect: EffectAllow}},
+				},
+			},
+			Secrets: fakeSecrets{secret: CredentialSecret{AuthType: AuthPathToken, Value: rawSecret}},
+			Audit:   &fakeAudit{},
+		})
+
+		req := httptest.NewRequest(http.MethodPost, tgSendMessagePath, nil)
+		req.RequestURI = tgSendMessagePath
+		rec := httptest.NewRecorder()
+		broker.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("got %d, want 502", rec.Code)
+		}
+	})
+}
+
+func TestScrubSecretsEncodedVariants(t *testing.T) {
+	raw := "123456:ABC/DEF+ghi jkl"
+	in := "raw=" + raw + " path=" + url.PathEscape(raw) + " query=" + url.QueryEscape(raw) + " lower=" + strings.ToLower(url.PathEscape(raw))
+	got := ScrubSecrets(in, []string{raw})
+	for _, needle := range []string{raw, url.PathEscape(raw), url.QueryEscape(raw), strings.ToLower(url.PathEscape(raw))} {
+		if strings.Contains(got, needle) {
+			t.Fatalf("secret form %q leaked in %q", needle, got)
+		}
 	}
 }

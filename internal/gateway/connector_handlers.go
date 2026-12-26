@@ -926,9 +926,9 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 	if req.AuthType != nil {
 		v := strings.ToLower(strings.TrimSpace(*req.AuthType))
 		switch v {
-		case connectors.AuthBearer, connectors.AuthHeader, connectors.AuthQuery, connectors.AuthBasic:
+		case connectors.AuthBearer, connectors.AuthHeader, connectors.AuthQuery, connectors.AuthBasic, connectors.AuthPathToken:
 		default:
-			return errors.New("authType must be one of bearer, header, query, basic")
+			return errors.New("authType must be one of bearer, header, query, basic, path_token")
 		}
 		req.AuthType = &v
 	}

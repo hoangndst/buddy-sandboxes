@@ -6860,7 +6860,7 @@
         ]
       },
       "post": {
-        "description": "Creates an encrypted credential for outbound connector authentication. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+        "description": "Creates an encrypted credential for outbound connector authentication. Supported authType values: bearer, header, query, basic, path_token. Requires namespace admin or owner role.",
         "operationId": "createConnectorCredential",
         "requestBody": {
           "content": {
@@ -6940,7 +6940,7 @@
         ]
       },
       "patch": {
-        "description": "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+        "description": "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic, path_token. Requires namespace admin or owner role.",
         "operationId": "updateConnectorCredential",
         "parameters": [
           {

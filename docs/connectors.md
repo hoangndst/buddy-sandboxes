@@ -64,11 +64,12 @@ All endpoints are served by `buddy-api` under `/api/v1`:
 
 ### Supported Enum Values
 
-- Credential `authType`: `bearer`, `header`, `query`, `basic`.
+- Credential `authType`: `bearer`, `header`, `query`, `basic`, `path_token`.
   - `bearer`: injects `Authorization: Bearer <value>`.
   - `header`: injects `<headerName>: <value>` (no prefix is added). Forbidden headers include `Host`, `Cookie`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Forwarded`, `X-Forwarded-*`, and `X-Buddy-Connector-Token`.
   - `query`: appends `<queryParam>=<value>` to the upstream query string.
   - `basic`: injects HTTP Basic auth using `username` and `value`.
+  - `path_token`: substitutes a single `{token}` placeholder in the connector `upstreamUrl` path with the URL-escaped secret value. The `{token}` placeholder is forbidden in scheme, host, port, query, fragment, and caller request paths.
 - Binding `targetType`: `agent`, `task`, `sandbox`, `thread`.
 - Rule `effect`: `allow`, `deny`.
 - Rule `methods`: `*`, `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
@@ -239,6 +240,47 @@ curl -sS -X POST "$BUDDY_API_URL/api/v1/connectors" \
   }'
 ```
 
+### Telegram (`path_token` Auth)
+
+Telegram Bot API embeds the bot token directly in the URL path (`https://api.telegram.org/bot<token>/<method>`). Use `authType: "path_token"` with a single `{token}` placeholder in `upstreamUrl`.
+
+1. Create the credential:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connector-credentials" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "telegram-bot-token",
+    "authType": "path_token",
+    "value": "123456:replace_with_bot_token"
+  }'
+```
+
+2. Create the connector:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connectors" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "slug": "telegram",
+    "displayName": "Telegram Bot API",
+    "upstreamUrl": "https://api.telegram.org/bot{token}",
+    "credentialId": "ccred_replace_with_id",
+    "enabled": true,
+    "rules": [
+      {
+        "methods": ["POST"],
+        "pathPattern": "/sendMessage",
+        "effect": "allow"
+      }
+    ]
+  }'
+```
+
+From inside a sandbox pod, call `/c/telegram/sendMessage`. The gateway substitutes `{token}` only on the outbound upstream request and scrubs both raw and URL-escaped token forms from transport errors, logs, and upstream 4xx/5xx error bodies.
+
 ## Sandbox Pod Environment Contract
 
 When a sandbox execution has one or more bound connectors, `buddy-api` enables `spec.network.allowAPIBroker: true`, issues a short-lived execution-bounded capability token, and injects the following environment variables into the sandbox pod:
@@ -261,7 +303,6 @@ When the execution finishes, exceeds its budget, or is swept after expiration, `
 ## Current v1 Limitations
 
 - **No `/mcp/` proxy route**: Only HTTP REST/API requests under `/c/<slug>/<upstream-path>` are supported in v1.
-- **No `path_token` authentication**: Supported credential `authType` values are `bearer`, `header`, `query`, and `basic`. Token substitution inside URL path segments is not supported.
 - **No GraphQL operation filtering**: Policy rules match on HTTP method and path pattern only. For GraphQL connectors such as Linear (`/graphql`), v1 cannot distinguish queries from mutations inside the request body.
 - **Fail-closed audit writes (`503 Service Unavailable`)**: `buddy-connector-gateway` persists each audit event before returning the response. If the database audit write fails, the gateway fails closed with HTTP `503` instead of returning the upstream response or proceeding silently.
 - **`BytesOut` is always `0`**: Because the fail-closed audit record is written before the upstream response body is streamed to the caller, the `bytesOut` audit field is recorded as `0` in v1.

@@ -2490,7 +2490,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/connector-credentials",
 		Summary:       "Create connector credential",
-		Description:   "Creates an encrypted credential for outbound connector authentication. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+		Description:   "Creates an encrypted credential for outbound connector authentication. Supported authType values: bearer, header, query, basic, path_token. Requires namespace admin or owner role.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *CreateConnectorCredentialOpenAPIInput) (*ConnectorCredentialOutput, error) {
@@ -2502,7 +2502,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPatch,
 		Path:          "/api/v1/connector-credentials/{id}",
 		Summary:       "Update connector credential",
-		Description:   "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic. Requires namespace admin or owner role.",
+		Description:   "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic, path_token. Requires namespace admin or owner role.",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *UpdateConnectorCredentialOpenAPIInput) (*ConnectorCredentialOutput, error) {
