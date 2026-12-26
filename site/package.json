@@ -1,6 +1,7 @@
 {
   "name": "buddy-sandboxes-site",
   "private": true,
+  "license": "Apache-2.0",
   "scripts": {
     "build": "hugo --minify",
     "deploy": "wrangler deploy",
