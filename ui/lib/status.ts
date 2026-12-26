@@ -58,6 +58,7 @@ const states: Record<string, [string, StatusKind]> = {
   approvalresponded: ["Responded", "success"],
   none: ["Ready", "neutral"],
   archived: ["Archived", "neutral"],
+  paused: ["Paused", "paused"],
   disabled: ["Disabled", "neutral"],
   skipped: ["Skipped", "neutral"],
   unknown: ["Unknown", "neutral"],
