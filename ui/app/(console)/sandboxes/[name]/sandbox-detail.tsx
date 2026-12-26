@@ -13,6 +13,7 @@ import {
   TerminalWindow,
   Trash,
 } from "@phosphor-icons/react";
+import { DetailMeta } from "@/components/detail-meta";
 import { StatusBadge } from "@/components/status-badge";
 import {
   AlertDialog,
@@ -159,17 +160,7 @@ export function SandboxDetail({
             </Button>
             <StatusBadge status={displayStatus} />
           </div>
-          <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
-            {subtitleParts.map((part) => (
-              <div key={part.label} className="flex min-w-0 items-center gap-1.5">
-                <dt className="flex shrink-0 items-center">
-                  <part.icon className="size-3.5" aria-hidden="true" />
-                  <span className="sr-only">{part.label}</span>
-                </dt>
-                <dd className="truncate">{part.value}</dd>
-              </div>
-            ))}
-          </dl>
+          <DetailMeta items={subtitleParts} />
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">

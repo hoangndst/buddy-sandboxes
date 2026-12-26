@@ -69,6 +69,10 @@ type FormState = {
   startingDeadlineSeconds: string;
 };
 
+function threadLabel(thread: Thread | undefined, threadId: string) {
+  return thread?.title?.trim() || threadId;
+}
+
 function fromSchedule(schedule?: Schedule, defaultAgentId = ""): FormState {
   return {
     name: schedule?.name ?? "",
@@ -99,6 +103,8 @@ export function ScheduleForm({
   const [form, setForm] = useState<FormState>(() => fromSchedule(schedule, defaultAgentId));
   const [agents, setAgents] = useState<Agent[]>();
   const [threads, setThreads] = useState<Thread[]>();
+  const [resolvedThread, setResolvedThread] = useState<Thread | null>(null);
+  const [resolvedThreadId, setResolvedThreadId] = useState("");
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -108,11 +114,8 @@ export function ScheduleForm({
 
   useEffect(() => {
     const controller = new AbortController();
-    Promise.all([
-      gatewayClientFetch("/api/gateway/agents", { cache: "no-store", signal: controller.signal }),
-      gatewayClientFetch("/api/gateway/threads?limit=100", { cache: "no-store", signal: controller.signal }),
-    ])
-      .then(async ([agentResponse, threadResponse]) => {
+    gatewayClientFetch("/api/gateway/agents", { cache: "no-store", signal: controller.signal })
+      .then(async (agentResponse) => {
         if (!agentResponse.ok) throw new Error(await readGatewayError(agentResponse));
         const agentBody = (await agentResponse.json()) as { agents?: Agent[]; items?: Agent[] };
         const nextAgents = agentBody.agents ?? agentBody.items ?? [];
@@ -121,12 +124,6 @@ export function ScheduleForm({
           ...current,
           agentId: current.agentId || nextAgents[0]?.id || "",
         }));
-        if (threadResponse.ok) {
-          const threadBody = (await threadResponse.json()) as { threads?: Thread[] };
-          setThreads(threadBody.threads ?? []);
-        } else {
-          setThreads([]);
-        }
         setLoadError("");
       })
       .catch((cause) => {
@@ -135,24 +132,91 @@ export function ScheduleForm({
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    if (!form.agentId) {
+      setThreads([]);
+      return;
+    }
+    const controller = new AbortController();
+    setThreads(undefined);
+    const query = new URLSearchParams({ limit: "100", agentId: form.agentId });
+    gatewayClientFetch(`/api/gateway/threads?${query}`, { cache: "no-store", signal: controller.signal })
+      .then(async (threadResponse) => {
+        if (!threadResponse.ok) throw new Error(await readGatewayError(threadResponse));
+        const threadBody = (await threadResponse.json()) as { threads?: Thread[] };
+        if (controller.signal.aborted) return;
+        setThreads((threadBody.threads ?? []).filter((thread) => !thread.agentId || thread.agentId === form.agentId));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setThreads([]);
+      });
+    return () => controller.abort();
+  }, [form.agentId]);
+
+  useEffect(() => {
+    if (!form.threadId || !threads) return;
+    if (threads.some((thread) => thread.id === form.threadId)) return;
+    if (resolvedThreadId === form.threadId) return;
+    const controller = new AbortController();
+    const threadId = form.threadId;
+    gatewayClientFetch(`/api/gateway/threads/${encodeURIComponent(threadId)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (threadResponse) => {
+        if (controller.signal.aborted) return;
+        if (!threadResponse.ok) {
+          setResolvedThread(null);
+          setResolvedThreadId(threadId);
+          return;
+        }
+        const body = (await threadResponse.json()) as { thread?: Thread };
+        if (controller.signal.aborted) return;
+        setResolvedThread(body.thread?.id === threadId ? body.thread : null);
+        setResolvedThreadId(threadId);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setResolvedThread(null);
+          setResolvedThreadId(threadId);
+        }
+      });
+    return () => controller.abort();
+  }, [form.threadId, threads, resolvedThreadId]);
+
   const agentItems = useMemo(
     () => (agents ?? []).map((agent) => ({ value: agent.id, label: agent.name })),
     [agents],
   );
+  const agentThreads = useMemo(
+    () => (threads ?? []).filter((thread) => !thread.agentId || thread.agentId === form.agentId),
+    [threads, form.agentId],
+  );
+  const listedThread = agentThreads.find((thread) => thread.id === form.threadId);
+  const selectedThread =
+    listedThread ??
+    (resolvedThreadId === form.threadId ? resolvedThread ?? undefined : undefined);
+  const threadLookupPending = Boolean(
+    form.threadId && (!threads || (!listedThread && resolvedThreadId !== form.threadId)),
+  );
+  const selectedThreadLabel = form.threadId
+    ? threadLookupPending
+      ? ""
+      : threadLabel(selectedThread, form.threadId)
+    : "";
   const threadItems = useMemo(() => {
     const items = [{ value: NONE, label: "None" }];
-    for (const thread of threads ?? []) {
-      items.push({ value: thread.id, label: thread.title || thread.id });
+    for (const thread of agentThreads) {
+      items.push({ value: thread.id, label: threadLabel(thread, thread.id) });
     }
-    if (form.threadId && !items.some((item) => item.value === form.threadId)) {
-      items.push({ value: form.threadId, label: form.threadId });
+    if (form.threadId && !items.some((item) => item.value === form.threadId) && !threadLookupPending) {
+      items.push({ value: form.threadId, label: selectedThreadLabel || form.threadId });
     }
     return items;
-  }, [threads, form.threadId]);
+  }, [agentThreads, form.threadId, selectedThreadLabel, threadLookupPending]);
   const zones = useMemo(() => timezoneItems(), []);
   const preset = presetForCron(form.cronExpr);
   const selectedAgent = agents?.find((agent) => agent.id === form.agentId);
-  const selectedThread = threads?.find((thread) => thread.id === form.threadId);
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -272,7 +336,18 @@ export function ScheduleForm({
                     items={agentItems}
                     value={agents ? form.agentId || null : null}
                     onValueChange={(value) => {
-                      if (value) update("agentId", value);
+                      if (!value || value === form.agentId) return;
+                      setForm((current) => {
+                        const currentThread =
+                          threads?.find((thread) => thread.id === current.threadId) ??
+                          (resolvedThread?.id === current.threadId ? resolvedThread : undefined);
+                        const threadBelongs = Boolean(current.threadId && currentThread?.agentId === value);
+                        return {
+                          ...current,
+                          agentId: value,
+                          threadId: threadBelongs ? current.threadId : "",
+                        };
+                      });
                     }}
                     disabled={!agents}
                   >
@@ -294,12 +369,20 @@ export function ScheduleForm({
                   <FieldLabel htmlFor="schedule-thread">Thread</FieldLabel>
                   <Select
                     items={threadItems}
-                    value={form.threadId || NONE}
+                    value={!threads || threadLookupPending ? null : form.threadId || NONE}
                     onValueChange={(value) => update("threadId", !value || value === NONE ? "" : value)}
-                    disabled={!threads}
+                    disabled={!threads || threadLookupPending}
                   >
                     <SelectTrigger id="schedule-thread" className="w-full">
-                      <SelectValue />
+                      <SelectValue
+                        placeholder={
+                          !form.agentId
+                            ? "Select an agent"
+                            : !threads || threadLookupPending
+                              ? "Loading threads"
+                              : "None"
+                        }
+                      />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
@@ -311,7 +394,7 @@ export function ScheduleForm({
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <FieldDescription>If a thread is set, its warm sandbox is pre-woken before the next run.</FieldDescription>
+                  <FieldDescription>Choosing a thread pre-wakes its sandbox.</FieldDescription>
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="schedule-workspace">Workspace name</FieldLabel>
@@ -529,7 +612,7 @@ export function ScheduleForm({
             {form.threadId ? (
               <div className="flex items-start justify-between gap-3">
                 <dt className="text-muted-foreground">Thread</dt>
-                <dd className="min-w-0 wrap-anywhere text-right">{selectedThread?.title || form.threadId}</dd>
+                <dd className="min-w-0 wrap-anywhere text-right">{selectedThreadLabel || (threadLookupPending ? "-" : form.threadId)}</dd>
               </div>
             ) : null}
             <div className="flex items-start justify-between gap-3">

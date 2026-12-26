@@ -80,3 +80,84 @@ export function concurrencyLabel(policy: string) {
   if (policy === "Allow" || policy === "Forbid" || policy === "Replace") return policy;
   return policy || "Forbid";
 }
+
+export type ScheduleRun = {
+  id: string;
+  status: string;
+  prompt: string;
+  scheduleId?: string | null;
+  threadId?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
+  workspaceName?: string;
+  createdAt: string;
+  updatedAt?: string;
+  completedAt?: string | null;
+  usedTurns?: number;
+  usedInputTokens?: number;
+  usedOutputTokens?: number;
+  usedCachedTokens?: number;
+  usedCostCents?: number;
+};
+
+const activeRunStatuses = new Set([
+  "pending",
+  "queued",
+  "starting",
+  "scheduled",
+  "running",
+  "waiting_for_input",
+  "waiting_for_input_detached",
+  "verifying",
+  "waking",
+]);
+
+export function resolveScheduleTimeZone(timezone?: string | null): string {
+  const value = timezone?.trim();
+  if (!value) return "UTC";
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date());
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
+
+export function formatScheduleDateTime(iso: string | null | undefined, timezone?: string | null): string {
+  if (!iso) return "";
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: resolveScheduleTimeZone(timezone),
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  }).format(time);
+}
+
+export function formatRunDuration(startedAt: string, completedAt?: string | null, status?: string | null): string {
+  const start = Date.parse(startedAt);
+  if (!Number.isFinite(start)) return "";
+  if (!completedAt) {
+    const normalized = status?.trim().toLowerCase() ?? "";
+    return !normalized || activeRunStatuses.has(normalized) ? "In progress" : "";
+  }
+  const end = Date.parse(completedAt);
+  if (!Number.isFinite(end) || end < start) return "";
+  const ms = end - start;
+  if (ms < 1000) return "<1s";
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  const parts: string[] = [];
+  if (hours) parts.push(`${hours}h`);
+  if (minutes) parts.push(`${minutes}m`);
+  if (rest || parts.length === 0) parts.push(`${rest}s`);
+  return parts.join(" ");
+}
