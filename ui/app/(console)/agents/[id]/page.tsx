@@ -14,7 +14,8 @@ import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Separator } from "@/components/ui/separator";
 import { CopyButton } from "@/components/copy-button";
-import { ChatsIcon, PencilSimpleIcon } from "@phosphor-icons/react/dist/ssr";
+import { ChatsIcon, FolderSimple, Hash, PencilSimpleIcon } from "@phosphor-icons/react/dist/ssr";
+import { DetailMeta } from "@/components/detail-meta";
 import { RelativeTime } from "@/components/local-time";
 import { AgentEnabledSwitch, AgentMarkdownCard, RemoveAgentButton } from "./agent-detail";
 import { AgentSchedules } from "./agent-schedules";
@@ -82,7 +83,12 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex items-center gap-2"><HarnessIcon id={agent.harnessId}/><span className="text-sm text-muted-foreground">{harnessNames[agent.harnessId] || agent.harnessId}</span><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></div>
         <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{agent.name}</h1>
-        <p className="wrap-anywhere font-mono text-xs text-muted-foreground">{agent.id}</p>
+        <DetailMeta
+          items={[
+            { icon: Hash, label: "Agent", value: agent.id, valueClassName: "wrap-anywhere" },
+            ...(agent.ownerNamespace ? [{ icon: FolderSimple, label: "Namespace", value: agent.ownerNamespace }] : []),
+          ]}
+        />
       </div>
       <div className="flex flex-wrap gap-2">
         <ExportAgent agent={agent}/>

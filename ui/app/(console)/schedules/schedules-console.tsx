@@ -283,7 +283,8 @@ export function SchedulesConsole() {
                 </TableHeader>
                 <TableBody>
                   {visible.map((schedule) => {
-                    const href = `/schedules/${encodeURIComponent(schedule.id)}/edit`;
+                    const href = `/schedules/${encodeURIComponent(schedule.id)}`;
+                    const editHref = `/schedules/${encodeURIComponent(schedule.id)}/edit`;
                     return (
                       <TableRow key={schedule.id}>
                         <TableCell className="min-w-0 whitespace-normal">
@@ -357,7 +358,8 @@ export function SchedulesConsole() {
                                 >
                                   {schedule.suspended ? "Resume" : "Pause"}
                                 </DropdownMenuItem>
-                                <DropdownMenuItem render={<Link href={href} />}>Edit</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link href={href} />}>History</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link href={editHref} />}>Edit</DropdownMenuItem>
                               </DropdownMenuGroup>
                               <DropdownMenuSeparator />
                               <DropdownMenuGroup>

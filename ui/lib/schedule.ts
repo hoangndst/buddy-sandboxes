@@ -80,3 +80,60 @@ export function concurrencyLabel(policy: string) {
   if (policy === "Allow" || policy === "Forbid" || policy === "Replace") return policy;
   return policy || "Forbid";
 }
+
+export type ScheduleRun = {
+  id: string;
+  status: string;
+  prompt: string;
+  scheduleId?: string | null;
+  threadId?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
+  workspaceName?: string;
+  createdAt: string;
+  updatedAt?: string;
+  completedAt?: string | null;
+  usedTurns?: number;
+  usedInputTokens?: number;
+  usedOutputTokens?: number;
+  usedCachedTokens?: number;
+  usedCostCents?: number;
+};
+
+const chicagoDateTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+  timeZoneName: "short",
+});
+
+export function formatChicagoDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  return chicagoDateTime.format(time);
+}
+
+export function formatRunDuration(startedAt: string, completedAt?: string | null): string {
+  const start = Date.parse(startedAt);
+  if (!Number.isFinite(start)) return "";
+  if (!completedAt) return "In progress";
+  const end = Date.parse(completedAt);
+  if (!Number.isFinite(end) || end < start) return "";
+  const ms = end - start;
+  if (ms < 1000) return "<1s";
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  const parts: string[] = [];
+  if (hours) parts.push(`${hours}h`);
+  if (minutes) parts.push(`${minutes}m`);
+  if (rest || parts.length === 0) parts.push(`${rest}s`);
+  return parts.join(" ");
+}

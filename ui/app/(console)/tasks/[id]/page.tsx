@@ -9,7 +9,8 @@ import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Chats } from "@phosphor-icons/react/dist/ssr";
+import { Chats, Clock, FolderSimple, ListChecks, Robot } from "@phosphor-icons/react/dist/ssr";
+import { DetailMeta } from "@/components/detail-meta";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -110,11 +111,14 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             <h1 className="break-words text-2xl font-medium tracking-tight">{workspaceLabel}</h1>
             <StatusBadge status={task.status}/>
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground">
-            <span className="break-all">{task.id}</span>
-            {agentLabel !== "-" && <span>{agentLabel}</span>}
-            <span className="whitespace-nowrap">{date(task.createdAt)}</span>
-          </div>
+          <DetailMeta
+            items={[
+              { icon: ListChecks, label: "Task", value: task.id, valueClassName: "break-all" },
+              ...(agentLabel !== "-" ? [{ icon: Robot, label: "Agent", value: agentLabel }] : []),
+              ...(task.namespace ? [{ icon: FolderSimple, label: "Namespace", value: task.namespace }] : []),
+              { icon: Clock, label: "Created", value: date(task.createdAt), valueClassName: "whitespace-nowrap" },
+            ]}
+          />
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {task.threadId && (

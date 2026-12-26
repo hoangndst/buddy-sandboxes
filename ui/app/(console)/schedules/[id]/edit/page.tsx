@@ -10,6 +10,8 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { FolderSimple, Hash } from "@phosphor-icons/react/dist/ssr";
+import { DetailMeta } from "@/components/detail-meta";
 import { Separator } from "@/components/ui/separator";
 import { gatewayGet } from "@/lib/gateway";
 import type { Schedule } from "@/lib/schedule";
@@ -43,7 +45,9 @@ export default async function EditSchedulePage({ params }: { params: Promise<{ i
         </BreadcrumbItem>
         <BreadcrumbSeparator />
         <BreadcrumbItem className="min-w-0">
-          <BreadcrumbPage className="truncate">{schedule.name}</BreadcrumbPage>
+          <BreadcrumbLink className="truncate" render={<Link href={`/schedules/${encodeURIComponent(schedule.id)}`} />}>
+            {schedule.name}
+          </BreadcrumbLink>
         </BreadcrumbItem>
         <BreadcrumbSeparator />
         <BreadcrumbItem>
@@ -57,7 +61,12 @@ export default async function EditSchedulePage({ params }: { params: Promise<{ i
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
           <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">Edit schedule</h1>
-          <p className="wrap-anywhere font-mono text-xs text-muted-foreground">{schedule.id}</p>
+          <DetailMeta
+            items={[
+              { icon: Hash, label: "Schedule", value: schedule.id, valueClassName: "wrap-anywhere" },
+              ...(schedule.namespace ? [{ icon: FolderSimple, label: "Namespace", value: schedule.namespace }] : []),
+            ]}
+          />
         </header>
         <Separator />
         <ScheduleForm schedule={schedule} />

@@ -1,7 +1,7 @@
 "use client";
 
 import { TextSkeleton } from "@/components/loading-content";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { isHtmlResponse, readGatewayError } from "@/lib/gateway-error";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { toast } from "@/components/ui/toast";
+
+function EventMessage({ value }: { value?: string }) {
+  if (!value) return null;
+  return value.split(/([/\-])/).map((part, index) => (
+    <Fragment key={`${part}-${index}`}>
+      {part}
+      {part === "/" || part === "-" ? <wbr /> : null}
+    </Fragment>
+  ));
+}
 
 export type ContainerDiagnostic = {
   name: string;
@@ -391,7 +401,7 @@ export function SandboxLogs({
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="@container">
         <CardHeader>
           <CardTitle>Pod events</CardTitle>
           <CardDescription>
@@ -407,14 +417,28 @@ export function SandboxLogs({
             <TextSkeleton label="Loading pod events" />
           ) : diagnostics?.events?.length ? (
             <div className="overflow-x-auto">
-              <Table className="table-fixed">
+              <ul className="flex flex-col @min-[28rem]:hidden">
+                {diagnostics.events.map((event, index) => (
+                  <li key={`${event.type}-${event.reason}-${event.lastSeen ?? index}-${index}`} className="flex flex-col gap-1 border-b py-3 last:border-0">
+                    <div className="flex items-center gap-2">
+                      <Badge variant={eventTypeBadgeVariant(event.type)}>{event.type || "Normal"}</Badge>
+                      <span className="min-w-0 font-mono text-xs">{event.reason}</span>
+                      <span className="ml-auto font-mono text-xs text-muted-foreground">{event.count}</span>
+                    </div>
+                    {event.message ? <p className="break-words text-muted-foreground"><EventMessage value={event.message} /></p> : null}
+                    <p className="font-mono text-xs text-muted-foreground">{formatTimestamp(event.lastSeen)}</p>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden @min-[28rem]:block">
+              <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-20">Type</TableHead>
-                    <TableHead className="w-full min-w-0">Reason</TableHead>
-                    <TableHead className="hidden w-64 md:table-cell">Message</TableHead>
-                    <TableHead className="w-16 text-right">Count</TableHead>
-                    <TableHead className="hidden w-36 sm:table-cell">Last seen</TableHead>
+                    <TableHead className="w-px">Type</TableHead>
+                    <TableHead>Reason</TableHead>
+                    <TableHead className="hidden min-w-0 @min-[34rem]:table-cell">Message</TableHead>
+                    <TableHead className="w-px text-right">Count</TableHead>
+                    <TableHead className="w-px whitespace-nowrap text-right">Last seen</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -422,25 +446,26 @@ export function SandboxLogs({
                     <TableRow
                       key={`${event.type}-${event.reason}-${event.lastSeen ?? index}-${index}`}
                     >
-                      <TableCell>
+                      <TableCell className="w-px">
                         <Badge variant={eventTypeBadgeVariant(event.type)}>
                           {event.type || "Normal"}
                         </Badge>
                       </TableCell>
-                      <TableCell className="min-w-0 whitespace-normal font-mono text-xs wrap-anywhere">{event.reason}</TableCell>
-                      <TableCell className="hidden max-w-xl break-words whitespace-normal md:table-cell">
-                        {event.message}
+                      <TableCell className="whitespace-nowrap font-mono text-xs">{event.reason}</TableCell>
+                      <TableCell className="hidden min-w-0 break-words whitespace-normal @min-[34rem]:table-cell">
+                        <EventMessage value={event.message} />
                       </TableCell>
-                      <TableCell className="text-right font-mono text-xs">
+                      <TableCell className="w-px text-right font-mono text-xs">
                         {event.count}
                       </TableCell>
-                      <TableCell className="hidden whitespace-nowrap text-xs text-muted-foreground sm:table-cell">
+                      <TableCell className="w-px whitespace-nowrap text-right text-xs text-muted-foreground">
                         {formatTimestamp(event.lastSeen)}
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+              </div>
             </div>
           ) : (
             <Empty>
