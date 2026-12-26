@@ -24,12 +24,14 @@ const labels: Record<string, string> = {
   sandboxes: "Sandboxes",
   sessions: "Sessions",
   tasks: "Tasks",
+  schedules: "Schedules",
+  quotas: "Tenant quotas",
   terminal: "Terminal",
   tokens: "Tokens & sessions",
   users: "Users",
 };
 
-const linkableRoutes = new Set(["/skills", "/threads", "/agents", "/credentials", "/sandboxes", "/tasks", "/tokens", "/admin/resources", "/admin/settings"]);
+const linkableRoutes = new Set(["/skills", "/threads", "/agents", "/credentials", "/sandboxes", "/tasks", "/schedules", "/tokens", "/admin/resources", "/admin/settings"]);
 
 export function RouteBreadcrumb() {
   const pathname = usePathname();
@@ -40,7 +42,10 @@ export function RouteBreadcrumb() {
     segments.push(tab === "agents" || tab === "tasks" ? tab : "sandboxes");
   }
   if (pathname === "/admin/settings") {
-    segments.push(tab === "users" ? "users" : "platform");
+    segments.push(tab === "users" ? "users" : tab === "quotas" ? "quotas" : "platform");
+  }
+  if (pathname === "/schedules/new") {
+    segments[segments.length - 1] = "Create schedule";
   }
 
   return (

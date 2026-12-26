@@ -17,6 +17,7 @@ import { CopyButton } from "@/components/copy-button";
 import { ChatsIcon, PencilSimpleIcon } from "@phosphor-icons/react/dist/ssr";
 import { RelativeTime } from "@/components/local-time";
 import { AgentEnabledSwitch, AgentMarkdownCard, RemoveAgentButton } from "./agent-detail";
+import { AgentSchedules } from "./agent-schedules";
 import { getConsoleIdentity } from "@/lib/console-identity";
 import { attributionLabel } from "@/lib/credential-label";
 import { gatewayGet } from "@/lib/gateway";
@@ -96,6 +97,7 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
         {agent.systemPrompt && <AgentMarkdownCard title="System prompt" content={agent.systemPrompt} source/>}
         {agent.verificationCommand && <Card><CardHeader><CardTitle>Verification command</CardTitle><CardAction><CopyButton value={agent.verificationCommand} label="Command"/></CardAction></CardHeader><CardContent><code className="block break-all font-mono text-xs">{agent.verificationCommand}</code></CardContent></Card>}
         {!hasInstructions && <Empty className="border"><EmptyHeader><EmptyTitle>No instructions yet</EmptyTitle></EmptyHeader>{canEdit && <EmptyContent><Button variant="outline" nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}>Add instructions</Button></EmptyContent>}</Empty>}
+        <AgentSchedules agentId={agent.id} />
       </section>
       <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4" aria-label="Agent configuration">
         <Card>

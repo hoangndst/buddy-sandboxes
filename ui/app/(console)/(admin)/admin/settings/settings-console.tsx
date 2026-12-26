@@ -59,17 +59,21 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
+import { Badge } from "@/components/ui/badge";
+import type { TenantPolicy } from "@/lib/tenant-policy";
+import { DefaultTenantPolicyCard } from "./default-tenant-policy-card";
+import { TenantQuotasTab } from "./tenant-quotas-tab";
 
 const accountRoles: Record<string, string> = { user: "User", admin: "Admin" };
 
 const userColumnVisibility: Record<string, string> = {
   displayName: "w-full min-w-0 whitespace-normal",
-  email: "hidden min-w-0 whitespace-normal lg:table-cell lg:w-64",
+  email: "hidden min-w-0 lg:table-cell lg:w-64",
   namespace: "hidden w-44 xl:table-cell",
-  quota: "hidden w-16 xl:table-cell",
+  quota: "hidden w-28 xl:table-cell",
   disabled: "w-24",
   role: "hidden w-20 sm:table-cell",
-  created: "hidden w-24 xl:table-cell",
+  created: "hidden w-24 min-[1440px]:table-cell",
   actions: "w-12",
 };
 
@@ -103,6 +107,7 @@ type SystemSettings = {
   provisioningEnabled: boolean;
   provisioningTenantLimit: number;
   provisioningConcurrentLimit: number;
+  defaultTenantPolicy?: TenantPolicy | null;
 };
 type UserSandbox = { name: string; phase?: string };
 
@@ -110,7 +115,7 @@ export function AdminSettingsConsole() {
   "use no memo"; // TanStack Table v8 reads mutable table state during render.
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const tab = searchParams.get("tab") === "users" ? "users" : "platform";
+  const tab = searchParams.get("tab") === "users" ? "users" : searchParams.get("tab") === "quotas" ? "quotas" : "platform";
 
   function changeTab(value: string) {
     const params = new URLSearchParams(searchParams.toString());
@@ -361,6 +366,13 @@ export function AdminSettingsConsole() {
             <span className="mt-0.5 block text-muted-foreground sm:hidden">
               {accountRoles[row.original.role] ?? row.original.role}
             </span>
+            <span className="mt-0.5 flex flex-wrap items-center gap-1 text-muted-foreground xl:hidden">
+              {`${row.original.ownedNamespaces ?? 0}/${row.original.effectiveMaxOwnedNamespaces ?? "-"}`}
+              {row.original.maxOwnedNamespaces != null ? <Badge variant="outline">Override</Badge> : null}
+            </span>
+            <span className="mt-0.5 hidden text-muted-foreground min-[1280px]:max-[1439px]:block">
+              {new Date(row.original.created).toLocaleDateString()}
+            </span>
           </span>
         );
       },
@@ -369,7 +381,7 @@ export function AdminSettingsConsole() {
       accessorKey: "email",
       header: "Email",
       cell: ({ row }) => (
-        <span className="block min-w-0" title={row.original.email}>{row.original.email.includes("@") ? <>{row.original.email.slice(0, row.original.email.lastIndexOf("@"))}<wbr />@{row.original.email.slice(row.original.email.lastIndexOf("@") + 1)}</> : row.original.email}</span>
+        <span className="block truncate" title={row.original.email}>{row.original.email}</span>
       ),
     },
     {
@@ -384,8 +396,12 @@ export function AdminSettingsConsole() {
     {
       id: "quota",
       header: "Quota",
-      cell: ({ row: { original: user } }) =>
-        `${user.ownedNamespaces ?? 0}/${user.effectiveMaxOwnedNamespaces ?? "-"}`,
+      cell: ({ row: { original: user } }) => (
+        <span className="inline-flex flex-wrap items-center gap-1">
+          {`${user.ownedNamespaces ?? 0}/${user.effectiveMaxOwnedNamespaces ?? "-"}`}
+          {user.maxOwnedNamespaces != null ? <Badge variant="outline">Override</Badge> : null}
+        </span>
+      ),
     },
     {
       accessorKey: "disabled",
@@ -460,6 +476,7 @@ export function AdminSettingsConsole() {
       <TabsList variant="line" aria-label="Administration settings">
         <TabsTrigger value="platform">Platform settings</TabsTrigger>
         <TabsTrigger value="users">Users</TabsTrigger>
+        <TabsTrigger value="quotas">Tenant quotas</TabsTrigger>
       </TabsList>
       <TabsContent value="platform">
         {settings === undefined ? (
@@ -469,6 +486,7 @@ export function AdminSettingsConsole() {
             Retry loading platform settings
           </Button>
         ) : (
+          <div className="flex flex-col gap-6">
           <Card>
             <CardHeader>
               <CardTitle>Platform settings</CardTitle>
@@ -555,6 +573,11 @@ export function AdminSettingsConsole() {
               </AlertDialog>
             </CardContent>
           </Card>
+          <DefaultTenantPolicyCard
+            policy={settings.defaultTenantPolicy}
+            onSaved={(next) => setSettings((current) => (current ? { ...current, defaultTenantPolicy: next } : current))}
+          />
+          </div>
         )}
       </TabsContent>
       <TabsContent value="users" className="grid min-w-0 gap-6">
@@ -1003,6 +1026,16 @@ export function AdminSettingsConsole() {
             </DialogContent>
           )}
         </Dialog>
+      </TabsContent>
+      <TabsContent value="quotas">
+        {users === undefined ? (
+          <Skeleton className="h-48 w-full" aria-label="Loading tenant quotas" />
+        ) : (
+          <TenantQuotasTab
+            namespaces={Array.from(new Set((users ?? []).map((user) => user.namespace).filter(Boolean))).sort()}
+            defaultConfigured={Boolean(settings?.defaultTenantPolicy)}
+          />
+        )}
       </TabsContent>
     </Tabs>
   );

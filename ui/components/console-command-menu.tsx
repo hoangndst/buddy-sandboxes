@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Icon } from "@phosphor-icons/react";
 import {
   Chats,
+  Clock,
   Cube,
   Gear,
   House,
@@ -52,6 +53,7 @@ const COMMAND_SECTIONS: CommandSection[] = [
       { id: "threads", title: "Threads", href: "/threads", keywords: ["chat", "conversations"], icon: Chats },
       { id: "skills", title: "Skills", href: "/skills", keywords: ["prompts", "instructions"], icon: Scroll },
       { id: "agents", title: "Agents", href: "/agents", keywords: ["models", "bots"], icon: Robot },
+      { id: "schedules", title: "Schedules", href: "/schedules", keywords: ["cron", "recurring", "jobs"], icon: Clock },
     ],
   },
   {
@@ -60,6 +62,7 @@ const COMMAND_SECTIONS: CommandSection[] = [
       { id: "create-sandbox", title: "Create sandbox", href: "/sandboxes/new", keywords: ["new", "sandbox", "pod"], icon: Plus },
       { id: "create-agent", title: "Create agent", href: "/agents/new", keywords: ["new", "agent", "model"], icon: Plus },
       { id: "submit-task", title: "Submit task", href: "/tasks/new", keywords: ["new", "task", "run", "prompt"], icon: Plus },
+      { id: "create-schedule", title: "Create schedule", href: "/schedules/new", keywords: ["new", "schedule", "cron"], icon: Plus },
     ],
   },
   {
