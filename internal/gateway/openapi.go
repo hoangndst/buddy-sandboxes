@@ -269,13 +269,14 @@ type CreateTaskOutput struct {
 }
 
 type ListTasksInput struct {
-	Namespace string `query:"namespace" doc:"Filter tasks by namespace (admin only)"`
-	ThreadID  string `query:"threadId" doc:"Filter tasks by thread identifier"`
-	Workspace string `query:"workspace" doc:"Filter tasks by workspace name"`
-	Status    string `query:"status" doc:"Filter tasks by lifecycle status (pending, running, waiting_for_input, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded)"`
-	Q         string `query:"q" maxLength:"128" doc:"Case-insensitive substring search across task ID, prompt, workspace name, and agent name"`
-	Limit     int    `query:"limit" doc:"Maximum number of tasks to return (1-100, default 50)"`
-	Offset    int    `query:"offset" doc:"Number of matching tasks to skip"`
+	Namespace  string `query:"namespace" doc:"Filter tasks by namespace (admin only)"`
+	ThreadID   string `query:"threadId" doc:"Filter tasks by thread identifier"`
+	ScheduleID string `query:"scheduleId" doc:"Filter tasks by schedule identifier"`
+	Workspace  string `query:"workspace" doc:"Filter tasks by workspace name"`
+	Status     string `query:"status" doc:"Filter tasks by lifecycle status (pending, running, waiting_for_input, verifying, succeeded, failed, cancelled, TestTamperingDetected, BudgetExceeded)"`
+	Q          string `query:"q" maxLength:"128" doc:"Case-insensitive substring search across task ID, prompt, workspace name, and agent name"`
+	Limit      int    `query:"limit" doc:"Maximum number of tasks to return (1-100, default 50)"`
+	Offset     int    `query:"offset" doc:"Number of matching tasks to skip"`
 }
 
 type ListTasksOutput struct {
@@ -2210,6 +2211,14 @@ type TriggerScheduleOutput struct {
 	Body apiv1.TaskResponse
 }
 
+type ListScheduleRunsInput struct {
+	ID           string `path:"id" doc:"Schedule identifier"`
+	Status       string `query:"status" doc:"Filter runs by task lifecycle status"`
+	Limit        int    `query:"limit" doc:"Maximum number of runs to return (1-99, default 50)"`
+	Cursor       string `query:"cursor" doc:"Opaque pagination cursor returned by the previous page"`
+	IncludeTotal bool   `query:"includeTotal" doc:"Include total count on cursor-paginated pages"`
+}
+
 func registerPhase3OpenAPIRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "listAdminAgents",
@@ -2365,6 +2374,18 @@ func registerPhase3OpenAPIRoutes(api huma.API) {
 		Tags:          []string{"Schedules"},
 	}, func(_ context.Context, _ *ScheduleIDPathInput) (*TriggerScheduleOutput, error) {
 		return &TriggerScheduleOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "listScheduleRuns",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/schedules/{id}/runs",
+		Summary:       "List schedule runs",
+		Description:   "Lists task runs created by a recurring schedule in the active namespace, ordered newest-first.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Schedules"},
+	}, func(_ context.Context, _ *ListScheduleRunsInput) (*ListTasksOutput, error) {
+		return &ListTasksOutput{}, nil
 	})
 }
 

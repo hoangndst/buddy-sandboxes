@@ -41,6 +41,14 @@ func TestBuildTaskWhere_CountSkipsJoinWithoutSearch(t *testing.T) {
 	if args[1] != `%50\%\_test%` {
 		t.Fatalf("expected escaped search pattern, got %v", args[1])
 	}
+
+	where, args, needsJoin = buildTaskWhere(TaskFilter{Namespace: "ns-a", ScheduleID: "sched-1"}, false)
+	if needsJoin {
+		t.Fatal("expected needsAgentJoin=false for scheduleId filter")
+	}
+	if len(args) != 2 || !strings.Contains(where, "t.namespace = $1") || !strings.Contains(where, "t.schedule_id = $2") {
+		t.Fatalf("unexpected scheduleId where=%q args=%v", where, args)
+	}
 }
 
 func TestBuildAgentWhere_RBACParityAndSearch(t *testing.T) {

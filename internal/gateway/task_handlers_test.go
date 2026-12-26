@@ -160,14 +160,31 @@ func (m *memTaskStore) ListTasks(ctx context.Context, filter store.TaskFilter) (
 		if filter.Namespace != "" && t.Namespace != filter.Namespace {
 			continue
 		}
+		if filter.ScheduleID != "" && (t.ScheduleID == nil || *t.ScheduleID != filter.ScheduleID) {
+			continue
+		}
+		if filter.ThreadID != "" && (t.ThreadID == nil || *t.ThreadID != filter.ThreadID) {
+			continue
+		}
 		if filter.WorkspaceName != "" && t.WorkspaceName != filter.WorkspaceName {
 			continue
 		}
 		if filter.Status != "" && t.Status != filter.Status {
 			continue
 		}
+		if filter.BeforeID != "" {
+			if t.CreatedAt.After(filter.BeforeTime) || (t.CreatedAt.Equal(filter.BeforeTime) && t.ID >= filter.BeforeID) {
+				continue
+			}
+		}
 		list = append(list, *t)
 	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.After(list[j].CreatedAt)
+		}
+		return list[i].ID > list[j].ID
+	})
 	if filter.Offset > 0 {
 		if filter.Offset >= len(list) {
 			return []store.Task{}, nil
