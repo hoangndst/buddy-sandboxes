@@ -20,6 +20,8 @@ func TestValidatePublicIPBlocksSpecialRanges(t *testing.T) {
 		"203.0.113.1",
 		"240.0.0.1",
 		"64:ff9b::1",
+		"64:ff9b:1::1",
+		"100::1",
 		"2001:db8::1",
 		"::1",
 		"fe80::1",

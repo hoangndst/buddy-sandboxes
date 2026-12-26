@@ -771,10 +771,18 @@ func resolveScheduleUserIDTx(ctx context.Context, tx pgx.Tx, namespace string, p
 	userID := strings.TrimSpace(*preferred)
 	var valid string
 	err := tx.QueryRow(ctx, `
-		SELECT nm.user_id
-		FROM tenant_memberships nm
-		JOIN users u ON u.id = nm.user_id
-		WHERE nm.namespace = $1 AND nm.user_id = $2 AND u.disabled = false
+		SELECT u.id
+		FROM users u
+		WHERE u.id = $2
+		  AND u.disabled = false
+		  AND (
+			u.role = 'admin'
+			OR EXISTS (
+				SELECT 1
+				FROM tenant_memberships nm
+				WHERE nm.namespace = $1 AND nm.user_id = u.id
+			)
+		  )
 	`, namespace, userID).Scan(&valid)
 	if err != nil {
 		return "", fmt.Errorf("resolve schedule owner %s for namespace %s: %w", userID, namespace, err)

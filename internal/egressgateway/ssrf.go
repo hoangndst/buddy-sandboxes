@@ -23,6 +23,8 @@ func init() {
 		"203.0.113.0/24",  // TEST-NET-3 (RFC 5737)
 		"240.0.0.0/4",     // reserved for future use (RFC 1112)
 		"64:ff9b::/96",    // NAT64 well-known prefix (RFC 6052)
+		"64:ff9b:1::/48",  // NAT64 local-use prefix (RFC 8215)
+		"100::/64",        // IPv6 discard-only prefix (RFC 6666)
 		"2001:db8::/32",   // IPv6 documentation (RFC 3849)
 	} {
 		_, cidr, err := net.ParseCIDR(raw)

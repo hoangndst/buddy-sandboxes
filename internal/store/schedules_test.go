@@ -301,3 +301,57 @@ func TestScheduleConcurrentSkipLockedPostgres(t *testing.T) {
 		t.Fatalf("expected exactly 1 claimed trigger across concurrent replicas, got %d", claimed)
 	}
 }
+
+func TestResolveScheduleUserIDTxFailClosedPostgres(t *testing.T) {
+	db, userID := newTasksTestDatabase(t)
+	ns, _, _ := setupScheduleTestPrereqs(t, db, userID)
+	ctx := t.Context()
+
+	check := func(preferred *string) (string, error) {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		return resolveScheduleUserIDTx(ctx, tx, ns, preferred)
+	}
+
+	if _, err := check(nil); err == nil {
+		t.Fatal("expected error for nil preferred owner")
+	}
+	if got, err := check(&userID); err != nil || got != userID {
+		t.Fatalf("expected active member %q, got %q err=%v", userID, got, err)
+	}
+
+	// Non-member fails closed.
+	strangerID := "stranger-" + userID
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users(id, email, password_hash, role, namespace, disabled)
+		VALUES($1, $2, 'hash', 'user', $3, false)
+	`, strangerID, strangerID+"@example.com", ns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(&strangerID); err == nil {
+		t.Fatal("expected error for user without tenant_memberships row")
+	}
+
+	// Platform admin succeeds without tenant_memberships row.
+	adminID := "admin-" + userID
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users(id, email, password_hash, role, namespace, disabled)
+		VALUES($1, $2, 'hash', 'admin', NULL, false)
+	`, adminID, adminID+"@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := check(&adminID); err != nil || got != adminID {
+		t.Fatalf("expected platform admin %q to resolve, got %q err=%v", adminID, got, err)
+	}
+
+	// Disabled member fails closed.
+	if _, err := db.Pool.Exec(ctx, `UPDATE users SET disabled = true WHERE id = $1`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(&userID); err == nil {
+		t.Fatal("expected error for disabled user")
+	}
+}
