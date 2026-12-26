@@ -111,7 +111,7 @@ func TestDedicatedSandboxRunnerReleaseRetriesConflictAndIgnoresCancelledCtx(t *t
 	if !got.Spec.Suspend {
 		t.Fatal("expected sandbox to be suspended")
 	}
-	if got.Annotations[retainedForDebugAnnotation] != "true" {
+	if got.Annotations[retainedForDebugAnnotation] != queryTrue {
 		t.Fatalf("expected %s=true, got %q", retainedForDebugAnnotation, got.Annotations[retainedForDebugAnnotation])
 	}
 	if _, err := time.Parse(time.RFC3339, got.Annotations[retainedUntilAnnotation]); err != nil {
@@ -190,7 +190,7 @@ func TestSweepExecutionSandboxesCleansExpiredAndLeaked(t *testing.T) {
 		t.Fatal("expected leaked succeeded sandbox to be deleted")
 	}
 	gotFail, ok := exists("sbx-leaked-fail")
-	if !ok || !gotFail.Spec.Suspend || gotFail.Annotations[retainedForDebugAnnotation] != "true" {
+	if !ok || !gotFail.Spec.Suspend || gotFail.Annotations[retainedForDebugAnnotation] != queryTrue {
 		t.Fatalf("expected leaked failed sandbox to be suspended with retained-for-debug, got ok=%v sbx=%+v", ok, gotFail)
 	}
 	gotRecent, ok := exists("sbx-recent-fail")
