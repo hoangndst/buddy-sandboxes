@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -48,19 +50,18 @@ func (m *memConnectorStore) CreateConnectorCredential(_ context.Context, in Crea
 	}
 	now := time.Now().UTC()
 	rec := ConnectorCredentialRecord{
-		ID:           in.ID,
-		Namespace:    in.Namespace,
-		Name:         in.Name,
-		AuthType:     in.AuthType,
-		HeaderName:   in.HeaderName,
-		HeaderPrefix: in.HeaderPrefix,
-		QueryParam:   in.QueryParam,
-		Username:     in.Username,
-		KeyVersion:   1,
-		CreatedBy:    in.ActorUserID,
-		UpdatedBy:    in.ActorUserID,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:         in.ID,
+		Namespace:  in.Namespace,
+		Name:       in.Name,
+		AuthType:   in.AuthType,
+		HeaderName: in.HeaderName,
+		QueryParam: in.QueryParam,
+		Username:   in.Username,
+		KeyVersion: 1,
+		CreatedBy:  in.ActorUserID,
+		UpdatedBy:  in.ActorUserID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	m.creds[rec.ID] = &memConnectorCred{meta: rec, secret: in.Value}
 	cp := rec
@@ -99,9 +100,6 @@ func (m *memConnectorStore) UpdateConnectorCredential(_ context.Context, namespa
 	}
 	if in.HeaderName != nil {
 		c.meta.HeaderName = *in.HeaderName
-	}
-	if in.HeaderPrefix != nil {
-		c.meta.HeaderPrefix = *in.HeaderPrefix
 	}
 	if in.QueryParam != nil {
 		c.meta.QueryParam = *in.QueryParam
@@ -333,8 +331,16 @@ func (m *memConnectorStore) ListConnectorAuditEvents(_ context.Context, namespac
 		if filter.Decision != "" && e.Decision != filter.Decision {
 			continue
 		}
-		if !filter.BeforeTime.IsZero() {
-			if e.CreatedAt.After(filter.BeforeTime) || (e.CreatedAt.Equal(filter.BeforeTime) && e.ID >= filter.BeforeID) {
+		if filter.Cursor != "" {
+			cursorTS, cursorID, err := connectors.DecodeAuditCursor(filter.Cursor)
+			if err != nil {
+				return nil, err
+			}
+			id, err := strconv.ParseInt(e.ID, 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			if e.CreatedAt.After(cursorTS) || (e.CreatedAt.Equal(cursorTS) && id >= cursorID) {
 				continue
 			}
 		}
@@ -454,7 +460,8 @@ func TestConnectorCRUDLifecycleAndSecretRedaction(t *testing.T) {
 		"upstreamUrl":  "https://api.github.com",
 		"credentialId": cred.ID,
 		"rules": []map[string]any{
-			{"methods": []string{"get"}, "paths": []string{"/repos/**"}},
+			{"methods": []string{"get"}, "pathPattern": "/repos/**", "effect": "allow"},
+			{"methods": []string{"DELETE"}, "pathPattern": "/repos/*/issues/**", "effect": "deny"},
 		},
 	}, ns, identity.NamespaceRoleAdmin, "user-admin")
 	if rr.Code != http.StatusCreated {
@@ -499,7 +506,7 @@ func TestConnectorCRUDLifecycleAndSecretRedaction(t *testing.T) {
 		"targetType":    "agent",
 		"targetId":      "agent-1",
 		"rules": []map[string]any{
-			{"methods": []string{"GET"}, "paths": []string{"/repos/org/**"}},
+			{"methods": []string{"GET"}, "pathPattern": "/repos/org/**", "effect": "allow"},
 		},
 	}, ns, identity.NamespaceRoleAdmin, "user-admin")
 	if rr.Code != http.StatusCreated {
@@ -571,7 +578,7 @@ func TestConnectorEnumAlignment(t *testing.T) {
 		"slug":         "sandbox-api",
 		"upstreamUrl":  "https://api.example.com",
 		"credentialId": qCred.ID,
-		"rules":        []map[string]any{{"methods": []string{"GET"}, "paths": []string{"/v1/**"}}},
+		"rules":        []map[string]any{{"methods": []string{"GET"}, "pathPattern": "/v1/**", "effect": "allow"}},
 	}, ns, identity.NamespaceRoleAdmin, "user-admin")
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create connector status=%d body=%s", rr.Code, rr.Body.String())
@@ -653,12 +660,13 @@ func TestConnectorValidationErrors(t *testing.T) {
 		{"conn non-443 port", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com:8443", "credentialId": "ccred_1"}},
 		{"conn raw ip", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://127.0.0.1", "credentialId": "ccred_1"}},
 		{"conn internal suffix", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://svc.cluster.local", "credentialId": "ccred_1"}},
-		{"conn path traversal rule", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1", "rules": []map[string]any{{"methods": []string{"GET"}, "paths": []string{"/repos/../secret"}}}}},
+		{"conn path traversal rule", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1", "rules": []map[string]any{{"methods": []string{"GET"}, "pathPattern": "/repos/../secret", "effect": "allow"}}}},
+		{"conn invalid rule effect", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1", "rules": []map[string]any{{"methods": []string{"GET"}, "pathPattern": "/repos/**", "effect": "permit"}}}},
 		{"binding bad targetType namespace", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "namespace", "targetId": "ns1"}},
 		{"binding bad targetType schedule", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "schedule", "targetId": "s1"}},
 		{"binding missing connector", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"targetType": "task", "targetId": "t1"}},
 		{"bindings filter bad targetType", http.MethodGet, "/api/v1/connector-bindings?targetType=unknown", nil},
-		{"audit bad limit", http.MethodGet, "/api/v1/connector-audit-events?limit=100", nil},
+		{"audit bad limit", http.MethodGet, "/api/v1/connector-audit-events?limit=201", nil},
 		{"audit bad cursor", http.MethodGet, "/api/v1/connector-audit-events?cursor=not-valid", nil},
 		{"audit bad slug", http.MethodGet, "/api/v1/connector-audit-events?slug=INVALID!", nil},
 	}
@@ -676,10 +684,10 @@ func TestConnectorAuditEventsPaginationAndServerRoutes(t *testing.T) {
 	ms := newMemConnectorStore()
 	base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	ms.audits = []ConnectorAuditEventRecord{
-		{ID: "ae-1", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/a", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(1 * time.Second)},
-		{ID: "ae-2", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "POST", Path: "/repos/b", Decision: "deny", StatusCode: 403, CreatedAt: base.Add(2 * time.Second)},
-		{ID: "ae-3", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/c", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(3 * time.Second)},
-		{ID: "ae-4", Namespace: "other-ns", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/d", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(4 * time.Second)},
+		{ID: "1", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/a", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(1 * time.Second)},
+		{ID: "2", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "POST", Path: "/repos/b", Decision: "deny", StatusCode: 403, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "3", Namespace: "buddy-team", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/c", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(3 * time.Second)},
+		{ID: "4", Namespace: "other-ns", ConnectorSlug: "github-api", TaskID: "t1", Method: "GET", Path: "/repos/d", Decision: "allow", StatusCode: 200, CreatedAt: base.Add(4 * time.Second)},
 	}
 
 	router := newConnectorTestRouter(ms)
@@ -691,7 +699,7 @@ func TestConnectorAuditEventsPaginationAndServerRoutes(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &page1); err != nil {
 		t.Fatalf("unmarshal page1: %v", err)
 	}
-	if len(page1.Events) != 2 || page1.Events[0].ID != "ae-3" || page1.Events[1].ID != "ae-2" || page1.NextCursor == "" {
+	if len(page1.Events) != 2 || page1.Events[0].ID != "3" || page1.Events[1].ID != "2" || page1.NextCursor == "" {
 		t.Fatalf("unexpected page1: %+v", page1)
 	}
 
@@ -703,7 +711,7 @@ func TestConnectorAuditEventsPaginationAndServerRoutes(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &page2); err != nil {
 		t.Fatalf("unmarshal page2: %v", err)
 	}
-	if len(page2.Events) != 1 || page2.Events[0].ID != "ae-1" || page2.NextCursor != "" {
+	if len(page2.Events) != 1 || page2.Events[0].ID != "1" || page2.NextCursor != "" {
 		t.Fatalf("unexpected page2: %+v", page2)
 	}
 

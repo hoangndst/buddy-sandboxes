@@ -25,6 +25,7 @@ const (
 	lastUsedThrottle      = time.Minute
 	defaultAuditLimit     = 50
 	maxAuditLimit         = 200
+	MaxAuditLimit         = maxAuditLimit
 )
 
 // Store implements Postgres persistence for connectors, credentials, bindings, capabilities, and audit events.
@@ -1026,12 +1027,16 @@ func (s *Store) WriteAuditEvent(ctx context.Context, event AuditEvent) error {
 	return nil
 }
 
-func encodeAuditCursor(createdAt time.Time, id int64) string {
+func EncodeAuditCursor(createdAt time.Time, id int64) string {
 	raw := createdAt.UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(id, 10)
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
-func decodeAuditCursor(cursor string) (time.Time, int64, error) {
+func encodeAuditCursor(createdAt time.Time, id int64) string {
+	return EncodeAuditCursor(createdAt, id)
+}
+
+func DecodeAuditCursor(cursor string) (time.Time, int64, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
 		return time.Time{}, 0, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
@@ -1084,7 +1089,7 @@ func (s *Store) ListAuditEvents(ctx context.Context, filter AuditEventFilter) (A
 		query += fmt.Sprintf(" AND decision=$%d", len(args))
 	}
 	if filter.Cursor != "" {
-		cursorTS, cursorID, err := decodeAuditCursor(filter.Cursor)
+		cursorTS, cursorID, err := DecodeAuditCursor(filter.Cursor)
 		if err != nil {
 			return AuditEventPage{}, err
 		}

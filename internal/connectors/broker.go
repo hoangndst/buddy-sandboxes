@@ -25,6 +25,8 @@ const (
 	ResponseHeaderTimeout = 30 * time.Second
 	RequestTimeout        = 60 * time.Second
 	DefaultRateLimitRPS   = 20
+	defaultLimiterIdleTTL = 10 * time.Minute
+	maxLimiterEntries     = 4096
 
 	accessDeniedMsg = "connector access denied"
 	scrubbedMarker  = "[REDACTED]"
@@ -186,6 +188,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	event.Decision = DecisionAllow
 	event.StatusCode = resp.StatusCode
+	// BytesOut stays 0 in v1 because fail-closed audit writes execute before streaming the response body.
 	event.LatencyMS = int(time.Since(start).Milliseconds())
 	if !b.recordAuditFailClosed(r.Context(), w, event) {
 		return
@@ -436,15 +439,41 @@ func (b *Broker) allowRate(key string, rps int, now time.Time) bool {
 	defer b.limiterMu.Unlock()
 	bucket, ok := b.limiters[key]
 	if !ok {
+		b.pruneLimitersLocked(now)
 		bucket = &tokenBucket{
 			tokens:     float64(rps),
 			capacity:   float64(rps),
 			refillRate: float64(rps),
 			lastRefill: now,
+			lastSeen:   now,
 		}
 		b.limiters[key] = bucket
+	} else {
+		bucket.lastSeen = now
 	}
 	return bucket.allow(now)
+}
+
+func (b *Broker) pruneLimitersLocked(now time.Time) {
+	cutoff := now.Add(-defaultLimiterIdleTTL)
+	for k, tb := range b.limiters {
+		if tb.lastSeen.Before(cutoff) {
+			delete(b.limiters, k)
+		}
+	}
+	for len(b.limiters) >= maxLimiterEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, tb := range b.limiters {
+			if first || tb.lastSeen.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = tb.lastSeen
+				first = false
+			}
+		}
+		delete(b.limiters, oldestKey)
+	}
 }
 
 type tokenBucket struct {
@@ -452,6 +481,7 @@ type tokenBucket struct {
 	capacity   float64
 	refillRate float64
 	lastRefill time.Time
+	lastSeen   time.Time
 }
 
 func (tb *tokenBucket) allow(now time.Time) bool {
@@ -528,11 +558,26 @@ func injectAuthHeader(req *http.Request, secret CredentialSecret) {
 }
 
 func appendQueryParam(rawURL, key, value string) string {
-	sep := "?"
-	if strings.Contains(rawURL, "?") {
-		sep = "&"
+	base, rawQuery, hasQuery := strings.Cut(rawURL, "?")
+	kept := make([]string, 0, 4)
+	if hasQuery && rawQuery != "" {
+		for _, pair := range strings.Split(rawQuery, "&") {
+			if pair == "" {
+				continue
+			}
+			rawKey, _, _ := strings.Cut(pair, "=")
+			decodedKey, err := url.QueryUnescape(rawKey)
+			if err != nil {
+				decodedKey = rawKey
+			}
+			if decodedKey == key {
+				continue
+			}
+			kept = append(kept, pair)
+		}
 	}
-	return rawURL + sep + url.QueryEscape(key) + "=" + url.QueryEscape(value)
+	kept = append(kept, url.QueryEscape(key)+"="+url.QueryEscape(value))
+	return base + "?" + strings.Join(kept, "&")
 }
 
 // ScrubSecrets replaces any exact occurrence of secret values with [REDACTED].

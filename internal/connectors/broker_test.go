@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 )
@@ -455,5 +456,47 @@ func TestBrokerForwardsFullCapabilityToAuthorizerAndResolver(t *testing.T) {
 		if tc.got.SandboxUID != wantCap.SandboxUID || tc.got.CreationID != wantCap.CreationID || tc.got.State != wantCap.State {
 			t.Errorf("%s SandboxUID/CreationID/State = (%q, %q, %q), want (%q, %q, %q)", tc.name, tc.got.SandboxUID, tc.got.CreationID, tc.got.State, wantCap.SandboxUID, wantCap.CreationID, wantCap.State)
 		}
+	}
+}
+
+func TestBrokerLimiterPrunesIdleAndCapsEntries(t *testing.T) {
+	b := NewBroker(BrokerConfig{})
+	base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	if !b.allowRate("exec-old", 10, base) {
+		t.Fatal("expected initial request to pass")
+	}
+	if !b.allowRate("exec-new", 10, base.Add(defaultLimiterIdleTTL+time.Second)) {
+		t.Fatal("expected new key request to pass")
+	}
+	b.limiterMu.Lock()
+	if _, exists := b.limiters["exec-old"]; exists {
+		b.limiterMu.Unlock()
+		t.Fatal("expected idle limiter exec-old to be pruned")
+	}
+	b.limiterMu.Unlock()
+
+	now := base.Add(defaultLimiterIdleTTL + 2*time.Second)
+	for i := range maxLimiterEntries + 25 {
+		_ = b.allowRate("k-"+string(rune(i/100))+"-"+time.Duration(i).String(), 10, now.Add(time.Duration(i)*time.Millisecond))
+	}
+	b.limiterMu.Lock()
+	gotLen := len(b.limiters)
+	b.limiterMu.Unlock()
+	if gotLen > maxLimiterEntries {
+		t.Fatalf("limiters len=%d exceeds maxLimiterEntries=%d", gotLen, maxLimiterEntries)
+	}
+}
+
+func TestAppendQueryParamStripsCallerSuppliedSecret(t *testing.T) {
+	got := appendQueryParam("https://api.example.com/v1/items?api_key=evil&foo=bar&api%5Fkey=evil2", "api_key", "real-secret")
+	want := "https://api.example.com/v1/items?foo=bar&api_key=real-secret"
+	if got != want {
+		t.Fatalf("appendQueryParam = %q, want %q", got, want)
+	}
+
+	gotNoQuery := appendQueryParam("https://api.example.com/v1/items", "api_key", "real-secret")
+	if gotNoQuery != "https://api.example.com/v1/items?api_key=real-secret" {
+		t.Fatalf("appendQueryParam(no query) = %q", gotNoQuery)
 	}
 }

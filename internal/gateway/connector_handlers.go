@@ -2,26 +2,22 @@ package gateway
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
 	"net/http"
-	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
 const (
 	connectorMaxBodyBytes = 256 * 1024
 	connectorDefaultLimit = 50
-	connectorMaxLimit     = 99
+	connectorMaxLimit     = connectors.MaxAuditLimit
 
 	msgConnectorAdminRequired = "Forbidden: namespace admin or owner required"
 	msgConnectorInvalidJSON   = "Invalid JSON payload"
@@ -31,105 +27,49 @@ const (
 	msgConnectorStoreUnavail  = "Connector store unavailable"
 )
 
-var (
-	connectorSlugPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-
-	validConnectorAuthTypes = map[string]bool{
-		"bearer": true,
-		"header": true,
-		"query":  true,
-		"basic":  true,
-	}
-
-	validConnectorTargetTypes = map[string]bool{
-		"agent":   true,
-		"task":    true,
-		"sandbox": true,
-		"thread":  true,
-	}
-
-	validConnectorHTTPMethods = map[string]bool{
-		"*":                true,
-		http.MethodGet:     true,
-		http.MethodHead:    true,
-		http.MethodPost:    true,
-		http.MethodPut:     true,
-		http.MethodPatch:   true,
-		http.MethodDelete:  true,
-		http.MethodOptions: true,
-	}
-
-	forbiddenConnectorAuthHeaders = map[string]bool{
-		"host":                true,
-		"content-length":      true,
-		"transfer-encoding":   true,
-		"connection":          true,
-		"keep-alive":          true,
-		"proxy-authenticate":  true,
-		"proxy-authorization": true,
-		"te":                  true,
-		"trailer":             true,
-		"upgrade":             true,
-	}
-
-	forbiddenConnectorHostSuffixes = []string{
-		".internal",
-		".local",
-		".svc",
-		".cluster.local",
-		".localhost",
-	}
-)
-
-// ConnectorRule restricts which HTTP methods and URL path globs a connector or binding allows.
-type ConnectorRule struct {
-	Methods []string `json:"methods"`
-	Paths   []string `json:"paths"`
-}
+// ConnectorRule aliases connectors.Rule so gateway and broker share one policy schema.
+type ConnectorRule = connectors.Rule
 
 // ConnectorCredentialRecord represents connector credential metadata returned by the store.
 // Raw secret values and ciphertext are intentionally excluded.
 type ConnectorCredentialRecord struct {
-	ID           string
-	Namespace    string
-	Name         string
-	AuthType     string
-	HeaderName   string
-	HeaderPrefix string
-	QueryParam   string
-	Username     string
-	KeyVersion   int
-	LastUsedAt   *time.Time
-	CreatedBy    string
-	UpdatedBy    string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID         string
+	Namespace  string
+	Name       string
+	AuthType   string
+	HeaderName string
+	QueryParam string
+	Username   string
+	KeyVersion int
+	LastUsedAt *time.Time
+	CreatedBy  string
+	UpdatedBy  string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // CreateConnectorCredentialInput carries fields to create an encrypted connector credential.
 type CreateConnectorCredentialInput struct {
-	ID           string
-	Namespace    string
-	Name         string
-	AuthType     string
-	HeaderName   string
-	HeaderPrefix string
-	QueryParam   string
-	Username     string
-	Value        string
-	ActorUserID  string
+	ID          string
+	Namespace   string
+	Name        string
+	AuthType    string
+	HeaderName  string
+	QueryParam  string
+	Username    string
+	Value       string
+	ActorUserID string
 }
 
 // UpdateConnectorCredentialInput carries fields to update or rotate a connector credential.
 type UpdateConnectorCredentialInput struct {
-	Name         *string
-	AuthType     *string
-	HeaderName   *string
-	HeaderPrefix *string
-	QueryParam   *string
-	Username     *string
-	Value        *string
-	ActorUserID  string
+	Name        *string
+	AuthType    *string
+	HeaderName  *string
+	QueryParam  *string
+	Username    *string
+	Value       *string
+	ActorUserID string
 }
 
 // ConnectorRecord represents a declarative connector definition returned by the store.
@@ -225,12 +165,11 @@ type ConnectorAuditEventRecord struct {
 
 // ConnectorAuditFilter filters cursor-paginated connector audit events.
 type ConnectorAuditFilter struct {
-	Slug       string
-	TaskID     string
-	Decision   string
-	Limit      int
-	BeforeTime time.Time
-	BeforeID   string
+	Slug     string
+	TaskID   string
+	Decision string
+	Limit    int
+	Cursor   string
 }
 
 // ConnectorStore defines the storage operations required by ConnectorHandlers.
@@ -260,42 +199,39 @@ type connectorStore = ConnectorStore
 // ConnectorCredentialResponse is the public JSON view of a connector credential.
 // It never exposes raw secret values or ciphertext.
 type ConnectorCredentialResponse struct {
-	ID           string     `json:"id"`
-	Namespace    string     `json:"namespace"`
-	Name         string     `json:"name"`
-	AuthType     string     `json:"authType"`
-	HeaderName   string     `json:"headerName,omitempty"`
-	HeaderPrefix string     `json:"headerPrefix,omitempty"`
-	QueryParam   string     `json:"queryParam,omitempty"`
-	Username     string     `json:"username,omitempty"`
-	KeyVersion   int        `json:"keyVersion"`
-	LastUsedAt   *time.Time `json:"lastUsedAt,omitempty"`
-	CreatedBy    string     `json:"createdBy,omitempty"`
-	UpdatedBy    string     `json:"updatedBy,omitempty"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
+	ID         string     `json:"id"`
+	Namespace  string     `json:"namespace"`
+	Name       string     `json:"name"`
+	AuthType   string     `json:"authType"`
+	HeaderName string     `json:"headerName,omitempty"`
+	QueryParam string     `json:"queryParam,omitempty"`
+	Username   string     `json:"username,omitempty"`
+	KeyVersion int        `json:"keyVersion"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	CreatedBy  string     `json:"createdBy,omitempty"`
+	UpdatedBy  string     `json:"updatedBy,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
 }
 
 // CreateConnectorCredentialRequest is the payload for POST /api/v1/connector-credentials.
 type CreateConnectorCredentialRequest struct {
-	Name         string `json:"name"`
-	AuthType     string `json:"authType"`
-	HeaderName   string `json:"headerName,omitempty"`
-	HeaderPrefix string `json:"headerPrefix,omitempty"`
-	QueryParam   string `json:"queryParam,omitempty"`
-	Username     string `json:"username,omitempty"`
-	Value        string `json:"value"`
+	Name       string `json:"name"`
+	AuthType   string `json:"authType"`
+	HeaderName string `json:"headerName,omitempty"`
+	QueryParam string `json:"queryParam,omitempty"`
+	Username   string `json:"username,omitempty"`
+	Value      string `json:"value"`
 }
 
 // UpdateConnectorCredentialRequest is the payload for PATCH /api/v1/connector-credentials/{id}.
 type UpdateConnectorCredentialRequest struct {
-	Name         *string `json:"name,omitempty"`
-	AuthType     *string `json:"authType,omitempty"`
-	HeaderName   *string `json:"headerName,omitempty"`
-	HeaderPrefix *string `json:"headerPrefix,omitempty"`
-	QueryParam   *string `json:"queryParam,omitempty"`
-	Username     *string `json:"username,omitempty"`
-	Value        *string `json:"value,omitempty"`
+	Name       *string `json:"name,omitempty"`
+	AuthType   *string `json:"authType,omitempty"`
+	HeaderName *string `json:"headerName,omitempty"`
+	QueryParam *string `json:"queryParam,omitempty"`
+	Username   *string `json:"username,omitempty"`
+	Value      *string `json:"value,omitempty"`
 }
 
 // ListConnectorCredentialsResponse wraps connector credential metadata responses.
@@ -528,7 +464,6 @@ func (h *ConnectorHandlers) CreateCredentialHandler(w http.ResponseWriter, r *ht
 	req.HeaderName = strings.TrimSpace(req.HeaderName)
 	req.QueryParam = strings.TrimSpace(req.QueryParam)
 	req.Username = strings.TrimSpace(req.Username)
-	req.Value = strings.TrimSpace(req.Value)
 
 	if err := validateConnectorCredentialCreate(req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -536,16 +471,15 @@ func (h *ConnectorHandlers) CreateCredentialHandler(w http.ResponseWriter, r *ht
 	}
 
 	created, err := cs.CreateConnectorCredential(r.Context(), CreateConnectorCredentialInput{
-		ID:           generateID("ccred"),
-		Namespace:    actor.namespace,
-		Name:         req.Name,
-		AuthType:     req.AuthType,
-		HeaderName:   req.HeaderName,
-		HeaderPrefix: req.HeaderPrefix,
-		QueryParam:   req.QueryParam,
-		Username:     req.Username,
-		Value:        req.Value,
-		ActorUserID:  actor.principalID,
+		ID:          generateID("ccred"),
+		Namespace:   actor.namespace,
+		Name:        req.Name,
+		AuthType:    req.AuthType,
+		HeaderName:  req.HeaderName,
+		QueryParam:  req.QueryParam,
+		Username:    req.Username,
+		Value:       req.Value,
+		ActorUserID: actor.principalID,
 	})
 	if err != nil {
 		writeConnectorStoreError(w, err, msgConnectorCredNotFound, "Connector credential with this name already exists")
@@ -604,14 +538,13 @@ func (h *ConnectorHandlers) UpdateCredentialHandler(w http.ResponseWriter, r *ht
 	}
 
 	updated, err := cs.UpdateConnectorCredential(r.Context(), actor.namespace, id, UpdateConnectorCredentialInput{
-		Name:         req.Name,
-		AuthType:     req.AuthType,
-		HeaderName:   req.HeaderName,
-		HeaderPrefix: req.HeaderPrefix,
-		QueryParam:   req.QueryParam,
-		Username:     req.Username,
-		Value:        req.Value,
-		ActorUserID:  actor.principalID,
+		Name:        req.Name,
+		AuthType:    req.AuthType,
+		HeaderName:  req.HeaderName,
+		QueryParam:  req.QueryParam,
+		Username:    req.Username,
+		Value:       req.Value,
+		ActorUserID: actor.principalID,
 	})
 	if err != nil {
 		writeConnectorStoreError(w, err, msgConnectorCredNotFound, "Connector credential with this name already exists")
@@ -728,7 +661,7 @@ func (h *ConnectorHandlers) GetConnectorHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 	slug = strings.TrimSpace(slug)
-	if !connectorSlugPattern.MatchString(slug) {
+	if connectors.ValidateSlug(slug) != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid connector slug")
 		return
 	}
@@ -751,7 +684,7 @@ func (h *ConnectorHandlers) UpdateConnectorHandler(w http.ResponseWriter, r *htt
 		return
 	}
 	slug = strings.TrimSpace(slug)
-	if !connectorSlugPattern.MatchString(slug) {
+	if connectors.ValidateSlug(slug) != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid connector slug")
 		return
 	}
@@ -797,7 +730,7 @@ func (h *ConnectorHandlers) DeleteConnectorHandler(w http.ResponseWriter, r *htt
 		return
 	}
 	slug = strings.TrimSpace(slug)
-	if !connectorSlugPattern.MatchString(slug) {
+	if connectors.ValidateSlug(slug) != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid connector slug")
 		return
 	}
@@ -862,7 +795,7 @@ func (h *ConnectorHandlers) ListBindingsHandler(w http.ResponseWriter, r *http.R
 	q := r.URL.Query()
 	targetType := strings.ToLower(strings.TrimSpace(q.Get("targetType")))
 	targetID := strings.TrimSpace(q.Get("targetId"))
-	if targetType != "" && !validConnectorTargetTypes[targetType] {
+	if targetType != "" && connectors.ValidateTargetType(targetType) != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid targetType")
 		return
 	}
@@ -920,31 +853,29 @@ func (h *ConnectorHandlers) ListAuditEventsHandler(w http.ResponseWriter, r *htt
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > connectorMaxLimit {
-			writeJSONError(w, http.StatusBadRequest, "limit must be between 1 and 99")
+			writeJSONError(w, http.StatusBadRequest, "limit must be between 1 and "+strconv.Itoa(connectorMaxLimit))
 			return
 		}
 		limit = n
 	}
-	var c resourceCursor
-	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
-		b, err := base64.RawURLEncoding.DecodeString(raw)
-		if err != nil || json.Unmarshal(b, &c) != nil || c.ID == "" || c.Time.IsZero() {
+	cursor := strings.TrimSpace(q.Get("cursor"))
+	if cursor != "" {
+		if _, _, err := connectors.DecodeAuditCursor(cursor); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "Invalid cursor")
 			return
 		}
 	}
 	slug := strings.TrimSpace(q.Get("slug"))
-	if slug != "" && !connectorSlugPattern.MatchString(slug) {
+	if slug != "" && connectors.ValidateSlug(slug) != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid slug filter")
 		return
 	}
 	filter := ConnectorAuditFilter{
-		Slug:       slug,
-		TaskID:     strings.TrimSpace(q.Get("taskId")),
-		Decision:   strings.TrimSpace(q.Get("decision")),
-		Limit:      limit + 1,
-		BeforeTime: c.Time,
-		BeforeID:   c.ID,
+		Slug:     slug,
+		TaskID:   strings.TrimSpace(q.Get("taskId")),
+		Decision: strings.TrimSpace(q.Get("decision")),
+		Limit:    limit + 1,
+		Cursor:   cursor,
 	}
 	rows, err := cs.ListConnectorAuditEvents(r.Context(), actor.namespace, filter)
 	if err != nil {
@@ -956,7 +887,9 @@ func (h *ConnectorHandlers) ListAuditEventsHandler(w http.ResponseWriter, r *htt
 	}
 	for i := range rows {
 		if i == limit {
-			out.NextCursor = encodeResourceCursor(rows[i-1].CreatedAt, rows[i-1].ID)
+			if id, err := strconv.ParseInt(rows[i-1].ID, 10, 64); err == nil {
+				out.NextCursor = connectors.EncodeAuditCursor(rows[i-1].CreatedAt, id)
+			}
 			break
 		}
 		out.Events = append(out.Events, connectorAuditEventToResponse(&rows[i]))
@@ -984,25 +917,7 @@ func validateConnectorCredentialCreate(req CreateConnectorCredentialRequest) err
 	if req.Name == "" {
 		return errors.New("name is required")
 	}
-	if !validConnectorAuthTypes[req.AuthType] {
-		return errors.New("authType must be one of bearer, header, query, basic")
-	}
-	if req.Value == "" {
-		return errors.New("value is required")
-	}
-	if err := validateConnectorAuthHeader(req.HeaderName); err != nil {
-		return err
-	}
-	if req.AuthType == "header" && req.HeaderName == "" {
-		return errors.New("headerName is required when authType is header")
-	}
-	if req.AuthType == "query" && req.QueryParam == "" {
-		return errors.New("queryParam is required when authType is query")
-	}
-	if req.AuthType == "basic" && req.Username == "" {
-		return errors.New("username is required when authType is basic")
-	}
-	return nil
+	return connectors.ValidateCredentialInput(req.AuthType, req.HeaderName, req.QueryParam, req.Username, req.Value, true)
 }
 
 func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) error {
@@ -1015,15 +930,19 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 	}
 	if req.AuthType != nil {
 		v := strings.ToLower(strings.TrimSpace(*req.AuthType))
-		if !validConnectorAuthTypes[v] {
+		switch v {
+		case connectors.AuthBearer, connectors.AuthHeader, connectors.AuthQuery, connectors.AuthBasic:
+		default:
 			return errors.New("authType must be one of bearer, header, query, basic")
 		}
 		req.AuthType = &v
 	}
 	if req.HeaderName != nil {
 		v := strings.TrimSpace(*req.HeaderName)
-		if err := validateConnectorAuthHeader(v); err != nil {
-			return err
+		if v != "" {
+			if err := connectors.ValidateHeaderName(v); err != nil {
+				return err
+			}
 		}
 		req.HeaderName = &v
 	}
@@ -1035,38 +954,17 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 		v := strings.TrimSpace(*req.Username)
 		req.Username = &v
 	}
-	if req.Value != nil {
-		v := strings.TrimSpace(*req.Value)
-		if v == "" {
-			return errors.New("value must not be empty")
-		}
-		req.Value = &v
-	}
-	return nil
-}
-
-func validateConnectorAuthHeader(headerName string) error {
-	if headerName == "" {
-		return nil
-	}
-	lower := strings.ToLower(headerName)
-	if forbiddenConnectorAuthHeaders[lower] {
-		return fmt.Errorf("headerName %q is forbidden", headerName)
-	}
-	for i := range len(headerName) {
-		c := headerName[i]
-		if c <= 0x20 || c >= 0x7f || c == ':' {
-			return fmt.Errorf("headerName %q contains invalid characters", headerName)
-		}
+	if req.Value != nil && *req.Value == "" {
+		return errors.New("value must not be empty")
 	}
 	return nil
 }
 
 func validateConnectorCreate(req CreateConnectorRequest) error {
-	if !connectorSlugPattern.MatchString(req.Slug) {
-		return errors.New("slug must match lowercase alphanumeric DNS label format")
+	if err := connectors.ValidateSlug(req.Slug); err != nil {
+		return err
 	}
-	if err := validateConnectorUpstreamURL(req.UpstreamURL); err != nil {
+	if _, err := connectors.ValidateUpstreamURL(req.UpstreamURL); err != nil {
 		return err
 	}
 	if req.CredentialID == "" {
@@ -1075,7 +973,7 @@ func validateConnectorCreate(req CreateConnectorRequest) error {
 	if req.RateLimitRPS != nil && *req.RateLimitRPS < 0 {
 		return errors.New("rateLimitRps must be non-negative")
 	}
-	return validateConnectorRules(req.Rules)
+	return connectors.ValidateRules(req.Rules)
 }
 
 func validateConnectorUpdate(req *UpdateConnectorRequest) error {
@@ -1089,7 +987,7 @@ func validateConnectorUpdate(req *UpdateConnectorRequest) error {
 	}
 	if req.UpstreamURL != nil {
 		v := strings.TrimSpace(*req.UpstreamURL)
-		if err := validateConnectorUpstreamURL(v); err != nil {
+		if _, err := connectors.ValidateUpstreamURL(v); err != nil {
 			return err
 		}
 		req.UpstreamURL = &v
@@ -1105,45 +1003,7 @@ func validateConnectorUpdate(req *UpdateConnectorRequest) error {
 		return errors.New("rateLimitRps must be non-negative")
 	}
 	if req.Rules != nil {
-		return validateConnectorRules(*req.Rules)
-	}
-	return nil
-}
-
-func validateConnectorUpstreamURL(raw string) error {
-	if raw == "" {
-		return errors.New("upstreamUrl is required")
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return errors.New("upstreamUrl is invalid")
-	}
-	if u.Scheme != "https" {
-		return errors.New("upstreamUrl must use https scheme")
-	}
-	if u.User != nil {
-		return errors.New("upstreamUrl must not contain userinfo")
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("upstreamUrl must not contain query or fragment")
-	}
-	if port := u.Port(); port != "" && port != "443" {
-		return errors.New("upstreamUrl must use port 443")
-	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "" {
-		return errors.New("upstreamUrl host is required")
-	}
-	if net.ParseIP(host) != nil {
-		return errors.New("upstreamUrl must not use a raw IP address")
-	}
-	if host == "localhost" {
-		return errors.New("upstreamUrl host is forbidden")
-	}
-	for _, suffix := range forbiddenConnectorHostSuffixes {
-		if strings.HasSuffix(host, suffix) {
-			return errors.New("upstreamUrl host is forbidden")
-		}
+		return connectors.ValidateRules(*req.Rules)
 	}
 	return nil
 }
@@ -1152,56 +1012,18 @@ func validateConnectorBindingCreate(req CreateConnectorBindingRequest) error {
 	if req.ConnectorID == "" && req.ConnectorSlug == "" {
 		return errors.New("connectorId or connectorSlug is required")
 	}
-	if req.ConnectorSlug != "" && !connectorSlugPattern.MatchString(req.ConnectorSlug) {
-		return errors.New("Invalid connectorSlug")
+	if req.ConnectorSlug != "" {
+		if err := connectors.ValidateSlug(req.ConnectorSlug); err != nil {
+			return err
+		}
 	}
-	if !validConnectorTargetTypes[req.TargetType] {
-		return errors.New("targetType must be one of agent, task, sandbox, thread")
+	if err := connectors.ValidateTargetType(req.TargetType); err != nil {
+		return err
 	}
 	if req.TargetID == "" {
 		return errors.New("targetId is required")
 	}
-	return validateConnectorRules(req.Rules)
-}
-
-func validateConnectorRules(rules []ConnectorRule) error {
-	for i, rule := range rules {
-		if len(rule.Methods) == 0 {
-			return fmt.Errorf("rules[%d].methods must not be empty", i)
-		}
-		for _, m := range rule.Methods {
-			upper := strings.ToUpper(strings.TrimSpace(m))
-			if !validConnectorHTTPMethods[upper] {
-				return fmt.Errorf("rules[%d] contains invalid HTTP method %q", i, m)
-			}
-		}
-		if len(rule.Paths) == 0 {
-			return fmt.Errorf("rules[%d].paths must not be empty", i)
-		}
-		for _, p := range rule.Paths {
-			if err := validateConnectorRulePath(p); err != nil {
-				return fmt.Errorf("rules[%d]: %w", i, err)
-			}
-		}
-	}
-	return nil
-}
-
-func validateConnectorRulePath(p string) error {
-	if !strings.HasPrefix(p, "/") {
-		return errors.New("path pattern must start with /")
-	}
-	lower := strings.ToLower(p)
-	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") ||
-		strings.Contains(p, "//") || strings.Contains(p, "..") || strings.ContainsAny(p, "?#\\") {
-		return errors.New("path pattern contains forbidden sequence")
-	}
-	for i := range len(p) {
-		if p[i] < 0x20 || p[i] == 0x7f {
-			return errors.New("path pattern contains control character")
-		}
-	}
-	return nil
+	return connectors.ValidateRules(req.Rules)
 }
 
 func cloneConnectorRules(rules []ConnectorRule) []ConnectorRule {
@@ -1214,10 +1036,10 @@ func cloneConnectorRules(rules []ConnectorRule) []ConnectorRule {
 		for j, m := range r.Methods {
 			methods[j] = strings.ToUpper(strings.TrimSpace(m))
 		}
-		paths := append([]string(nil), r.Paths...)
 		out[i] = ConnectorRule{
-			Methods: methods,
-			Paths:   paths,
+			Methods:     methods,
+			PathPattern: r.PathPattern,
+			Effect:      r.Effect,
 		}
 	}
 	return out
@@ -1225,20 +1047,19 @@ func cloneConnectorRules(rules []ConnectorRule) []ConnectorRule {
 
 func connectorCredentialToResponse(c *ConnectorCredentialRecord) ConnectorCredentialResponse {
 	return ConnectorCredentialResponse{
-		ID:           c.ID,
-		Namespace:    c.Namespace,
-		Name:         c.Name,
-		AuthType:     c.AuthType,
-		HeaderName:   c.HeaderName,
-		HeaderPrefix: c.HeaderPrefix,
-		QueryParam:   c.QueryParam,
-		Username:     c.Username,
-		KeyVersion:   c.KeyVersion,
-		LastUsedAt:   c.LastUsedAt,
-		CreatedBy:    c.CreatedBy,
-		UpdatedBy:    c.UpdatedBy,
-		CreatedAt:    c.CreatedAt,
-		UpdatedAt:    c.UpdatedAt,
+		ID:         c.ID,
+		Namespace:  c.Namespace,
+		Name:       c.Name,
+		AuthType:   c.AuthType,
+		HeaderName: c.HeaderName,
+		QueryParam: c.QueryParam,
+		Username:   c.Username,
+		KeyVersion: c.KeyVersion,
+		LastUsedAt: c.LastUsedAt,
+		CreatedBy:  c.CreatedBy,
+		UpdatedBy:  c.UpdatedBy,
+		CreatedAt:  c.CreatedAt,
+		UpdatedAt:  c.UpdatedAt,
 	}
 }
 
