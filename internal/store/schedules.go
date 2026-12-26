@@ -772,7 +772,7 @@ func resolveScheduleUserIDTx(ctx context.Context, tx pgx.Tx, namespace string, p
 	var valid string
 	err := tx.QueryRow(ctx, `
 		SELECT nm.user_id
-		FROM namespace_memberships nm
+		FROM tenant_memberships nm
 		JOIN users u ON u.id = nm.user_id
 		WHERE nm.namespace = $1 AND nm.user_id = $2 AND u.disabled = false
 	`, namespace, userID).Scan(&valid)

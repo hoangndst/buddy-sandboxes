@@ -91,6 +91,9 @@ func setupScheduleTestPrereqs(t *testing.T, db *Postgres, userID string) (ns, ag
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO namespace_registry(name) VALUES($1) ON CONFLICT DO NOTHING`, ns); err != nil {
 		t.Fatalf("insert namespace: %v", err)
 	}
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO tenant_memberships(namespace, user_id, role) VALUES($1, $2, 'owner') ON CONFLICT DO NOTHING`, ns, userID); err != nil {
+		t.Fatalf("insert tenant membership: %v", err)
+	}
 	t.Cleanup(func() {
 		_, _ = db.Pool.Exec(t.Context(), `DELETE FROM namespace_registry WHERE name=$1`, ns)
 	})
