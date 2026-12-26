@@ -35,18 +35,17 @@ var (
 	connectorSlugPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 	validConnectorAuthTypes = map[string]bool{
-		"bearer":  true,
-		"api_key": true,
-		"basic":   true,
-		"header":  true,
+		"bearer": true,
+		"header": true,
+		"query":  true,
+		"basic":  true,
 	}
 
 	validConnectorTargetTypes = map[string]bool{
-		"namespace": true,
-		"agent":     true,
-		"thread":    true,
-		"task":      true,
-		"schedule":  true,
+		"agent":   true,
+		"task":    true,
+		"sandbox": true,
+		"thread":  true,
 	}
 
 	validConnectorHTTPMethods = map[string]bool{
@@ -97,6 +96,8 @@ type ConnectorCredentialRecord struct {
 	AuthType     string
 	HeaderName   string
 	HeaderPrefix string
+	QueryParam   string
+	Username     string
 	KeyVersion   int
 	LastUsedAt   *time.Time
 	CreatedBy    string
@@ -113,6 +114,8 @@ type CreateConnectorCredentialInput struct {
 	AuthType     string
 	HeaderName   string
 	HeaderPrefix string
+	QueryParam   string
+	Username     string
 	Value        string
 	ActorUserID  string
 }
@@ -123,6 +126,8 @@ type UpdateConnectorCredentialInput struct {
 	AuthType     *string
 	HeaderName   *string
 	HeaderPrefix *string
+	QueryParam   *string
+	Username     *string
 	Value        *string
 	ActorUserID  string
 }
@@ -261,6 +266,8 @@ type ConnectorCredentialResponse struct {
 	AuthType     string     `json:"authType"`
 	HeaderName   string     `json:"headerName,omitempty"`
 	HeaderPrefix string     `json:"headerPrefix,omitempty"`
+	QueryParam   string     `json:"queryParam,omitempty"`
+	Username     string     `json:"username,omitempty"`
 	KeyVersion   int        `json:"keyVersion"`
 	LastUsedAt   *time.Time `json:"lastUsedAt,omitempty"`
 	CreatedBy    string     `json:"createdBy,omitempty"`
@@ -275,6 +282,8 @@ type CreateConnectorCredentialRequest struct {
 	AuthType     string `json:"authType"`
 	HeaderName   string `json:"headerName,omitempty"`
 	HeaderPrefix string `json:"headerPrefix,omitempty"`
+	QueryParam   string `json:"queryParam,omitempty"`
+	Username     string `json:"username,omitempty"`
 	Value        string `json:"value"`
 }
 
@@ -284,6 +293,8 @@ type UpdateConnectorCredentialRequest struct {
 	AuthType     *string `json:"authType,omitempty"`
 	HeaderName   *string `json:"headerName,omitempty"`
 	HeaderPrefix *string `json:"headerPrefix,omitempty"`
+	QueryParam   *string `json:"queryParam,omitempty"`
+	Username     *string `json:"username,omitempty"`
 	Value        *string `json:"value,omitempty"`
 }
 
@@ -515,6 +526,8 @@ func (h *ConnectorHandlers) CreateCredentialHandler(w http.ResponseWriter, r *ht
 	req.Name = strings.TrimSpace(req.Name)
 	req.AuthType = strings.ToLower(strings.TrimSpace(req.AuthType))
 	req.HeaderName = strings.TrimSpace(req.HeaderName)
+	req.QueryParam = strings.TrimSpace(req.QueryParam)
+	req.Username = strings.TrimSpace(req.Username)
 	req.Value = strings.TrimSpace(req.Value)
 
 	if err := validateConnectorCredentialCreate(req); err != nil {
@@ -529,6 +542,8 @@ func (h *ConnectorHandlers) CreateCredentialHandler(w http.ResponseWriter, r *ht
 		AuthType:     req.AuthType,
 		HeaderName:   req.HeaderName,
 		HeaderPrefix: req.HeaderPrefix,
+		QueryParam:   req.QueryParam,
+		Username:     req.Username,
 		Value:        req.Value,
 		ActorUserID:  actor.principalID,
 	})
@@ -593,6 +608,8 @@ func (h *ConnectorHandlers) UpdateCredentialHandler(w http.ResponseWriter, r *ht
 		AuthType:     req.AuthType,
 		HeaderName:   req.HeaderName,
 		HeaderPrefix: req.HeaderPrefix,
+		QueryParam:   req.QueryParam,
+		Username:     req.Username,
 		Value:        req.Value,
 		ActorUserID:  actor.principalID,
 	})
@@ -968,7 +985,7 @@ func validateConnectorCredentialCreate(req CreateConnectorCredentialRequest) err
 		return errors.New("name is required")
 	}
 	if !validConnectorAuthTypes[req.AuthType] {
-		return errors.New("authType must be one of bearer, api_key, basic, header")
+		return errors.New("authType must be one of bearer, header, query, basic")
 	}
 	if req.Value == "" {
 		return errors.New("value is required")
@@ -978,6 +995,12 @@ func validateConnectorCredentialCreate(req CreateConnectorCredentialRequest) err
 	}
 	if req.AuthType == "header" && req.HeaderName == "" {
 		return errors.New("headerName is required when authType is header")
+	}
+	if req.AuthType == "query" && req.QueryParam == "" {
+		return errors.New("queryParam is required when authType is query")
+	}
+	if req.AuthType == "basic" && req.Username == "" {
+		return errors.New("username is required when authType is basic")
 	}
 	return nil
 }
@@ -993,7 +1016,7 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 	if req.AuthType != nil {
 		v := strings.ToLower(strings.TrimSpace(*req.AuthType))
 		if !validConnectorAuthTypes[v] {
-			return errors.New("authType must be one of bearer, api_key, basic, header")
+			return errors.New("authType must be one of bearer, header, query, basic")
 		}
 		req.AuthType = &v
 	}
@@ -1003,6 +1026,14 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 			return err
 		}
 		req.HeaderName = &v
+	}
+	if req.QueryParam != nil {
+		v := strings.TrimSpace(*req.QueryParam)
+		req.QueryParam = &v
+	}
+	if req.Username != nil {
+		v := strings.TrimSpace(*req.Username)
+		req.Username = &v
 	}
 	if req.Value != nil {
 		v := strings.TrimSpace(*req.Value)
@@ -1125,7 +1156,7 @@ func validateConnectorBindingCreate(req CreateConnectorBindingRequest) error {
 		return errors.New("Invalid connectorSlug")
 	}
 	if !validConnectorTargetTypes[req.TargetType] {
-		return errors.New("targetType must be one of namespace, agent, thread, task, schedule")
+		return errors.New("targetType must be one of agent, task, sandbox, thread")
 	}
 	if req.TargetID == "" {
 		return errors.New("targetId is required")
@@ -1200,6 +1231,8 @@ func connectorCredentialToResponse(c *ConnectorCredentialRecord) ConnectorCreden
 		AuthType:     c.AuthType,
 		HeaderName:   c.HeaderName,
 		HeaderPrefix: c.HeaderPrefix,
+		QueryParam:   c.QueryParam,
+		Username:     c.Username,
 		KeyVersion:   c.KeyVersion,
 		LastUsedAt:   c.LastUsedAt,
 		CreatedBy:    c.CreatedBy,

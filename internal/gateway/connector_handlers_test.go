@@ -54,6 +54,8 @@ func (m *memConnectorStore) CreateConnectorCredential(_ context.Context, in Crea
 		AuthType:     in.AuthType,
 		HeaderName:   in.HeaderName,
 		HeaderPrefix: in.HeaderPrefix,
+		QueryParam:   in.QueryParam,
+		Username:     in.Username,
 		KeyVersion:   1,
 		CreatedBy:    in.ActorUserID,
 		UpdatedBy:    in.ActorUserID,
@@ -100,6 +102,12 @@ func (m *memConnectorStore) UpdateConnectorCredential(_ context.Context, namespa
 	}
 	if in.HeaderPrefix != nil {
 		c.meta.HeaderPrefix = *in.HeaderPrefix
+	}
+	if in.QueryParam != nil {
+		c.meta.QueryParam = *in.QueryParam
+	}
+	if in.Username != nil {
+		c.meta.Username = *in.Username
 	}
 	if in.Value != nil {
 		c.secret = *in.Value
@@ -520,6 +528,69 @@ func TestConnectorCRUDLifecycleAndSecretRedaction(t *testing.T) {
 	}
 }
 
+func TestConnectorEnumAlignment(t *testing.T) {
+	const ns = "buddy-team"
+	ms := newMemConnectorStore()
+	router := newConnectorTestRouter(ms)
+
+	rr := doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":       "query-cred",
+		"authType":   "query",
+		"queryParam": "api_key",
+		"value":      "q-secret",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create query credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "q-secret") {
+		t.Fatal("query credential leaked secret")
+	}
+	qCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if qCred.QueryParam != "api_key" {
+		t.Fatalf("queryParam=%q, want api_key", qCred.QueryParam)
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "basic-cred",
+		"authType": "basic",
+		"username": "svc-user",
+		"value":    "b-secret",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create basic credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "b-secret") {
+		t.Fatal("basic credential leaked secret")
+	}
+	bCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if bCred.Username != "svc-user" {
+		t.Fatalf("username=%q, want svc-user", bCred.Username)
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "sandbox-api",
+		"upstreamUrl":  "https://api.example.com",
+		"credentialId": qCred.ID,
+		"rules":        []map[string]any{{"methods": []string{"GET"}, "paths": []string{"/v1/**"}}},
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create connector status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connector-bindings", map[string]any{
+		"connectorSlug": "sandbox-api",
+		"targetType":    "sandbox",
+		"targetId":      "sbx-1",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create sandbox binding status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	sbxBinding := mustDecodeConnectorJSON[ConnectorBindingResponse](t, rr)
+	if sbxBinding.TargetType != "sandbox" {
+		t.Fatalf("targetType=%q, want sandbox", sbxBinding.TargetType)
+	}
+}
+
 func TestConnectorRBACMemberDeniedMutationsAllowedReads(t *testing.T) {
 	ms := newMemConnectorStore()
 	router := newConnectorTestRouter(ms)
@@ -572,16 +643,19 @@ func TestConnectorValidationErrors(t *testing.T) {
 		body   any
 	}{
 		{"cred missing name", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"authType": "bearer", "value": "tok"}},
-		{"cred bad authType", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "oauth", "value": "tok"}},
+		{"cred bad authType", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "api_key", "value": "tok"}},
 		{"cred forbidden header", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "header", "headerName": "Host", "value": "tok"}},
 		{"cred header missing headerName", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "header", "value": "tok"}},
+		{"cred query missing queryParam", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "query", "value": "tok"}},
+		{"cred basic missing username", http.MethodPost, "/api/v1/connector-credentials", map[string]any{"name": "c", "authType": "basic", "value": "tok"}},
 		{"conn bad slug", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "Bad_Slug", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1"}},
 		{"conn http url", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "http://api.github.com", "credentialId": "ccred_1"}},
 		{"conn non-443 port", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com:8443", "credentialId": "ccred_1"}},
 		{"conn raw ip", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://127.0.0.1", "credentialId": "ccred_1"}},
 		{"conn internal suffix", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://svc.cluster.local", "credentialId": "ccred_1"}},
 		{"conn path traversal rule", http.MethodPost, "/api/v1/connectors", map[string]any{"slug": "gh", "upstreamUrl": "https://api.github.com", "credentialId": "ccred_1", "rules": []map[string]any{{"methods": []string{"GET"}, "paths": []string{"/repos/../secret"}}}}},
-		{"binding bad targetType", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "pod", "targetId": "p1"}},
+		{"binding bad targetType namespace", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "namespace", "targetId": "ns1"}},
+		{"binding bad targetType schedule", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"connectorSlug": "gh", "targetType": "schedule", "targetId": "s1"}},
 		{"binding missing connector", http.MethodPost, "/api/v1/connector-bindings", map[string]any{"targetType": "task", "targetId": "t1"}},
 		{"bindings filter bad targetType", http.MethodGet, "/api/v1/connector-bindings?targetType=unknown", nil},
 		{"audit bad limit", http.MethodGet, "/api/v1/connector-audit-events?limit=100", nil},
