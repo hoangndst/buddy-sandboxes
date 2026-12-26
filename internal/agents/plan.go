@@ -179,6 +179,31 @@ func (p *RunPlan) SetProviderEnv(env map[string]string) error {
 	return nil
 }
 
+// SetEnv updates a single environment variable on both Env and TaskJSON after planning.
+func (p *RunPlan) SetEnv(key, value string) error {
+	if p.Env == nil {
+		p.Env = make(map[string]string)
+	}
+	p.Env[key] = value
+	if len(p.TaskJSON) == 0 {
+		return nil
+	}
+	var spec TaskSpec
+	if err := json.Unmarshal(p.TaskJSON, &spec); err != nil {
+		return fmt.Errorf("unmarshal task spec for env %q: %w", key, err)
+	}
+	if spec.Env == nil {
+		spec.Env = make(map[string]string)
+	}
+	spec.Env[key] = value
+	updated, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal task spec with env %q: %w", key, err)
+	}
+	p.TaskJSON = updated
+	return nil
+}
+
 // InteractiveOptions customizes an interactive sandbox plan.
 type InteractiveOptions struct {
 	ModelOverride string

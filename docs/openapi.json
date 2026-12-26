@@ -3115,6 +3115,9 @@
           "prompt": {
             "type": "string"
           },
+          "scheduleId": {
+            "type": "string"
+          },
           "status": {
             "type": "string"
           },
@@ -8990,6 +8993,92 @@
         ]
       }
     },
+    "/api/v1/schedules/{id}/runs": {
+      "get": {
+        "description": "Lists task runs created by a recurring schedule in the active namespace, ordered newest-first.",
+        "operationId": "listScheduleRuns",
+        "parameters": [
+          {
+            "description": "Schedule identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule identifier",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter runs by task lifecycle status",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter runs by task lifecycle status",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of runs to return (1-99, default 50)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum number of runs to return (1-99, default 50)",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque pagination cursor returned by the previous page",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque pagination cursor returned by the previous page",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include total count on cursor-paginated pages",
+            "explode": false,
+            "in": "query",
+            "name": "includeTotal",
+            "schema": {
+              "description": "Include total count on cursor-paginated pages",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListTasksResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List schedule runs",
+        "tags": [
+          "Schedules"
+        ]
+      }
+    },
     "/api/v1/schedules/{id}/trigger": {
       "post": {
         "description": "Manually triggers a recurring schedule immediately.",
@@ -9265,6 +9354,16 @@
             "name": "threadId",
             "schema": {
               "description": "Filter tasks by thread identifier",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter tasks by schedule identifier",
+            "explode": false,
+            "in": "query",
+            "name": "scheduleId",
+            "schema": {
+              "description": "Filter tasks by schedule identifier",
               "type": "string"
             }
           },

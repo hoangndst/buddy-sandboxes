@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -40,6 +42,9 @@ func (h *TaskHandlers) ScheduleRouter() chi.Router {
 		})
 		sr.Post("/trigger", func(w http.ResponseWriter, r *http.Request) {
 			h.TriggerScheduleHandler(w, r, chi.URLParam(r, "id"))
+		})
+		sr.Get("/runs", func(w http.ResponseWriter, r *http.Request) {
+			h.ListScheduleRunsHandler(w, r, chi.URLParam(r, "id"))
 		})
 	})
 	return r
@@ -366,4 +371,88 @@ func (h *TaskHandlers) TriggerScheduleHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusCreated, taskToResponse(task))
+}
+
+// ListScheduleRunsHandler lists task runs spawned by a schedule in the active tenant namespace.
+func (h *TaskHandlers) ListScheduleRunsHandler(w http.ResponseWriter, r *http.Request, id string) {
+	ss, ok := h.scheduleStoreOrError(w)
+	if !ok {
+		return
+	}
+	_, ns, ok := h.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	if _, err := ss.GetSchedule(r.Context(), ns, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "Schedule not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+
+	q := r.URL.Query()
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 99 {
+			writeJSONError(w, http.StatusBadRequest, "limit must be between 1 and 99")
+			return
+		}
+		limit = n
+	}
+	var c resourceCursor
+	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
+		b, err := base64.RawURLEncoding.DecodeString(raw)
+		if err != nil || json.Unmarshal(b, &c) != nil || c.ID == "" || c.Time.IsZero() {
+			writeJSONError(w, http.StatusBadRequest, "Invalid cursor")
+			return
+		}
+	}
+	status, err := parseTaskStatusFilter(q.Get("status"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	includeTotal, err := parseIncludeTotal(q.Get("includeTotal"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	filter := store.TaskFilter{
+		Namespace:  ns,
+		ScheduleID: id,
+		Status:     status,
+		Limit:      limit + 1,
+		BeforeTime: c.Time,
+		BeforeID:   c.ID,
+	}
+	rows, err := h.store.ListTasks(r.Context(), filter)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	out := apiv1.ListTasksResponse{Tasks: make([]apiv1.TaskResponse, 0, len(rows))}
+	for i := range rows {
+		if i == limit {
+			out.NextCursor = encodeResourceCursor(rows[i-1].CreatedAt, rows[i-1].ID)
+			break
+		}
+		out.Tasks = append(out.Tasks, taskToResponse(&rows[i]))
+	}
+	if filter.BeforeID == "" || includeTotal {
+		if counter, ok := h.store.(interface {
+			CountTasks(context.Context, store.TaskFilter) (int, error)
+		}); ok {
+			total, err := counter.CountTasks(r.Context(), filter)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+				return
+			}
+			out.Total = &total
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

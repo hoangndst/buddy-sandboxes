@@ -39,6 +39,7 @@ type Task struct {
 	UserID                 string     `json:"userId"`
 	Namespace              string     `json:"namespace"`
 	ThreadID               *string    `json:"threadId,omitempty"`
+	ScheduleID             *string    `json:"scheduleId,omitempty"`
 	AgentID                *string    `json:"agentId,omitempty"`
 	AgentName              *string    `json:"agentName,omitempty"`
 	CredentialID           *string    `json:"credentialId,omitempty"`
@@ -79,6 +80,7 @@ type TaskFilter struct {
 	UserID        string
 	Namespace     string
 	ThreadID      string
+	ScheduleID    string
 	WorkspaceName string
 	Status        string
 	Search        string
@@ -113,6 +115,9 @@ func buildTaskWhere(filter TaskFilter, includeCursor bool) (whereSQL string, arg
 	}
 	if filter.ThreadID != "" {
 		clauses = append(clauses, "t.thread_id = "+addArg(filter.ThreadID))
+	}
+	if filter.ScheduleID != "" {
+		clauses = append(clauses, "t.schedule_id = "+addArg(filter.ScheduleID))
 	}
 	if q := strings.TrimSpace(filter.Search); q != "" {
 		ph := addArg(EscapeILIKEPattern(q))
@@ -231,7 +236,7 @@ func truncateOutput(s string) string {
 const harnessClaudeCode = "claude-code"
 
 const taskSelectColumns = `
-	t.id, t.user_id, t.namespace, t.thread_id, t.agent_id, t.credential_id, t.model_name, t.workspace_name,
+	t.id, t.user_id, t.namespace, t.thread_id, t.schedule_id, t.agent_id, t.credential_id, t.model_name, t.workspace_name,
 	t.prompt, t.target_branch, t.test_oracle, t.idempotency_key, t.status, t.max_attempts,
 	t.max_total_tokens, t.max_cost_microcents, t.max_turns,
 	t.used_input_tokens, t.used_output_tokens, t.used_cached_tokens, t.used_turns,
@@ -259,7 +264,7 @@ func scanTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.ThreadID, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.ThreadID, &t.ScheduleID, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,
@@ -279,7 +284,7 @@ func scanEnrichedTask(row pgx.Row) (Task, error) {
 	var activeExecID *string
 	var oracleJSON []byte
 	err := row.Scan(
-		&t.ID, &t.UserID, &t.Namespace, &t.ThreadID, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
+		&t.ID, &t.UserID, &t.Namespace, &t.ThreadID, &t.ScheduleID, &t.AgentID, &t.CredentialID, &t.ModelName, &t.WorkspaceName,
 		&t.Prompt, &t.TargetBranch, &oracleJSON, &t.IdempotencyKey, &t.Status, &t.MaxAttempts,
 		&t.MaxTotalTokens, &t.MaxCostMicrocents, &t.MaxTurns,
 		&t.UsedInputTokens, &t.UsedOutputTokens, &t.UsedCachedTokens, &t.UsedTurns,

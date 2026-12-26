@@ -1262,6 +1262,72 @@ func applyResumeSpec(task *store.Task, agent *agents.Agent, resume *resumeSpec) 
 	return task
 }
 
+type scheduleLookupStore interface {
+	GetSchedule(ctx context.Context, namespace, id string) (*store.Schedule, error)
+}
+
+func (d *TaskDispatcher) resolveScheduleTimezone(ctx context.Context, namespace, scheduleID string) (string, *time.Location) {
+	ss, ok := d.store.(scheduleLookupStore)
+	if !ok {
+		slog.Warn("schedule store unavailable for timezone context", "scheduleId", scheduleID, "namespace", namespace)
+		return "", nil
+	}
+	sched, err := ss.GetSchedule(ctx, namespace, scheduleID)
+	if err != nil {
+		slog.Warn("failed to load schedule for timezone context", "scheduleId", scheduleID, "namespace", namespace, "error", err)
+		return "", nil
+	}
+	tz := strings.TrimSpace(sched.Timezone)
+	if tz == "" {
+		tz = "UTC"
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		slog.Warn("invalid schedule timezone for runtime context", "scheduleId", scheduleID, "namespace", namespace, "timezone", tz, "error", err)
+		return "", nil
+	}
+	return tz, loc
+}
+
+func applyScheduleTimezoneContext(task *store.Task, tz string, loc *time.Location, now time.Time) *store.Task {
+	if task == nil || tz == "" || loc == nil {
+		return task
+	}
+	utc := now.UTC()
+	local := utc.In(loc)
+	prefix := fmt.Sprintf(
+		`[Schedule context: timezone=%s, local_date=%s, local_time=%s, utc_time=%s. Resolve "today" and relative dates in this timezone unless stated otherwise.]`,
+		tz, local.Format("2006-01-02"), local.Format(time.RFC3339), utc.Format(time.RFC3339),
+	)
+	copied := *task
+	copied.Prompt = prefix + "\n\n" + copied.Prompt
+	return &copied
+}
+
+func (d *TaskDispatcher) prepareScheduleRuntimeContext(ctx context.Context, namespace string, task *store.Task, resume *resumeSpec) (*store.Task, string) {
+	if resume != nil || task == nil || task.ScheduleID == nil {
+		return task, ""
+	}
+	schedID := strings.TrimSpace(*task.ScheduleID)
+	if schedID == "" {
+		return task, ""
+	}
+	tz, loc := d.resolveScheduleTimezone(ctx, namespace, schedID)
+	if tz == "" || loc == nil {
+		return task, ""
+	}
+	return applyScheduleTimezoneContext(task, tz, loc, time.Now().UTC()), tz
+}
+
+func applyScheduleTZEnv(plan *agents.RunPlan, tz string) {
+	if tz == "" {
+		return
+	}
+	if err := plan.SetEnv("TZ", tz); err != nil {
+		slog.Warn("failed to set TZ on schedule execution plan", "timezone", tz, "error", err)
+	}
+}
+
 func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent) (result store.ExecutionResult, retErr error) {
 	return d.executeHarnessWithResume(ctx, task, exec, profile, nil)
 }
@@ -1325,6 +1391,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 		}
 	}
 	planTask := applyResumeSpec(task, agent, resume)
+	planTask, scheduleTimezone := d.prepareScheduleRuntimeContext(ctx, task.Namespace, planTask, resume)
 	plan, err := agents.PlanWithExecution(planTask, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
@@ -1334,6 +1401,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 			ErrorMessage: err.Error(),
 		}, &NonRetryableExecutionError{Err: err}
 	}
+	applyScheduleTZEnv(&plan, scheduleTimezone)
 
 	baseRef := ""
 	if task.TargetBranch != nil {

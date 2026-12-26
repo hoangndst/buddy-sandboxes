@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
@@ -314,6 +315,7 @@ func TestSessionRoutePolicySchedules(t *testing.T) {
 		{http.MethodPatch, "/api/v1/schedules/sched-123"},
 		{http.MethodDelete, "/api/v1/schedules/sched-123"},
 		{http.MethodPost, "/api/v1/schedules/sched-123/trigger"},
+		{http.MethodGet, "/api/v1/schedules/sched-123/runs"},
 	}
 	for _, tc := range allowed {
 		if !sessionRouteAllowed(tc.method, tc.path) {
@@ -331,6 +333,7 @@ func TestSessionRoutePolicySchedules(t *testing.T) {
 		{http.MethodDelete, "/api/v1/schedules"},
 		{http.MethodPost, "/api/v1/schedules/sched-123/unknown"},
 		{http.MethodGet, "/api/v1/schedules/sched-123/trigger"},
+		{http.MethodPost, "/api/v1/schedules/sched-123/runs"},
 	}
 	for _, tc := range denied {
 		if sessionRouteAllowed(tc.method, tc.path) {
@@ -377,4 +380,198 @@ func TestSweepSchedulesPreWake(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("expected sweepSchedules to clear Spec.Suspend via preWakeSandbox")
+}
+
+func (m *memScheduleStore) CountTasks(_ context.Context, filter store.TaskFilter) (int, error) {
+	f := filter
+	f.BeforeID = ""
+	f.BeforeTime = time.Time{}
+	f.Limit = 0
+	f.Offset = 0
+	rows, err := m.ListTasks(context.Background(), f)
+	if err != nil {
+		return 0, err
+	}
+	return len(rows), nil
+}
+
+func TestListScheduleRunsAndTaskScheduleFilter(t *testing.T) {
+	ms := newMemScheduleStore()
+	h := NewTaskHandlers(nil, ms, nil)
+
+	schedID := "sched-hist-1"
+	otherSchedID := "sched-other"
+	ms.schedules[schedID] = &store.Schedule{
+		ID:        schedID,
+		Namespace: "ns-1",
+		Name:      "daily-report",
+		CronExpr:  "0 9 * * *",
+		Timezone:  "Asia/Ho_Chi_Minh",
+		AgentID:   "agent-1",
+		Prompt:    "summarize today",
+	}
+
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	seedTask := func(id, ns, status string, sched *string, createdAt time.Time) {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		ms.tasks[id] = &store.Task{
+			ID:             id,
+			UserID:         "user-1",
+			Namespace:      ns,
+			ScheduleID:     sched,
+			WorkspaceName:  "ws",
+			Prompt:         "run",
+			IdempotencyKey: "key-" + id,
+			Status:         status,
+			CreatedAt:      createdAt,
+			UpdatedAt:      createdAt,
+		}
+	}
+	seedTask("task-1", "ns-1", testStatusSucceeded, &schedID, base)
+	seedTask("task-2", "ns-1", testStatusFailed, &schedID, base.Add(time.Minute))
+	seedTask("task-3", "ns-1", testStatusSucceeded, &schedID, base.Add(2*time.Minute))
+	seedTask("task-4", "ns-1", testStatusSucceeded, &otherSchedID, base.Add(3*time.Minute))
+	seedTask("task-5", "ns-2", testStatusSucceeded, &schedID, base.Add(4*time.Minute))
+
+	reqWithNS := func(method, target, ns string) *http.Request {
+		r := httptest.NewRequest(method, target, nil)
+		ctx := WithPrincipal(r.Context(), identity.Principal{ID: "user-1", Role: "user"})
+		ctx = WithTenantNamespace(ctx, ns)
+		return r.WithContext(ctx)
+	}
+
+	// Missing schedule in caller namespace returns 404.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, reqWithNS(http.MethodGet, "/api/v1/schedules/"+schedID+"/runs", "ns-2"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-namespace schedule runs, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// First page with limit=2 returns newest two tasks, nextCursor, and total=3.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqWithNS(http.MethodGet, "/api/v1/schedules/"+schedID+"/runs?limit=2", "ns-1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var page1 apiv1.ListTasksResponse
+	if err := json.NewDecoder(rec.Body).Decode(&page1); err != nil {
+		t.Fatalf("decode page1: %v", err)
+	}
+	if len(page1.Tasks) != 2 || page1.Tasks[0].ID != "task-3" || page1.Tasks[1].ID != "task-2" {
+		t.Fatalf("unexpected page1 tasks: %+v", page1.Tasks)
+	}
+	if page1.Tasks[0].ScheduleID == nil || *page1.Tasks[0].ScheduleID != schedID {
+		t.Fatalf("expected scheduleId=%q, got %v", schedID, page1.Tasks[0].ScheduleID)
+	}
+	if page1.NextCursor == "" {
+		t.Fatal("expected nextCursor on page1")
+	}
+	if page1.Total == nil || *page1.Total != 3 {
+		t.Fatalf("expected total=3, got %v", page1.Total)
+	}
+
+	// Second page with cursor and includeTotal=true returns oldest task and total=3.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqWithNS(http.MethodGet, "/api/v1/schedules/"+schedID+"/runs?limit=2&cursor="+page1.NextCursor+"&includeTotal=true", "ns-1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on page2, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var page2 apiv1.ListTasksResponse
+	if err := json.NewDecoder(rec.Body).Decode(&page2); err != nil {
+		t.Fatalf("decode page2: %v", err)
+	}
+	if len(page2.Tasks) != 1 || page2.Tasks[0].ID != "task-1" || page2.NextCursor != "" {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+	if page2.Total == nil || *page2.Total != 3 {
+		t.Fatalf("expected total=3 on page2 with includeTotal=true, got %v", page2.Total)
+	}
+
+	// Status filter returns only failed runs.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqWithNS(http.MethodGet, "/api/v1/schedules/"+schedID+"/runs?status=failed", "ns-1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for status filter, got %d", rec.Code)
+	}
+	var failedPage apiv1.ListTasksResponse
+	if err := json.NewDecoder(rec.Body).Decode(&failedPage); err != nil {
+		t.Fatalf("decode failedPage: %v", err)
+	}
+	if len(failedPage.Tasks) != 1 || failedPage.Tasks[0].ID != "task-2" {
+		t.Fatalf("unexpected failedPage: %+v", failedPage.Tasks)
+	}
+
+	// GET /api/v1/tasks?scheduleId=<id> filters by scheduleId within caller namespace.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqWithNS(http.MethodGet, "/api/v1/tasks?scheduleId="+schedID, "ns-1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for tasks scheduleId filter, got %d", rec.Code)
+	}
+	var filtered apiv1.ListTasksResponse
+	if err := json.NewDecoder(rec.Body).Decode(&filtered); err != nil {
+		t.Fatalf("decode filtered: %v", err)
+	}
+	if len(filtered.Tasks) != 3 {
+		t.Fatalf("expected 3 tasks for scheduleId filter, got %d", len(filtered.Tasks))
+	}
+}
+
+func TestScheduleTimezoneContextInjection(t *testing.T) {
+	const testTZ = "Asia/Ho_Chi_Minh"
+	loc, err := time.LoadLocation(testTZ)
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	now := time.Date(2026, 12, 25, 18, 30, 0, 0, time.UTC)
+	orig := &store.Task{
+		ID:     "task-tz-1",
+		Prompt: "Summarize today's commits",
+	}
+	got := applyScheduleTimezoneContext(orig, testTZ, loc, now)
+	if orig.Prompt != "Summarize today's commits" {
+		t.Fatalf("original task prompt mutated: %q", orig.Prompt)
+	}
+	wantPrefix := `[Schedule context: timezone=Asia/Ho_Chi_Minh, local_date=2026-12-26, local_time=2026-12-26T01:30:00+07:00, utc_time=2026-12-25T18:30:00Z. Resolve "today" and relative dates in this timezone unless stated otherwise.]`
+	if got.Prompt != wantPrefix+"\n\nSummarize today's commits" {
+		t.Fatalf("unexpected injected prompt: %q", got.Prompt)
+	}
+
+	ms := newMemScheduleStore()
+	ms.schedules["sched-good"] = &store.Schedule{ID: "sched-good", Namespace: "ns-1", Timezone: testTZ}
+	ms.schedules["sched-bad"] = &store.Schedule{ID: "sched-bad", Namespace: "ns-1", Timezone: "Invalid/Zone"}
+	d := &TaskDispatcher{store: ms}
+
+	tz, resolvedLoc := d.resolveScheduleTimezone(t.Context(), "ns-1", "sched-good")
+	if tz != testTZ || resolvedLoc == nil {
+		t.Fatalf("expected valid timezone, got tz=%q loc=%v", tz, resolvedLoc)
+	}
+	if tz, resolvedLoc := d.resolveScheduleTimezone(t.Context(), "ns-1", "sched-missing"); tz != "" || resolvedLoc != nil {
+		t.Fatalf("expected missing schedule to skip prefix, got tz=%q loc=%v", tz, resolvedLoc)
+	}
+	if tz, resolvedLoc := d.resolveScheduleTimezone(t.Context(), "ns-1", "sched-bad"); tz != "" || resolvedLoc != nil {
+		t.Fatalf("expected bad timezone to skip prefix, got tz=%q loc=%v", tz, resolvedLoc)
+	}
+
+	// Verify applyScheduleTZEnv updates both plan.Env and plan.TaskJSON.
+	plan, err := agents.PlanWithExecution(got, &store.Execution{ID: "exec-tz-1"}, &agents.Agent{
+		ID:          "agent-1",
+		Name:        "helper",
+		HarnessType: "codex",
+		Model:       "gpt-5",
+	}, nil)
+	if err != nil {
+		t.Fatalf("plan with execution: %v", err)
+	}
+	applyScheduleTZEnv(&plan, testTZ)
+	if plan.Env["TZ"] != testTZ {
+		t.Fatalf("expected plan.Env[TZ]=%s, got %q", testTZ, plan.Env["TZ"])
+	}
+	var spec agents.TaskSpec
+	if err := json.Unmarshal(plan.TaskJSON, &spec); err != nil {
+		t.Fatalf("unmarshal plan.TaskJSON: %v", err)
+	}
+	if spec.Env["TZ"] != testTZ {
+		t.Fatalf("expected TaskSpec.Env[TZ]=%s in TaskJSON, got %q", testTZ, spec.Env["TZ"])
+	}
 }

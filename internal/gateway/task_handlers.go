@@ -473,6 +473,7 @@ func (h *TaskHandlers) ListTasksHandler(w http.ResponseWriter, r *http.Request) 
 	filter := store.TaskFilter{
 		Namespace:     requestedNS,
 		ThreadID:      strings.TrimSpace(q.Get("threadId")),
+		ScheduleID:    strings.TrimSpace(q.Get("scheduleId")),
 		WorkspaceName: q.Get("workspace"),
 		Status:        status,
 		Search:        search,
@@ -665,6 +666,7 @@ func taskToResponse(t *store.Task) apiv1.TaskResponse {
 		UserID:            t.UserID,
 		Namespace:         t.Namespace,
 		ThreadID:          t.ThreadID,
+		ScheduleID:        t.ScheduleID,
 		AgentID:           t.AgentID,
 		AgentName:         t.AgentName,
 		CredentialID:      t.CredentialID,

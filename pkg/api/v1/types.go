@@ -471,6 +471,7 @@ type TaskResponse struct {
 	UserID            string     `json:"userId"`
 	Namespace         string     `json:"namespace"`
 	ThreadID          *string    `json:"threadId,omitempty"`
+	ScheduleID        *string    `json:"scheduleId,omitempty"`
 	AgentID           *string    `json:"agentId,omitempty"`
 	AgentName         *string    `json:"agentName,omitempty"`
 	CredentialID      *string    `json:"credentialId,omitempty"`

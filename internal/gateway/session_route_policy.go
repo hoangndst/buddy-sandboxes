@@ -383,6 +383,8 @@ func sessionScheduleRouteAllowed(method string, parts []string) bool {
 		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
 	case len(parts) == 5 && parts[4] == "trigger":
 		return method == http.MethodPost
+	case len(parts) == 5 && parts[4] == "runs":
+		return method == http.MethodGet
 	default:
 		return false
 	}
