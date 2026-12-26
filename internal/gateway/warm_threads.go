@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
@@ -49,8 +50,17 @@ func (r *warmThreadRunner) SandboxName() string { return r.name }
 func (r *warmThreadRunner) Namespace() string   { return r.namespace }
 
 func (r *warmThreadRunner) Release(ctx context.Context, _ int, _ int, _ bool) error {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseOperationTimeout)
+	defer cancel()
+
 	if r.brokerCapabilities != nil && len(r.capabilityHash) > 0 {
-		_ = r.brokerCapabilities.Revoke(ctx, r.capabilityHash)
+		if err := r.brokerCapabilities.Revoke(releaseCtx, r.capabilityHash); err != nil {
+			slog.Warn("failed to revoke broker capability on warm thread release",
+				"namespace", r.namespace,
+				"sandbox", r.name,
+				"error", err,
+			)
+		}
 	}
 	return nil
 }
@@ -70,25 +80,43 @@ func (r *poolScratchRunner) SandboxName() string { return r.name }
 func (r *poolScratchRunner) Namespace() string   { return r.namespace }
 
 func (r *poolScratchRunner) Release(ctx context.Context, _ int, _ int, _ bool) error {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseOperationTimeout)
+	defer cancel()
+
 	if r.brokerCapabilities != nil && len(r.capabilityHash) > 0 {
-		_ = r.brokerCapabilities.Revoke(ctx, r.capabilityHash)
+		if err := r.brokerCapabilities.Revoke(releaseCtx, r.capabilityHash); err != nil {
+			slog.Warn("failed to revoke broker capability on pool scratch release",
+				"namespace", r.namespace,
+				"sandbox", r.name,
+				"lease", r.leaseName,
+				"error", err,
+			)
+		}
 	}
 	if r.client == nil || r.leaseName == "" {
 		return nil
 	}
-	lease := &sandboxesv1alpha1.SandboxLease{}
-	if err := r.client.Get(ctx, client.ObjectKey{Namespace: r.namespace, Name: r.leaseName}, lease); err != nil {
-		if k8serrors.IsNotFound(err) {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		lease := &sandboxesv1alpha1.SandboxLease{}
+		if err := r.client.Get(releaseCtx, client.ObjectKey{Namespace: r.namespace, Name: r.leaseName}, lease); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		if lease.Spec.Released {
 			return nil
 		}
-		return err
-	}
-	if lease.Spec.Released {
+		patch := client.MergeFrom(lease.DeepCopy())
+		lease.Spec.Released = true
+		if err := r.client.Patch(releaseCtx, lease, patch); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
 		return nil
-	}
-	patch := client.MergeFrom(lease.DeepCopy())
-	lease.Spec.Released = true
-	return r.client.Patch(ctx, lease, patch)
+	})
 }
 
 func (d *TaskDispatcher) acquireThreadWarmRunner(

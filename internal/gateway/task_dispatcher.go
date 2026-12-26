@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -71,27 +72,44 @@ func (r *dedicatedSandboxRunner) PodName() string     { return r.podName }
 func (r *dedicatedSandboxRunner) SandboxName() string { return r.name }
 func (r *dedicatedSandboxRunner) Namespace() string   { return r.namespace }
 
+const (
+	retainedForDebugAnnotation  = "sandboxes.buddy.io/retained-for-debug"
+	retainedUntilAnnotation     = "sandboxes.buddy.io/retained-until"
+	retainedForDebugDuration    = 1 * time.Hour
+	executionSandboxGracePeriod = 2 * time.Minute
+	releaseOperationTimeout     = 15 * time.Second
+)
+
 func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int, maxAttempts int, success bool) error {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseOperationTimeout)
+	defer cancel()
+
 	if r.brokerCapabilities != nil && len(r.capabilityHash) > 0 {
-		_ = r.brokerCapabilities.Revoke(ctx, r.capabilityHash)
+		if err := r.brokerCapabilities.Revoke(releaseCtx, r.capabilityHash); err != nil {
+			slog.Warn("failed to revoke broker capability on sandbox release",
+				"namespace", r.namespace,
+				"sandbox", r.name,
+				"error", err,
+			)
+		}
 	}
 	if r.client == nil {
 		return nil
 	}
-	sbx := &sandboxesv1alpha1.Sandbox{}
-	if err := r.client.Get(ctx, client.ObjectKey{Namespace: r.namespace, Name: r.name}, sbx); err != nil {
-		if k8serrors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	}
 
 	if success || attemptNumber < maxAttempts {
-		if err := r.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+		sbx := &sandboxesv1alpha1.Sandbox{}
+		if err := r.client.Get(releaseCtx, client.ObjectKey{Namespace: r.namespace, Name: r.name}, sbx); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		if err := r.client.Delete(releaseCtx, sbx); err != nil && !k8serrors.IsNotFound(err) {
 			return err
 		}
 		if r.podName != "" {
-			waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			waitCtx, waitCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer waitCancel()
 			ticker := time.NewTicker(500 * time.Millisecond)
 			defer ticker.Stop()
@@ -110,14 +128,33 @@ func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int,
 		return nil
 	}
 
-	patch := client.MergeFrom(sbx.DeepCopy())
-	sbx.Spec.Suspend = true
-	if sbx.Annotations == nil {
-		sbx.Annotations = make(map[string]string)
-	}
-	sbx.Annotations["sandboxes.buddy.io/retained-for-debug"] = queryTrue
-	sbx.Annotations["sandboxes.buddy.io/retained-until"] = time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
-	return r.client.Patch(ctx, sbx, patch)
+	return suspendSandboxForDebug(releaseCtx, r.client, r.namespace, r.name, time.Now().UTC().Add(retainedForDebugDuration))
+}
+
+func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, name string, retainUntil time.Time) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		sbx := &sandboxesv1alpha1.Sandbox{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, sbx); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		patch := client.MergeFrom(sbx.DeepCopy())
+		sbx.Spec.Suspend = true
+		if sbx.Annotations == nil {
+			sbx.Annotations = make(map[string]string)
+		}
+		sbx.Annotations[retainedForDebugAnnotation] = queryTrue
+		sbx.Annotations[retainedUntilAnnotation] = retainUntil.UTC().Format(time.RFC3339)
+		if err := c.Patch(ctx, sbx, patch); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 // HarnessReader provides read and snapshot operations for harnesses during task dispatch.
@@ -493,8 +530,95 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 				d.cleanupOrphanSandbox(ctx, orphan)
 			}
 			d.sweepIdleSandboxes(ctx)
+			d.sweepExecutionSandboxes(ctx)
 			d.sweepWarmThreads(ctx)
 			d.sweepSchedules(ctx)
+		}
+	}
+}
+
+func isTerminalExecutionStatus(status string) bool {
+	switch status {
+	case statusSucceeded, statusFailed, statusCancelled, statusTestTamperingDetected, statusBudgetExceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// sweepExecutionSandboxes deletes execution sandboxes whose retained-until debug window
+// has expired and reconciles any still-running sbx-exec-* sandboxes whose execution row
+// is already terminal past a short grace window.
+func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
+	if d.client == nil {
+		return
+	}
+	var list sandboxesv1alpha1.SandboxList
+	if err := d.client.List(ctx, &list, client.HasLabels{"sandboxes.buddy.io/task-id"}); err != nil {
+		slog.Warn("execution sandbox sweep list failed", "error", err)
+		return
+	}
+	now := time.Now().UTC()
+	for i := range list.Items {
+		sbx := &list.Items[i]
+		if raw := strings.TrimSpace(sbx.Annotations[retainedUntilAnnotation]); raw != "" {
+			if retainUntil, err := time.Parse(time.RFC3339, raw); err == nil && !retainUntil.After(now) {
+				if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+					slog.Warn("failed to delete expired retained execution sandbox",
+						"namespace", sbx.Namespace,
+						"sandbox", sbx.Name,
+						"error", err,
+					)
+				}
+				continue
+			}
+		}
+		if sbx.Spec.Suspend || d.store == nil {
+			continue
+		}
+		execID := strings.TrimSpace(sbx.Labels["sandboxes.buddy.io/execution-id"])
+		if execID == "" {
+			continue
+		}
+		exec, err := d.store.GetExecution(ctx, execID)
+		if err != nil || exec == nil {
+			continue
+		}
+		if !isTerminalExecutionStatus(exec.Status) || exec.CompletedAt == nil {
+			continue
+		}
+		if now.Sub(*exec.CompletedAt) < executionSandboxGracePeriod {
+			continue
+		}
+		if d.brokerCapabilities != nil {
+			if revokeErr := d.brokerCapabilities.RevokeSandbox(ctx, sbx.Namespace, sbx.Name, cleanResourceID(execID)); revokeErr != nil {
+				slog.Warn("failed to revoke broker capability for leaked execution sandbox",
+					"executionId", execID,
+					"namespace", sbx.Namespace,
+					"sandbox", sbx.Name,
+					"error", revokeErr,
+				)
+			}
+		}
+		if exec.Status == statusSucceeded || exec.Status == statusBudgetExceeded {
+			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				slog.Warn("failed to delete leaked terminal execution sandbox",
+					"executionId", execID,
+					"status", exec.Status,
+					"namespace", sbx.Namespace,
+					"sandbox", sbx.Name,
+					"error", err,
+				)
+			}
+			continue
+		}
+		if err := suspendSandboxForDebug(ctx, d.client, sbx.Namespace, sbx.Name, now.Add(retainedForDebugDuration)); err != nil {
+			slog.Warn("failed to suspend leaked terminal execution sandbox",
+				"executionId", execID,
+				"namespace", sbx.Namespace,
+				"sandbox", sbx.Name,
+				"error", err,
+			)
 		}
 	}
 }
@@ -1471,7 +1595,15 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	defer d.activity.BeginTurn(runner.Namespace(), runner.SandboxName())()
 	defer func() {
 		forceDelete := finalSuccess || errors.Is(context.Cause(ctx), errBudgetExceeded)
-		_ = runner.Release(context.Background(), exec.AttemptNumber, task.MaxAttempts, forceDelete)
+		if relErr := runner.Release(ctx, exec.AttemptNumber, task.MaxAttempts, forceDelete); relErr != nil {
+			slog.Warn("failed to release execution sandbox",
+				"taskId", task.ID,
+				"executionId", exec.ID,
+				"namespace", runner.Namespace(),
+				"sandbox", runner.SandboxName(),
+				"error", relErr,
+			)
+		}
 	}()
 
 	cleanExecID := cleanResourceID(exec.ID)
