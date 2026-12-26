@@ -366,3 +366,94 @@ func TestScrubSecrets(t *testing.T) {
 		t.Fatalf("expected redaction marker in %q", got)
 	}
 }
+
+type capturingResolver struct {
+	gotCap  Capability
+	conn    Connector
+	binding Binding
+}
+
+func (c *capturingResolver) ResolveConnectorAndBinding(_ context.Context, _, _ string, capRow Capability) (Connector, Binding, error) {
+	c.gotCap = capRow
+	return c.conn, c.binding, nil
+}
+
+func TestBrokerForwardsFullCapabilityToAuthorizerAndResolver(t *testing.T) {
+	wantCap := Capability{
+		ID:           "cap_full",
+		Namespace:    "ns1",
+		SandboxName:  "sb-1",
+		SandboxUID:   "uid-123",
+		CreationID:   "creat-456",
+		TaskID:       "task-1",
+		ExecutionID:  "exec-1",
+		AgentID:      "agent-1",
+		ThreadID:     "thread-1",
+		State:        StateActive,
+		ConnectorIDs: []string{"conn_1", "conn_2"},
+	}
+	var allowedCap Capability
+	resolver := &capturingResolver{
+		conn: Connector{
+			ID:          "conn_1",
+			Namespace:   "ns1",
+			Slug:        "github",
+			UpstreamURL: "https://api.github.com",
+			Enabled:     true,
+			Rules:       []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+		},
+		binding: Binding{
+			ID:          "bind_1",
+			Namespace:   "ns1",
+			ConnectorID: "conn_1",
+			Enabled:     true,
+			Rules:       []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+		},
+	}
+
+	broker := NewBroker(BrokerConfig{
+		Authenticator: fakeAuth{cap: wantCap},
+		AllowsSandbox: func(_ context.Context, capRow Capability) bool {
+			allowedCap = capRow
+			return true
+		},
+		Resolver: resolver,
+		Audit:    &fakeAudit{},
+		TransportFactory: func(string) http.RoundTripper {
+			return roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("ok")),
+				}, nil
+			})
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/c/github/repos/org/r", nil)
+	req.RequestURI = "/c/github/repos/org/r"
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	broker.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name string
+		got  Capability
+	}{
+		{"AllowsSandbox", allowedCap},
+		{"Resolver", resolver.gotCap},
+	} {
+		if len(tc.got.ConnectorIDs) != 2 || tc.got.ConnectorIDs[0] != "conn_1" || tc.got.ConnectorIDs[1] != "conn_2" {
+			t.Errorf("%s ConnectorIDs = %v, want %v", tc.name, tc.got.ConnectorIDs, wantCap.ConnectorIDs)
+		}
+		if tc.got.AgentID != wantCap.AgentID || tc.got.ThreadID != wantCap.ThreadID {
+			t.Errorf("%s AgentID/ThreadID = (%q, %q), want (%q, %q)", tc.name, tc.got.AgentID, tc.got.ThreadID, wantCap.AgentID, wantCap.ThreadID)
+		}
+		if tc.got.SandboxUID != wantCap.SandboxUID || tc.got.CreationID != wantCap.CreationID || tc.got.State != wantCap.State {
+			t.Errorf("%s SandboxUID/CreationID/State = (%q, %q, %q), want (%q, %q, %q)", tc.name, tc.got.SandboxUID, tc.got.CreationID, tc.got.State, wantCap.SandboxUID, wantCap.CreationID, wantCap.State)
+		}
+	}
+}

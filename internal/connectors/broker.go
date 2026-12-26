@@ -146,7 +146,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		RequestID:     requestID,
 	}
 
-	conn, upstreamURL, ok := b.authorizeAndResolve(r, w, &event, start)
+	conn, upstreamURL, ok := b.authorizeAndResolve(r, w, capRow, &event, start)
 	if !ok {
 		return
 	}
@@ -196,14 +196,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxResponseBodyBytes))
 }
 
-func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, event *AuditEvent, start time.Time) (Connector, *url.URL, bool) {
-	capRow := Capability{
-		ID:          event.CapabilityID,
-		Namespace:   event.Namespace,
-		TaskID:      event.TaskID,
-		ExecutionID: event.ExecutionID,
-		SandboxName: event.SandboxName,
-	}
+func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, capRow Capability, event *AuditEvent, start time.Time) (Connector, *url.URL, bool) {
 	if b.allowsSandbox != nil && !b.allowsSandbox(r.Context(), capRow) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
