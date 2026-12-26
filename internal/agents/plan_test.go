@@ -713,3 +713,30 @@ func TestPlanKeepsResponseFileOutOfPersona(t *testing.T) {
 		t.Fatalf("expected empty persona, got %q", spec.SystemPrompt)
 	}
 }
+
+func TestSetProviderEnvMergesKeys(t *testing.T) {
+	plan, err := Plan(&store.Task{ID: "task-merge-1", Prompt: "hello"}, &Agent{
+		ID:          "agent-merge-1",
+		HarnessType: HarnessCodex,
+		Model:       "gpt-5",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Plan failed: %v", err)
+	}
+	if err := plan.SetProviderEnv(map[string]string{"OPENAI_API_KEY": "proxy-tok"}); err != nil {
+		t.Fatalf("first SetProviderEnv failed: %v", err)
+	}
+	if err := plan.SetProviderEnv(map[string]string{"BUDDY_BROKER_URL": "http://buddy-connector-gateway:8080"}); err != nil {
+		t.Fatalf("second SetProviderEnv failed: %v", err)
+	}
+	var spec TaskSpec
+	if err := json.Unmarshal(plan.TaskJSON, &spec); err != nil {
+		t.Fatalf("unmarshal TaskJSON: %v", err)
+	}
+	if spec.ProviderEnv["OPENAI_API_KEY"] != "proxy-tok" {
+		t.Fatalf("expected OPENAI_API_KEY preserved, got %#v", spec.ProviderEnv)
+	}
+	if spec.ProviderEnv["BUDDY_BROKER_URL"] != "http://buddy-connector-gateway:8080" {
+		t.Fatalf("expected BUDDY_BROKER_URL set, got %#v", spec.ProviderEnv)
+	}
+}

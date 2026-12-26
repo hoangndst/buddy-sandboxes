@@ -28,6 +28,26 @@ func TestKeySetEncryptDecrypt(t *testing.T) {
 	}
 }
 
+func TestKeySetEncryptDecryptWithAAD(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 32)
+	keys := &KeySet{activeVersion: 3, keys: map[int][]byte{3: key}}
+	aad := []byte("v1:ns-a:cred-1")
+	ciphertext, version, err := keys.EncryptWithAAD([]byte("connector-secret"), aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := keys.DecryptWithAAD(version, ciphertext, aad)
+	if err != nil || string(plaintext) != "connector-secret" {
+		t.Fatalf("DecryptWithAAD() = %q, %v", plaintext, err)
+	}
+	if _, err := keys.DecryptWithAAD(version, ciphertext, []byte("v1:ns-b:cred-1")); err == nil {
+		t.Fatal("DecryptWithAAD() accepted mismatched namespace AAD")
+	}
+	if _, err := keys.DecryptWithAAD(version, ciphertext, nil); err == nil {
+		t.Fatal("DecryptWithAAD() accepted nil AAD")
+	}
+}
+
 func TestLoadKeySet(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys.json")
 	data := `{"7":"` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x07}, 32)) + `"}`

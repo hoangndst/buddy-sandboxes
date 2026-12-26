@@ -51,6 +51,11 @@ func LoadKeySet(path string, activeVersion int) (*KeySet, error) {
 
 // Encrypt returns authenticated ciphertext and the key version used.
 func (k *KeySet) Encrypt(plaintext []byte) ([]byte, int, error) {
+	return k.EncryptWithAAD(plaintext, nil)
+}
+
+// EncryptWithAAD returns authenticated ciphertext bound to the supplied additional authenticated data.
+func (k *KeySet) EncryptWithAAD(plaintext, aad []byte) ([]byte, int, error) {
 	key := k.keys[k.activeVersion]
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -64,12 +69,17 @@ func (k *KeySet) Encrypt(plaintext []byte) ([]byte, int, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, 0, fmt.Errorf("generate credential nonce: %w", err)
 	}
-	ciphertext := aead.Seal(nonce, nonce, plaintext, nil)
+	ciphertext := aead.Seal(nonce, nonce, plaintext, aad)
 	return ciphertext, k.activeVersion, nil
 }
 
 // Decrypt authenticates and returns ciphertext using the recorded key version.
 func (k *KeySet) Decrypt(version int, ciphertext []byte) ([]byte, error) {
+	return k.DecryptWithAAD(version, ciphertext, nil)
+}
+
+// DecryptWithAAD authenticates and returns ciphertext bound to the supplied additional authenticated data.
+func (k *KeySet) DecryptWithAAD(version int, ciphertext, aad []byte) ([]byte, error) {
 	key, ok := k.keys[version]
 	if !ok {
 		return nil, fmt.Errorf("credential encryption key version %d is unavailable", version)
@@ -86,7 +96,7 @@ func (k *KeySet) Decrypt(version int, ciphertext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid encrypted credential")
 	}
 	nonce, payload := ciphertext[:aead.NonceSize()], ciphertext[aead.NonceSize():]
-	plaintext, err := aead.Open(nil, nonce, payload, nil)
+	plaintext, err := aead.Open(nil, nonce, payload, aad)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt provider credential: %w", err)
 	}

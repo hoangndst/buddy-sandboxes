@@ -10,11 +10,27 @@ import (
 
 var (
 	ErrRawIPNotAllowed = errors.New("direct IP literals are forbidden")
-	cgnatCIDR          *net.IPNet
+	blockedSpecialCIDR []*net.IPNet
 )
 
 func init() {
-	_, cgnatCIDR, _ = net.ParseCIDR("100.64.0.0/10")
+	for _, raw := range []string{
+		"100.64.0.0/10",   // carrier-grade NAT (RFC 6598)
+		"192.0.0.0/24",    // IETF protocol assignments (RFC 6890)
+		"192.0.2.0/24",    // TEST-NET-1 (RFC 5737)
+		"198.18.0.0/15",   // benchmarking (RFC 2544)
+		"198.51.100.0/24", // TEST-NET-2 (RFC 5737)
+		"203.0.113.0/24",  // TEST-NET-3 (RFC 5737)
+		"240.0.0.0/4",     // reserved for future use (RFC 1112)
+		"64:ff9b::/96",    // NAT64 well-known prefix (RFC 6052)
+		"2001:db8::/32",   // IPv6 documentation (RFC 3849)
+	} {
+		_, cidr, err := net.ParseCIDR(raw)
+		if err != nil {
+			panic("invalid blocked CIDR: " + raw)
+		}
+		blockedSpecialCIDR = append(blockedSpecialCIDR, cidr)
+	}
 }
 
 // ValidatePublicIP verifies that an IP address is a routable public address,
@@ -46,8 +62,10 @@ func ValidatePublicIP(ip net.IP) error {
 		return fmt.Errorf("link-local or cloud metadata IP forbidden: %s", ip)
 	}
 
-	if cgnatCIDR != nil && cgnatCIDR.Contains(ip) {
-		return fmt.Errorf("carrier-grade NAT IP forbidden: %s", ip)
+	for _, cidr := range blockedSpecialCIDR {
+		if cidr.Contains(ip) {
+			return fmt.Errorf("special-purpose IP block %s forbidden: %s", cidr, ip)
+		}
 	}
 
 	if ip.IsMulticast() || ip.Equal(net.ParseIP("255.255.255.255")) {
