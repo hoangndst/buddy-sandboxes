@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	corev1 "k8s.io/api/core/v1"
@@ -60,12 +62,14 @@ type RunnerInstance interface {
 }
 
 type dedicatedSandboxRunner struct {
-	client             client.Client
-	namespace          string
-	name               string
-	podName            string
-	brokerCapabilities credentials.ProviderCapabilityLifecycle
-	capabilityHash     []byte
+	client                  client.Client
+	namespace               string
+	name                    string
+	podName                 string
+	brokerCapabilities      credentials.ProviderCapabilityLifecycle
+	capabilityHash          []byte
+	connectorCapabilities   ConnectorCapabilityLifecycle
+	connectorCapabilityHash []byte
 }
 
 func (r *dedicatedSandboxRunner) PodName() string     { return r.podName }
@@ -93,6 +97,7 @@ func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int,
 			)
 		}
 	}
+	revokeConnectorCapabilityDetached(releaseCtx, r.connectorCapabilities, r.connectorCapabilityHash, r.namespace, r.name)
 	if r.client == nil {
 		return nil
 	}
@@ -179,6 +184,214 @@ type ThreadHistoryStore interface {
 	ListRecentCompletedThreadTurns(ctx context.Context, threadID, excludeTaskID string, limit int) ([]store.ThreadTurn, error)
 }
 
+// ConnectorCapabilityLifecycle manages connector gateway capability tokens and static binding lookups.
+type ConnectorCapabilityLifecycle interface {
+	ListConnectors(ctx context.Context, namespace string) ([]connectors.Connector, error)
+	ListBindings(ctx context.Context, namespace, targetType, targetID string) ([]connectors.Binding, error)
+	IssueCapability(ctx context.Context, in connectors.IssueCapabilityInput) (string, *connectors.Capability, error)
+	ActivateCapability(ctx context.Context, tokenHash []byte, sandboxUID string) error
+	RevokeCapability(ctx context.Context, tokenHash []byte) error
+	RevokeSandboxCapabilities(ctx context.Context, namespace, sandboxName, creationID string) error
+	SweepExpiredCapabilities(ctx context.Context) (int64, error)
+}
+
+const (
+	defaultConnectorGatewayURL = "http://buddy-connector-gateway.buddy-sandboxes-system.svc:8080"
+	connectorGatewayURLEnv     = "CONNECTOR_GATEWAY_URL"
+)
+
+func connectorGatewayURL() string {
+	if v := strings.TrimSpace(os.Getenv(connectorGatewayURLEnv)); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return defaultConnectorGatewayURL
+}
+
+func executionConnectorExpiry(plan agents.RunPlan) time.Time {
+	timeoutSec := plan.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = 600
+	}
+	verifySec := plan.VerificationTimeoutSeconds
+	if verifySec < 0 {
+		verifySec = 0
+	}
+	return time.Now().Add(time.Duration(timeoutSec+verifySec+1800) * time.Second)
+}
+
+func revokeConnectorCapabilityDetached(
+	ctx context.Context,
+	cs ConnectorCapabilityLifecycle,
+	tokenHash []byte,
+	namespace, sandboxName string,
+) {
+	if cs == nil || len(tokenHash) == 0 {
+		return
+	}
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseOperationTimeout)
+	defer cancel()
+	if err := cs.RevokeCapability(revokeCtx, tokenHash); err != nil {
+		slog.Warn("failed to revoke connector capability",
+			"namespace", namespace,
+			"sandbox", sandboxName,
+			"error", err,
+		)
+	}
+}
+
+func revokeSandboxConnectorCapabilitiesDetached(
+	ctx context.Context,
+	cs ConnectorCapabilityLifecycle,
+	namespace, sandboxName, creationID string,
+) {
+	if cs == nil || namespace == "" || sandboxName == "" {
+		return
+	}
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseOperationTimeout)
+	defer cancel()
+	if err := cs.RevokeSandboxCapabilities(revokeCtx, namespace, sandboxName, creationID); err != nil {
+		slog.Warn("failed to revoke sandbox connector capabilities",
+			"namespace", namespace,
+			"sandbox", sandboxName,
+			"creationID", creationID,
+			"error", err,
+		)
+	}
+}
+
+type resolvedConnectorBindings struct {
+	connectorIDs []string
+	slugs        []string
+}
+
+func (d *TaskDispatcher) resolveConnectorBindings(
+	ctx context.Context,
+	namespace, agentID, taskID, threadID, sandboxName string,
+) (resolvedConnectorBindings, error) {
+	d.mu.Lock()
+	cs := d.connectorStore
+	d.mu.Unlock()
+	if cs == nil || strings.TrimSpace(namespace) == "" {
+		return resolvedConnectorBindings{}, nil
+	}
+
+	targets := []struct {
+		targetType string
+		targetID   string
+	}{
+		{connectors.TargetTask, strings.TrimSpace(taskID)},
+		{connectors.TargetSandbox, strings.TrimSpace(sandboxName)},
+		{connectors.TargetThread, strings.TrimSpace(threadID)},
+		{connectors.TargetAgent, strings.TrimSpace(agentID)},
+	}
+	boundConnIDs := make(map[string]struct{})
+	for _, t := range targets {
+		if t.targetID == "" {
+			continue
+		}
+		bindings, err := cs.ListBindings(ctx, namespace, t.targetType, t.targetID)
+		if err != nil {
+			return resolvedConnectorBindings{}, fmt.Errorf("list connector bindings for %s %s: %w", t.targetType, t.targetID, err)
+		}
+		for _, b := range bindings {
+			if b.Enabled && b.ConnectorID != "" {
+				boundConnIDs[b.ConnectorID] = struct{}{}
+			}
+		}
+	}
+	if len(boundConnIDs) == 0 {
+		return resolvedConnectorBindings{}, nil
+	}
+
+	conns, err := cs.ListConnectors(ctx, namespace)
+	if err != nil {
+		return resolvedConnectorBindings{}, fmt.Errorf("list connectors for namespace %s: %w", namespace, err)
+	}
+	var ids []string
+	var slugs []string
+	for _, c := range conns {
+		if !c.Enabled {
+			continue
+		}
+		if _, ok := boundConnIDs[c.ID]; ok {
+			ids = append(ids, c.ID)
+			slugs = append(slugs, c.Slug)
+		}
+	}
+	slices.Sort(ids)
+	slices.Sort(slugs)
+	return resolvedConnectorBindings{
+		connectorIDs: ids,
+		slugs:        slugs,
+	}, nil
+}
+
+func (d *TaskDispatcher) issueConnectorCapabilityForSandbox(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
+	sbx *sandboxesv1alpha1.Sandbox,
+	creationID string,
+) ([]byte, error) {
+	d.mu.Lock()
+	cs := d.connectorStore
+	d.mu.Unlock()
+	if cs == nil || task == nil || exec == nil || sbx == nil {
+		return nil, nil
+	}
+	agentID := ""
+	if task.AgentID != nil {
+		agentID = strings.TrimSpace(*task.AgentID)
+	}
+	if agentID == "" && profile != nil {
+		agentID = profile.ID
+	}
+	threadID := ""
+	if task.ThreadID != nil {
+		threadID = strings.TrimSpace(*task.ThreadID)
+	}
+	resolved, err := d.resolveConnectorBindings(ctx, task.Namespace, agentID, task.ID, threadID, sbx.Name)
+	if err != nil {
+		return nil, fmt.Errorf("resolve connector bindings: %w", err)
+	}
+	if len(resolved.connectorIDs) == 0 {
+		return nil, nil
+	}
+
+	if sbx.Annotations == nil {
+		sbx.Annotations = make(map[string]string)
+	}
+	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
+	sbx.Spec.Network.AllowAPIBroker = true
+
+	rawToken, capRow, err := cs.IssueCapability(ctx, connectors.IssueCapabilityInput{
+		Namespace:    task.Namespace,
+		SandboxName:  sbx.Name,
+		CreationID:   creationID,
+		TaskID:       task.ID,
+		ExecutionID:  exec.ID,
+		AgentID:      agentID,
+		ThreadID:     threadID,
+		ConnectorIDs: resolved.connectorIDs,
+		ExpiresAt:    executionConnectorExpiry(*plan),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("issue connector capability: %w", err)
+	}
+	env := map[string]string{
+		"BUDDY_BROKER_URL":      connectorGatewayURL(),
+		"BUDDY_BROKER_TOKEN":    rawToken,
+		"BUDDY_CONNECTOR_SLUGS": strings.Join(resolved.slugs, ","),
+	}
+	if err := plan.SetProviderEnv(env); err != nil {
+		revokeConnectorCapabilityDetached(ctx, cs, capRow.TokenHash, task.Namespace, sbx.Name)
+		return nil, fmt.Errorf("set connector env: %w", err)
+	}
+	return capRow.TokenHash, nil
+}
+
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
 // and orphan sweeping.
 type TaskDispatcher struct {
@@ -191,6 +404,7 @@ type TaskDispatcher struct {
 	runnerFunc           TaskRunnerFunc
 	providerCredentials  credentials.ProviderCredentialPolicy
 	brokerCapabilities   credentials.ProviderCapabilityLifecycle
+	connectorStore       ConnectorCapabilityLifecycle
 	pollInterval         time.Duration
 	sweepInterval        time.Duration
 	orphanTimeout        time.Duration
@@ -294,6 +508,13 @@ func (d *TaskDispatcher) SetCredentials(creds credentials.ProviderCredentialPoli
 	defer d.mu.Unlock()
 	d.providerCredentials = creds
 	d.brokerCapabilities = caps
+}
+
+// SetConnectorStore sets the connector store used for binding resolution and capability lifecycle.
+func (d *TaskDispatcher) SetConnectorStore(cs ConnectorCapabilityLifecycle) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.connectorStore = cs
 }
 
 // SetHarnesses sets the harness reader used to resolve harnesses and record execution snapshots.
@@ -533,7 +754,20 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 			d.sweepExecutionSandboxes(ctx)
 			d.sweepWarmThreads(ctx)
 			d.sweepSchedules(ctx)
+			d.sweepConnectorCapabilities(ctx)
 		}
+	}
+}
+
+func (d *TaskDispatcher) sweepConnectorCapabilities(ctx context.Context) {
+	d.mu.Lock()
+	cs := d.connectorStore
+	d.mu.Unlock()
+	if cs == nil {
+		return
+	}
+	if _, err := cs.SweepExpiredCapabilities(ctx); err != nil {
+		slog.Warn("failed to sweep expired connector capabilities", "error", err)
 	}
 }
 
@@ -689,6 +923,7 @@ func (d *TaskDispatcher) cleanupOrphanSandbox(ctx context.Context, orphan store.
 			if d.brokerCapabilities != nil {
 				_ = d.brokerCapabilities.RevokeSandbox(ctx, orphan.Namespace, sbxName, cleanResourceID(orphan.ID))
 			}
+			revokeSandboxConnectorCapabilitiesDetached(ctx, d.connectorStore, orphan.Namespace, sbxName, cleanResourceID(orphan.ID))
 			if err := d.waitForSandboxDeleted(ctx, orphan.Namespace, sbxName); err != nil {
 				sandboxDeleted = false
 			}
@@ -990,6 +1225,7 @@ func (d *TaskDispatcher) cleanupBudgetExceededRunner(ctx context.Context, task *
 	if d.brokerCapabilities != nil {
 		_ = d.brokerCapabilities.RevokeSandbox(ctx, exec.Namespace, sbxName, cleanResourceID(exec.ID))
 	}
+	revokeSandboxConnectorCapabilitiesDetached(ctx, d.connectorStore, exec.Namespace, sbxName, cleanResourceID(exec.ID))
 	sandboxDeleted := true
 	if d.client != nil {
 		sbx := &sandboxesv1alpha1.Sandbox{}
@@ -1156,12 +1392,57 @@ func (d *TaskDispatcher) configureProviderCredentialsForSandbox(
 	return hash, nil
 }
 
+func (d *TaskDispatcher) revokeRunnerCapabilities(
+	ctx context.Context,
+	providerHash []byte,
+	connectorHash []byte,
+	namespace, sandboxName string,
+) {
+	if len(providerHash) > 0 && d.brokerCapabilities != nil {
+		_ = d.brokerCapabilities.Revoke(ctx, providerHash)
+	}
+	revokeConnectorCapabilityDetached(ctx, d.connectorStore, connectorHash, namespace, sandboxName)
+}
+
+func (d *TaskDispatcher) activateRunnerCapabilities(
+	ctx context.Context,
+	providerHash []byte,
+	connectorHash []byte,
+	sbx *sandboxesv1alpha1.Sandbox,
+) error {
+	if len(providerHash) > 0 && d.brokerCapabilities != nil {
+		if err := d.brokerCapabilities.Activate(ctx, providerHash, string(sbx.UID)); err != nil {
+			d.revokeRunnerCapabilities(ctx, providerHash, connectorHash, sbx.Namespace, sbx.Name)
+			_ = d.client.Delete(ctx, sbx)
+			return fmt.Errorf("unable to activate provider capability: %w", err)
+		}
+	}
+	if len(connectorHash) > 0 && d.connectorStore != nil {
+		if err := d.connectorStore.ActivateCapability(ctx, connectorHash, string(sbx.UID)); err != nil {
+			d.revokeRunnerCapabilities(ctx, providerHash, connectorHash, sbx.Namespace, sbx.Name)
+			_ = d.client.Delete(ctx, sbx)
+			return fmt.Errorf("unable to activate connector capability: %w", err)
+		}
+	}
+	return nil
+}
+
 func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 	ctx context.Context,
 	task *store.Task,
 	exec *store.Execution,
 	profile *store.Agent,
 	plan agents.RunPlan,
+) (RunnerInstance, error) {
+	return d.acquireDedicatedWorkspaceRunnerWithPlan(ctx, task, exec, profile, &plan)
+}
+
+func (d *TaskDispatcher) acquireDedicatedWorkspaceRunnerWithPlan(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
 ) (RunnerInstance, error) {
 	cleanExecID := cleanResourceID(exec.ID)
 	sbxName := fmt.Sprintf("sbx-%s", cleanExecID)
@@ -1210,30 +1491,34 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 		}
 	}
 
-	capabilityHash, err := d.configureProviderCredentialsForSandbox(ctx, task, exec, profile, plan, sbx, sbxName)
+	capabilityHash, err := d.configureProviderCredentialsForSandbox(ctx, task, exec, profile, *plan, sbx, sbxName)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := d.client.Create(ctx, sbx); err != nil && !k8serrors.IsAlreadyExists(err) {
+	creationID := cleanExecID
+	if sbx.Annotations != nil && sbx.Annotations[sandboxCreationIDAnnotation] != "" {
+		creationID = sbx.Annotations[sandboxCreationIDAnnotation]
+	}
+	connectorCapHash, err := d.issueConnectorCapabilityForSandbox(ctx, task, exec, profile, plan, sbx, creationID)
+	if err != nil {
 		if len(capabilityHash) > 0 && d.brokerCapabilities != nil {
 			_ = d.brokerCapabilities.Revoke(ctx, capabilityHash)
 		}
+		return nil, err
+	}
+
+	if err := d.client.Create(ctx, sbx); err != nil && !k8serrors.IsAlreadyExists(err) {
+		d.revokeRunnerCapabilities(ctx, capabilityHash, connectorCapHash, task.Namespace, sbxName)
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
 
-	if len(capabilityHash) > 0 && d.brokerCapabilities != nil {
-		if err := d.brokerCapabilities.Activate(ctx, capabilityHash, string(sbx.UID)); err != nil {
-			_ = d.brokerCapabilities.Revoke(ctx, capabilityHash)
-			_ = d.client.Delete(ctx, sbx)
-			return nil, fmt.Errorf("unable to activate provider capability: %w", err)
-		}
+	if err := d.activateRunnerCapabilities(ctx, capabilityHash, connectorCapHash, sbx); err != nil {
+		return nil, err
 	}
 
 	if err := d.store.BindExecutionRunner(ctx, exec.ID, "", sbxName); err != nil {
-		if len(capabilityHash) > 0 && d.brokerCapabilities != nil {
-			_ = d.brokerCapabilities.Revoke(context.Background(), capabilityHash)
-		}
+		d.revokeRunnerCapabilities(context.Background(), capabilityHash, connectorCapHash, task.Namespace, sbxName)
 		_ = d.client.Delete(context.Background(), sbx)
 		return nil, fmt.Errorf("bind execution runner: %w", err)
 	}
@@ -1247,9 +1532,7 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 	for {
 		select {
 		case <-waitCtx.Done():
-			if len(capabilityHash) > 0 && d.brokerCapabilities != nil {
-				_ = d.brokerCapabilities.Revoke(context.Background(), capabilityHash)
-			}
+			d.revokeRunnerCapabilities(context.Background(), capabilityHash, connectorCapHash, task.Namespace, sbxName)
 			_ = d.client.Delete(context.Background(), sbx)
 			return nil, fmt.Errorf("readiness timeout waiting for sandbox %s", sbxName)
 		case <-ticker.C:
@@ -1259,18 +1542,18 @@ func (d *TaskDispatcher) acquireDedicatedWorkspaceRunner(
 			}
 			if current.Status.Phase == sandboxesv1alpha1.SandboxPhaseRunning && current.Status.PodName != "" {
 				return &dedicatedSandboxRunner{
-					client:             d.client,
-					namespace:          task.Namespace,
-					name:               sbxName,
-					podName:            current.Status.PodName,
-					brokerCapabilities: d.brokerCapabilities,
-					capabilityHash:     capabilityHash,
+					client:                  d.client,
+					namespace:               task.Namespace,
+					name:                    sbxName,
+					podName:                 current.Status.PodName,
+					brokerCapabilities:      d.brokerCapabilities,
+					capabilityHash:          capabilityHash,
+					connectorCapabilities:   d.connectorStore,
+					connectorCapabilityHash: connectorCapHash,
 				}, nil
 			}
 			if current.Status.Phase == sandboxesv1alpha1.SandboxPhaseFailed {
-				if len(capabilityHash) > 0 && d.brokerCapabilities != nil {
-					_ = d.brokerCapabilities.Revoke(context.Background(), capabilityHash)
-				}
+				d.revokeRunnerCapabilities(context.Background(), capabilityHash, connectorCapHash, task.Namespace, sbxName)
 				_ = d.client.Delete(context.Background(), sbx)
 				return nil, fmt.Errorf("sandbox %s failed during startup", sbxName)
 			}
@@ -1288,12 +1571,12 @@ func (d *TaskDispatcher) acquireRunner(ctx context.Context, task *store.Task, ex
 	}
 	if task != nil && strings.TrimSpace(task.WorkspaceName) != "" {
 		d.preemptIdleWarmWorkspace(ctx, task.Namespace, task.WorkspaceName, "")
-		return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+		return d.acquireDedicatedWorkspaceRunnerWithPlan(ctx, task, exec, profile, plan)
 	}
 	if runner, used, err := d.acquirePoolScratchRunner(ctx, task, exec, profile, plan); used || err != nil {
 		return runner, err
 	}
-	return d.acquireDedicatedWorkspaceRunner(ctx, task, exec, profile, *plan)
+	return d.acquireDedicatedWorkspaceRunnerWithPlan(ctx, task, exec, profile, plan)
 }
 
 func (d *TaskDispatcher) resolveExecutionHarness(ctx context.Context, profile *store.Agent) (*agents.HarnessSpec, error) {

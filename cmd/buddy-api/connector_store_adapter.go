@@ -1,0 +1,290 @@
+package main
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/gateway"
+)
+
+type connectorStoreAdapter struct {
+	store *connectors.Store
+}
+
+func newConnectorStoreAdapter(store *connectors.Store) gateway.ConnectorStore {
+	if store == nil {
+		return nil
+	}
+	return &connectorStoreAdapter{store: store}
+}
+
+func (a *connectorStoreAdapter) CreateConnectorCredential(ctx context.Context, in gateway.CreateConnectorCredentialInput) (*gateway.ConnectorCredentialRecord, error) {
+	// Deliberately omit in.ID so connectors.Store owns ccred_ ID generation.
+	cred, err := a.store.CreateCredential(ctx, connectors.CreateCredentialInput{
+		Namespace:  in.Namespace,
+		Name:       in.Name,
+		AuthType:   in.AuthType,
+		HeaderName: in.HeaderName,
+		QueryParam: in.QueryParam,
+		Username:   in.Username,
+		Secret:     in.Value,
+		CreatedBy:  in.ActorUserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toGatewayCredentialRecord(cred), nil
+}
+
+func (a *connectorStoreAdapter) ListConnectorCredentials(ctx context.Context, namespace string) ([]gateway.ConnectorCredentialRecord, error) {
+	creds, err := a.store.ListCredentials(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.ConnectorCredentialRecord, 0, len(creds))
+	for i := range creds {
+		out = append(out, *toGatewayCredentialRecord(&creds[i]))
+	}
+	return out, nil
+}
+
+func (a *connectorStoreAdapter) UpdateConnectorCredential(ctx context.Context, namespace, id string, in gateway.UpdateConnectorCredentialInput) (*gateway.ConnectorCredentialRecord, error) {
+	cred, err := a.store.UpdateCredential(ctx, connectors.UpdateCredentialInput{
+		Namespace:  namespace,
+		ID:         id,
+		Name:       in.Name,
+		AuthType:   in.AuthType,
+		HeaderName: in.HeaderName,
+		QueryParam: in.QueryParam,
+		Username:   in.Username,
+		Secret:     in.Value,
+		UpdatedBy:  in.ActorUserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toGatewayCredentialRecord(cred), nil
+}
+
+func (a *connectorStoreAdapter) DeleteConnectorCredential(ctx context.Context, namespace, id string) error {
+	return a.store.DeleteCredential(ctx, namespace, id)
+}
+
+func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.CreateConnectorInput) (*gateway.ConnectorRecord, error) {
+	enabled := in.Enabled
+	rps := 0
+	if in.RateLimitRPS != nil {
+		rps = *in.RateLimitRPS
+	}
+	conn, err := a.store.CreateConnector(ctx, connectors.CreateConnectorInput{
+		Namespace:    in.Namespace,
+		Slug:         in.Slug,
+		DisplayName:  in.DisplayName,
+		Description:  in.Description,
+		UpstreamURL:  in.UpstreamURL,
+		CredentialID: in.CredentialID,
+		Enabled:      &enabled,
+		Rules:        in.Rules,
+		RateLimitRPS: rps,
+		CreatedBy:    in.ActorUserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toGatewayConnectorRecord(conn), nil
+}
+
+func (a *connectorStoreAdapter) ListConnectors(ctx context.Context, namespace string) ([]gateway.ConnectorRecord, error) {
+	conns, err := a.store.ListConnectors(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.ConnectorRecord, 0, len(conns))
+	for i := range conns {
+		out = append(out, *toGatewayConnectorRecord(&conns[i]))
+	}
+	return out, nil
+}
+
+func (a *connectorStoreAdapter) GetConnectorBySlug(ctx context.Context, namespace, slug string) (*gateway.ConnectorRecord, error) {
+	conn, err := a.store.GetConnector(ctx, namespace, slug)
+	if err != nil {
+		return nil, err
+	}
+	return toGatewayConnectorRecord(conn), nil
+}
+
+func (a *connectorStoreAdapter) UpdateConnector(ctx context.Context, namespace, slug string, in gateway.UpdateConnectorInput) (*gateway.ConnectorRecord, error) {
+	conn, err := a.store.UpdateConnector(ctx, connectors.UpdateConnectorInput{
+		Namespace:    namespace,
+		Slug:         slug,
+		DisplayName:  in.DisplayName,
+		Description:  in.Description,
+		UpstreamURL:  in.UpstreamURL,
+		CredentialID: in.CredentialID,
+		Enabled:      in.Enabled,
+		Rules:        in.Rules,
+		RateLimitRPS: in.RateLimitRPS,
+		UpdatedBy:    in.ActorUserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toGatewayConnectorRecord(conn), nil
+}
+
+func (a *connectorStoreAdapter) DeleteConnector(ctx context.Context, namespace, slug string) error {
+	return a.store.DeleteConnector(ctx, namespace, slug)
+}
+
+func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in gateway.CreateConnectorBindingInput) (*gateway.ConnectorBindingRecord, error) {
+	connectorID := strings.TrimSpace(in.ConnectorID)
+	connectorSlug := strings.TrimSpace(in.ConnectorSlug)
+	if connectorID == "" && connectorSlug != "" {
+		conn, err := a.store.GetConnector(ctx, in.Namespace, connectorSlug)
+		if err != nil {
+			return nil, err
+		}
+		connectorID = conn.ID
+		connectorSlug = conn.Slug
+	} else if connectorID != "" && connectorSlug == "" {
+		if conn, err := a.store.GetConnectorByID(ctx, in.Namespace, connectorID); err == nil {
+			connectorSlug = conn.Slug
+		}
+	}
+	b, err := a.store.CreateBinding(ctx, connectors.CreateBindingInput{
+		Namespace:   in.Namespace,
+		ConnectorID: connectorID,
+		TargetType:  in.TargetType,
+		TargetID:    in.TargetID,
+		Rules:       in.Rules,
+		CreatedBy:   in.ActorUserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &gateway.ConnectorBindingRecord{
+		ID:            b.ID,
+		Namespace:     b.Namespace,
+		ConnectorID:   b.ConnectorID,
+		ConnectorSlug: connectorSlug,
+		TargetType:    b.TargetType,
+		TargetID:      b.TargetID,
+		Rules:         b.Rules,
+		CreatedBy:     b.CreatedBy,
+		CreatedAt:     b.CreatedAt,
+	}, nil
+}
+
+func (a *connectorStoreAdapter) ListConnectorBindings(ctx context.Context, namespace string, filter gateway.ConnectorBindingFilter) ([]gateway.ConnectorBindingRecord, error) {
+	bindings, err := a.store.ListBindings(ctx, namespace, filter.TargetType, filter.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	slugByID := make(map[string]string)
+	if conns, err := a.store.ListConnectors(ctx, namespace); err == nil {
+		for _, c := range conns {
+			slugByID[c.ID] = c.Slug
+		}
+	}
+	out := make([]gateway.ConnectorBindingRecord, 0, len(bindings))
+	for _, b := range bindings {
+		out = append(out, gateway.ConnectorBindingRecord{
+			ID:            b.ID,
+			Namespace:     b.Namespace,
+			ConnectorID:   b.ConnectorID,
+			ConnectorSlug: slugByID[b.ConnectorID],
+			TargetType:    b.TargetType,
+			TargetID:      b.TargetID,
+			Rules:         b.Rules,
+			CreatedBy:     b.CreatedBy,
+			CreatedAt:     b.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *connectorStoreAdapter) DeleteConnectorBinding(ctx context.Context, namespace, id string) error {
+	return a.store.DeleteBinding(ctx, namespace, id)
+}
+
+func (a *connectorStoreAdapter) ListConnectorAuditEvents(ctx context.Context, namespace string, filter gateway.ConnectorAuditFilter) ([]gateway.ConnectorAuditEventRecord, error) {
+	page, err := a.store.ListAuditEvents(ctx, connectors.AuditEventFilter{
+		Namespace: namespace,
+		Slug:      filter.Slug,
+		TaskID:    filter.TaskID,
+		Decision:  filter.Decision,
+		Limit:     filter.Limit,
+		Cursor:    filter.Cursor,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.ConnectorAuditEventRecord, 0, len(page.Events))
+	for _, ev := range page.Events {
+		out = append(out, gateway.ConnectorAuditEventRecord{
+			ID:            strconv.FormatInt(ev.ID, 10),
+			Namespace:     ev.Namespace,
+			ConnectorSlug: ev.ConnectorSlug,
+			TaskID:        ev.TaskID,
+			ExecutionID:   ev.ExecutionID,
+			Method:        ev.Method,
+			Path:          ev.Path,
+			Decision:      ev.Decision,
+			StatusCode:    ev.StatusCode,
+			Reason:        ev.Reason,
+			CreatedAt:     ev.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func toGatewayCredentialRecord(c *connectors.Credential) *gateway.ConnectorCredentialRecord {
+	if c == nil {
+		return nil
+	}
+	return &gateway.ConnectorCredentialRecord{
+		ID:         c.ID,
+		Namespace:  c.Namespace,
+		Name:       c.Name,
+		AuthType:   c.AuthType,
+		HeaderName: c.HeaderName,
+		QueryParam: c.QueryParam,
+		Username:   c.Username,
+		KeyVersion: c.KeyVersion,
+		LastUsedAt: c.LastUsedAt,
+		CreatedBy:  c.CreatedBy,
+		UpdatedBy:  c.UpdatedBy,
+		CreatedAt:  c.CreatedAt,
+		UpdatedAt:  c.UpdatedAt,
+	}
+}
+
+func toGatewayConnectorRecord(c *connectors.Connector) *gateway.ConnectorRecord {
+	if c == nil {
+		return nil
+	}
+	var rateLimitRPS *int
+	if c.RateLimitRPS > 0 {
+		v := c.RateLimitRPS
+		rateLimitRPS = &v
+	}
+	return &gateway.ConnectorRecord{
+		ID:           c.ID,
+		Namespace:    c.Namespace,
+		Slug:         c.Slug,
+		DisplayName:  c.DisplayName,
+		Description:  c.Description,
+		UpstreamURL:  c.UpstreamURL,
+		CredentialID: c.CredentialID,
+		Rules:        c.Rules,
+		Enabled:      c.Enabled,
+		RateLimitRPS: rateLimitRPS,
+		CreatedBy:    c.CreatedBy,
+		UpdatedBy:    c.UpdatedBy,
+		CreatedAt:    c.CreatedAt,
+		UpdatedAt:    c.UpdatedAt,
+	}
+}
