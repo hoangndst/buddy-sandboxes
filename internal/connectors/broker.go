@@ -197,6 +197,12 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	copyResponseHeaders(w.Header(), resp.Header)
 	if shouldScrubErrorResponse(resp.StatusCode, authType, secretsToScrub) {
+		if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+			w.Header().Del("Content-Encoding")
+			w.Header().Del("Content-Length")
+			writeJSONError(w, resp.StatusCode, "upstream error")
+			return
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBodyBytes))
 		scrubbedBody := []byte(ScrubSecrets(string(body), secretsToScrub))
 		w.Header().Del("Content-Length")
@@ -413,6 +419,9 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 	}
 
 	copyAllowedHeaders(outReq.Header, r.Header)
+	if authType == AuthPathToken || authType == AuthQuery {
+		outReq.Header.Set("Accept-Encoding", "identity")
+	}
 	outReq.Host = upstreamURL.Host
 	if secret != nil {
 		injectAuthHeader(outReq, *secret)

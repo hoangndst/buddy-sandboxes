@@ -774,6 +774,89 @@ func TestBrokerPathTokenForwardingAndScrubbing(t *testing.T) {
 	})
 }
 
+func TestBrokerCompressedErrorBodyFailClosed(t *testing.T) {
+	const (
+		rawSecret         = "123456:ABC-DEF_ghi/jkl"
+		compressedPayload = "fake-gzip-bytes-with-secret-marker"
+	)
+	for _, tc := range []struct {
+		name       string
+		authType   string
+		upURL      string
+		queryParam string
+	}{
+		{"path_token", AuthPathToken, "https://api.telegram.org/bot{token}", ""},
+		{"query", AuthQuery, "https://api.example.com", "api_key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenAcceptEncoding string
+			broker := NewBroker(BrokerConfig{
+				Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1"}},
+				Resolver: fakeResolver{
+					conn: Connector{
+						ID:           "c1",
+						Namespace:    "ns1",
+						Slug:         "svc",
+						UpstreamURL:  tc.upURL,
+						CredentialID: "cred1",
+						Enabled:      true,
+						Rules:        []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+					},
+					binding: Binding{
+						ID:          "b1",
+						Namespace:   "ns1",
+						ConnectorID: "c1",
+						Enabled:     true,
+						Rules:       []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+					},
+				},
+				Secrets: fakeSecrets{secret: CredentialSecret{AuthType: tc.authType, QueryParam: tc.queryParam, Value: rawSecret}},
+				Audit:   &fakeAudit{},
+				TransportFactory: func(string) http.RoundTripper {
+					return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						seenAcceptEncoding = r.Header.Get("Accept-Encoding")
+						return &http.Response{
+							StatusCode: http.StatusBadRequest,
+							Header: http.Header{
+								"Content-Type":     []string{"application/json"},
+								"Content-Encoding": []string{"gzip"},
+								"Content-Length":   []string{"999"},
+							},
+							Body: io.NopCloser(strings.NewReader(compressedPayload)),
+						}, nil
+					})
+				},
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/c/svc/check", nil)
+			req.RequestURI = "/c/svc/check"
+			req.Header.Set("Accept-Encoding", "gzip, br")
+			rec := httptest.NewRecorder()
+			broker.ServeHTTP(rec, req)
+
+			if seenAcceptEncoding != "identity" {
+				t.Fatalf("outbound Accept-Encoding = %q, want identity", seenAcceptEncoding)
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("got status %d, want 400", rec.Code)
+			}
+			if rec.Header().Get("Content-Encoding") != "" {
+				t.Fatalf("expected Content-Encoding stripped, got %q", rec.Header().Get("Content-Encoding"))
+			}
+			if rec.Header().Get("Content-Length") != "" {
+				t.Fatalf("expected Content-Length stripped, got %q", rec.Header().Get("Content-Length"))
+			}
+			body := rec.Body.String()
+			if strings.Contains(body, compressedPayload) {
+				t.Fatalf("compressed body leaked: %s", body)
+			}
+			if !strings.Contains(body, `"upstream error"`) {
+				t.Fatalf("expected safe upstream error body, got %s", body)
+			}
+		})
+	}
+}
+
 func TestScrubSecretsEncodedVariants(t *testing.T) {
 	raw := "123456:ABC/DEF+ghi jkl"
 	in := "raw=" + raw + " path=" + url.PathEscape(raw) + " query=" + url.QueryEscape(raw) + " lower=" + strings.ToLower(url.PathEscape(raw))
