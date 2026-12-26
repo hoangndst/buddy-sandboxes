@@ -127,6 +127,10 @@ func main() {
 	}
 
 	connStore := connectors.NewStore(database.Pool, keySet)
+	// AllowsSandbox is intentionally unset: this data-plane pod runs with
+	// automountServiceAccountToken=false and zero Kubernetes RBAC. Capability
+	// revocation is driven by buddy-api's sandbox watcher revoking active rows
+	// in Postgres on sandbox invalidation, delete, or execution completion.
 	broker := connectors.NewBroker(connectors.BrokerConfig{
 		Authenticator:    connStore,
 		Resolver:         connStore,

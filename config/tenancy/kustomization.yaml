@@ -2,8 +2,29 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
 - ../local-gateway
+- ../connector-gateway
 - resources.yaml
 patches:
+- target:
+    kind: Deployment
+    name: buddy-connector-gateway
+  patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: buddy-connector-gateway
+      namespace: buddy-sandboxes-system
+    spec:
+      template:
+        spec:
+          containers:
+          - name: connector-gateway
+            env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: buddy-api-runtime
+                  key: url
 - target:
     kind: Deployment
     name: buddy-api

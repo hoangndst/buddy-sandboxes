@@ -940,14 +940,24 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 		tcpProto := corev1.ProtocolTCP
 		egressRules = append(egressRules, networkingv1.NetworkPolicyEgressRule{
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcpProto, Port: &brokerPort}},
-			To: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-					"kubernetes.io/metadata.name": "buddy-sandboxes-system",
-				}},
-				PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-					"app.kubernetes.io/name": "buddy-api",
-				}},
-			}},
+			To: []networkingv1.NetworkPolicyPeer{
+				{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+					}},
+					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+						"app.kubernetes.io/name": "buddy-api",
+					}},
+				},
+				{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+					}},
+					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+						"app.kubernetes.io/name": "buddy-connector-gateway",
+					}},
+				},
+			},
 		})
 	}
 	if usesGitCredentialBroker(sandbox) {

@@ -18,6 +18,9 @@ spec:
     - namespaceSelector:
         matchLabels:
           sandboxes.buddy.io/tenant: enabled
+      podSelector:
+        matchLabels:
+          sandboxes.buddy.io/api-broker: "true"
     ports:
     - protocol: TCP
       port: 8080

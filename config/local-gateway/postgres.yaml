@@ -107,6 +107,9 @@ spec:
     - podSelector:
         matchLabels:
           app.kubernetes.io/name: buddy-api-migrate
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: buddy-connector-gateway
     ports:
     - protocol: TCP
       port: 5432
