@@ -590,10 +590,21 @@ func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
 		if now.Sub(*exec.CompletedAt) < executionSandboxGracePeriod {
 			continue
 		}
-		if exec.Status == statusSucceeded {
-			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
-				slog.Warn("failed to delete leaked succeeded execution sandbox",
+		if d.brokerCapabilities != nil {
+			if revokeErr := d.brokerCapabilities.RevokeSandbox(ctx, sbx.Namespace, sbx.Name, cleanResourceID(execID)); revokeErr != nil {
+				slog.Warn("failed to revoke broker capability for leaked execution sandbox",
 					"executionId", execID,
+					"namespace", sbx.Namespace,
+					"sandbox", sbx.Name,
+					"error", revokeErr,
+				)
+			}
+		}
+		if exec.Status == statusSucceeded || exec.Status == statusBudgetExceeded {
+			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				slog.Warn("failed to delete leaked terminal execution sandbox",
+					"executionId", execID,
+					"status", exec.Status,
 					"namespace", sbx.Namespace,
 					"sandbox", sbx.Name,
 					"error", err,

@@ -32,9 +32,10 @@ func (c *conflictOncePatchClient) Patch(ctx context.Context, obj client.Object, 
 }
 
 type stubRevokeCapability struct {
-	revoked      bool
-	ctxErrAtCall error
-	revokeErr    error
+	revoked        bool
+	ctxErrAtCall   error
+	revokeErr      error
+	revokedSandbox []string
 }
 
 func (s *stubRevokeCapability) IssuePending(context.Context, string, string, string, string, string, string, time.Time, []string) (string, []byte, error) {
@@ -46,7 +47,8 @@ func (s *stubRevokeCapability) Revoke(ctx context.Context, _ []byte) error {
 	s.ctxErrAtCall = ctx.Err()
 	return s.revokeErr
 }
-func (s *stubRevokeCapability) RevokeSandbox(context.Context, string, string, string) error {
+func (s *stubRevokeCapability) RevokeSandbox(_ context.Context, _, sbxName, _ string) error {
+	s.revokedSandbox = append(s.revokedSandbox, sbxName)
 	return nil
 }
 
@@ -148,24 +150,27 @@ func TestSweepExecutionSandboxesCleansExpiredAndLeaked(t *testing.T) {
 	expired := mkSbx("sbx-expired", "exec-expired", true, past.Format(time.RFC3339))
 	unexpired := mkSbx("sbx-unexpired", "exec-unexpired", true, future.Format(time.RFC3339))
 	leakedSucceeded := mkSbx("sbx-leaked-ok", "exec-ok", false, "")
+	leakedBudget := mkSbx("sbx-leaked-budget", "exec-budget", false, "")
 	leakedFailed := mkSbx("sbx-leaked-fail", "exec-fail", false, "")
 	recentFailed := mkSbx("sbx-recent-fail", "exec-recent", false, "")
 	stillRunning := mkSbx("sbx-running", "exec-running", false, "")
 
 	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(expired, unexpired, leakedSucceeded, leakedFailed, recentFailed, stillRunning).
+		WithObjects(expired, unexpired, leakedSucceeded, leakedBudget, leakedFailed, recentFailed, stillRunning).
 		Build()
 
 	st := &stubSweepExecutionStore{
 		executions: map[string]*store.Execution{
 			"exec-ok":      {ID: "exec-ok", Status: statusSucceeded, CompletedAt: &past},
+			"exec-budget":  {ID: "exec-budget", Status: statusBudgetExceeded, CompletedAt: &past},
 			"exec-fail":    {ID: "exec-fail", Status: statusFailed, CompletedAt: &past},
 			"exec-recent":  {ID: "exec-recent", Status: statusFailed, CompletedAt: &recent},
 			"exec-running": {ID: "exec-running", Status: "running"},
 		},
 	}
 
-	d := &TaskDispatcher{client: c, store: st}
+	capSvc := &stubRevokeCapability{}
+	d := &TaskDispatcher{client: c, store: st, brokerCapabilities: capSvc}
 	d.sweepExecutionSandboxes(context.Background())
 
 	exists := func(name string) (*sandboxesv1alpha1.Sandbox, bool) {
@@ -189,6 +194,12 @@ func TestSweepExecutionSandboxesCleansExpiredAndLeaked(t *testing.T) {
 	if _, ok := exists("sbx-leaked-ok"); ok {
 		t.Fatal("expected leaked succeeded sandbox to be deleted")
 	}
+	if _, ok := exists("sbx-leaked-budget"); ok {
+		t.Fatal("expected leaked budget-exceeded sandbox to be deleted")
+	}
+	if len(capSvc.revokedSandbox) != 3 {
+		t.Fatalf("expected RevokeSandbox called for 3 leaked terminal sandboxes, got %v", capSvc.revokedSandbox)
+	}
 	gotFail, ok := exists("sbx-leaked-fail")
 	if !ok || !gotFail.Spec.Suspend || gotFail.Annotations[retainedForDebugAnnotation] != queryTrue {
 		t.Fatalf("expected leaked failed sandbox to be suspended with retained-for-debug, got ok=%v sbx=%+v", ok, gotFail)
@@ -200,5 +211,59 @@ func TestSweepExecutionSandboxesCleansExpiredAndLeaked(t *testing.T) {
 	gotRun, ok := exists("sbx-running")
 	if !ok || gotRun.Spec.Suspend {
 		t.Fatalf("expected active running sandbox to remain untouched, got ok=%v suspend=%v", ok, gotRun != nil && gotRun.Spec.Suspend)
+	}
+}
+
+func TestWarmAndPoolRunnerReleaseIgnoreCancelledCtx(t *testing.T) {
+	scheme := newReleaseTestScheme(t)
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	warmCap := &stubRevokeCapability{revokeErr: errors.New("transient")}
+	warm := &warmThreadRunner{
+		namespace:          "ns-a",
+		name:               "sbx-warm-1",
+		brokerCapabilities: warmCap,
+		capabilityHash:     []byte("warm-hash"),
+	}
+	if err := warm.Release(cancelledCtx, 1, 1, true); err != nil {
+		t.Fatalf("warmThreadRunner.Release failed: %v", err)
+	}
+	if !warmCap.revoked || warmCap.ctxErrAtCall != nil {
+		t.Fatalf("expected warm revoke with uncancelled ctx, got revoked=%v ctxErr=%v", warmCap.revoked, warmCap.ctxErrAtCall)
+	}
+
+	lease := &sandboxesv1alpha1.SandboxLease{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ns-a",
+			Name:      "lease-1",
+		},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(lease).Build()
+	wrapped := &conflictOncePatchClient{Client: base, conflictsLeft: 1}
+	poolCap := &stubRevokeCapability{}
+	pool := &poolScratchRunner{
+		client:             wrapped,
+		namespace:          "ns-a",
+		name:               "sbx-pool-1",
+		leaseName:          "lease-1",
+		brokerCapabilities: poolCap,
+		capabilityHash:     []byte("pool-hash"),
+	}
+	if err := pool.Release(cancelledCtx, 1, 1, true); err != nil {
+		t.Fatalf("poolScratchRunner.Release failed: %v", err)
+	}
+	if !poolCap.revoked || poolCap.ctxErrAtCall != nil {
+		t.Fatalf("expected pool revoke with uncancelled ctx, got revoked=%v ctxErr=%v", poolCap.revoked, poolCap.ctxErrAtCall)
+	}
+	if wrapped.patchCalls != 2 {
+		t.Fatalf("expected 2 lease patch attempts (1 conflict + 1 retry), got %d", wrapped.patchCalls)
+	}
+	gotLease := &sandboxesv1alpha1.SandboxLease{}
+	if err := base.Get(context.Background(), client.ObjectKey{Namespace: "ns-a", Name: "lease-1"}, gotLease); err != nil {
+		t.Fatalf("get updated lease: %v", err)
+	}
+	if !gotLease.Spec.Released {
+		t.Fatal("expected SandboxLease.Spec.Released=true")
 	}
 }
