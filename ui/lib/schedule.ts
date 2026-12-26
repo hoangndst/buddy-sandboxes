@@ -100,28 +100,52 @@ export type ScheduleRun = {
   usedCostCents?: number;
 };
 
-const chicagoDateTime = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Chicago",
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  second: "2-digit",
-  timeZoneName: "short",
-});
+const activeRunStatuses = new Set([
+  "pending",
+  "queued",
+  "starting",
+  "scheduled",
+  "running",
+  "waiting_for_input",
+  "waiting_for_input_detached",
+  "verifying",
+  "waking",
+]);
 
-export function formatChicagoDateTime(iso: string | null | undefined): string {
+export function resolveScheduleTimeZone(timezone?: string | null): string {
+  const value = timezone?.trim();
+  if (!value) return "UTC";
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date());
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
+
+export function formatScheduleDateTime(iso: string | null | undefined, timezone?: string | null): string {
   if (!iso) return "";
   const time = Date.parse(iso);
   if (!Number.isFinite(time)) return "";
-  return chicagoDateTime.format(time);
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: resolveScheduleTimeZone(timezone),
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  }).format(time);
 }
 
-export function formatRunDuration(startedAt: string, completedAt?: string | null): string {
+export function formatRunDuration(startedAt: string, completedAt?: string | null, status?: string | null): string {
   const start = Date.parse(startedAt);
   if (!Number.isFinite(start)) return "";
-  if (!completedAt) return "In progress";
+  if (!completedAt) {
+    const normalized = status?.trim().toLowerCase() ?? "";
+    return !normalized || activeRunStatuses.has(normalized) ? "In progress" : "";
+  }
   const end = Date.parse(completedAt);
   if (!Number.isFinite(end) || end < start) return "";
   const ms = end - start;

@@ -13,6 +13,7 @@ import {
 } from "@phosphor-icons/react/dist/ssr";
 import type { SandboxDiagnosticsResponse } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
 import { CopyButton } from "@/components/copy-button";
+import { EventMessage } from "@/components/event-message";
 import { LocalTime } from "@/components/local-time";
 import { Button } from "@/components/ui/button";
 import {
@@ -105,16 +106,6 @@ type Sandbox = {
   network?: Network;
   mcpServers?: Array<{ name: string; image: string; port?: number }>;
 };
-
-function EventMessage({ value }: { value?: string }) {
-  if (!value) return null;
-  return value.split(/([/\-])/).map((part, index) => (
-    <Fragment key={`${part}-${index}`}>
-      {part}
-      {part === "/" || part === "-" ? <wbr /> : null}
-    </Fragment>
-  ));
-}
 
 export async function generateMetadata({
   params,

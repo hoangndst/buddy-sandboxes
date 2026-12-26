@@ -1,7 +1,7 @@
 "use client";
 
 import { TextSkeleton } from "@/components/loading-content";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,16 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { isHtmlResponse, readGatewayError } from "@/lib/gateway-error";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { toast } from "@/components/ui/toast";
-
-function EventMessage({ value }: { value?: string }) {
-  if (!value) return null;
-  return value.split(/([/\-])/).map((part, index) => (
-    <Fragment key={`${part}-${index}`}>
-      {part}
-      {part === "/" || part === "-" ? <wbr /> : null}
-    </Fragment>
-  ));
-}
+import { EventMessage } from "@/components/event-message";
 
 export type ContainerDiagnostic = {
   name: string;

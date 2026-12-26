@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ClockIcon } from "@phosphor-icons/react";
 import { LoadError } from "@/components/load-error";
@@ -28,8 +28,9 @@ import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import {
   describeCron,
-  formatChicagoDateTime,
   formatRunDuration,
+  formatScheduleDateTime,
+  resolveScheduleTimeZone,
   type Schedule,
   type ScheduleRun,
 } from "@/lib/schedule";
@@ -61,6 +62,8 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
   const [status, setStatus] = useState("all");
   const [error, setError] = useState("");
   const [agentName, setAgentName] = useState(schedule.agentId);
+  const loadController = useRef<AbortController | null>(null);
+  const timeZone = resolveScheduleTimeZone(schedule.timezone);
 
   const load = useCallback(
     async (cursor: string, statusFilter: string, signal?: AbortSignal) => {
@@ -82,18 +85,25 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
     [schedule.id],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void Promise.resolve()
-      .then(() => load(cursors[cursors.length - 1] ?? "", status, controller.signal))
-      .catch((cause) => {
+  const startLoad = useCallback(
+    (cursor: string, statusFilter: string) => {
+      loadController.current?.abort();
+      const controller = new AbortController();
+      loadController.current = controller;
+      void load(cursor, statusFilter, controller.signal).catch((cause) => {
         if (!controller.signal.aborted) {
           setRuns(undefined);
           setError(cause instanceof Error ? cause.message : String(cause));
         }
       });
-    return () => controller.abort();
-  }, [cursors, load, status]);
+    },
+    [load],
+  );
+
+  useEffect(() => {
+    startLoad(cursors[cursors.length - 1] ?? "", status);
+    return () => loadController.current?.abort();
+  }, [cursors, startLoad, status]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -112,9 +122,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
   const retry = () => {
     setError("");
     setRuns(undefined);
-    void load(cursors[cursors.length - 1] ?? "", status).catch((cause) => {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    });
+    startLoad(cursors[cursors.length - 1] ?? "", status);
   };
 
   const hasFilter = status !== "all";
@@ -160,13 +168,13 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
             <div className="flex items-start justify-between gap-3 sm:flex-col sm:justify-start">
               <dt className="text-muted-foreground">Next run</dt>
               <dd className="min-w-0 wrap-anywhere">
-                {schedule.suspended ? "Paused" : formatChicagoDateTime(schedule.nextRunAt) || "-"}
+                {schedule.suspended ? "Paused" : formatScheduleDateTime(schedule.nextRunAt, timeZone) || "-"}
               </dd>
             </div>
             <div className="flex items-start justify-between gap-3 sm:flex-col sm:justify-start">
               <dt className="text-muted-foreground">Last run</dt>
               <dd className="min-w-0 wrap-anywhere">
-                {schedule.lastRunAt ? formatChicagoDateTime(schedule.lastRunAt) : "Never"}
+                {schedule.lastRunAt ? formatScheduleDateTime(schedule.lastRunAt, timeZone) : "Never"}
               </dd>
             </div>
             {schedule.lastTaskId ? (
@@ -202,7 +210,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                 <span className="ml-2 font-mono text-xs font-normal tabular-nums text-muted-foreground">{total}</span>
               ) : null}
             </h2>
-            <p className="text-xs text-muted-foreground">Times shown in America/Chicago.</p>
+            <p className="text-xs text-muted-foreground">Times shown in {timeZone}.</p>
           </div>
           <Select
             items={statusItems}
@@ -265,9 +273,9 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                 </TableHeader>
                 <TableBody>
                   {runs.map((run) => {
-                    const started = formatChicagoDateTime(run.createdAt);
-                    const completed = formatChicagoDateTime(run.completedAt);
-                    const duration = formatRunDuration(run.createdAt, run.completedAt);
+                    const started = formatScheduleDateTime(run.createdAt, timeZone);
+                    const completed = formatScheduleDateTime(run.completedAt, timeZone);
+                    const duration = formatRunDuration(run.createdAt, run.completedAt, run.status);
                     return (
                       <TableRow key={run.id}>
                         <TableCell className="min-w-0 whitespace-normal">
