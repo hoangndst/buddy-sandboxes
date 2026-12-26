@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buddy-connector-gateway
+  namespace: buddy-sandboxes-system
+  labels:
+    app.kubernetes.io/name: buddy-connector-gateway
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buddy-connector-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buddy-connector-gateway
+    spec:
+      serviceAccountName: buddy-connector-gateway
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: connector-gateway
+        image: buddy-connector-gateway:local
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8080
+          protocol: TCP
+        env:
+        - name: LISTEN_ADDR
+          value: ":8080"
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: buddy-api-database
+              key: url
+        - name: CREDENTIAL_KEYS_PATH
+          value: /var/run/buddy/encryption/keys.json
+        - name: CREDENTIAL_ACTIVE_KEY_VERSION
+          value: "1"
+        - name: RATE_LIMIT_RPS
+          value: "20"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65532
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: connector-encryption-keys
+          mountPath: /var/run/buddy/encryption
+          readOnly: true
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 2
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 1
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+      volumes:
+      - name: connector-encryption-keys
+        secret:
+          secretName: buddy-api-provider-encryption
+          items:
+          - key: keys.json
+            path: keys.json

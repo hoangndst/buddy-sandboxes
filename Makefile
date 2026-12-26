@@ -188,6 +188,10 @@ docker-build: ## Build docker image with the manager.
 docker-build-buddy-api: ## Build the buddy-api gateway image.
 	$(CONTAINER_TOOL) build -f images/buddy-api/Dockerfile -t ${IMG} .
 
+.PHONY: docker-build-buddy-connector-gateway
+docker-build-buddy-connector-gateway: ## Build the buddy-connector-gateway image.
+	$(CONTAINER_TOOL) build -f images/buddy-connector-gateway/Dockerfile -t ${IMG} .
+
 .PHONY: docker-build-git-init
 docker-build-git-init: ## Build the Git init image with the credential transport dependency.
 	$(CONTAINER_TOOL) build -f images/git-init/Dockerfile -t ${IMG} .

@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: buddy-connector-gateway
+  namespace: buddy-sandboxes-system
+  labels:
+    app.kubernetes.io/name: buddy-connector-gateway
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: buddy-connector-gateway
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+    protocol: TCP
