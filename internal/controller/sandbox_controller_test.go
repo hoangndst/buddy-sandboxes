@@ -1626,9 +1626,11 @@ var _ = Describe("Sandbox Controller", func() {
 			brokerRule := netpol.Spec.Egress[2]
 			Expect(brokerRule.Ports).To(HaveLen(1))
 			Expect(brokerRule.Ports[0].Port.IntVal).To(Equal(int32(8080)))
-			Expect(brokerRule.To).To(HaveLen(1))
+			Expect(brokerRule.To).To(HaveLen(2))
 			Expect(brokerRule.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
 			Expect(brokerRule.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-api"))
+			Expect(brokerRule.To[1].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
+			Expect(brokerRule.To[1].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-connector-gateway"))
 			gitBrokerRule := netpol.Spec.Egress[3]
 			Expect(gitBrokerRule.Ports).To(HaveLen(1))
 			Expect(gitBrokerRule.Ports[0].Port.IntVal).To(Equal(int32(8080)))

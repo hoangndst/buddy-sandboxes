@@ -247,19 +247,22 @@ gateway-migrate: ## Run the buddy-api schema migration Job in the current Kubern
 	$(KUBECTL) wait --for=condition=complete job/buddy-api-migrate -n buddy-sandboxes-system --timeout=180s
 
 .PHONY: gateway-deploy
-gateway-deploy: ## Build and deploy buddy-api plus local PostgreSQL to the active cluster.
+gateway-deploy: ## Build and deploy buddy-api, buddy-connector-gateway, and local PostgreSQL to the active cluster.
 	$(CONTAINER_TOOL) build -f images/buddy-api/Dockerfile -t buddy-api:local .
+	$(CONTAINER_TOOL) build -f images/buddy-connector-gateway/Dockerfile -t buddy-connector-gateway:local .
 	$(CONTAINER_TOOL) build -f images/git-init/Dockerfile -t buddy-git-init:local .
 	kind load docker-image buddy-api:local --name dell-cluster
+	kind load docker-image buddy-connector-gateway:local --name dell-cluster
 	kind load docker-image buddy-git-init:local --name dell-cluster
 	@settings="$$($(KUBECTL) get configmap buddy-tenant-settings -n buddy-sandboxes-system --ignore-not-found -o name)" || exit 1; \
 	if [ -n "$$settings" ]; then \
 		$(KUBECTL) apply -f config/tenancy/admission.yaml && $(KUBECTL) apply -k config/tenancy; \
 	else \
-		$(KUBECTL) apply -k config/local-gateway; \
+		$(KUBECTL) apply -k config/local-gateway && $(KUBECTL) apply -k config/connector-gateway; \
 	fi
 	$(KUBECTL) rollout status statefulset/buddy-postgres -n buddy-sandboxes-system --timeout=180s
 	$(MAKE) gateway-migrate
+	$(KUBECTL) rollout status deployment/buddy-connector-gateway -n buddy-sandboxes-system --timeout=120s
 	$(KUBECTL) rollout restart deployment/buddy-api -n buddy-sandboxes-system
 	$(KUBECTL) rollout status deployment/buddy-api -n buddy-sandboxes-system --timeout=180s
 
