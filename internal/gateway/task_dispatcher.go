@@ -369,8 +369,11 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 				kind = connectors.KindHTTP
 			}
 			proxyURL := baseURL + "/c/" + c.Slug
-			if kind == connectors.KindMCP {
+			switch kind {
+			case connectors.KindMCP:
 				proxyURL = baseURL + "/mcp/" + c.Slug
+			case connectors.KindGit:
+				proxyURL = baseURL + "/git/" + c.Slug
 			}
 			entries = append(entries, ConnectorIndexEntry{
 				Slug:        c.Slug,

@@ -9,7 +9,7 @@ Connector traffic is split across three components with distinct trust boundarie
 | Component | Role | Responsibilities |
 | --- | --- | --- |
 | `buddy-api` | Control plane | Manages connector credentials, connector definitions, bindings, and audit event queries. Encrypts secrets at rest with envelope keyset encryption (AAD bound to `namespace` and `credentialId`). Issues and revokes short-lived sandbox capability tokens tied to a sandbox creation ID and UID. |
-| `buddy-connector-gateway` | Data plane | Standalone HTTP proxy serving `/c/<slug>/<upstream-path>` for HTTP connectors and `/mcp/<slug>` for remote Streamable HTTP MCP connectors. Validates capability tokens, resolves matching connector and binding records, enforces default-deny policies (`rules` for HTTP, `allowedTools` for MCP), isolates `Mcp-Session-Id` per execution in PostgreSQL, injects outbound credentials, enforces per-connector rate limits, writes fail-closed audit events, and forwards requests to validated public HTTPS upstreams. |
+| `buddy-connector-gateway` | Data plane | Standalone HTTP proxy serving `/c/<slug>/<upstream-path>` for HTTP connectors, `/mcp/<slug>` for remote Streamable HTTP MCP connectors, and `/git/<slug>/<repo-path>` for Smart-HTTP Git connectors. Validates capability tokens, resolves matching connector and binding records, enforces default-deny policies (`rules` for HTTP and Git, `allowedTools` for MCP), isolates `Mcp-Session-Id` per execution in PostgreSQL, injects outbound credentials, enforces per-connector rate limits, writes fail-closed audit events, and forwards requests to validated public HTTPS upstreams. |
 | `buddy-egress-gateway` | Network egress boundary | Controls general outbound HTTP/HTTPS egress from sandbox pods based on sandbox network policy and domain allowlists. Independent from authenticated connector proxying; connector requests route directly to `buddy-connector-gateway` over cluster-internal networking when `spec.network.allowAPIBroker` is enabled. |
 
 ```mermaid
@@ -25,10 +25,10 @@ flowchart LR
 ### Request Security Model
 
 - Upstream URLs must use `https` on port `443` with a public fully qualified DNS hostname. Raw IP literals, userinfo, query strings, fragments, and internal suffixes (`.local`, `.internal`, `.svc`, `.cluster.local`, `.localhost`, `.arpa`, `.home.arpa`) are rejected.
-- Request paths must start with `/c/<slug>/` for HTTP connectors or match `/mcp/<slug>` exactly (no extra segments or trailing slash) for MCP connectors. Encoded slashes (`%2f`, `%5c`), dot segments (`.` or `..`), backslashes, double slashes, control characters, and fragments are rejected.
-- Calling `/mcp/<slug>` against an `http` connector or `/c/<slug>/*` against an `mcp` connector returns `403 Forbidden` and writes an audit event with `reason: "connector_kind_mismatch"`.
+- Request paths must start with `/c/<slug>/` for HTTP connectors, match `/mcp/<slug>` exactly (no extra segments or trailing slash) for MCP connectors, or match a Smart-HTTP Git endpoint under `/git/<slug>/<repo>` (`GET /<repo>/info/refs?service=git-upload-pack|git-receive-pack`, `POST /<repo>/git-upload-pack`, `POST /<repo>/git-receive-pack`) for Git connectors. Encoded slashes (`%2f`, `%5c`), dot segments (`.` or `..`), backslashes, double slashes, control characters, and fragments are rejected.
+- Calling a connector through the wrong route prefix (`/c/`, `/mcp/`, or `/git/`) returns `403 Forbidden` and writes an audit event with `reason: "connector_kind_mismatch"`.
 - Outbound redirects are disabled (`http.ErrUseLastResponse`) so injected credentials are never forwarded to a redirect target.
-- Only an explicit allowlist of request headers is forwarded upstream: `Accept`, `Accept-Encoding` (forced to `identity` on `/mcp/`), `Content-Type`, `User-Agent`, `If-None-Match`, `If-Modified-Since`, and `X-Request-Id`. On `/mcp/`, `Mcp-Protocol-Version`, verified `Mcp-Session-Id`, and validated `Last-Event-ID` (on `GET`) are also forwarded.
+- Only an explicit allowlist of request headers is forwarded upstream: `Accept`, `Accept-Encoding` (forced to `identity` on `/mcp/`), `Content-Type`, `User-Agent`, `If-None-Match`, `If-Modified-Since`, and `X-Request-Id`. On `/mcp/`, `Mcp-Protocol-Version`, verified `Mcp-Session-Id`, and validated `Last-Event-ID` (on `GET`) are also forwarded. On `/git/`, only `Content-Type`, `Accept`, `Accept-Encoding`, `Git-Protocol`, and `User-Agent` are forwarded.
 - Secrets are scrubbed from error logs before logging.
 - Policy rules are evaluated with AND semantics: both the connector's policy and the binding's policy must allow the request (`rules` for HTTP connectors, `allowedTools` for MCP connectors). Evaluation is default-deny, and any matching `deny` rule overrides all `allow` rules.
 
@@ -71,7 +71,7 @@ All endpoints are served by `buddy-api` under `/api/v1`:
   - `query`: appends `<queryParam>=<value>` to the upstream query string.
   - `basic`: injects HTTP Basic auth using `username` and `value`.
   - `path_token`: substitutes a single `{token}` placeholder in the connector `upstreamUrl` path with the URL-escaped secret value. The `{token}` placeholder is forbidden in scheme, host, port, query, fragment, and caller request paths.
-- Connector `kind`: `http` (default), `mcp`.
+- Connector `kind`: `http` (default), `mcp`, `git`.
 - Tool rule `effect`: `allow`, `deny`. Each rule matches an exact tool name, `*`, or a single trailing `*` prefix wildcard (for example, `get_*`). Empty `allowedTools` denies all tools.
 - Binding `targetType`: `agent`, `task`, `sandbox`, `thread`.
 - Rule `effect`: `allow`, `deny`.
@@ -311,6 +311,64 @@ Register a remote Streamable HTTP MCP server by setting `kind: "mcp"` and declar
 - `GET /mcp/<slug>`: proxies unbuffered server-initiated SSE streams (`http.Flusher`, `X-Accel-Buffering: no`) with a `5m` idle timeout and `30m` total timeout. Passes validated `Last-Event-ID` when session ownership passes.
 - `DELETE /mcp/<slug>`: requires an owned `Mcp-Session-Id`, forwards termination upstream, and revokes the session row in PostgreSQL across all gateway replicas.
 - `Mcp-Session-Id` values are stored as SHA-256 hashes in `connector_mcp_sessions` scoped to `(execution_key, connector_id)` and swept periodically by `buddy-api`.
+
+## Smart-HTTP Git Connectors (`/git/<slug>/*`)
+
+Register a Smart-HTTP Git upstream (for example GitHub or GitLab) by setting `kind: "git"` and scoping repository access with `rules` on both the connector and each binding:
+
+- Allowed endpoints are strictly `GET /<repo>/info/refs?service=git-upload-pack`, `GET /<repo>/info/refs?service=git-receive-pack`, `POST /<repo>/git-upload-pack`, and `POST /<repo>/git-receive-pack`. All other paths, methods, and query parameters are rejected.
+- On `GET /<repo>/info/refs?service=<svc>`, policy rules are evaluated for both `GET /<repo>/info/refs` and `POST /<repo>/<svc>`. A read-only rule set that allows only `GET` and `POST /<repo>/git-upload-pack` blocks pushes on both `POST /<repo>/git-receive-pack` and `GET /<repo>/info/refs?service=git-receive-pack`.
+- Streaming limits default to `32 MiB` request bodies, `64 MiB` response bodies, and a `5m` request timeout. HTTP/2 is disabled and redirects are not followed. Secrets are scrubbed from logs, response headers (including `Location`), and `4xx`/`5xx` bodies.
+
+Create a GitHub PAT credential using HTTP Basic auth (`x-access-token` as username):
+
+```bash
+CRED_ID=$(curl -sS -X POST "$BUDDY_API_URL/api/v1/connector-credentials" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "github-git-pat",
+    "authType": "basic",
+    "username": "x-access-token",
+    "value": "ghp_replace_with_token"
+  }' | jq -r '.id')
+```
+
+Read-only connector and binding for `acme/app.git`:
+
+```bash
+curl -sS -X POST "$BUDDY_API_URL/api/v1/connectors" \
+  -H "Authorization: Bearer $BUDDY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"slug\": \"github-git\",
+    \"displayName\": \"GitHub Git\",
+    \"kind\": \"git\",
+    \"upstreamUrl\": \"https://github.com\",
+    \"credentialId\": \"$CRED_ID\",
+    \"rules\": [
+      {\"methods\": [\"GET\"], \"pathPattern\": \"/acme/app.git/info/refs\", \"effect\": \"allow\"},
+      {\"methods\": [\"POST\"], \"pathPattern\": \"/acme/app.git/git-upload-pack\", \"effect\": \"allow\"}
+    ]
+  }"
+```
+
+To grant read-write access (clone and push) to `acme/app.git`, allow `GET` and `POST` on `/acme/app.git/**`:
+
+```json
+{
+  "rules": [
+    {"methods": ["GET", "POST"], "pathPattern": "/acme/app.git/**", "effect": "allow"}
+  ]
+}
+```
+
+Inside a sandbox bound to `github-git`, clone via the gateway proxy URL with `X-Buddy-Connector-Token`:
+
+```bash
+git -c http.extraHeader="X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN" \
+  clone "$BUDDY_BROKER_URL/git/github-git/acme/app.git"
+```
 
 ## Connector Catalog, Plugin Bundles, and Tool Discovery
 

@@ -21,7 +21,7 @@ const (
 	// MaxFileBytes is the maximum allowed single file size inside an archive (1 MiB).
 	MaxFileBytes = 1 << 20
 	// MaxFiles is the maximum allowed file count inside an archive.
-	MaxFiles = 512
+	MaxFiles = 2048
 	// MaxDepth is the maximum allowed relative directory depth inside an archive.
 	MaxDepth      = 8
 	skillFileName = "SKILL.md"
@@ -149,6 +149,20 @@ func isSkippedPrefix(rel string) bool {
 	return false
 }
 
+func isPluginFilePath(rel string) bool {
+	if rel == "plugin.json" || rel == "mcp.json" {
+		return true
+	}
+	if strings.HasPrefix(rel, "skills/") {
+		return true
+	}
+	// Allow subpath-scoped plugin files (<subpath>/plugin.json, <subpath>/mcp.json, <subpath>/skills/**).
+	if strings.HasSuffix(rel, "/plugin.json") || strings.HasSuffix(rel, "/mcp.json") {
+		return true
+	}
+	return strings.Contains(rel, "/skills/")
+}
+
 type rawArchiveEntry struct {
 	cleanPath string
 	isDir     bool
@@ -273,9 +287,6 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		if rel == "" || rel == "." {
 			continue
 		}
-		if depth := len(strings.Split(rel, "/")); depth > MaxDepth {
-			return nil, nil, fmt.Errorf("%w: entry %q exceeds max depth %d", ErrArchiveLimitExceeded, rel, MaxDepth)
-		}
 		if _, dup := seenPaths[rel]; dup {
 			return nil, nil, fmt.Errorf("%w: duplicate entry path %q", ErrUnsafeArchiveEntry, rel)
 		}
@@ -291,6 +302,12 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		if e.mode&0o111 != 0 {
 			skipped = append(skipped, rel)
 			continue
+		}
+		if !isPluginFilePath(rel) {
+			continue
+		}
+		if depth := len(strings.Split(rel, "/")); depth > MaxDepth {
+			return nil, nil, fmt.Errorf("%w: entry %q exceeds max depth %d", ErrArchiveLimitExceeded, rel, MaxDepth)
 		}
 		files[rel] = e.data
 	}
