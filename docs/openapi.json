@@ -584,6 +584,16 @@
           "namespace": {
             "type": "string"
           },
+          "oauthExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "oauthScope": {
+            "type": "string"
+          },
+          "oauthStatus": {
+            "type": "string"
+          },
           "queryParam": {
             "type": "string"
           },
@@ -1454,6 +1464,18 @@
         },
         "required": [
           "userCode"
+        ],
+        "type": "object"
+      },
+      "DisconnectConnectorOAuthResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
         ],
         "type": "object"
       },
@@ -3718,6 +3740,45 @@
           "defaultForNamespace",
           "createdAt",
           "updatedAt"
+        ],
+        "type": "object"
+      },
+      "StartConnectorOAuthRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "clientId": {
+            "type": "string"
+          },
+          "clientSecret": {
+            "type": "string"
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StartConnectorOAuthResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "authorizationUrl": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorizationUrl",
+          "state",
+          "expiresAt"
         ],
         "type": "object"
       },
@@ -8001,7 +8062,7 @@
         ]
       },
       "patch": {
-        "description": "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic, path_token. Requires namespace admin or owner role.",
+        "description": "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic, path_token, oauth2. OAuth2 credentials cannot be rotated manually or converted to another authType. Requires namespace admin or owner role.",
         "operationId": "updateConnectorCredential",
         "parameters": [
           {
@@ -8050,6 +8111,52 @@
           }
         },
         "summary": "Update connector credential",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connector-credentials/{id}/oauth/disconnect": {
+      "post": {
+        "description": "Wipes all encrypted OAuth tokens for the credential and marks its status as disconnected. Requires namespace admin or owner role.",
+        "operationId": "disconnectConnectorOAuth",
+        "parameters": [
+          {
+            "description": "Connector credential identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Connector credential identifier",
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisconnectConnectorOAuthResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Disconnect OAuth 2.1 credential",
         "tags": [
           "Connectors"
         ]
@@ -8124,6 +8231,58 @@
           }
         },
         "summary": "Create connector",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/oauth/callback": {
+      "get": {
+        "description": "Unauthenticated callback endpoint that atomically consumes a single-use state token, exchanges the authorization code over SSRF-pinned HTTPS, stores encrypted OAuth tokens, and redirects strictly to the configured UI redirect URL plus a validated relative returnTo path.",
+        "operationId": "connectorOAuthCallback",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "error",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Found"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Handle OAuth 2.1 authorization callback",
         "tags": [
           "Connectors"
         ]
@@ -8311,6 +8470,61 @@
           }
         },
         "summary": "Discover MCP connector tools",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/{slug}/oauth/start": {
+      "post": {
+        "description": "Runs RFC 9728 and RFC 8414 metadata discovery (requiring S256 PKCE) with optional RFC 7591 dynamic client registration, stores a hashed state and encrypted PKCE verifier, and returns the authorization URL with Cache-Control: no-store. Requires namespace admin or owner role.",
+        "operationId": "startConnectorOAuth",
+        "parameters": [
+          {
+            "description": "Connector slug.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Connector slug.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartConnectorOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartConnectorOAuthResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Start OAuth 2.1 authorization flow",
         "tags": [
           "Connectors"
         ]

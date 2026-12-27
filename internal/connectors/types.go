@@ -21,6 +21,17 @@ const (
 	AuthQuery     = "query"
 	AuthBasic     = "basic"
 	AuthPathToken = "path_token"
+	AuthOAuth2    = "oauth2"
+
+	OAuthStatusPending      = "pending"
+	OAuthStatusConnected    = "connected"
+	OAuthStatusExpired      = "expired"
+	OAuthStatusDisconnected = "disconnected"
+
+	OAuthAADPurposeStateVerifier = "oauth_state_verifier"
+	OAuthAADPurposeAccessToken   = "oauth_access_token"
+	OAuthAADPurposeRefreshToken  = "oauth_refresh_token"
+	OAuthAADPurposeClientSecret  = "oauth_client_secret"
 
 	PathTokenPlaceholder = "{token}"
 
@@ -121,20 +132,23 @@ type ToolRule struct {
 // Credential stores metadata for an encrypted connector credential.
 // Secret values and ciphertext are never serialized in JSON responses.
 type Credential struct {
-	ID         string     `json:"id"`
-	Namespace  string     `json:"namespace"`
-	Name       string     `json:"name"`
-	AuthType   string     `json:"authType"`
-	HeaderName string     `json:"headerName,omitempty"`
-	QueryParam string     `json:"queryParam,omitempty"`
-	Username   string     `json:"username,omitempty"`
-	KeyVersion int        `json:"-"`
-	Ciphertext []byte     `json:"-"`
-	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
-	CreatedBy  string     `json:"createdBy,omitempty"`
-	UpdatedBy  string     `json:"updatedBy,omitempty"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	UpdatedAt  time.Time  `json:"updatedAt"`
+	ID             string     `json:"id"`
+	Namespace      string     `json:"namespace"`
+	Name           string     `json:"name"`
+	AuthType       string     `json:"authType"`
+	HeaderName     string     `json:"headerName,omitempty"`
+	QueryParam     string     `json:"queryParam,omitempty"`
+	Username       string     `json:"username,omitempty"`
+	KeyVersion     int        `json:"-"`
+	Ciphertext     []byte     `json:"-"`
+	OAuthStatus    string     `json:"oauthStatus,omitempty"`
+	OAuthExpiresAt *time.Time `json:"oauthExpiresAt,omitempty"`
+	OAuthScope     string     `json:"oauthScope,omitempty"`
+	LastUsedAt     *time.Time `json:"lastUsedAt,omitempty"`
+	CreatedBy      string     `json:"createdBy,omitempty"`
+	UpdatedBy      string     `json:"updatedBy,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 // CredentialSecret holds a decrypted credential value for outbound injection.
@@ -494,6 +508,9 @@ func ValidateCredentialInput(authType, headerName, queryParam, username, secret 
 		}
 	case AuthPathToken:
 		// No extra field required; secret value is substituted into {token} in upstreamUrl path.
+	case AuthOAuth2:
+		// OAuth 2.1 credentials are populated via the authorization code + PKCE flow.
+		return nil
 	default:
 		return fmt.Errorf("%w: invalid authType %q", ErrInvalidInput, authType)
 	}

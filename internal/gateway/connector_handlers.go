@@ -38,19 +38,22 @@ type ConnectorToolRule = connectors.ToolRule
 // ConnectorCredentialRecord represents connector credential metadata returned by the store.
 // Raw secret values and ciphertext are intentionally excluded.
 type ConnectorCredentialRecord struct {
-	ID         string
-	Namespace  string
-	Name       string
-	AuthType   string
-	HeaderName string
-	QueryParam string
-	Username   string
-	KeyVersion int
-	LastUsedAt *time.Time
-	CreatedBy  string
-	UpdatedBy  string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID             string
+	Namespace      string
+	Name           string
+	AuthType       string
+	HeaderName     string
+	QueryParam     string
+	Username       string
+	KeyVersion     int
+	OAuthStatus    string
+	OAuthExpiresAt *time.Time
+	OAuthScope     string
+	LastUsedAt     *time.Time
+	CreatedBy      string
+	UpdatedBy      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // CreateConnectorCredentialInput carries fields to create an encrypted connector credential.
@@ -220,19 +223,22 @@ type connectorStore = ConnectorStore
 // ConnectorCredentialResponse is the public JSON view of a connector credential.
 // It never exposes raw secret values or ciphertext.
 type ConnectorCredentialResponse struct {
-	ID         string     `json:"id"`
-	Namespace  string     `json:"namespace"`
-	Name       string     `json:"name"`
-	AuthType   string     `json:"authType"`
-	HeaderName string     `json:"headerName,omitempty"`
-	QueryParam string     `json:"queryParam,omitempty"`
-	Username   string     `json:"username,omitempty"`
-	KeyVersion int        `json:"keyVersion"`
-	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
-	CreatedBy  string     `json:"createdBy,omitempty"`
-	UpdatedBy  string     `json:"updatedBy,omitempty"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	UpdatedAt  time.Time  `json:"updatedAt"`
+	ID             string     `json:"id"`
+	Namespace      string     `json:"namespace"`
+	Name           string     `json:"name"`
+	AuthType       string     `json:"authType"`
+	HeaderName     string     `json:"headerName,omitempty"`
+	QueryParam     string     `json:"queryParam,omitempty"`
+	Username       string     `json:"username,omitempty"`
+	KeyVersion     int        `json:"keyVersion"`
+	OAuthStatus    string     `json:"oauthStatus,omitempty"`
+	OAuthExpiresAt *time.Time `json:"oauthExpiresAt,omitempty"`
+	OAuthScope     string     `json:"oauthScope,omitempty"`
+	LastUsedAt     *time.Time `json:"lastUsedAt,omitempty"`
+	CreatedBy      string     `json:"createdBy,omitempty"`
+	UpdatedBy      string     `json:"updatedBy,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 // CreateConnectorCredentialRequest is the payload for POST /api/v1/connector-credentials.
@@ -378,11 +384,15 @@ type ConnectorSecretResolver interface {
 
 // ConnectorHandlers serves control-plane HTTP CRUD endpoints for connectors.
 type ConnectorHandlers struct {
-	store          connectorStore
-	catalogStore   ConnectorCatalogStore
-	secretResolver ConnectorSecretResolver
-	discoverOpts   connectors.DiscoverOptions
-	requireCatalog bool
+	store              connectorStore
+	catalogStore       ConnectorCatalogStore
+	secretResolver     ConnectorSecretResolver
+	discoverOpts       connectors.DiscoverOptions
+	requireCatalog     bool
+	oauthStore         ConnectorOAuthStore
+	oauthCallbackURL   string
+	oauthUIRedirectURL string
+	oauthClientOpts    connectors.OAuthClientOptions
 }
 
 // NewConnectorHandlers creates a new ConnectorHandlers backed by the given store.
@@ -443,6 +453,9 @@ func (h *ConnectorHandlers) CredentialRouter() chi.Router {
 		sr.Delete("/", func(w http.ResponseWriter, r *http.Request) {
 			h.DeleteCredentialHandler(w, r, chi.URLParam(r, "id"))
 		})
+		sr.Post("/oauth/disconnect", func(w http.ResponseWriter, r *http.Request) {
+			h.DisconnectConnectorOAuthHandler(w, r, chi.URLParam(r, "id"))
+		})
 	})
 	return r
 }
@@ -464,6 +477,9 @@ func (h *ConnectorHandlers) ConnectorRouter() chi.Router {
 		})
 		sr.Post("/discover-tools", func(w http.ResponseWriter, r *http.Request) {
 			h.DiscoverConnectorToolsHandler(w, r, chi.URLParam(r, "slug"))
+		})
+		sr.Post("/oauth/start", func(w http.ResponseWriter, r *http.Request) {
+			h.StartConnectorOAuthHandler(w, r, chi.URLParam(r, "slug"))
 		})
 	})
 	return r
@@ -1100,7 +1116,8 @@ func validateConnectorCredentialCreate(req CreateConnectorCredentialRequest) err
 	if req.Name == "" {
 		return errors.New("name is required")
 	}
-	return connectors.ValidateCredentialInput(req.AuthType, req.HeaderName, req.QueryParam, req.Username, req.Value, true)
+	requireSecret := req.AuthType != connectors.AuthOAuth2
+	return connectors.ValidateCredentialInput(req.AuthType, req.HeaderName, req.QueryParam, req.Username, req.Value, requireSecret)
 }
 
 func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) error {
@@ -1115,6 +1132,8 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 		v := strings.ToLower(strings.TrimSpace(*req.AuthType))
 		switch v {
 		case connectors.AuthBearer, connectors.AuthHeader, connectors.AuthQuery, connectors.AuthBasic, connectors.AuthPathToken:
+		case connectors.AuthOAuth2:
+			return errors.New("authType cannot be changed to oauth2")
 		default:
 			return errors.New("authType must be one of bearer, header, query, basic, path_token")
 		}
@@ -1342,19 +1361,22 @@ func cloneConnectorToolRules(rules []ConnectorToolRule) []ConnectorToolRule {
 
 func connectorCredentialToResponse(c *ConnectorCredentialRecord) ConnectorCredentialResponse {
 	return ConnectorCredentialResponse{
-		ID:         c.ID,
-		Namespace:  c.Namespace,
-		Name:       c.Name,
-		AuthType:   c.AuthType,
-		HeaderName: c.HeaderName,
-		QueryParam: c.QueryParam,
-		Username:   c.Username,
-		KeyVersion: c.KeyVersion,
-		LastUsedAt: c.LastUsedAt,
-		CreatedBy:  c.CreatedBy,
-		UpdatedBy:  c.UpdatedBy,
-		CreatedAt:  c.CreatedAt,
-		UpdatedAt:  c.UpdatedAt,
+		ID:             c.ID,
+		Namespace:      c.Namespace,
+		Name:           c.Name,
+		AuthType:       c.AuthType,
+		HeaderName:     c.HeaderName,
+		QueryParam:     c.QueryParam,
+		Username:       c.Username,
+		KeyVersion:     c.KeyVersion,
+		OAuthStatus:    c.OAuthStatus,
+		OAuthExpiresAt: c.OAuthExpiresAt,
+		OAuthScope:     c.OAuthScope,
+		LastUsedAt:     c.LastUsedAt,
+		CreatedBy:      c.CreatedBy,
+		UpdatedBy:      c.UpdatedBy,
+		CreatedAt:      c.CreatedAt,
+		UpdatedAt:      c.UpdatedAt,
 	}
 }
 

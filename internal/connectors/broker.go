@@ -649,7 +649,7 @@ func copyResponseHeaders(dst, src http.Header, secretsToScrub []string) {
 
 func injectAuthHeader(req *http.Request, secret CredentialSecret) {
 	switch secret.AuthType {
-	case AuthBearer:
+	case AuthBearer, AuthOAuth2:
 		req.Header.Set("Authorization", "Bearer "+secret.Value)
 	case AuthHeader:
 		req.Header.Set(secret.HeaderName, secret.Value)

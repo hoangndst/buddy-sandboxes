@@ -2502,7 +2502,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPatch,
 		Path:          "/api/v1/connector-credentials/{id}",
 		Summary:       "Update connector credential",
-		Description:   "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic, path_token. Requires namespace admin or owner role.",
+		Description:   "Updates metadata or rotates the secret value of a connector credential. Supported authType values: bearer, header, query, basic, path_token, oauth2. OAuth2 credentials cannot be rotated manually or converted to another authType. Requires namespace admin or owner role.",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *UpdateConnectorCredentialOpenAPIInput) (*ConnectorCredentialOutput, error) {
@@ -2643,6 +2643,47 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*DiscoverConnectorToolsOutput, error) {
 		return &DiscoverConnectorToolsOutput{}, nil
+	})
+
+	// --- Connector OAuth 2.1 + PKCE ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "startConnectorOAuth",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/connectors/{slug}/oauth/start",
+		Summary:       "Start OAuth 2.1 authorization flow",
+		Description:   "Runs RFC 9728 and RFC 8414 metadata discovery (requiring S256 PKCE) with optional RFC 7591 dynamic client registration, stores a hashed state and encrypted PKCE verifier, and returns the authorization URL with Cache-Control: no-store. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *StartConnectorOAuthOpenAPIInput) (*StartConnectorOAuthOpenAPIOutput, error) {
+		return &StartConnectorOAuthOpenAPIOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "connectorOAuthCallback",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connectors/oauth/callback",
+		Summary:       "Handle OAuth 2.1 authorization callback",
+		Description:   "Unauthenticated callback endpoint that atomically consumes a single-use state token, exchanges the authorization code over SSRF-pinned HTTPS, stores encrypted OAuth tokens, and redirects strictly to the configured UI redirect URL plus a validated relative returnTo path.",
+		DefaultStatus: http.StatusFound,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *struct {
+		Code  string `query:"code"`
+		State string `query:"state"`
+		Error string `query:"error"`
+	}) (*struct{}, error) {
+		return &struct{}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "disconnectConnectorOAuth",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/connector-credentials/{id}/oauth/disconnect",
+		Summary:       "Disconnect OAuth 2.1 credential",
+		Description:   "Wipes all encrypted OAuth tokens for the credential and marks its status as disconnected. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ConnectorCredentialIDPathInput) (*DisconnectConnectorOAuthOpenAPIOutput, error) {
+		return &DisconnectConnectorOAuthOpenAPIOutput{}, nil
 	})
 
 	// --- Connector Catalog ---
@@ -2808,6 +2849,19 @@ type SyncConnectorPluginOutput struct {
 
 type DiscoverConnectorToolsOutput struct {
 	Body apiv1.DiscoverToolsResponse
+}
+
+type StartConnectorOAuthOpenAPIInput struct {
+	Slug string `path:"slug" doc:"Connector slug."`
+	Body StartConnectorOAuthRequest
+}
+
+type StartConnectorOAuthOpenAPIOutput struct {
+	Body StartConnectorOAuthResponse
+}
+
+type DisconnectConnectorOAuthOpenAPIOutput struct {
+	Body DisconnectConnectorOAuthResponse
 }
 
 type AgentIDPathInput struct {

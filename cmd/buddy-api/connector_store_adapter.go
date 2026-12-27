@@ -95,6 +95,22 @@ func (a *connectorStoreAdapter) ResolveSecret(ctx context.Context, namespace, cr
 	return a.store.ResolveSecret(ctx, namespace, credentialID)
 }
 
+func (a *connectorStoreAdapter) CreateOAuthState(ctx context.Context, in connectors.OAuthStateInput) error {
+	return mapConnectorError(a.store.CreateOAuthState(ctx, in))
+}
+
+func (a *connectorStoreAdapter) ConsumeOAuthState(ctx context.Context, stateHash []byte) (*connectors.OAuthStateRecord, error) {
+	return a.store.ConsumeOAuthState(ctx, stateHash)
+}
+
+func (a *connectorStoreAdapter) SaveConnectedOAuthToken(ctx context.Context, in connectors.OAuthConnectedTokenInput) error {
+	return mapConnectorError(a.store.SaveConnectedOAuthToken(ctx, in))
+}
+
+func (a *connectorStoreAdapter) DisconnectOAuthToken(ctx context.Context, namespace, credentialID string) error {
+	return mapConnectorError(a.store.DisconnectOAuthToken(ctx, namespace, credentialID))
+}
+
 func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.CreateConnectorInput) (*gateway.ConnectorRecord, error) {
 	enabled := in.Enabled
 	rps := 0
@@ -281,19 +297,22 @@ func toGatewayCredentialRecord(c *connectors.Credential) *gateway.ConnectorCrede
 		return nil
 	}
 	return &gateway.ConnectorCredentialRecord{
-		ID:         c.ID,
-		Namespace:  c.Namespace,
-		Name:       c.Name,
-		AuthType:   c.AuthType,
-		HeaderName: c.HeaderName,
-		QueryParam: c.QueryParam,
-		Username:   c.Username,
-		KeyVersion: c.KeyVersion,
-		LastUsedAt: c.LastUsedAt,
-		CreatedBy:  c.CreatedBy,
-		UpdatedBy:  c.UpdatedBy,
-		CreatedAt:  c.CreatedAt,
-		UpdatedAt:  c.UpdatedAt,
+		ID:             c.ID,
+		Namespace:      c.Namespace,
+		Name:           c.Name,
+		AuthType:       c.AuthType,
+		HeaderName:     c.HeaderName,
+		QueryParam:     c.QueryParam,
+		Username:       c.Username,
+		KeyVersion:     c.KeyVersion,
+		OAuthStatus:    c.OAuthStatus,
+		OAuthExpiresAt: c.OAuthExpiresAt,
+		OAuthScope:     c.OAuthScope,
+		LastUsedAt:     c.LastUsedAt,
+		CreatedBy:      c.CreatedBy,
+		UpdatedBy:      c.UpdatedBy,
+		CreatedAt:      c.CreatedAt,
+		UpdatedAt:      c.UpdatedAt,
 	}
 }
 

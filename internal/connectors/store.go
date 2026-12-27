@@ -30,13 +30,23 @@ const (
 
 // Store implements Postgres persistence for connectors, credentials, bindings, capabilities, and audit events.
 type Store struct {
-	pool *pgxpool.Pool
-	keys *credentials.KeySet
+	pool        *pgxpool.Pool
+	keys        *credentials.KeySet
+	oauthOpts   OAuthClientOptions
+	oauthMinter *OAuthTokenMinter
 }
 
 // NewStore creates a new Postgres connector store.
 func NewStore(pool *pgxpool.Pool, keys *credentials.KeySet) *Store {
-	return &Store{pool: pool, keys: keys}
+	s := &Store{pool: pool, keys: keys}
+	s.oauthMinter = NewOAuthTokenMinter(s, keys, s.oauthOpts)
+	return s
+}
+
+// SetOAuthClientOptions configures the SSRF-pinned HTTP client used by the token minter.
+func (s *Store) SetOAuthClientOptions(opts OAuthClientOptions) {
+	s.oauthOpts = opts
+	s.oauthMinter = NewOAuthTokenMinter(s, s.keys, opts)
 }
 
 // CreateCredentialInput defines parameters for creating a connector credential.
@@ -220,20 +230,28 @@ func (s *Store) CreateCredential(ctx context.Context, in CreateCredentialInput) 
 	if ns == "" || name == "" {
 		return nil, fmt.Errorf("%w: namespace and name are required", ErrInvalidInput)
 	}
-	if err := ValidateCredentialInput(in.AuthType, in.HeaderName, in.QueryParam, in.Username, in.Secret, true); err != nil {
+	requireSecret := in.AuthType != AuthOAuth2
+	if err := ValidateCredentialInput(in.AuthType, in.HeaderName, in.QueryParam, in.Username, in.Secret, requireSecret); err != nil {
 		return nil, err
 	}
-	if s.keys == nil {
+	if s.keys == nil && requireSecret {
 		return nil, fmt.Errorf("credential encryption keys are not configured")
 	}
 	id, err := randomID("ccred_")
 	if err != nil {
 		return nil, err
 	}
-	aad := BuildAAD(ns, id)
-	ciphertext, keyVersion, err := s.keys.EncryptWithAAD([]byte(in.Secret), aad)
-	if err != nil {
-		return nil, fmt.Errorf("encrypt connector credential: %w", err)
+	var ciphertext []byte
+	var keyVersion int
+	if requireSecret {
+		aad := BuildAAD(ns, id)
+		ciphertext, keyVersion, err = s.keys.EncryptWithAAD([]byte(in.Secret), aad)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt connector credential: %w", err)
+		}
+	} else {
+		ciphertext = []byte{}
+		keyVersion = 0
 	}
 
 	var cred Credential
@@ -256,6 +274,16 @@ func (s *Store) CreateCredential(ctx context.Context, in CreateCredentialInput) 
 		}
 		return nil, fmt.Errorf("create connector credential: %w", err)
 	}
+	if in.AuthType == AuthOAuth2 {
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO connector_oauth_tokens (credential_id, namespace, status)
+			VALUES ($1, $2, 'pending')
+			ON CONFLICT (credential_id) DO NOTHING
+		`, cred.ID, cred.Namespace); err != nil {
+			return nil, fmt.Errorf("initialize oauth token row: %w", err)
+		}
+		cred.OAuthStatus = OAuthStatusPending
+	}
 	cred.CreatedBy = createdBy
 	cred.UpdatedBy = updatedBy
 	return &cred, nil
@@ -265,13 +293,17 @@ func (s *Store) CreateCredential(ctx context.Context, in CreateCredentialInput) 
 func (s *Store) GetCredential(ctx context.Context, namespace, id string) (*Credential, error) {
 	var cred Credential
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, namespace, name, auth_type, header_name, query_param, username,
-			key_version, last_used_at, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-		FROM connector_credentials
-		WHERE namespace=$1 AND id=$2
+		SELECT c.id, c.namespace, c.name, c.auth_type, c.header_name, c.query_param, c.username,
+			c.key_version, COALESCE(t.status, ''), t.expires_at, COALESCE(t.scope, ''),
+			c.last_used_at, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
+		FROM connector_credentials c
+		LEFT JOIN connector_oauth_tokens t
+			ON t.namespace = c.namespace AND t.credential_id = c.id
+		WHERE c.namespace=$1 AND c.id=$2
 	`, namespace, id).Scan(
 		&cred.ID, &cred.Namespace, &cred.Name, &cred.AuthType, &cred.HeaderName, &cred.QueryParam,
-		&cred.Username, &cred.KeyVersion, &cred.LastUsedAt, &cred.CreatedBy, &cred.UpdatedBy, &cred.CreatedAt, &cred.UpdatedAt,
+		&cred.Username, &cred.KeyVersion, &cred.OAuthStatus, &cred.OAuthExpiresAt, &cred.OAuthScope,
+		&cred.LastUsedAt, &cred.CreatedBy, &cred.UpdatedBy, &cred.CreatedAt, &cred.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -285,11 +317,14 @@ func (s *Store) GetCredential(ctx context.Context, namespace, id string) (*Crede
 // ListCredentials lists credential metadata for a namespace without secret values.
 func (s *Store) ListCredentials(ctx context.Context, namespace string) ([]Credential, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, namespace, name, auth_type, header_name, query_param, username,
-			key_version, last_used_at, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-		FROM connector_credentials
-		WHERE namespace=$1
-		ORDER BY name ASC, id ASC
+		SELECT c.id, c.namespace, c.name, c.auth_type, c.header_name, c.query_param, c.username,
+			c.key_version, COALESCE(t.status, ''), t.expires_at, COALESCE(t.scope, ''),
+			c.last_used_at, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
+		FROM connector_credentials c
+		LEFT JOIN connector_oauth_tokens t
+			ON t.namespace = c.namespace AND t.credential_id = c.id
+		WHERE c.namespace=$1
+		ORDER BY c.name ASC, c.id ASC
 	`, namespace)
 	if err != nil {
 		return nil, fmt.Errorf("list connector credentials: %w", err)
@@ -301,7 +336,8 @@ func (s *Store) ListCredentials(ctx context.Context, namespace string) ([]Creden
 		var cred Credential
 		if err := rows.Scan(
 			&cred.ID, &cred.Namespace, &cred.Name, &cred.AuthType, &cred.HeaderName, &cred.QueryParam,
-			&cred.Username, &cred.KeyVersion, &cred.LastUsedAt, &cred.CreatedBy, &cred.UpdatedBy, &cred.CreatedAt, &cred.UpdatedAt,
+			&cred.Username, &cred.KeyVersion, &cred.OAuthStatus, &cred.OAuthExpiresAt, &cred.OAuthScope,
+			&cred.LastUsedAt, &cred.CreatedBy, &cred.UpdatedBy, &cred.CreatedAt, &cred.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan connector credential: %w", err)
 		}
@@ -345,12 +381,22 @@ func (s *Store) UpdateCredential(ctx context.Context, in UpdateCredentialInput) 
 	if name == "" {
 		return nil, fmt.Errorf("%w: credential name is required", ErrInvalidInput)
 	}
+	if existing.AuthType == AuthOAuth2 {
+		if in.Secret != nil {
+			return nil, fmt.Errorf("%w: oauth2 credential secrets cannot be rotated manually", ErrInvalidInput)
+		}
+		if in.AuthType != nil && authType != AuthOAuth2 {
+			return nil, fmt.Errorf("%w: oauth2 credential authType cannot be changed", ErrInvalidInput)
+		}
+	} else if in.AuthType != nil && authType == AuthOAuth2 {
+		return nil, fmt.Errorf("%w: credential authType cannot be changed to oauth2", ErrInvalidInput)
+	}
 	secretVal := ""
 	rotateSecret := in.Secret != nil
 	if rotateSecret {
 		secretVal = *in.Secret
 	}
-	if err := ValidateCredentialInput(authType, headerName, queryParam, username, secretVal, rotateSecret); err != nil {
+	if err := ValidateCredentialInput(authType, headerName, queryParam, username, secretVal, rotateSecret && authType != AuthOAuth2); err != nil {
 		return nil, err
 	}
 
@@ -441,12 +487,24 @@ func (s *Store) ResolveSecret(ctx context.Context, namespace, credentialID strin
 		}
 		return CredentialSecret{}, fmt.Errorf("load connector credential: %w", err)
 	}
-	aad := BuildAAD(secret.Namespace, secret.ID)
-	plaintext, err := s.keys.DecryptWithAAD(keyVersion, ciphertext, aad)
-	if err != nil {
-		return CredentialSecret{}, fmt.Errorf("decrypt connector credential: %w", err)
+	if secret.AuthType == AuthOAuth2 {
+		minter := s.oauthMinter
+		if minter == nil {
+			minter = NewOAuthTokenMinter(s, s.keys, s.oauthOpts)
+		}
+		token, tokErr := minter.ResolveAccessToken(ctx, secret.Namespace, secret.ID)
+		if tokErr != nil {
+			return CredentialSecret{}, tokErr
+		}
+		secret.Value = token
+	} else {
+		aad := BuildAAD(secret.Namespace, secret.ID)
+		plaintext, decErr := s.keys.DecryptWithAAD(keyVersion, ciphertext, aad)
+		if decErr != nil {
+			return CredentialSecret{}, fmt.Errorf("decrypt connector credential: %w", decErr)
+		}
+		secret.Value = string(plaintext)
 	}
-	secret.Value = string(plaintext)
 
 	if lastUsedAt == nil || time.Since(*lastUsedAt) >= lastUsedThrottle {
 		_, _ = s.pool.Exec(ctx, `

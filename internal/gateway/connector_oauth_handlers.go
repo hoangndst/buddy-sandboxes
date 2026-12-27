@@ -1,0 +1,367 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+)
+
+const (
+	headerCacheControl   = "Cache-Control"
+	headerReferrerPolicy = "Referrer-Policy"
+	cacheControlNoStore  = "no-store"
+	referrerNoReferrer   = "no-referrer"
+)
+
+// ConnectorOAuthStore defines the persistence operations required for OAuth 2.1 + PKCE flows.
+type ConnectorOAuthStore interface {
+	CreateOAuthState(ctx context.Context, in connectors.OAuthStateInput) error
+	ConsumeOAuthState(ctx context.Context, stateHash []byte) (*connectors.OAuthStateRecord, error)
+	SaveConnectedOAuthToken(ctx context.Context, in connectors.OAuthConnectedTokenInput) error
+	DisconnectOAuthToken(ctx context.Context, namespace, credentialID string) error
+}
+
+// StartConnectorOAuthRequest is the optional payload for POST /api/v1/connectors/{slug}/oauth/start.
+type StartConnectorOAuthRequest struct {
+	ClientID     string `json:"clientId,omitempty"`
+	ClientSecret string `json:"clientSecret,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	ReturnTo     string `json:"returnTo,omitempty"`
+}
+
+// StartConnectorOAuthResponse is returned by POST /api/v1/connectors/{slug}/oauth/start.
+type StartConnectorOAuthResponse struct {
+	AuthorizationURL string    `json:"authorizationUrl"`
+	State            string    `json:"state"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+}
+
+// DisconnectConnectorOAuthResponse is returned by POST /api/v1/connector-credentials/{id}/oauth/disconnect.
+type DisconnectConnectorOAuthResponse struct {
+	Status string `json:"status"`
+}
+
+// SetOAuthStore configures persistence for connector OAuth 2.1 state and tokens.
+func (h *ConnectorHandlers) SetOAuthStore(s ConnectorOAuthStore) {
+	if h != nil {
+		h.oauthStore = s
+	}
+}
+
+// SetOAuthConfig configures the callback URL and UI redirect base URL for connector OAuth 2.1 flows.
+func (h *ConnectorHandlers) SetOAuthConfig(callbackURL, uiRedirectURL string) {
+	if h != nil {
+		h.oauthCallbackURL = strings.TrimSpace(callbackURL)
+		h.oauthUIRedirectURL = strings.TrimRight(strings.TrimSpace(uiRedirectURL), "/")
+	}
+}
+
+// SetOAuthClientOptions overrides the outbound SSRF-pinned HTTP client options (primarily for tests).
+func (h *ConnectorHandlers) SetOAuthClientOptions(opts connectors.OAuthClientOptions) {
+	if h != nil {
+		h.oauthClientOpts = opts
+	}
+}
+
+// StartConnectorOAuthHandler handles POST /api/v1/connectors/{slug}/oauth/start.
+// It initiates an OAuth 2.1 + PKCE (S256) authorization flow for an enabled remote MCP connector.
+func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r *http.Request, slug string) {
+	w.Header().Set(headerCacheControl, cacheControlNoStore)
+	cs, ok := h.storeOrError(w)
+	if !ok {
+		return
+	}
+	if h.oauthStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth store unavailable")
+		return
+	}
+	if h.oauthCallbackURL == "" {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth callback URL is not configured")
+		return
+	}
+	actor, ok := requireConnectorManager(w, r)
+	if !ok {
+		return
+	}
+	slug = strings.TrimSpace(slug)
+	if err := connectors.ValidateSlug(slug); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var req StartConnectorOAuthRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeConnectorJSON(w, r, &req) {
+			return
+		}
+	}
+	returnTo, err := connectors.ValidateOAuthReturnTo(strings.TrimSpace(req.ReturnTo))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	conn, err := cs.GetConnectorBySlug(r.Context(), actor.namespace, slug)
+	if err != nil {
+		writeConnectorStoreError(w, err, msgConnectorNotFound, "")
+		return
+	}
+	if conn.Kind != connectors.KindMCP {
+		writeJSONError(w, http.StatusBadRequest, "OAuth is supported only for MCP connectors")
+		return
+	}
+	if !conn.Enabled {
+		writeJSONError(w, http.StatusBadRequest, "Connector must be enabled to start OAuth")
+		return
+	}
+	if conn.CredentialID == "" {
+		writeJSONError(w, http.StatusBadRequest, "Connector has no oauth2 credential attached")
+		return
+	}
+
+	creds, err := cs.ListConnectorCredentials(r.Context(), actor.namespace)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	var cred *ConnectorCredentialRecord
+	for i := range creds {
+		if creds[i].ID == conn.CredentialID {
+			cred = &creds[i]
+			break
+		}
+	}
+	if cred == nil {
+		writeJSONError(w, http.StatusNotFound, msgConnectorCredNotFound)
+		return
+	}
+	if cred.AuthType != connectors.AuthOAuth2 {
+		writeJSONError(w, http.StatusBadRequest, "Connector credential must have authType oauth2")
+		return
+	}
+
+	discovery, err := connectors.DiscoverOAuthMetadata(r.Context(), conn.UpstreamURL, h.oauthClientOpts)
+	if err != nil {
+		if errors.Is(err, connectors.ErrOAuthPKCERequired) {
+			writeJSONError(w, http.StatusBadGateway, "Authorization server must support S256 PKCE")
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "OAuth metadata discovery failed")
+		return
+	}
+
+	clientID := strings.TrimSpace(req.ClientID)
+	clientSecret := req.ClientSecret
+	if clientID == "" {
+		if discovery.RegistrationEndpoint == "" {
+			writeJSONError(w, http.StatusBadRequest, "clientId is required when authorization server does not support dynamic client registration")
+			return
+		}
+		reg, regErr := connectors.RegisterOAuthClient(r.Context(), discovery.RegistrationEndpoint, h.oauthCallbackURL, h.oauthClientOpts)
+		if regErr != nil {
+			writeJSONError(w, http.StatusBadGateway, "Dynamic client registration failed")
+			return
+		}
+		clientID = reg.ClientID
+		clientSecret = reg.ClientSecret
+	}
+
+	scope := strings.TrimSpace(req.Scope)
+	if scope == "" && len(discovery.ScopesSupported) > 0 {
+		scope = strings.Join(discovery.ScopesSupported, " ")
+	}
+
+	rawState, stateHash, err := connectors.GenerateOAuthState()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	codeVerifier, codeChallenge, err := connectors.GeneratePKCEVerifier()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+
+	expiresAt := time.Now().UTC().Add(connectors.OAuthStateTTL)
+	if err := h.oauthStore.CreateOAuthState(r.Context(), connectors.OAuthStateInput{
+		StateHash:             stateHash,
+		Namespace:             actor.namespace,
+		UserID:                actor.principalID,
+		ConnectorID:           conn.ID,
+		CredentialID:          cred.ID,
+		CodeVerifier:          codeVerifier,
+		AuthorizationEndpoint: discovery.AuthorizationEndpoint,
+		TokenEndpoint:         discovery.TokenEndpoint,
+		Resource:              discovery.Resource,
+		ClientID:              clientID,
+		ClientSecret:          clientSecret,
+		RedirectURI:           h.oauthCallbackURL,
+		Scope:                 scope,
+		ReturnTo:              returnTo,
+		ExpiresAt:             expiresAt,
+	}); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+
+	authURL, err := connectors.BuildOAuthAuthorizationURL(
+		discovery.AuthorizationEndpoint,
+		clientID,
+		h.oauthCallbackURL,
+		rawState,
+		codeChallenge,
+		scope,
+		discovery.Resource,
+	)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Failed to build authorization URL")
+		return
+	}
+
+	SetAuditResource(r.Context(), conn.ID, conn.Slug)
+	writeJSON(w, http.StatusOK, StartConnectorOAuthResponse{
+		AuthorizationURL: authURL,
+		State:            rawState,
+		ExpiresAt:        expiresAt,
+	})
+}
+
+// OAuthCallbackHandler handles GET /api/v1/connectors/oauth/callback (unauthenticated).
+// It never reads namespace, credential_id, or redirect_uri from query parameters;
+// all flow context is loaded exclusively from the atomically consumed state row.
+func (h *ConnectorHandlers) OAuthCallbackHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(headerCacheControl, cacheControlNoStore)
+	w.Header().Set(headerReferrerPolicy, referrerNoReferrer)
+
+	if h == nil || h.oauthStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth store unavailable")
+		return
+	}
+
+	q := r.URL.Query()
+	rawState := strings.TrimSpace(q.Get("state"))
+	if rawState == "" {
+		writeJSONError(w, http.StatusBadRequest, "Missing oauth state parameter")
+		return
+	}
+	stateHash := connectors.HashOAuthState(rawState)
+
+	// Atomically consume state (single-use, unexpired).
+	stateRec, err := h.oauthStore.ConsumeOAuthState(r.Context(), stateHash)
+	if err != nil {
+		if errors.Is(err, connectors.ErrOAuthStateInvalid) {
+			writeJSONError(w, http.StatusBadRequest, "Invalid or expired oauth state")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+
+	if providerErr := strings.TrimSpace(q.Get("error")); providerErr != "" {
+		h.redirectOAuthResult(w, r, stateRec.ReturnTo, "error", "access_denied")
+		return
+	}
+
+	code := strings.TrimSpace(q.Get("code"))
+	if code == "" {
+		h.redirectOAuthResult(w, r, stateRec.ReturnTo, "error", "missing_code")
+		return
+	}
+
+	tokResp, err := connectors.ExchangeOAuthCode(r.Context(), connectors.ExchangeOAuthCodeInput{
+		TokenEndpoint: stateRec.TokenEndpoint,
+		Code:          code,
+		CodeVerifier:  stateRec.CodeVerifier,
+		RedirectURI:   stateRec.RedirectURI,
+		ClientID:      stateRec.ClientID,
+		ClientSecret:  stateRec.ClientSecret,
+		Resource:      stateRec.Resource,
+	}, h.oauthClientOpts)
+	if err != nil {
+		h.redirectOAuthResult(w, r, stateRec.ReturnTo, "error", "token_exchange_failed")
+		return
+	}
+
+	var expiresAt *time.Time
+	if tokResp.ExpiresIn > 0 {
+		exp := time.Now().UTC().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+		expiresAt = &exp
+	}
+	scope := tokResp.Scope
+	if scope == "" {
+		scope = stateRec.Scope
+	}
+	if err := h.oauthStore.SaveConnectedOAuthToken(r.Context(), connectors.OAuthConnectedTokenInput{
+		Namespace:     stateRec.Namespace,
+		CredentialID:  stateRec.CredentialID,
+		TokenEndpoint: stateRec.TokenEndpoint,
+		ClientID:      stateRec.ClientID,
+		ClientSecret:  stateRec.ClientSecret,
+		AccessToken:   tokResp.AccessToken,
+		RefreshToken:  tokResp.RefreshToken,
+		TokenType:     tokResp.TokenType,
+		Scope:         scope,
+		ExpiresAt:     expiresAt,
+	}); err != nil {
+		h.redirectOAuthResult(w, r, stateRec.ReturnTo, "error", "token_save_failed")
+		return
+	}
+
+	h.redirectOAuthResult(w, r, stateRec.ReturnTo, "connected", "")
+}
+
+// DisconnectConnectorOAuthHandler handles POST /api/v1/connector-credentials/{id}/oauth/disconnect.
+func (h *ConnectorHandlers) DisconnectConnectorOAuthHandler(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set(headerCacheControl, cacheControlNoStore)
+	if h == nil || h.oauthStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth store unavailable")
+		return
+	}
+	actor, ok := requireConnectorManager(w, r)
+	if !ok {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "Credential id is required")
+		return
+	}
+	if err := h.oauthStore.DisconnectOAuthToken(r.Context(), actor.namespace, id); err != nil {
+		writeConnectorStoreError(w, err, msgConnectorCredNotFound, "")
+		return
+	}
+	SetAuditResource(r.Context(), id, "oauth_disconnect")
+	writeJSON(w, http.StatusOK, DisconnectConnectorOAuthResponse{Status: connectors.OAuthStatusDisconnected})
+}
+
+func (h *ConnectorHandlers) redirectOAuthResult(w http.ResponseWriter, r *http.Request, returnTo, status, reason string) {
+	if h.oauthUIRedirectURL == "" {
+		if status == "connected" {
+			writeJSON(w, http.StatusOK, map[string]string{"oauth": status})
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, reason)
+		return
+	}
+	target := h.oauthUIRedirectURL
+	if safe, err := connectors.ValidateOAuthReturnTo(returnTo); err == nil && safe != "" {
+		target += safe
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	q := parsed.Query()
+	q.Set("oauth", status)
+	if reason != "" {
+		q.Set("reason", reason)
+	}
+	parsed.RawQuery = q.Encode()
+	http.Redirect(w, r, parsed.String(), http.StatusFound)
+}
