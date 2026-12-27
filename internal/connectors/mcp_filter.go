@@ -37,7 +37,7 @@ type parsedMCPRequest struct {
 
 func isAllowedMCPMethod(method string) bool {
 	switch method {
-	case "initialize",
+	case mcpMethodInitialize,
 		"ping",
 		"tools/list",
 		"tools/call",

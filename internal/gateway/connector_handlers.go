@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
 const (
@@ -84,6 +85,7 @@ type ConnectorRecord struct {
 	Description  string
 	UpstreamURL  string
 	CredentialID string
+	CatalogSlug  string
 	Kind         string
 	Rules        []ConnectorRule
 	AllowedTools []ConnectorToolRule
@@ -104,6 +106,7 @@ type CreateConnectorInput struct {
 	Description  string
 	UpstreamURL  string
 	CredentialID string
+	CatalogSlug  string
 	Kind         string
 	Rules        []ConnectorRule
 	AllowedTools []ConnectorToolRule
@@ -259,6 +262,7 @@ type ConnectorResponse struct {
 	Description  string              `json:"description,omitempty"`
 	UpstreamURL  string              `json:"upstreamUrl"`
 	CredentialID string              `json:"credentialId"`
+	CatalogSlug  string              `json:"catalogSlug,omitempty"`
 	Kind         string              `json:"kind"`
 	Rules        []ConnectorRule     `json:"rules"`
 	AllowedTools []ConnectorToolRule `json:"allowedTools"`
@@ -277,6 +281,7 @@ type CreateConnectorRequest struct {
 	Description  string              `json:"description,omitempty"`
 	UpstreamURL  string              `json:"upstreamUrl"`
 	CredentialID string              `json:"credentialId"`
+	CatalogSlug  string              `json:"catalogSlug,omitempty"`
 	Kind         string              `json:"kind,omitempty"`
 	Rules        []ConnectorRule     `json:"rules,omitempty"`
 	AllowedTools []ConnectorToolRule `json:"allowedTools,omitempty"`
@@ -352,14 +357,43 @@ type ListConnectorAuditEventsResponse struct {
 	NextCursor string                        `json:"nextCursor,omitempty"`
 }
 
+// ConnectorSecretResolver decrypts a namespace-owned connector credential for server-side discovery.
+type ConnectorSecretResolver interface {
+	ResolveSecret(ctx context.Context, namespace, credentialID string) (connectors.CredentialSecret, error)
+}
+
 // ConnectorHandlers serves control-plane HTTP CRUD endpoints for connectors.
 type ConnectorHandlers struct {
-	store connectorStore
+	store          connectorStore
+	catalogStore   ConnectorCatalogStore
+	secretResolver ConnectorSecretResolver
+	discoverOpts   connectors.DiscoverOptions
 }
 
 // NewConnectorHandlers creates a new ConnectorHandlers backed by the given store.
 func NewConnectorHandlers(s connectorStore) *ConnectorHandlers {
 	return &ConnectorHandlers{store: s}
+}
+
+// SetCatalogStore enables template pre-population when creating connectors with catalogSlug.
+func (h *ConnectorHandlers) SetCatalogStore(cs ConnectorCatalogStore) {
+	if h != nil {
+		h.catalogStore = cs
+	}
+}
+
+// SetSecretResolver configures credential decryption for admin MCP tool discovery.
+func (h *ConnectorHandlers) SetSecretResolver(r ConnectorSecretResolver) {
+	if h != nil {
+		h.secretResolver = r
+	}
+}
+
+// SetDiscoverOptions overrides outbound discovery options (primarily for unit tests).
+func (h *ConnectorHandlers) SetDiscoverOptions(opts connectors.DiscoverOptions) {
+	if h != nil {
+		h.discoverOpts = opts
+	}
 }
 
 // CredentialRouter returns a Chi router mounted at /api/v1/connector-credentials.
@@ -392,6 +426,9 @@ func (h *ConnectorHandlers) ConnectorRouter() chi.Router {
 		})
 		sr.Delete("/", func(w http.ResponseWriter, r *http.Request) {
 			h.DeleteConnectorHandler(w, r, chi.URLParam(r, "slug"))
+		})
+		sr.Post("/discover-tools", func(w http.ResponseWriter, r *http.Request) {
+			h.DiscoverConnectorToolsHandler(w, r, chi.URLParam(r, "slug"))
 		})
 	})
 	return r
@@ -614,7 +651,44 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 	req.Description = strings.TrimSpace(req.Description)
 	req.UpstreamURL = strings.TrimSpace(req.UpstreamURL)
 	req.CredentialID = strings.TrimSpace(req.CredentialID)
+	req.CatalogSlug = strings.ToLower(strings.TrimSpace(req.CatalogSlug))
 	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
+
+	if req.CatalogSlug != "" && h.catalogStore != nil {
+		tmpl, err := h.catalogStore.GetConnectorCatalogBySlug(r.Context(), req.CatalogSlug, false)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "Catalog template not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+			return
+		}
+		if req.Kind == "" {
+			req.Kind = tmpl.Kind
+		}
+		if req.UpstreamURL == "" {
+			req.UpstreamURL = tmpl.DefaultUpstreamURL
+		}
+		if req.DisplayName == "" {
+			req.DisplayName = tmpl.DisplayName
+		}
+		if req.Description == "" {
+			req.Description = tmpl.Description
+		}
+		if len(req.Rules) == 0 && len(tmpl.SuggestedRules) > 0 {
+			var suggested []ConnectorRule
+			if err := json.Unmarshal(tmpl.SuggestedRules, &suggested); err == nil {
+				req.Rules = suggested
+			}
+		}
+		if len(req.AllowedTools) == 0 && len(tmpl.SuggestedAllowedTools) > 0 {
+			var suggested []ConnectorToolRule
+			if err := json.Unmarshal(tmpl.SuggestedAllowedTools, &suggested); err == nil {
+				req.AllowedTools = suggested
+			}
+		}
+	}
 	if req.Kind == "" {
 		req.Kind = connectors.KindHTTP
 	}
@@ -636,6 +710,7 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 		Description:  req.Description,
 		UpstreamURL:  req.UpstreamURL,
 		CredentialID: req.CredentialID,
+		CatalogSlug:  req.CatalogSlug,
 		Kind:         req.Kind,
 		Rules:        cloneConnectorRules(req.Rules),
 		AllowedTools: cloneConnectorToolRules(req.AllowedTools),
@@ -1136,6 +1211,7 @@ func connectorToResponse(c *ConnectorRecord) ConnectorResponse {
 		Description:  c.Description,
 		UpstreamURL:  c.UpstreamURL,
 		CredentialID: c.CredentialID,
+		CatalogSlug:  c.CatalogSlug,
 		Kind:         kind,
 		Rules:        cloneConnectorRules(c.Rules),
 		AllowedTools: cloneConnectorToolRules(c.AllowedTools),
@@ -1177,4 +1253,72 @@ func connectorAuditEventToResponse(e *ConnectorAuditEventRecord) ConnectorAuditE
 		Reason:        e.Reason,
 		CreatedAt:     e.CreatedAt,
 	}
+}
+
+// DiscoverConnectorToolsHandler handles POST /api/v1/connectors/{slug}/discover-tools.
+// Restricted to namespace owner/admin. Performs ephemeral initialize + tools/list + DELETE
+// using the connector's decrypted credential and never modifies allowed_tools.
+func (h *ConnectorHandlers) DiscoverConnectorToolsHandler(w http.ResponseWriter, r *http.Request, slug string) {
+	cs, ok := h.storeOrError(w)
+	if !ok {
+		return
+	}
+	actor, ok := requireConnectorManager(w, r)
+	if !ok {
+		return
+	}
+	conn, err := cs.GetConnectorBySlug(r.Context(), actor.namespace, strings.TrimSpace(slug))
+	if err != nil {
+		writeConnectorStoreError(w, err, msgConnectorNotFound, "")
+		return
+	}
+	if conn.Kind != connectors.KindMCP {
+		writeJSONError(w, http.StatusBadRequest, "Tool discovery is only supported for MCP connectors (kind=mcp)")
+		return
+	}
+	var secret connectors.CredentialSecret
+	if strings.TrimSpace(conn.CredentialID) != "" {
+		if h.secretResolver == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "Connector credential resolver unavailable")
+			return
+		}
+		var resolveErr error
+		secret, resolveErr = h.secretResolver.ResolveSecret(r.Context(), actor.namespace, conn.CredentialID)
+		if resolveErr != nil {
+			writeJSONError(w, http.StatusBadRequest, "Failed to resolve connector credential")
+			return
+		}
+	}
+	discovered, err := connectors.DiscoverTools(r.Context(), connectors.Connector{
+		ID:           conn.ID,
+		Namespace:    conn.Namespace,
+		Slug:         conn.Slug,
+		UpstreamURL:  conn.UpstreamURL,
+		CredentialID: conn.CredentialID,
+		Kind:         conn.Kind,
+	}, secret, h.discoverOpts)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
+		return
+	}
+	tools := make([]apiv1.DiscoveredTool, 0, len(discovered))
+	for _, t := range discovered {
+		var ann *apiv1.DiscoveredToolAnnotations
+		if t.Annotations != nil {
+			ann = &apiv1.DiscoveredToolAnnotations{
+				ReadOnlyHint:    t.Annotations.ReadOnlyHint,
+				DestructiveHint: t.Annotations.DestructiveHint,
+				IdempotentHint:  t.Annotations.IdempotentHint,
+				OpenWorldHint:   t.Annotations.OpenWorldHint,
+			}
+		}
+		tools = append(tools, apiv1.DiscoveredTool{
+			Name:         t.Name,
+			Description:  t.Description,
+			InputSchema:  t.InputSchema,
+			Annotations:  ann,
+			SchemaDigest: t.SchemaDigest,
+		})
+	}
+	writeJSON(w, http.StatusOK, apiv1.DiscoverToolsResponse{Tools: tools})
 }

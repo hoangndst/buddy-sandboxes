@@ -44,6 +44,15 @@ func (h *TaskHandlers) AgentRouter() chi.Router {
 		agent.Delete("/memories/{key}", func(w http.ResponseWriter, r *http.Request) {
 			h.DeleteAgentMemoryHandler(w, r, chi.URLParam(r, "id"), chi.URLParam(r, "key"))
 		})
+		agent.Get("/skills", func(w http.ResponseWriter, r *http.Request) {
+			h.ListAgentSkillsHandler(w, r, chi.URLParam(r, "id"))
+		})
+		agent.Put("/skills/{skillId}", func(w http.ResponseWriter, r *http.Request) {
+			h.BindAgentSkillHandler(w, r, chi.URLParam(r, "id"), chi.URLParam(r, "skillId"))
+		})
+		agent.Delete("/skills/{skillId}", func(w http.ResponseWriter, r *http.Request) {
+			h.UnbindAgentSkillHandler(w, r, chi.URLParam(r, "id"), chi.URLParam(r, "skillId"))
+		})
 	})
 	return r
 }

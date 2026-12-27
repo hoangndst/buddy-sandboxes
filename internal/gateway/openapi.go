@@ -2631,6 +2631,192 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 	}, func(_ context.Context, _ *ListConnectorAuditEventsInput) (*ListConnectorAuditEventsOutput, error) {
 		return &ListConnectorAuditEventsOutput{}, nil
 	})
+
+	// --- Connector Tool Discovery ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "discoverConnectorTools",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/connectors/{slug}/discover-tools",
+		Summary:       "Discover MCP connector tools",
+		Description:   "Calls initialize and tools/list against an upstream MCP connector (kind=mcp) using its decrypted credential, then terminates the ephemeral session via DELETE. Returns full descriptions, inputSchema, untrusted annotations as UI labels only, and per-tool SHA-256 schemaDigest. Never modifies allowedTools. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*DiscoverConnectorToolsOutput, error) {
+		return &DiscoverConnectorToolsOutput{}, nil
+	})
+
+	// --- Connector Catalog ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "listConnectorCatalog",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connector-catalog",
+		Summary:       "List connector catalog templates",
+		Description:   "Lists enabled platform-wide connector templates containing zero secrets. Optionally filter by category.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connector Catalog"},
+	}, func(_ context.Context, _ *ListConnectorCatalogInput) (*ListConnectorCatalogOutput, error) {
+		return &ListConnectorCatalogOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "getConnectorCatalog",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connector-catalog/{slug}",
+		Summary:       "Get connector catalog template",
+		Description:   "Retrieves a single enabled connector catalog template by slug.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Connector Catalog"},
+	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*ConnectorCatalogItemOutput, error) {
+		return &ConnectorCatalogItemOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "createConnectorCatalog",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/admin/connector-catalog",
+		Summary:       "Create connector catalog template",
+		Description:   "Creates a platform-wide connector catalog template with zero secrets. Requires platform admin role.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *CreateConnectorCatalogOpenAPIInput) (*ConnectorCatalogItemOutput, error) {
+		return &ConnectorCatalogItemOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "updateConnectorCatalog",
+		Method:        http.MethodPatch,
+		Path:          "/api/v1/admin/connector-catalog/{slug}",
+		Summary:       "Update connector catalog template",
+		Description:   "Partially updates a platform-wide connector catalog template. Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *UpdateConnectorCatalogOpenAPIInput) (*ConnectorCatalogItemOutput, error) {
+		return &ConnectorCatalogItemOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteConnectorCatalog",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/admin/connector-catalog/{slug}",
+		Summary:       "Delete connector catalog template",
+		Description:   "Deletes a platform-wide connector catalog template. Existing connectors remain operational with catalog_slug set to NULL. Requires platform admin role.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*ConnectorNoContentOutput, error) {
+		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "importConnectorPlugin",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/admin/connector-catalog/import",
+		Summary:       "Import declarative connector plugin",
+		Description:   "Imports plugin.json, optional mcp.json, and skills/*/SKILL.md metadata from a pinned Git commit archive. Skips hooks/, rejects stdio mcp.json entries, and strips secret header values. Accepts either commitSha or ref (resolved to an immutable 40-char SHA). Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *ImportConnectorPluginOpenAPIInput) (*ImportConnectorPluginOutput, error) {
+		return &ImportConnectorPluginOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "syncConnectorPlugin",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/admin/connector-catalog/{slug}/sync",
+		Summary:       "Sync connector catalog plugin",
+		Description:   "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *SyncConnectorPluginOpenAPIInput) (*SyncConnectorPluginOutput, error) {
+		return &SyncConnectorPluginOutput{}, nil
+	})
+
+	// --- Scoped Agent Skills ---
+	huma.Register(api, huma.Operation{
+		OperationID:   "listAgentSkills",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/agents/{id}/skills",
+		Summary:       "List skills bound to agent",
+		Description:   "Lists skills explicitly bound to an agent within the active namespace.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Agents"},
+	}, func(_ context.Context, _ *AgentIDPathInput) (*ListSkillsOutput, error) {
+		return &ListSkillsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "bindAgentSkill",
+		Method:        http.MethodPut,
+		Path:          "/api/v1/agents/{id}/skills/{skillId}",
+		Summary:       "Bind skill to agent",
+		Description:   "Idempotently binds a namespace-owned skill to an agent. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Agents"},
+	}, func(_ context.Context, _ *AgentSkillPathInput) (*ConnectorNoContentOutput, error) {
+		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "unbindAgentSkill",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/agents/{id}/skills/{skillId}",
+		Summary:       "Unbind skill from agent",
+		Description:   "Removes an explicit agent-to-skill binding. Requires namespace admin or owner role.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Agents"},
+	}, func(_ context.Context, _ *AgentSkillPathInput) (*ConnectorNoContentOutput, error) {
+		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
+	})
+}
+
+type ListConnectorCatalogInput struct {
+	Category string `query:"category" doc:"Optional catalog category filter."`
+}
+
+type ListConnectorCatalogOutput struct {
+	Body apiv1.ListConnectorCatalogResponse
+}
+
+type ConnectorCatalogItemOutput struct {
+	Body apiv1.ConnectorCatalogItem
+}
+
+type CreateConnectorCatalogOpenAPIInput struct {
+	Body apiv1.UpsertConnectorCatalogRequest
+}
+
+type UpdateConnectorCatalogOpenAPIInput struct {
+	Slug string `path:"slug" doc:"Catalog template slug."`
+	Body apiv1.UpdateConnectorCatalogRequest
+}
+
+type ImportConnectorPluginOpenAPIInput struct {
+	Body apiv1.ImportConnectorPluginRequest
+}
+
+type ImportConnectorPluginOutput struct {
+	Body apiv1.ImportConnectorPluginResponse
+}
+
+type SyncConnectorPluginOpenAPIInput struct {
+	Slug string `path:"slug" doc:"Catalog template slug."`
+	Body apiv1.SyncConnectorCatalogRequest
+}
+
+type SyncConnectorPluginOutput struct {
+	Body apiv1.SyncConnectorCatalogResponse
+}
+
+type DiscoverConnectorToolsOutput struct {
+	Body apiv1.DiscoverToolsResponse
+}
+
+type AgentIDPathInput struct {
+	ID string `path:"id" doc:"Agent ID."`
+}
+
+type AgentSkillPathInput struct {
+	ID      string `path:"id" doc:"Agent ID."`
+	SkillID string `path:"skillId" doc:"Skill ID."`
 }
 
 // GenerateOpenAPISpec exports the complete OpenAPI 3.1 specification as formatted JSON.

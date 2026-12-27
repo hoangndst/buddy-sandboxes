@@ -716,29 +716,39 @@ type ListHarnessesResponse struct {
 
 // SkillResponse represents a namespace-scoped reusable skill.
 type SkillResponse struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Namespace   string    `json:"namespace"`
-	Description string    `json:"description,omitempty"`
-	Content     string    `json:"content,omitempty"`
-	Enabled     bool      `json:"enabled"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID                  string    `json:"id"`
+	Name                string    `json:"name"`
+	Namespace           string    `json:"namespace"`
+	Description         string    `json:"description,omitempty"`
+	Content             string    `json:"content,omitempty"`
+	Enabled             bool      `json:"enabled"`
+	SourceType          string    `json:"sourceType"`
+	ConnectorSlug       string    `json:"connectorSlug,omitempty"`
+	DefaultForNamespace bool      `json:"defaultForNamespace"`
+	SourceRepo          string    `json:"sourceRepo,omitempty"`
+	PinnedCommitSHA     string    `json:"pinnedCommitSha,omitempty"`
+	Subpath             string    `json:"subpath,omitempty"`
+	CreatedAt           time.Time `json:"createdAt"`
+	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
 // CreateSkillRequest defines the payload to create a skill.
 type CreateSkillRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Content     string `json:"content,omitempty"`
-	Enabled     *bool  `json:"enabled,omitempty"`
+	Name                string `json:"name"`
+	Description         string `json:"description,omitempty"`
+	Content             string `json:"content,omitempty"`
+	Enabled             *bool  `json:"enabled,omitempty"`
+	ConnectorSlug       string `json:"connectorSlug,omitempty"`
+	DefaultForNamespace *bool  `json:"defaultForNamespace,omitempty"`
 }
 
 // UpdateSkillRequest defines the payload to update a skill.
 type UpdateSkillRequest struct {
-	Description *string `json:"description,omitempty"`
-	Content     *string `json:"content,omitempty"`
-	Enabled     *bool   `json:"enabled,omitempty"`
+	Description         *string `json:"description,omitempty"`
+	Content             *string `json:"content,omitempty"`
+	Enabled             *bool   `json:"enabled,omitempty"`
+	ConnectorSlug       *string `json:"connectorSlug,omitempty"`
+	DefaultForNamespace *bool   `json:"defaultForNamespace,omitempty"`
 }
 
 // ListSkillsResponse represents a list of skills in a namespace.
@@ -1003,4 +1013,141 @@ type UpdateScheduleRequest struct {
 // ListSchedulesResponse represents a list of recurring schedules.
 type ListSchedulesResponse struct {
 	Schedules []ScheduleResponse `json:"schedules"`
+}
+
+// CatalogConnectorRule defines a suggested HTTP allow or deny rule in a catalog template.
+type CatalogConnectorRule struct {
+	Methods     []string `json:"methods"`
+	PathPattern string   `json:"pathPattern"`
+	Effect      string   `json:"effect"`
+}
+
+// CatalogConnectorToolRule defines a suggested MCP tool allow or deny rule in a catalog template.
+type CatalogConnectorToolRule struct {
+	Name   string `json:"name"`
+	Effect string `json:"effect"`
+}
+
+// CatalogPluginPointer identifies the immutable pinned Git plugin bundle linked to a catalog entry.
+type CatalogPluginPointer struct {
+	SourceRepo string     `json:"sourceRepo"`
+	CommitSHA  string     `json:"commitSha"`
+	Subpath    string     `json:"subpath,omitempty"`
+	Version    string     `json:"version,omitempty"`
+	ImportedAt *time.Time `json:"importedAt,omitempty"`
+}
+
+// ConnectorCatalogItem represents a platform-wide connector template containing zero secrets.
+type ConnectorCatalogItem struct {
+	ID                    string                     `json:"id"`
+	Slug                  string                     `json:"slug"`
+	DisplayName           string                     `json:"displayName"`
+	Description           string                     `json:"description,omitempty"`
+	IconURL               string                     `json:"iconUrl,omitempty"`
+	Category              string                     `json:"category"`
+	Kind                  string                     `json:"kind"`
+	DefaultUpstreamURL    string                     `json:"defaultUpstreamUrl,omitempty"`
+	DefaultAuthType       string                     `json:"defaultAuthType"`
+	DefaultHeaderName     string                     `json:"defaultHeaderName,omitempty"`
+	DefaultQueryParam     string                     `json:"defaultQueryParam,omitempty"`
+	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
+	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
+	Plugin                *CatalogPluginPointer      `json:"plugin,omitempty"`
+	Enabled               bool                       `json:"enabled"`
+	BuiltIn               bool                       `json:"builtIn"`
+	CreatedAt             time.Time                  `json:"createdAt"`
+	UpdatedAt             time.Time                  `json:"updatedAt"`
+}
+
+// ListConnectorCatalogResponse lists connector catalog templates.
+type ListConnectorCatalogResponse struct {
+	Items []ConnectorCatalogItem `json:"items"`
+}
+
+// UpsertConnectorCatalogRequest defines the payload to create a catalog template.
+type UpsertConnectorCatalogRequest struct {
+	Slug                  string                     `json:"slug"`
+	DisplayName           string                     `json:"displayName"`
+	Description           string                     `json:"description,omitempty"`
+	IconURL               string                     `json:"iconUrl,omitempty"`
+	Category              string                     `json:"category,omitempty"`
+	Kind                  string                     `json:"kind"`
+	DefaultUpstreamURL    string                     `json:"defaultUpstreamUrl,omitempty"`
+	DefaultAuthType       string                     `json:"defaultAuthType,omitempty"`
+	DefaultHeaderName     string                     `json:"defaultHeaderName,omitempty"`
+	DefaultQueryParam     string                     `json:"defaultQueryParam,omitempty"`
+	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
+	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
+	Enabled               *bool                      `json:"enabled,omitempty"`
+}
+
+// UpdateConnectorCatalogRequest defines a partial update payload for a catalog template.
+type UpdateConnectorCatalogRequest struct {
+	DisplayName           *string                    `json:"displayName,omitempty"`
+	Description           *string                    `json:"description,omitempty"`
+	IconURL               *string                    `json:"iconUrl,omitempty"`
+	Category              *string                    `json:"category,omitempty"`
+	Kind                  *string                    `json:"kind,omitempty"`
+	DefaultUpstreamURL    *string                    `json:"defaultUpstreamUrl,omitempty"`
+	DefaultAuthType       *string                    `json:"defaultAuthType,omitempty"`
+	DefaultHeaderName     *string                    `json:"defaultHeaderName,omitempty"`
+	DefaultQueryParam     *string                    `json:"defaultQueryParam,omitempty"`
+	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
+	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
+	Enabled               *bool                      `json:"enabled,omitempty"`
+}
+
+// ImportConnectorPluginRequest imports a declarative plugin bundle from a Git repository.
+// Either CommitSHA (40-char lowercase hex) or Ref (resolved to a 40-char SHA) must be provided.
+type ImportConnectorPluginRequest struct {
+	Slug      string `json:"slug"`
+	Category  string `json:"category,omitempty"`
+	RepoURL   string `json:"repoUrl"`
+	CommitSHA string `json:"commitSha,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	Subpath   string `json:"subpath,omitempty"`
+}
+
+// ImportConnectorPluginResponse summarizes an imported plugin bundle.
+type ImportConnectorPluginResponse struct {
+	Item             ConnectorCatalogItem `json:"item"`
+	DiscoveredSkills []string             `json:"discoveredSkills"`
+	SkippedPaths     []string             `json:"skippedPaths,omitempty"`
+}
+
+// SyncConnectorCatalogRequest optionally specifies a branch/tag ref when syncing a plugin template.
+type SyncConnectorCatalogRequest struct {
+	Ref string `json:"ref,omitempty"`
+}
+
+// SyncConnectorCatalogResponse reports the result of checking a catalog plugin for updates.
+type SyncConnectorCatalogResponse struct {
+	Item             ConnectorCatalogItem `json:"item"`
+	Updated          bool                 `json:"updated"`
+	PreviousSHA      string               `json:"previousSha,omitempty"`
+	CurrentSHA       string               `json:"currentSha"`
+	DiscoveredSkills []string             `json:"discoveredSkills,omitempty"`
+	SkippedPaths     []string             `json:"skippedPaths,omitempty"`
+}
+
+// DiscoveredToolAnnotations carries untrusted upstream tool hints as UI labels only.
+type DiscoveredToolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
+// DiscoveredTool describes a single MCP tool returned by POST /api/v1/connectors/{slug}/discover-tools.
+type DiscoveredTool struct {
+	Name         string                     `json:"name"`
+	Description  string                     `json:"description,omitempty"`
+	InputSchema  map[string]any             `json:"inputSchema,omitempty"`
+	Annotations  *DiscoveredToolAnnotations `json:"annotations,omitempty"`
+	SchemaDigest string                     `json:"schemaDigest"`
+}
+
+// DiscoverToolsResponse returns discovered MCP tools without modifying allowed_tools.
+type DiscoverToolsResponse struct {
+	Tools []DiscoveredTool `json:"tools"`
 }

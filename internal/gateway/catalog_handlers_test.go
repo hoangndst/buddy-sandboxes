@@ -1,0 +1,301 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+)
+
+const testCatalogSlug = "github"
+
+type memCatalogStore struct {
+	items map[string]store.ConnectorCatalogEntry
+}
+
+func newMemCatalogStore() *memCatalogStore {
+	return &memCatalogStore{items: make(map[string]store.ConnectorCatalogEntry)}
+}
+
+func (m *memCatalogStore) ListConnectorCatalog(_ context.Context, category string, includeDisabled bool) ([]store.ConnectorCatalogEntry, error) {
+	out := make([]store.ConnectorCatalogEntry, 0, len(m.items))
+	for _, e := range m.items {
+		if !includeDisabled && !e.Enabled {
+			continue
+		}
+		if category != "" && e.Category != category {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (m *memCatalogStore) GetConnectorCatalogBySlug(_ context.Context, slug string, includeDisabled bool) (*store.ConnectorCatalogEntry, error) {
+	e, ok := m.items[slug]
+	if !ok || (!includeDisabled && !e.Enabled) {
+		return nil, store.ErrNotFound
+	}
+	cp := e
+	return &cp, nil
+}
+
+func (m *memCatalogStore) CreateConnectorCatalog(_ context.Context, entry store.ConnectorCatalogEntry) (*store.ConnectorCatalogEntry, error) {
+	if _, exists := m.items[entry.Slug]; exists {
+		return nil, store.ErrConflict
+	}
+	if entry.Category == "" {
+		entry.Category = "general"
+	}
+	if entry.Kind == "" {
+		entry.Kind = "http"
+	}
+	m.items[entry.Slug] = entry
+	cp := entry
+	return &cp, nil
+}
+
+func (m *memCatalogStore) UpsertConnectorCatalog(_ context.Context, entry store.ConnectorCatalogEntry) (*store.ConnectorCatalogEntry, error) {
+	m.items[entry.Slug] = entry
+	cp := entry
+	return &cp, nil
+}
+
+func (m *memCatalogStore) UpdateConnectorCatalog(_ context.Context, slug string, patch store.ConnectorCatalogPatch) (*store.ConnectorCatalogEntry, error) {
+	e, ok := m.items[slug]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	if patch.DisplayName != nil {
+		e.DisplayName = *patch.DisplayName
+	}
+	if patch.Description != nil {
+		e.Description = *patch.Description
+	}
+	if patch.Enabled != nil {
+		e.Enabled = *patch.Enabled
+	}
+	m.items[slug] = e
+	cp := e
+	return &cp, nil
+}
+
+func (m *memCatalogStore) DeleteConnectorCatalog(_ context.Context, slug string) error {
+	if _, ok := m.items[slug]; !ok {
+		return store.ErrNotFound
+	}
+	delete(m.items, slug)
+	return nil
+}
+
+func TestCatalogHandlersRBACAndCRUD(t *testing.T) {
+	cs := newMemCatalogStore()
+	h := NewCatalogHandlers(cs, nil)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-catalog", h.PublicRouter())
+	r.Mount("/api/v1/admin/connector-catalog", h.AdminRouter())
+
+	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-mem", Role: identity.RoleUser})
+	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-adm", Role: identity.RoleAdmin})
+
+	body := `{"slug":"github","displayName":"GitHub","kind":"mcp","defaultUpstreamUrl":"https://api.githubcopilot.com/mcp/"}`
+
+	// Member cannot create catalog template.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog", bytes.NewBufferString(body)).WithContext(memberCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("member POST catalog status = %d, want 403", w.Code)
+	}
+
+	// Admin can create catalog template.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog", bytes.NewBufferString(body)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("admin POST catalog status = %d, want 201: %s", w.Code, w.Body.String())
+	}
+
+	// Duplicate returns 409.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog", bytes.NewBufferString(body)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("duplicate POST catalog status = %d, want 409", w.Code)
+	}
+
+	// Authenticated member can read catalog list and item.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/connector-catalog", nil).WithContext(memberCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("member GET catalog status = %d, want 200", w.Code)
+	}
+	var listResp apiv1.ListConnectorCatalogResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode catalog list: %v", err)
+	}
+	if len(listResp.Items) != 1 || listResp.Items[0].Slug != testCatalogSlug {
+		t.Fatalf("unexpected catalog items: %+v", listResp.Items)
+	}
+
+	// Admin disables item -> hidden from public read.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/admin/connector-catalog/github", bytes.NewBufferString(`{"enabled":false}`)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin PATCH catalog status = %d, want 200", w.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/connector-catalog/github", nil).WithContext(memberCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled GET catalog status = %d, want 404", w.Code)
+	}
+
+	// Admin deletes item.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/connector-catalog/github", nil).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE catalog status = %d, want 204", w.Code)
+	}
+}
+
+func TestDiscoverToolsRBACAndKindGuard(t *testing.T) {
+	ms := newMemConnectorStore()
+	h := NewConnectorHandlers(ms)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connectors", h.ConnectorRouter())
+
+	cred, err := ms.CreateConnectorCredential(context.Background(), CreateConnectorCredentialInput{
+		ID:        "ccred-1",
+		Namespace: "ns-a",
+		Name:      "test-cred",
+		AuthType:  "bearer",
+		Value:     "secret",
+	})
+	if err != nil {
+		t.Fatalf("CreateConnectorCredential: %v", err)
+	}
+	if _, err := ms.CreateConnector(context.Background(), CreateConnectorInput{
+		ID:           "conn-http",
+		Namespace:    "ns-a",
+		Slug:         "rest-api",
+		DisplayName:  "REST",
+		UpstreamURL:  "https://api.example.com",
+		CredentialID: cred.ID,
+		Kind:         connectors.KindHTTP,
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("CreateConnector: %v", err)
+	}
+
+	memberCtx := WithPrincipal(WithTenantNamespace(context.Background(), "ns-a"), identity.Principal{ID: "u-mem", Role: identity.RoleUser})
+	memberCtx = WithNamespaceRole(memberCtx, identity.NamespaceRoleMember)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/connectors/rest-api/discover-tools", nil).WithContext(memberCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("member discover-tools status = %d, want 403", w.Code)
+	}
+
+	ownerCtx := WithPrincipal(WithTenantNamespace(context.Background(), "ns-a"), identity.Principal{ID: "u-own", Role: identity.RoleUser})
+	ownerCtx = WithNamespaceRole(ownerCtx, identity.NamespaceRoleOwner)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/connectors/rest-api/discover-tools", nil).WithContext(ownerCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("http connector discover-tools status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	// Unauthenticated (CredentialID == "") MCP connector must skip secretResolver check
+	// instead of returning 503/400 "credential resolver unavailable".
+	if _, err := ms.CreateConnector(context.Background(), CreateConnectorInput{
+		ID:          "conn-mcp-noauth",
+		Namespace:   "ns-a",
+		Slug:        "public-mcp",
+		DisplayName: "Public MCP",
+		UpstreamURL: "https://mcp.example.com/v1",
+		Kind:        connectors.KindMCP,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("CreateConnector public-mcp: %v", err)
+	}
+	h.SetDiscoverOptions(connectors.DiscoverOptions{
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			return nil, errors.New("dial failed")
+		},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/connectors/public-mcp/discover-tools", nil).WithContext(ownerCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("no-auth mcp discover-tools status = %d, want 502 (past credential check): %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSessionRoutePolicyNewCatalogAndSkillRoutes(t *testing.T) {
+	allowed := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/connector-catalog"},
+		{http.MethodGet, "/api/v1/connector-catalog/github"},
+		{http.MethodPost, "/api/v1/admin/connector-catalog"},
+		{http.MethodPost, "/api/v1/admin/connector-catalog/import"},
+		{http.MethodPatch, "/api/v1/admin/connector-catalog/github"},
+		{http.MethodDelete, "/api/v1/admin/connector-catalog/github"},
+		{http.MethodPost, "/api/v1/admin/connector-catalog/github/sync"},
+		{http.MethodPost, "/api/v1/connectors/github/discover-tools"},
+		{http.MethodGet, "/api/v1/agents/agent-1/skills"},
+		{http.MethodPut, "/api/v1/agents/agent-1/skills/skill-1"},
+		{http.MethodDelete, "/api/v1/agents/agent-1/skills/skill-1"},
+	}
+	for _, tc := range allowed {
+		if !sessionRouteAllowed(tc.method, tc.path) {
+			t.Errorf("expected sessionRouteAllowed(%s %s) = true", tc.method, tc.path)
+		}
+		if !sessionRouteIsClassified(tc.method, tc.path) {
+			t.Errorf("expected sessionRouteIsClassified(%s %s) = true", tc.method, tc.path)
+		}
+	}
+	adminOnly := []string{
+		"/api/v1/admin/connector-catalog",
+		"/api/v1/admin/connector-catalog/import",
+		"/api/v1/admin/connector-catalog/github",
+		"/api/v1/admin/connector-catalog/github/sync",
+	}
+	for _, p := range adminOnly {
+		if !sessionRouteRequiresAdmin(p) {
+			t.Errorf("expected sessionRouteRequiresAdmin(%s) = true", p)
+		}
+	}
+}
+
+func TestSkillsTargetDirForHarness(t *testing.T) {
+	cases := map[string]string{
+		"claude-code": "/workspace/.claude/skills",
+		"codex":       "/workspace/.agents/skills",
+		"opencode":    "/workspace/.agents/skills",
+		"gemini":      "/workspace/.agents/skills",
+		"grok":        "/workspace/.agents/skills",
+		"cursor":      "/workspace/.agents/skills",
+		"cline":       "/workspace/.agents/skills",
+		"hermes":      "/workspace/.agents/skills",
+		"shell":       "",
+	}
+	for h, want := range cases {
+		if got := agents.SkillsTargetDirForHarness(h); got != want {
+			t.Errorf("SkillsTargetDirForHarness(%q) = %q, want %q", h, got, want)
+		}
+	}
+}

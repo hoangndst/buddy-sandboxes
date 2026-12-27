@@ -473,15 +473,16 @@ func TestOpenAPIRouteCoverageContract(t *testing.T) {
 	credHandler.SetGitStore(&memoryGitCredentialStore{})
 
 	server := NewServer(Config{
-		Auth:           testAuthenticator{},
-		Client:         k8sClient,
-		TaskStore:      memStore,
-		HarnessStore:   newMemHarnessStore(),
-		Credentials:    credHandler,
-		ConnectorStore: newMemConnectorStore(),
-		IdentityStore:  newMemIdentityStore(),
-		UserGetter:     testUserGetter{},
-		RateLimiter:    NewRateLimiter(rate.Inf, 0),
+		Auth:                  testAuthenticator{},
+		Client:                k8sClient,
+		TaskStore:             memStore,
+		HarnessStore:          newMemHarnessStore(),
+		Credentials:           credHandler,
+		ConnectorStore:        newMemConnectorStore(),
+		ConnectorCatalogStore: newMemCatalogStore(),
+		IdentityStore:         newMemIdentityStore(),
+		UserGetter:            testUserGetter{},
+		RateLimiter:           NewRateLimiter(rate.Inf, 0),
 	})
 
 	adminCtx := WithPrincipal(context.Background(), identity.Principal{

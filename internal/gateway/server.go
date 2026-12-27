@@ -21,6 +21,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -121,6 +122,7 @@ type Server struct {
 	harnessHandlers     *HarnessHandlers
 	connectorStore      ConnectorStore
 	connectorHandlers   *ConnectorHandlers
+	catalogHandlers     *CatalogHandlers
 	taskDispatcher      *TaskDispatcher
 	imagePrePuller      *ImagePrePuller
 	dispatcherMu        sync.Mutex
@@ -163,6 +165,8 @@ type Config struct {
 	TaskDispatcher          *TaskDispatcher
 	ConnectorStore          ConnectorStore
 	ConnectorCapabilities   ConnectorCapabilityLifecycle
+	ConnectorCatalogStore   ConnectorCatalogStore
+	PluginArchiveCache      plugins.ArchiveCache
 	HarnessStore            store.HarnessStore
 	CustomHarnesses         CustomHarnessConfig
 	ImagePrePull            ImagePrePullConfig
@@ -273,8 +277,23 @@ func NewServer(cfg Config) *Server {
 
 	s.taskStore = cfg.TaskStore
 	s.connectorStore = cfg.ConnectorStore
+	catalogStore := cfg.ConnectorCatalogStore
+	if catalogStore == nil {
+		if cs, ok := cfg.TaskStore.(ConnectorCatalogStore); ok {
+			catalogStore = cs
+		}
+	}
+	if catalogStore != nil {
+		s.catalogHandlers = NewCatalogHandlers(catalogStore, cfg.PluginArchiveCache)
+	}
 	if s.connectorStore != nil {
 		s.connectorHandlers = NewConnectorHandlers(s.connectorStore)
+		if catalogStore != nil {
+			s.connectorHandlers.SetCatalogStore(catalogStore)
+		}
+		if sr, ok := s.connectorStore.(ConnectorSecretResolver); ok {
+			s.connectorHandlers.SetSecretResolver(sr)
+		}
 	}
 	if s.taskStore != nil {
 		if cfg.TaskDispatcher != nil {
@@ -284,6 +303,13 @@ func NewServer(cfg Config) *Server {
 		}
 		if s.taskDispatcher.activity == nil {
 			s.taskDispatcher.activity = s.activityTracker
+		}
+		if s.taskDispatcher.pluginCache == nil {
+			if cfg.PluginArchiveCache != nil {
+				s.taskDispatcher.SetPluginCache(cfg.PluginArchiveCache)
+			} else if s.catalogHandlers != nil && s.catalogHandlers.cache != nil {
+				s.taskDispatcher.SetPluginCache(s.catalogHandlers.cache)
+			}
 		}
 		if s.taskDispatcher.inputs == nil {
 			s.taskDispatcher.inputs = &execInputRouter{}
@@ -663,6 +689,9 @@ func NewServer(cfg Config) *Server {
 		// 2b. Admin harnesses
 		sub.Get("/admin/agents", s.adminResources)
 		sub.Get("/admin/tasks", s.adminResources)
+		if s.catalogHandlers != nil {
+			sub.Mount("/admin/connector-catalog", s.catalogHandlers.AdminRouter())
+		}
 		sub.Route("/admin/harnesses", func(harnesses chi.Router) {
 			harnesses.Use(func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -742,6 +771,9 @@ func NewServer(cfg Config) *Server {
 			sub.Mount("/skills", s.taskHandlers.SkillRouter())
 			sub.Mount("/threads", s.taskHandlers.ThreadRouter())
 			sub.Mount("/schedules", s.taskHandlers.ScheduleRouter())
+		}
+		if s.catalogHandlers != nil {
+			sub.Mount("/connector-catalog", s.catalogHandlers.PublicRouter())
 		}
 		if s.connectorHandlers != nil {
 			sub.Mount("/connector-credentials", s.connectorHandlers.CredentialRouter())

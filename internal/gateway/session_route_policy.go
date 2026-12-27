@@ -15,6 +15,7 @@ const (
 	pathSegmentAdmin     = "admin"
 	pathSegmentTokens    = "tokens"
 	pathSegmentSandboxes = "sandboxes"
+	pathSegmentSkills    = "skills"
 )
 
 // SessionRoutePolicy restricts session credentials at the API boundary, before
@@ -125,6 +126,8 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return sessionAdminProvisioningRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/harnesses"):
 		return sessionAdminHarnessRouteAllowed(method, path)
+	case routeInGroup(path, "/api/v1/admin/connector-catalog"):
+		return sessionAdminCatalogRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/settings"):
 		return path == "/api/v1/admin/settings" && (method == http.MethodGet || method == http.MethodPatch)
 	case routeInGroup(path, "/api/v1/admin/namespaces"):
@@ -200,6 +203,7 @@ func sessionRouteRequiresAdmin(path string) bool {
 	return routeInGroup(path, "/api/v1/admin/users") ||
 		routeInGroup(path, "/api/v1/admin/provisioning") ||
 		routeInGroup(path, "/api/v1/admin/harnesses") ||
+		routeInGroup(path, "/api/v1/admin/connector-catalog") ||
 		routeInGroup(path, "/api/v1/admin/settings") ||
 		routeInGroup(path, "/api/v1/admin/namespaces") ||
 		routeInGroup(path, "/api/v1/admin/agents") ||
@@ -238,6 +242,26 @@ func sessionAdminHarnessRouteAllowed(method, path string) bool {
 	}
 }
 
+func sessionAdminCatalogRouteAllowed(method, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != pathSegmentAdmin || parts[3] != "connector-catalog" {
+		return false
+	}
+	switch len(parts) {
+	case 4:
+		return method == http.MethodPost
+	case 5:
+		if parts[4] == "import" {
+			return method == http.MethodPost
+		}
+		return method == http.MethodPatch || method == http.MethodDelete
+	case 6:
+		return parts[5] == "sync" && method == http.MethodPost
+	default:
+		return false
+	}
+}
+
 func sessionAdminUserRouteAllowed(method, path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) < 4 || parts[0] != pathSegmentAPI || parts[1] != "v1" || parts[2] != pathSegmentAdmin || parts[3] != "users" {
@@ -264,13 +288,14 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/namespaces"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/connector-catalog"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/namespaces"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true
 	case routeInGroup(route, "/api/v1/git-credentials"):
 		return true
-	case routeInGroup(route, "/api/v1/connector-credentials"),
+	case routeInGroup(route, "/api/v1/connector-catalog"),
+		routeInGroup(route, "/api/v1/connector-credentials"),
 		routeInGroup(route, "/api/v1/connectors"),
 		routeInGroup(route, "/api/v1/connector-bindings"),
 		routeInGroup(route, "/api/v1/connector-audit-events"):
@@ -304,7 +329,7 @@ func sessionTaskRouteAllowed(method, path string) bool {
 		return sessionTasksCollectionAllowed(method, parts)
 	case "executions":
 		return sessionExecutionRouteAllowed(method, parts)
-	case "skills":
+	case pathSegmentSkills:
 		return sessionSkillRouteAllowed(method, parts)
 	case "agents":
 		return sessionAgentRouteAllowed(method, parts)
@@ -364,6 +389,10 @@ func sessionAgentRouteAllowed(method string, parts []string) bool {
 		return method == http.MethodGet || method == http.MethodPut
 	case len(parts) == 6 && parts[4] == "memories" && parts[5] != "":
 		return method == http.MethodDelete
+	case len(parts) == 5 && parts[4] == pathSegmentSkills:
+		return method == http.MethodGet
+	case len(parts) == 6 && parts[4] == pathSegmentSkills && parts[5] != "":
+		return method == http.MethodPut || method == http.MethodDelete
 	default:
 		return false
 	}
@@ -401,6 +430,8 @@ func sessionConnectorRouteAllowed(method, path string) bool {
 		return false
 	}
 	switch parts[2] {
+	case "connector-catalog":
+		return (len(parts) == 3 || len(parts) == 4) && method == http.MethodGet
 	case "connector-credentials":
 		switch len(parts) {
 		case 3:
@@ -414,6 +445,8 @@ func sessionConnectorRouteAllowed(method, path string) bool {
 			return method == http.MethodGet || method == http.MethodPost
 		case 4:
 			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+		case 5:
+			return parts[4] == "discover-tools" && method == http.MethodPost
 		}
 	case "connector-bindings":
 		switch len(parts) {

@@ -21,6 +21,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
+	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -349,6 +350,10 @@ func (d *TaskDispatcher) issueConnectorCapabilityForSandbox(
 	if agentID == "" && profile != nil {
 		agentID = profile.ID
 	}
+	if plan != nil {
+		plan.AgentID = agentID
+		plan.BoundConnectorSlugs = nil
+	}
 	threadID := ""
 	if task.ThreadID != nil {
 		threadID = strings.TrimSpace(*task.ThreadID)
@@ -356,6 +361,9 @@ func (d *TaskDispatcher) issueConnectorCapabilityForSandbox(
 	resolved, err := d.resolveConnectorBindings(ctx, task.Namespace, agentID, task.ID, threadID, sbx.Name)
 	if err != nil {
 		return nil, fmt.Errorf("resolve connector bindings: %w", err)
+	}
+	if plan != nil && len(resolved.slugs) > 0 {
+		plan.BoundConnectorSlugs = slices.Clone(resolved.slugs)
 	}
 	if len(resolved.connectorIDs) == 0 {
 		return nil, nil
@@ -406,6 +414,7 @@ type TaskDispatcher struct {
 	providerCredentials  credentials.ProviderCredentialPolicy
 	brokerCapabilities   credentials.ProviderCapabilityLifecycle
 	connectorStore       ConnectorCapabilityLifecycle
+	pluginCache          plugins.ArchiveCache
 	pollInterval         time.Duration
 	sweepInterval        time.Duration
 	orphanTimeout        time.Duration
@@ -1903,7 +1912,9 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	cleanExecID := cleanResourceID(exec.ID)
 
 	events.phase("starting")
-	prefix := enableEvents(&plan, resolveTaskHarnessID(profile, harness))
+	harnessID = resolveTaskHarnessID(profile, harness)
+	prefix := enableEvents(&plan, harnessID)
+	d.applySkillDeliveryPlan(task, profile, harnessID, &plan)
 	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md, skills)
 	if res, err := d.deliverTaskInputs(ctx, task.Namespace, runner, plan); err != nil {
 		return res, err
@@ -2342,7 +2353,43 @@ func (d *TaskDispatcher) loadThreadHistoryForPlan(ctx context.Context, agent *ag
 	}
 }
 
+// SetPluginCache configures the verified archive cache used for pointer-backed plugin skills.
+func (d *TaskDispatcher) SetPluginCache(cache plugins.ArchiveCache) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.pluginCache = cache
+	d.mu.Unlock()
+}
+
+func (d *TaskDispatcher) applySkillDeliveryPlan(task *store.Task, profile *store.Agent, harnessID string, plan *agents.RunPlan) {
+	if targetDir := agents.SkillsTargetDirForHarness(harnessID); targetDir != "" {
+		plan.SkillsTargetDir = targetDir
+		if err := plan.SetProviderEnv(map[string]string{"BUDDY_SKILLS_TARGET_DIR": targetDir}); err != nil {
+			slog.Warn("failed to set BUDDY_SKILLS_TARGET_DIR", "harness", harnessID, "err", err)
+		}
+	}
+	if plan.AgentID == "" && task != nil && task.AgentID != nil {
+		plan.AgentID = strings.TrimSpace(*task.AgentID)
+	}
+	if plan.AgentID == "" && profile != nil {
+		plan.AgentID = profile.ID
+	}
+}
+
 func sanitizeSkillDirName(name string) string {
+	clean := filepath.Base(strings.TrimSpace(name))
+	if clean == "" || clean == "." || clean == ".." || strings.ContainsAny(clean, `/\`) {
+		return ""
+	}
+	if strings.HasPrefix(clean, "buddy-") {
+		return clean
+	}
+	return "buddy-" + clean
+}
+
+func rawSafeSkillName(name string) string {
 	clean := filepath.Base(strings.TrimSpace(name))
 	if clean == "" || clean == "." || clean == ".." || strings.ContainsAny(clean, `/\`) {
 		return ""
@@ -2378,24 +2425,70 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		data  []byte
 		label string
 	}
-	if ss, ok := d.store.(skillStore); ok && strings.TrimSpace(namespace) != "" {
-		if skills, err := ss.ListSkills(writeCtx, namespace); err != nil {
+	if strings.TrimSpace(namespace) != "" {
+		var skills []store.Skill
+		var listErr error
+		if scs, ok := d.store.(scopedSkillStore); ok {
+			skills, listErr = scs.ListScopedSkills(writeCtx, namespace, plan.AgentID, plan.BoundConnectorSlugs)
+		} else if ss, ok := d.store.(skillStore); ok {
+			skills, listErr = ss.ListSkills(writeCtx, namespace)
+		}
+		if listErr != nil {
 			slog.Warn("failed to list skills for namespace",
 				"namespace", namespace,
-				"err", err,
+				"agentId", plan.AgentID,
+				"err", listErr,
 			)
 		} else {
+			d.mu.Lock()
+			cache := d.pluginCache
+			d.mu.Unlock()
 			for _, sk := range skills {
 				if !sk.Enabled {
 					continue
 				}
-				safeName := sanitizeSkillDirName(sk.Name)
-				if safeName == "" {
+				rawName := rawSafeSkillName(sk.Name)
+				dirName := sanitizeSkillDirName(sk.Name)
+				if rawName == "" || dirName == "" {
 					continue
 				}
-				skillPath := "/run/buddy/skills/" + safeName + "/SKILL.md"
+				skillBase := "/run/buddy/skills/" + dirName
+				if sk.SourceType == "git_pointer" {
+					key := plugins.ArchiveKey(sk.SourceRepo, sk.PinnedCommitSHA)
+					archiveBytes, err := plugins.VerifyAndReadArchive(writeCtx, cache, key, sk.ArchiveSHA256, plugins.MaxCompressedBytes)
+					if err != nil {
+						slog.Warn("skipping git_pointer skill due to archive cache error",
+							"namespace", namespace, "skill", rawName, "key", key, "err", err)
+						continue
+					}
+					extracted, err := plugins.ReadSkillFilesFromArchive(archiveBytes, sk.Subpath, rawName)
+					if err != nil {
+						slog.Warn("skipping git_pointer skill due to archive extraction error",
+							"namespace", namespace, "skill", rawName, "err", err)
+						continue
+					}
+					skillPath := skillBase + "/SKILL.md"
+					manifestEntries = append(manifestEntries, skillManifestEntry{
+						Name:        rawName,
+						Description: sk.Description,
+						Path:        skillPath,
+					})
+					for _, ef := range extracted {
+						skillFiles = append(skillFiles, struct {
+							path  string
+							data  []byte
+							label string
+						}{
+							path:  skillBase + "/" + ef.RelPath,
+							data:  ef.Data,
+							label: "skill " + rawName + "/" + ef.RelPath,
+						})
+					}
+					continue
+				}
+				skillPath := skillBase + "/SKILL.md"
 				manifestEntries = append(manifestEntries, skillManifestEntry{
-					Name:        safeName,
+					Name:        rawName,
 					Description: sk.Description,
 					Path:        skillPath,
 				})
@@ -2406,7 +2499,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 				}{
 					path:  skillPath,
 					data:  []byte(sk.Content),
-					label: "skill " + safeName,
+					label: "skill " + rawName,
 				})
 			}
 		}

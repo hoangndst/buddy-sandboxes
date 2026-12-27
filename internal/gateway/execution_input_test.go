@@ -567,12 +567,13 @@ func TestActiveCancelTokenProtectsResumedRun(t *testing.T) {
 
 func TestSanitizeSkillDirName(t *testing.T) {
 	cases := map[string]string{
-		"lint-rules":  "lint-rules",
-		"  my_skill ": "my_skill",
-		"../etc":      "etc",
-		"..":          "",
-		".":           "",
-		"":            "",
+		"lint-rules":   "buddy-lint-rules",
+		"  my_skill ":  "buddy-my_skill",
+		"buddy-custom": "buddy-custom",
+		"../etc":       "buddy-etc",
+		"..":           "",
+		".":            "",
+		"":             "",
 	}
 	for in, want := range cases {
 		if got := sanitizeSkillDirName(in); got != want {
