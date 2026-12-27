@@ -464,6 +464,40 @@ func TestGitBrokerSecretScrubbing(t *testing.T) {
 		}
 	})
 
+	t.Run("drops stacked identity+gzip 4xx/5xx body when scrubbing", func(t *testing.T) {
+		audit := &fakeAudit{}
+		broker := newTestGitBroker(
+			Connector{Kind: KindGit, Enabled: true, CredentialID: "cred-1", Rules: allowAll},
+			Binding{Enabled: true, Rules: allowAll},
+			secret,
+			audit,
+			nil,
+			func(req *http.Request) (*http.Response, error) {
+				hdr := make(http.Header)
+				hdr.Add("Content-Encoding", "identity")
+				hdr.Add("Content-Encoding", "gzip")
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     hdr,
+					Body:       io.NopCloser(strings.NewReader("gzip-payload-" + rawSecret)),
+				}, nil
+			},
+		)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/git/github-git/acme/app.git/git-upload-pack", strings.NewReader("0000"))
+		req.Header.Set("X-Buddy-Connector-Token", "tok")
+		broker.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502, got %d", rec.Code)
+		}
+		if len(rec.Header().Values("Content-Encoding")) != 0 {
+			t.Fatalf("expected Content-Encoding to be stripped, got %v", rec.Header().Values("Content-Encoding"))
+		}
+		if strings.Contains(rec.Body.String(), rawSecret) {
+			t.Fatalf("secret leaked in stacked compressed error response: %q", rec.Body.String())
+		}
+	})
+
 	t.Run("scrubs transport errors in logs", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
@@ -651,4 +685,68 @@ func TestGitBrokerRequestBodyTooLarge(t *testing.T) {
 		t.Fatalf("expected request_body_too_large audit event, got %+v", audit.events)
 	}
 	_ = context.Background()
+}
+
+func TestGitBrokerPreservesGzipContentEncodingOnPost(t *testing.T) {
+	allowAll := []Rule{{Methods: []string{"POST"}, PathPattern: "/acme/app.git/**", Effect: EffectAllow}}
+	audit := &fakeAudit{}
+	var gotEncoding string
+	broker := newTestGitBroker(
+		Connector{Kind: KindGit, Enabled: true, Rules: allowAll},
+		Binding{Enabled: true, Rules: allowAll},
+		nil,
+		audit,
+		nil,
+		func(req *http.Request) (*http.Response, error) {
+			gotEncoding = req.Header.Get("Content-Encoding")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		},
+	)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/git/github-git/acme/app.git/git-upload-pack", strings.NewReader("compressed"))
+	req.Header.Set("X-Buddy-Connector-Token", "tok")
+	req.Header.Set("Content-Encoding", "gzip")
+	broker.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotEncoding != "gzip" {
+		t.Fatalf("expected outbound Content-Encoding gzip, got %q", gotEncoding)
+	}
+}
+
+func TestGitBrokerResponseBodyTooLarge(t *testing.T) {
+	allowAll := []Rule{{Methods: []string{"POST"}, PathPattern: "/acme/app.git/**", Effect: EffectAllow}}
+	audit := &fakeAudit{}
+	broker := newTestGitBroker(
+		Connector{Kind: KindGit, Enabled: true, Rules: allowAll},
+		Binding{Enabled: true, Rules: allowAll},
+		nil,
+		audit,
+		nil,
+		func(req *http.Request) (*http.Response, error) {
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/x-git-upload-pack-result")
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: MaxGitResponseBodyBytes + 1,
+				Header:        hdr,
+				Body:          io.NopCloser(strings.NewReader("too-large")),
+			}, nil
+		},
+	)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/git/github-git/acme/app.git/git-upload-pack", strings.NewReader("0000"))
+	req.Header.Set("X-Buddy-Connector-Token", "tok")
+	broker.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if audit.count() != 1 || audit.events[0].Reason != reasonResponseBodyTooLarge {
+		t.Fatalf("expected %s audit event, got %+v", reasonResponseBodyTooLarge, audit.events)
+	}
 }

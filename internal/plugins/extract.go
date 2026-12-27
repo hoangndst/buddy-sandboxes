@@ -287,9 +287,6 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		if rel == "" || rel == "." {
 			continue
 		}
-		if depth := len(strings.Split(rel, "/")); depth > MaxDepth {
-			return nil, nil, fmt.Errorf("%w: entry %q exceeds max depth %d", ErrArchiveLimitExceeded, rel, MaxDepth)
-		}
 		if _, dup := seenPaths[rel]; dup {
 			return nil, nil, fmt.Errorf("%w: duplicate entry path %q", ErrUnsafeArchiveEntry, rel)
 		}
@@ -308,6 +305,9 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		}
 		if !isPluginFilePath(rel) {
 			continue
+		}
+		if depth := len(strings.Split(rel, "/")); depth > MaxDepth {
+			return nil, nil, fmt.Errorf("%w: entry %q exceeds max depth %d", ErrArchiveLimitExceeded, rel, MaxDepth)
 		}
 		files[rel] = e.data
 	}

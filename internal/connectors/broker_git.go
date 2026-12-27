@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	MaxGitRequestBodyBytes  = 32 << 20 // 32 MiB
-	MaxGitResponseBodyBytes = 64 << 20 // 64 MiB
-	GitRequestTimeout       = 5 * time.Minute
+	MaxGitRequestBodyBytes     = 32 << 20 // 32 MiB
+	MaxGitResponseBodyBytes    = 64 << 20 // 64 MiB
+	GitRequestTimeout          = 5 * time.Minute
+	reasonResponseBodyTooLarge = "response_body_too_large"
 )
 
 var gitAllowedOutboundHeaders = []string{
@@ -108,6 +109,18 @@ func (b *Broker) handleGitConnector(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.ContentLength > MaxGitResponseBodyBytes {
+		event.Decision = DecisionError
+		event.StatusCode = http.StatusBadGateway
+		event.Reason = reasonResponseBodyTooLarge
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(r.Context(), w, event) {
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "upstream response too large")
+		return
+	}
+
 	event.Decision = DecisionAllow
 	event.StatusCode = resp.StatusCode
 	event.LatencyMS = int(time.Since(start).Milliseconds())
@@ -117,7 +130,7 @@ func (b *Broker) handleGitConnector(w http.ResponseWriter, r *http.Request) {
 
 	copyResponseHeaders(w.Header(), resp.Header, secretsToScrub)
 	if shouldScrubGitErrorResponse(resp.StatusCode, secretsToScrub) {
-		if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+		if hasUnsupportedContentEncoding(resp.Header) {
 			w.Header().Del("Content-Encoding")
 			w.Header().Del("Content-Length")
 			writeJSONError(w, resp.StatusCode, "upstream error")
@@ -130,6 +143,7 @@ func (b *Broker) handleGitConnector(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(scrubbedBody)
 		return
 	}
+	w.Header().Del("Content-Length")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxGitResponseBodyBytes))
 }
@@ -374,6 +388,14 @@ func (b *Broker) buildGitOutboundRequest(
 	}
 
 	copyGitAllowedHeaders(outReq.Header, r.Header)
+	if r.Method == http.MethodPost {
+		for _, v := range r.Header.Values("Content-Encoding") {
+			ce := strings.TrimSpace(v)
+			if strings.EqualFold(ce, "gzip") || strings.EqualFold(ce, "identity") {
+				outReq.Header.Add("Content-Encoding", ce)
+			}
+		}
+	}
 	if authType == AuthPathToken || authType == AuthQuery {
 		outReq.Header.Set("Accept-Encoding", "identity")
 	}

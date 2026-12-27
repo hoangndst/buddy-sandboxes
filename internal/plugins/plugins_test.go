@@ -380,3 +380,28 @@ func TestParsePluginArchiveSkipsUnrelatedTopLevelFiles(t *testing.T) {
 		t.Fatalf("expected 0 skipped paths, got %v", parsed.SkippedPaths)
 	}
 }
+
+func TestParsePluginArchiveAllowsDeepUnrelatedFiles(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "repo-sha/plugin.json", content: `{"name":"deep-demo","version":"1.0.0","description":"Deep unrelated file"}`},
+		{name: "repo-sha/skills/deep-skill/SKILL.md", content: "---\ndescription: Demo skill\n---\n# Demo\n"},
+		{name: "repo-sha/a/b/c/d/e/f/g/h/i/j/unrelated.txt", content: "deep unrelated file\n"},
+	})
+
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if parsed.Manifest.Name != "deep-demo" {
+		t.Fatalf("unexpected manifest: %+v", parsed.Manifest)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "deep-skill" {
+		t.Fatalf("unexpected skills: %+v", parsed.DiscoveredSkills)
+	}
+}

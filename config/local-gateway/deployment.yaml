@@ -138,4 +138,5 @@ spec:
           - key: keys.json
             path: keys.json
       - name: plugin-cache
-        emptyDir: {}
+        emptyDir:
+          sizeLimit: 256Mi
