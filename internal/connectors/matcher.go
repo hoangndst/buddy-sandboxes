@@ -180,6 +180,9 @@ func validateCleanPathString(p string) error {
 	if strings.Contains(p, "//") {
 		return fmt.Errorf("%w: double slash is forbidden", ErrInvalidPath)
 	}
+	if containsPathTokenPlaceholder(p) {
+		return fmt.Errorf("%w: %s placeholder is forbidden in path", ErrInvalidPath, PathTokenPlaceholder)
+	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == ".." || seg == "." {
 			return fmt.Errorf("%w: dot segment is forbidden", ErrInvalidPath)
@@ -200,4 +203,27 @@ func JoinUpstreamURL(upstream *url.URL, suffix, rawQuery string) string {
 		RawQuery: rawQuery,
 	}
 	return target.String()
+}
+
+// JoinUpstreamURLWithPathToken joins a validated upstream base URL containing a single
+// {token} placeholder with the request suffix, substituting url.PathEscape(tokenValue)
+// strictly on the returned URL without double-escaping.
+func JoinUpstreamURLWithPathToken(upstream *url.URL, suffix, rawQuery, tokenValue string) string {
+	trimmedSuffix := strings.TrimPrefix(suffix, "/")
+	escapedBase := strings.TrimRight(upstream.EscapedPath(), "/") + "/" + (&url.URL{Path: trimmedSuffix}).EscapedPath()
+	escapedToken := url.PathEscape(tokenValue)
+	escapedPath := strings.Replace(escapedBase, "%7Btoken%7D", escapedToken, 1)
+	if escapedPath == escapedBase {
+		escapedPath = strings.Replace(escapedBase, PathTokenPlaceholder, escapedToken, 1)
+	}
+	var b strings.Builder
+	b.WriteString(upstream.Scheme)
+	b.WriteString("://")
+	b.WriteString(upstream.Host)
+	b.WriteString(escapedPath)
+	if rawQuery != "" {
+		b.WriteByte('?')
+		b.WriteString(rawQuery)
+	}
+	return b.String()
 }

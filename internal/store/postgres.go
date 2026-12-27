@@ -120,7 +120,8 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='048_credential_last_used')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='049_agent_schedules')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='050_tenant_policy_overrides')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='051_connectors')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='051_connectors')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='052_connector_path_token')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}

@@ -228,3 +228,71 @@ func TestJoinUpstreamURL(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestValidateUpstreamURLPathToken(t *testing.T) {
+	valid := []string{
+		"https://api.telegram.org/bot{token}",
+		"https://api.telegram.org:443/bot{token}/",
+		"https://api.example.com/v1/{token}/messages",
+	}
+	for _, raw := range valid {
+		if _, err := ValidateUpstreamURLForAuth(raw, AuthPathToken); err != nil {
+			t.Errorf("ValidateUpstreamURLForAuth(%q, path_token) unexpected error: %v", raw, err)
+		}
+	}
+
+	invalidForPathToken := []string{
+		"https://api.telegram.org",
+		"https://api.telegram.org/bot",
+		"https://api.telegram.org/bot{token}/extra/{token}",
+		"https://{token}.api.telegram.org/bot",
+		"https://api.telegram.org/bot?k={token}",
+		"https://api.telegram.org/bot#{token}",
+		"https://api.telegram.org/bot%7Btoken%7D",
+		"http://api.telegram.org/bot{token}",
+		"https://api.telegram.org:8443/bot{token}",
+		"https://127.0.0.1/bot{token}",
+		"https://api.local/bot{token}",
+	}
+	for _, raw := range invalidForPathToken {
+		if _, err := ValidateUpstreamURLForAuth(raw, AuthPathToken); err == nil {
+			t.Errorf("ValidateUpstreamURLForAuth(%q, path_token) expected error", raw)
+		}
+	}
+
+	if _, err := ValidateUpstreamURLForAuth("https://api.telegram.org/bot{token}", AuthBearer); err == nil {
+		t.Errorf("expected {token} placeholder to be rejected for bearer auth")
+	}
+	if _, err := ValidateUpstreamURL("https://api.telegram.org/bot{token}/dup/{token}"); err == nil {
+		t.Errorf("expected duplicate {token} placeholder to be rejected")
+	}
+	if _, err := ValidateUpstreamURL("https://{token}.example.com/v1"); err == nil {
+		t.Errorf("expected {token} in host to be rejected")
+	}
+}
+
+func TestParseConnectorRequestPathRejectsTokenPlaceholder(t *testing.T) {
+	for _, uri := range []string{
+		"/c/telegram/bot{token}/sendMessage",
+		"/c/telegram/bot%7Btoken%7D/sendMessage",
+		"/c/telegram/bot%7btoken%7d/sendMessage",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/c/telegram/sendMessage", nil)
+		req.RequestURI = uri
+		if _, _, err := ParseConnectorRequestPath(req); err == nil {
+			t.Errorf("expected ParseConnectorRequestPath to reject %q", uri)
+		}
+	}
+}
+
+func TestJoinUpstreamURLWithPathTokenEscapesWithoutDoubleEscape(t *testing.T) {
+	base, err := url.Parse("https://api.telegram.org/bot{token}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := JoinUpstreamURLWithPathToken(base, "/sendMessage", "parse_mode=HTML", "123456:ABC-DEF_ghi/jkl")
+	want := "https://api.telegram.org/bot" + url.PathEscape("123456:ABC-DEF_ghi/jkl") + "/sendMessage?parse_mode=HTML"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

@@ -437,6 +437,18 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 	if _, err := ValidateUpstreamURL(in.UpstreamURL); err != nil {
 		return nil, err
 	}
+	if credID := strings.TrimSpace(in.CredentialID); credID != "" {
+		cred, credErr := s.GetCredential(ctx, ns, credID)
+		if credErr != nil {
+			if errors.Is(credErr, ErrNotFound) {
+				return nil, fmt.Errorf("%w: credential not found in namespace", ErrInvalidInput)
+			}
+			return nil, credErr
+		}
+		if _, err := ValidateUpstreamURLForAuth(in.UpstreamURL, cred.AuthType); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidateRules(in.Rules); err != nil {
 		return nil, err
 	}
@@ -590,6 +602,18 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	credID := existing.CredentialID
 	if in.CredentialID != nil {
 		credID = strings.TrimSpace(*in.CredentialID)
+	}
+	if credID != "" {
+		cred, credErr := s.GetCredential(ctx, in.Namespace, credID)
+		if credErr != nil {
+			if errors.Is(credErr, ErrNotFound) {
+				return nil, fmt.Errorf("%w: credential not found in namespace", ErrInvalidInput)
+			}
+			return nil, credErr
+		}
+		if _, err := ValidateUpstreamURLForAuth(upstreamURL, cred.AuthType); err != nil {
+			return nil, err
+		}
 	}
 	enabled := existing.Enabled
 	if in.Enabled != nil {

@@ -601,6 +601,60 @@ func TestConnectorEnumAlignment(t *testing.T) {
 	if sbxBinding.TargetType != "sandbox" {
 		t.Fatalf("targetType=%q, want sandbox", sbxBinding.TargetType)
 	}
+
+	// path_token credential and Telegram connector
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "telegram-cred",
+		"authType": "path_token",
+		"value":    "123456:tg-secret-token",
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create path_token credential status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "123456:tg-secret-token") {
+		t.Fatal("path_token credential leaked secret")
+	}
+	tgCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rr)
+	if tgCred.AuthType != "path_token" {
+		t.Fatalf("authType=%q, want path_token", tgCred.AuthType)
+	}
+
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "telegram",
+		"upstreamUrl":  "https://api.telegram.org/bot{token}",
+		"credentialId": tgCred.ID,
+		"rules":        []map[string]any{{"methods": []string{"POST"}, "pathPattern": "/sendMessage", "effect": "allow"}},
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create telegram connector status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// Reject update to unknown authType
+	badAuth := "api_key"
+	rr = doConnectorReq(router, http.MethodPatch, "/api/v1/connector-credentials/"+tgCred.ID, map[string]any{
+		"authType": badAuth,
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("patch invalid authType status=%d, want 400", rr.Code)
+	}
+
+	// Reject duplicate or host {token} placeholder in upstreamUrl
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "tg-dup",
+		"upstreamUrl":  "https://api.telegram.org/bot{token}/{token}",
+		"credentialId": tgCred.ID,
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate {token} status=%d, want 400", rr.Code)
+	}
+	rr = doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "tg-host",
+		"upstreamUrl":  "https://{token}.api.telegram.org/bot",
+		"credentialId": tgCred.ID,
+	}, ns, identity.NamespaceRoleAdmin, "user-admin")
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("host {token} status=%d, want 400", rr.Code)
+	}
 }
 
 func TestConnectorRBACMemberDeniedMutationsAllowedReads(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +154,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	outReq, secretsToScrub, ok := b.buildOutboundRequest(r, w, conn, upstreamURL, &event, start)
+	outReq, authType, secretsToScrub, ok := b.buildOutboundRequest(r, w, conn, &event, start)
 	if !ok {
 		return
 	}
@@ -172,7 +173,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := client.Do(outReq)
 	if err != nil {
-		scrubbed := ScrubSecrets(err.Error(), secretsToScrub)
+		scrubbed := scrubError(err, secretsToScrub)
 		b.logger.Warn("connector upstream request failed", "connector_id", conn.ID, "slug", slug, "error", scrubbed)
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
@@ -194,7 +195,21 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	copyResponseHeaders(w.Header(), resp.Header)
+	copyResponseHeaders(w.Header(), resp.Header, secretsToScrub)
+	if shouldScrubErrorResponse(resp.StatusCode, authType, secretsToScrub) {
+		if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+			w.Header().Del("Content-Encoding")
+			w.Header().Del("Content-Length")
+			writeJSONError(w, resp.StatusCode, "upstream error")
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBodyBytes))
+		scrubbedBody := []byte(ScrubSecrets(string(body), secretsToScrub))
+		w.Header().Del("Content-Length")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(scrubbedBody)
+		return
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxResponseBodyBytes))
 }
@@ -295,9 +310,10 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	return conn, upstreamURL, true
 }
 
-func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, conn Connector, upstreamURL *url.URL, event *AuditEvent, start time.Time) (*http.Request, []string, bool) {
+func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, conn Connector, event *AuditEvent, start time.Time) (*http.Request, string, []string, bool) {
 	var secretsToScrub []string
 	var secret *CredentialSecret
+	authType := ""
 	if conn.CredentialID != "" {
 		if b.secrets == nil {
 			event.Decision = DecisionError
@@ -305,10 +321,10 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 			event.Reason = "secret_provider_unavailable"
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
-				return nil, nil, false
+				return nil, "", nil, false
 			}
 			writeJSONError(w, http.StatusBadGateway, "credential unavailable")
-			return nil, nil, false
+			return nil, "", nil, false
 		}
 		resolved, secErr := b.secrets.ResolveSecret(r.Context(), event.Namespace, conn.CredentialID)
 		if secErr != nil {
@@ -318,15 +334,42 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 			event.Reason = "secret_resolution_failed"
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
-				return nil, nil, false
+				return nil, "", nil, false
 			}
 			writeJSONError(w, http.StatusBadGateway, "credential unavailable")
-			return nil, nil, false
+			return nil, "", nil, false
 		}
 		secret = &resolved
+		authType = resolved.AuthType
 		if resolved.Value != "" {
 			secretsToScrub = append(secretsToScrub, resolved.Value)
 		}
+	}
+
+	upstreamURL, urlErr := ValidateUpstreamURLForAuth(conn.UpstreamURL, authType)
+	if urlErr != nil {
+		event.Decision = DecisionError
+		event.StatusCode = http.StatusBadGateway
+		event.Reason = "invalid_upstream_url"
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(r.Context(), w, *event) {
+			return nil, "", nil, false
+		}
+		writeJSONError(w, http.StatusBadGateway, "invalid upstream configuration")
+		return nil, "", nil, false
+	}
+
+	if containsAnySecret(event.Path, secretsToScrub) {
+		event.Path = ScrubSecrets(event.Path, secretsToScrub)
+		event.Decision = DecisionDeny
+		event.StatusCode = http.StatusBadRequest
+		event.Reason = "invalid_path"
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(r.Context(), w, *event) {
+			return nil, "", nil, false
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid connector path")
+		return nil, "", nil, false
 	}
 
 	var reqBody io.Reader
@@ -334,7 +377,7 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 		data, readErr := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodyBytes+1))
 		if readErr != nil {
 			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
-			return nil, nil, false
+			return nil, "", nil, false
 		}
 		if int64(len(data)) > MaxRequestBodyBytes {
 			event.Decision = DecisionDeny
@@ -342,40 +385,48 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 			event.Reason = "request_body_too_large"
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
-				return nil, nil, false
+				return nil, "", nil, false
 			}
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return nil, nil, false
+			return nil, "", nil, false
 		}
 		event.BytesIn = int64(len(data))
 		reqBody = bytes.NewReader(data)
 	}
 
-	targetURL := JoinUpstreamURL(upstreamURL, event.Path, r.URL.RawQuery)
+	var targetURL string
+	if secret != nil && secret.AuthType == AuthPathToken {
+		targetURL = JoinUpstreamURLWithPathToken(upstreamURL, event.Path, r.URL.RawQuery, secret.Value)
+	} else {
+		targetURL = JoinUpstreamURL(upstreamURL, event.Path, r.URL.RawQuery)
+	}
 	if secret != nil && secret.AuthType == AuthQuery {
 		targetURL = appendQueryParam(targetURL, secret.QueryParam, secret.Value)
 	}
 
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, reqBody)
 	if err != nil {
-		b.logger.Error("build upstream request failed", "error", ScrubSecrets(err.Error(), secretsToScrub))
+		b.logger.Error("build upstream request failed", "error", scrubError(err, secretsToScrub))
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
 		event.Reason = "invalid_upstream_request"
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
-			return nil, nil, false
+			return nil, "", nil, false
 		}
 		writeJSONError(w, http.StatusBadGateway, "upstream request error")
-		return nil, nil, false
+		return nil, "", nil, false
 	}
 
 	copyAllowedHeaders(outReq.Header, r.Header)
+	if authType == AuthPathToken || authType == AuthQuery {
+		outReq.Header.Set("Accept-Encoding", "identity")
+	}
 	outReq.Host = upstreamURL.Host
 	if secret != nil {
 		injectAuthHeader(outReq, *secret)
 	}
-	return outReq, secretsToScrub, true
+	return outReq, authType, secretsToScrub, true
 }
 
 func (b *Broker) writeDeniedOrUnavailable(ctx context.Context, w http.ResponseWriter, event AuditEvent) {
@@ -530,7 +581,7 @@ func copyAllowedHeaders(dst, src http.Header) {
 	}
 }
 
-func copyResponseHeaders(dst, src http.Header) {
+func copyResponseHeaders(dst, src http.Header, secretsToScrub []string) {
 	for k, vals := range src {
 		lower := strings.ToLower(k)
 		switch lower {
@@ -539,6 +590,9 @@ func copyResponseHeaders(dst, src http.Header) {
 			continue
 		}
 		for _, v := range vals {
+			if len(secretsToScrub) > 0 {
+				v = ScrubSecrets(v, secretsToScrub)
+			}
 			dst.Add(k, v)
 		}
 	}
@@ -552,7 +606,7 @@ func injectAuthHeader(req *http.Request, secret CredentialSecret) {
 		req.Header.Set(secret.HeaderName, secret.Value)
 	case AuthBasic:
 		req.SetBasicAuth(secret.Username, secret.Value)
-	case AuthQuery:
+	case AuthQuery, AuthPathToken:
 		// Applied directly to target URL before request creation.
 	}
 }
@@ -580,15 +634,76 @@ func appendQueryParam(rawURL, key, value string) string {
 	return base + "?" + strings.Join(kept, "&")
 }
 
-// ScrubSecrets replaces any exact occurrence of secret values with [REDACTED].
+// ScrubSecrets replaces any exact occurrence of raw or URL-escaped secret values with [REDACTED].
 func ScrubSecrets(input string, secrets []string) string {
+	candidates := expandSecretsForScrub(secrets)
 	out := input
+	for _, candidate := range candidates {
+		out = strings.ReplaceAll(out, candidate, scrubbedMarker)
+	}
+	return out
+}
+
+func scrubError(err error, secrets []string) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		scrubbedURL := ScrubSecrets(urlErr.URL, secrets)
+		scrubbedInner := ""
+		if urlErr.Err != nil {
+			scrubbedInner = ScrubSecrets(urlErr.Err.Error(), secrets)
+		}
+		return urlErr.Op + " " + scrubbedURL + ": " + scrubbedInner
+	}
+	return ScrubSecrets(err.Error(), secrets)
+}
+
+func shouldScrubErrorResponse(statusCode int, authType string, secrets []string) bool {
+	if statusCode < http.StatusBadRequest || len(secrets) == 0 {
+		return false
+	}
+	return authType == AuthPathToken || authType == AuthQuery
+}
+
+func containsAnySecret(input string, secrets []string) bool {
+	for _, candidate := range expandSecretsForScrub(secrets) {
+		if strings.Contains(input, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func expandSecretsForScrub(secrets []string) []string {
+	seen := make(map[string]struct{}, len(secrets)*3)
+	out := make([]string, 0, len(secrets)*3)
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
 	for _, secret := range secrets {
 		if secret == "" {
 			continue
 		}
-		out = strings.ReplaceAll(out, secret, scrubbedMarker)
+		add(secret)
+		pathEsc := url.PathEscape(secret)
+		add(pathEsc)
+		add(strings.ToLower(pathEsc))
+		queryEsc := url.QueryEscape(secret)
+		add(queryEsc)
+		add(strings.ToLower(queryEsc))
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return len(out[i]) > len(out[j])
+	})
 	return out
 }
 

@@ -16,10 +16,13 @@ import (
 )
 
 const (
-	AuthBearer = "bearer"
-	AuthHeader = "header"
-	AuthQuery  = "query"
-	AuthBasic  = "basic"
+	AuthBearer    = "bearer"
+	AuthHeader    = "header"
+	AuthQuery     = "query"
+	AuthBasic     = "basic"
+	AuthPathToken = "path_token"
+
+	PathTokenPlaceholder = "{token}"
 
 	TargetAgent   = "agent"
 	TargetTask    = "task"
@@ -288,6 +291,15 @@ func ValidateUpstreamURL(raw string) (*url.URL, error) {
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, fmt.Errorf("%w: upstreamUrl must not contain query or fragment", ErrInvalidInput)
 	}
+	if containsPathTokenPlaceholder(parsed.Scheme) || containsPathTokenPlaceholder(parsed.Host) {
+		return nil, fmt.Errorf("%w: upstreamUrl must not contain %s outside path", ErrInvalidInput, PathTokenPlaceholder)
+	}
+	if strings.Contains(strings.ToLower(trimmed), "%7btoken%7d") {
+		return nil, fmt.Errorf("%w: upstreamUrl path must use literal %s placeholder", ErrInvalidInput, PathTokenPlaceholder)
+	}
+	if strings.Count(parsed.Path, PathTokenPlaceholder) > 1 {
+		return nil, fmt.Errorf("%w: upstreamUrl path must contain at most one %s placeholder", ErrInvalidInput, PathTokenPlaceholder)
+	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 	if host == "" {
 		return nil, fmt.Errorf("%w: upstreamUrl host is required", ErrInvalidInput)
@@ -307,6 +319,32 @@ func ValidateUpstreamURL(raw string) (*url.URL, error) {
 		}
 	}
 	return parsed, nil
+}
+
+// ValidateUpstreamURLForAuth validates an upstream URL against the credential auth type.
+// For path_token auth, the path must contain exactly one {token} placeholder.
+// For other known auth types, {token} placeholders are forbidden.
+func ValidateUpstreamURLForAuth(raw, authType string) (*url.URL, error) {
+	parsed, err := ValidateUpstreamURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	count := strings.Count(parsed.Path, PathTokenPlaceholder)
+	if authType == AuthPathToken {
+		if count != 1 {
+			return nil, fmt.Errorf("%w: upstreamUrl path must contain exactly one %s placeholder for %s auth", ErrInvalidInput, PathTokenPlaceholder, AuthPathToken)
+		}
+		return parsed, nil
+	}
+	if authType != "" && count > 0 {
+		return nil, fmt.Errorf("%w: upstreamUrl path must not contain %s unless authType is %s", ErrInvalidInput, PathTokenPlaceholder, AuthPathToken)
+	}
+	return parsed, nil
+}
+
+func containsPathTokenPlaceholder(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, PathTokenPlaceholder) || strings.Contains(lower, "%7btoken%7d")
 }
 
 // ValidateHeaderName checks that a custom auth header name is valid and not forbidden.
@@ -344,6 +382,8 @@ func ValidateCredentialInput(authType, headerName, queryParam, username, secret 
 		if strings.TrimSpace(username) == "" {
 			return fmt.Errorf("%w: username is required for basic auth", ErrInvalidInput)
 		}
+	case AuthPathToken:
+		// No extra field required; secret value is substituted into {token} in upstreamUrl path.
 	default:
 		return fmt.Errorf("%w: invalid authType %q", ErrInvalidInput, authType)
 	}
