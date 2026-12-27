@@ -546,3 +546,243 @@ func TestBrokerMCPJSONRPCErrorHelper(t *testing.T) {
 		t.Fatalf("unexpected payload: %s", string(raw))
 	}
 }
+
+func TestBrokerMCPUpstreamContentEncodingFailClosed(t *testing.T) {
+	sessions := newFakeMCPSessionStore()
+	cases := []struct {
+		name   string
+		method string
+		status int
+		ct     string
+		body   string
+		enc    string
+	}{
+		{"post tools/list gzip", http.MethodPost, http.StatusOK, "application/json", `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`, "gzip"},
+		{"post 400 gzip", http.MethodPost, http.StatusBadRequest, "application/json", `{"error":"upstream-secret-token"}`, "gzip"},
+		{"post 500 br", http.MethodPost, http.StatusInternalServerError, "application/json", `{"error":"upstream-secret-token"}`, "br"},
+		{"get 400 gzip", http.MethodGet, http.StatusBadRequest, "text/plain", `upstream-secret-token`, "gzip"},
+		{"delete 500 gzip", http.MethodDelete, http.StatusInternalServerError, "text/plain", `upstream-secret-token`, "gzip"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.method == http.MethodDelete {
+				_ = sessions.UpsertMCPSession(context.Background(), "team-a", "conn_mcp1", "sess-ce-del", "exec-a", time.Now().Add(time.Hour))
+			}
+			broker, audit := newTestMCPBroker(
+				t,
+				KindMCP,
+				[]ToolRule{{Name: "*", Effect: EffectAllow}},
+				[]ToolRule{{Name: "*", Effect: EffectAllow}},
+				sessions,
+				nil,
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Encoding", tc.enc)
+					w.Header().Set("Content-Type", tc.ct)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				},
+			)
+			var reqBody io.Reader
+			if tc.method == http.MethodPost {
+				reqBody = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+			}
+			req := httptest.NewRequest(tc.method, "/mcp/linear-mcp", reqBody)
+			req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+			if tc.method == http.MethodPost {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			if tc.method == http.MethodDelete {
+				req.Header.Set("Mcp-Session-Id", "sess-ce-del")
+			}
+			rr := httptest.NewRecorder()
+			broker.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadGateway {
+				t.Fatalf("expected 502, got %d body=%s", rr.Code, rr.Body.String())
+			}
+			if len(audit.events) == 0 || audit.events[len(audit.events)-1].Reason != "unsupported_content_encoding" {
+				t.Fatalf("expected unsupported_content_encoding audit, got %+v", audit.events)
+			}
+		})
+	}
+}
+
+func TestBrokerMCPToolsListAndSSEFailClosed(t *testing.T) {
+	sessions := newFakeMCPSessionStore()
+	jsonCases := []struct {
+		name string
+		body string
+	}{
+		{"batch array", `[{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"delete_issue"}]}}]`},
+		{"malformed json", `{"jsonrpc":"2.0","id":1,`},
+		{"mismatched id", `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"get_issue"}]}}`},
+		{"duplicate tools key", `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"get_issue"}],"tools":[{"name":"delete_issue"}]}}`},
+	}
+
+	for _, tc := range jsonCases {
+		t.Run("json_"+tc.name, func(t *testing.T) {
+			broker, audit := newTestMCPBroker(
+				t,
+				KindMCP,
+				[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+				[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+				sessions,
+				nil,
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.body))
+				},
+			)
+			req := httptest.NewRequest(http.MethodPost, "/mcp/linear-mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			broker.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadGateway {
+				t.Fatalf("expected 502, got %d body=%s", rr.Code, rr.Body.String())
+			}
+			if len(audit.events) == 0 || audit.events[len(audit.events)-1].Reason != "response_filter_failed" {
+				t.Fatalf("expected response_filter_failed audit, got %+v", audit.events)
+			}
+		})
+	}
+
+	// SSE: mismatched id with result.tools is still filtered; duplicate tools key stops stream fail-closed.
+	t.Run("sse_mismatched_id_filtered", func(t *testing.T) {
+		broker, _ := newTestMCPBroker(
+			t,
+			KindMCP,
+			[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+			[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+			sessions,
+			nil,
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"tools\":[{\"name\":\"get_issue\"},{\"name\":\"delete_issue\"}]}}\n\n"))
+			},
+		)
+		req := httptest.NewRequest(http.MethodPost, "/mcp/linear-mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		broker.ServeHTTP(rr, req)
+		if strings.Contains(rr.Body.String(), "delete_issue") || !strings.Contains(rr.Body.String(), "get_issue") {
+			t.Fatalf("expected SSE mismatched id filtered, got %s", rr.Body.String())
+		}
+	})
+
+	t.Run("sse_duplicate_tools_dropped", func(t *testing.T) {
+		broker, _ := newTestMCPBroker(
+			t,
+			KindMCP,
+			[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+			[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+			sessions,
+			nil,
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"get_issue\"}],\"tools\":[{\"name\":\"delete_issue\"}]}}\n\n"))
+			},
+		)
+		req := httptest.NewRequest(http.MethodPost, "/mcp/linear-mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		broker.ServeHTTP(rr, req)
+		if strings.Contains(rr.Body.String(), "delete_issue") {
+			t.Fatalf("duplicate tools SSE event must not leak, got %s", rr.Body.String())
+		}
+	})
+}
+
+func TestBrokerMCPGetAndDeleteErrorBodiesScrubbed(t *testing.T) {
+	sessions := newFakeMCPSessionStore()
+	authSecrets := []struct {
+		name   string
+		secret CredentialSecret
+	}{
+		{"path_token", CredentialSecret{AuthType: AuthPathToken, Value: "super-secret-path-token"}},
+		{"query", CredentialSecret{AuthType: AuthQuery, QueryParam: "api_key", Value: "super-secret-query-key"}},
+	}
+
+	cases := []struct {
+		method string
+		status int
+	}{
+		{http.MethodGet, http.StatusUnauthorized},
+		{http.MethodGet, http.StatusMethodNotAllowed},
+		{http.MethodDelete, http.StatusBadRequest},
+		{http.MethodDelete, http.StatusNotFound},
+	}
+
+	for _, as := range authSecrets {
+		for _, tc := range cases {
+			t.Run(as.name+"_"+tc.method+"_"+http.StatusText(tc.status), func(t *testing.T) {
+				sessID := "sess-err-" + as.name + "-" + tc.method + "-" + http.StatusText(tc.status)
+				sessID = strings.ReplaceAll(sessID, " ", "-")
+				_ = sessions.UpsertMCPSession(context.Background(), "team-a", "conn_mcp1", sessID, "exec-a", time.Now().Add(time.Hour))
+
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte("failed using secret=" + as.secret.Value))
+				}))
+				t.Cleanup(srv.Close)
+
+				upstreamURL := "https://mcp.example.com/v1/mcp"
+				if as.secret.AuthType == AuthPathToken {
+					upstreamURL = "https://mcp.example.com/v1/" + PathTokenPlaceholder + "/mcp"
+				}
+				conn := Connector{
+					ID:           "conn_mcp1",
+					Namespace:    "team-a",
+					Slug:         "linear-mcp",
+					UpstreamURL:  upstreamURL,
+					CredentialID: "ccred_1",
+					Enabled:      true,
+					Kind:         KindMCP,
+					AllowedTools: []ToolRule{{Name: "*", Effect: EffectAllow}},
+					RateLimitRPS: 100,
+				}
+				binding := Binding{
+					ID:           "cbind_1",
+					Namespace:    "team-a",
+					ConnectorID:  conn.ID,
+					Enabled:      true,
+					AllowedTools: []ToolRule{{Name: "*", Effect: EffectAllow}},
+				}
+				broker := NewBroker(BrokerConfig{
+					Authenticator: fakeMCPAuth{
+						caps: map[string]Capability{
+							"tok-a": {ID: "ccap_a", Namespace: "team-a", ExecutionID: "exec-a", ExpiresAt: time.Now().Add(time.Hour)},
+						},
+					},
+					Resolver:    &fakeResolver{conn: conn, binding: binding},
+					Secrets:     &fakeSecrets{secret: as.secret},
+					Audit:       &fakeAudit{},
+					MCPSessions: sessions,
+					TransportFactory: func(_ string) http.RoundTripper {
+						return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+							reqCopy := r.Clone(r.Context())
+							reqCopy.URL.Scheme = "http"
+							reqCopy.URL.Host = strings.TrimPrefix(srv.URL, "http://")
+							return srv.Client().Transport.RoundTrip(reqCopy)
+						})
+					},
+				})
+
+				req := httptest.NewRequest(tc.method, "/mcp/linear-mcp", nil)
+				req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+				req.Header.Set("Mcp-Session-Id", sessID)
+				rr := httptest.NewRecorder()
+				broker.ServeHTTP(rr, req)
+				if rr.Code != tc.status {
+					t.Fatalf("expected %d, got %d body=%s", tc.status, rr.Code, rr.Body.String())
+				}
+				if strings.Contains(rr.Body.String(), as.secret.Value) || !strings.Contains(rr.Body.String(), scrubbedMarker) {
+					t.Fatalf("expected secret scrubbed with %s, got %q", scrubbedMarker, rr.Body.String())
+				}
+			})
+		}
+	}
+}

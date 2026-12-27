@@ -290,6 +290,10 @@ func (b *Broker) handleMCPPost(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if !b.checkMCPResponseContentEncoding(r.Context(), w, resp, event, start) {
+		return
+	}
+
 	if !b.captureUpstreamMCPSession(r.Context(), w, capRow, conn.ID, executionKey, resp.Header.Get(mcpHeaderSessionID), event, start) {
 		return
 	}
@@ -425,7 +429,7 @@ func (b *Broker) writeMCPPostResponse(
 			return
 		}
 		resetIdle(MCPSSEIdleTimeout)
-		b.streamMCPSSE(w, resp, filterToolsList, parsed.CanonicalID, conn.AllowedTools, binding.AllowedTools, secretsToScrub, func() {
+		b.streamMCPSSE(w, resp, filterToolsList, conn.AllowedTools, binding.AllowedTools, secretsToScrub, func() {
 			resetIdle(MCPSSEIdleTimeout)
 		})
 		return
@@ -455,7 +459,7 @@ func (b *Broker) writeMCPPostResponse(
 		return
 	}
 
-	if filterToolsList && isJSON {
+	if filterToolsList && isJSON && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 		filtered, _, filterErr := filterToolsListJSON(respBody, parsed.CanonicalID, conn.AllowedTools, binding.AllowedTools)
 		if filterErr != nil {
 			event.Decision = DecisionError
@@ -547,7 +551,16 @@ func (b *Broker) handleMCPGet(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if !b.checkMCPResponseContentEncoding(r.Context(), w, resp, event, start) {
+		return
+	}
+
 	if !b.captureUpstreamMCPSession(r.Context(), w, capRow, conn.ID, executionKey, resp.Header.Get(mcpHeaderSessionID), event, start) {
+		return
+	}
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		b.writeMCPBufferedErrorResponse(r.Context(), w, resp, secretsToScrub, event, start)
 		return
 	}
 
@@ -559,7 +572,7 @@ func (b *Broker) handleMCPGet(
 	}
 
 	resetIdle(MCPSSEIdleTimeout)
-	b.streamMCPSSE(w, resp, false, "", nil, nil, secretsToScrub, func() {
+	b.streamMCPSSE(w, resp, false, nil, nil, secretsToScrub, func() {
 		resetIdle(MCPSSEIdleTimeout)
 	})
 }
@@ -621,10 +634,19 @@ func (b *Broker) handleMCPDelete(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if !b.checkMCPResponseContentEncoding(r.Context(), w, resp, event, start) {
+		return
+	}
+
 	if b.mcpSessions != nil {
 		if revErr := b.mcpSessions.RevokeMCPSession(r.Context(), event.Namespace, conn.ID, sessionID, executionKey); revErr != nil {
 			b.logger.Error("mcp session revoke failed", "connector_id", conn.ID, "error", revErr)
 		}
+	}
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		b.writeMCPBufferedErrorResponse(r.Context(), w, resp, secretsToScrub, event, start)
+		return
 	}
 
 	event.Decision = DecisionAllow
@@ -643,7 +665,6 @@ func (b *Broker) streamMCPSSE(
 	w http.ResponseWriter,
 	resp *http.Response,
 	filterToolsList bool,
-	expectedID string,
 	connRules, bindingRules []ToolRule,
 	secretsToScrub []string,
 	onRead func(),
@@ -673,12 +694,12 @@ func (b *Broker) streamMCPSSE(
 		var out []byte
 		if filterToolsList && ev.hasData {
 			joined := strings.Join(ev.dataLines, "\n")
-			filtered, didFilter, filterErr := filterToolsListJSON([]byte(joined), expectedID, connRules, bindingRules)
-			if filterErr == nil && didFilter {
-				out = formatSSEEvent(ev.metaLines, string(filtered))
-			} else {
-				out = formatRawSSEEvent(ev.rawLines)
+			filtered, _, filterErr := filterToolsListJSON([]byte(joined), "", connRules, bindingRules)
+			if filterErr != nil {
+				b.logger.Warn("mcp sse tools/list filter failed closed", "error", filterErr)
+				return
 			}
+			out = formatSSEEvent(ev.metaLines, string(filtered))
 		} else {
 			out = formatRawSSEEvent(ev.rawLines)
 		}
@@ -693,6 +714,87 @@ func (b *Broker) streamMCPSSE(
 			return
 		}
 	}
+}
+
+func (b *Broker) checkMCPResponseContentEncoding(
+	ctx context.Context,
+	w http.ResponseWriter,
+	resp *http.Response,
+	event *AuditEvent,
+	start time.Time,
+) bool {
+	if hasUnsupportedContentEncoding(resp.Header) {
+		event.Decision = DecisionError
+		event.StatusCode = http.StatusBadGateway
+		event.Reason = "unsupported_content_encoding"
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(ctx, w, *event) {
+			return false
+		}
+		writeJSONError(w, http.StatusBadGateway, "unsupported upstream content encoding")
+		return false
+	}
+	return true
+}
+
+func hasUnsupportedContentEncoding(h http.Header) bool {
+	for _, v := range h.Values("Content-Encoding") {
+		for _, part := range strings.Split(v, ",") {
+			ce := strings.TrimSpace(part)
+			if ce != "" && !strings.EqualFold(ce, "identity") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *Broker) writeMCPBufferedErrorResponse(
+	ctx context.Context,
+	w http.ResponseWriter,
+	resp *http.Response,
+	secretsToScrub []string,
+	event *AuditEvent,
+	start time.Time,
+) {
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBodyBytes+1))
+	if readErr != nil {
+		event.Decision = DecisionError
+		event.StatusCode = http.StatusBadGateway
+		event.Reason = "upstream_read_failed"
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(ctx, w, *event) {
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "upstream request failed")
+		return
+	}
+	if int64(len(body)) > MaxResponseBodyBytes {
+		event.Decision = DecisionError
+		event.StatusCode = http.StatusBadGateway
+		event.Reason = "response_too_large"
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(ctx, w, *event) {
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "upstream response too large")
+		return
+	}
+	if len(secretsToScrub) > 0 {
+		body = []byte(ScrubSecrets(string(body), secretsToScrub))
+	}
+
+	event.Decision = DecisionAllow
+	event.StatusCode = resp.StatusCode
+	event.LatencyMS = int(time.Since(start).Milliseconds())
+	if !b.recordAuditFailClosed(ctx, w, *event) {
+		return
+	}
+
+	copyResponseHeaders(w.Header(), resp.Header, secretsToScrub)
+	w.Header().Del("Content-Length")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
 }
 
 func (b *Broker) verifyInboundMCPSession(

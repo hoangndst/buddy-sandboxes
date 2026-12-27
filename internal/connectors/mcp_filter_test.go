@@ -153,6 +153,36 @@ func TestFilterToolsListJSON(t *testing.T) {
 	if !strings.Contains(string(outEmpty), `"tools":[]`) {
 		t.Fatalf("expected empty array, got %s", string(outEmpty))
 	}
+
+	// Strict fail-closed cases when expectedID is set.
+	failCases := []struct {
+		name string
+		body string
+	}{
+		{"batch array", `[{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"delete_issue"}]}}]`},
+		{"malformed json", `{"jsonrpc":"2.0","id":7,`},
+		{"mismatched id", `{"jsonrpc":"2.0","id":8,"result":{"tools":[{"name":"get_issue"}]}}`},
+		{"missing id", `{"jsonrpc":"2.0","result":{"tools":[{"name":"get_issue"}]}}`},
+		{"duplicate tools key", `{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"get_issue"}],"tools":[{"name":"delete_issue"}]}}`},
+		{"non-array tools", `{"jsonrpc":"2.0","id":7,"result":{"tools":{"name":"delete_issue"}}}`},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := filterToolsListJSON([]byte(tc.body), "7", connRules, bindRules); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+
+	// When expectedID is empty (SSE), mismatched or missing id with result.tools is still filtered.
+	mismatchedSSE := []byte(`{"jsonrpc":"2.0","id":99,"result":{"tools":[{"name":"get_issue"},{"name":"delete_issue"}]}}`)
+	outSSE, filtered, err := filterToolsListJSON(mismatchedSSE, "", connRules, bindRules)
+	if err != nil || !filtered {
+		t.Fatalf("expected SSE mismatch filtered, filtered=%v err=%v", filtered, err)
+	}
+	if strings.Contains(string(outSSE), "delete_issue") || !strings.Contains(string(outSSE), "get_issue") {
+		t.Fatalf("unexpected SSE filtered output: %s", string(outSSE))
+	}
 }
 
 func TestSanitizeAuditPathSegment(t *testing.T) {

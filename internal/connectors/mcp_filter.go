@@ -210,85 +210,69 @@ func jsonRPCErrorPayload(id json.RawMessage, code int, message string) []byte {
 	return data
 }
 
-// filterToolsListJSON filters result.tools[] in a JSON-RPC tools/list response body.
-// If expectedID is non-empty and the response carries an id that does not match, the body
-// is returned unchanged. When all tools are denied, result.tools is encoded as [].
+// filterToolsListJSON strictly parses a JSON-RPC response body (rejecting duplicate keys
+// at every nesting level and non-object payloads such as batch arrays) and filters
+// result.tools[] according to connRules and bindingRules.
+// When expectedID is non-empty, the response must carry a matching id or an error is returned.
+// When all tools are denied, result.tools is encoded as [].
 func filterToolsListJSON(body []byte, expectedID string, connRules, bindingRules []ToolRule) ([]byte, bool, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(body, &top); err != nil {
-		return body, false, nil
+	val, err := decodeStrictJSONValue(body)
+	if err != nil {
+		return nil, false, err
 	}
-	if len(top) == 0 {
-		return body, false, nil
+	top, ok := val.(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: response must be a JSON object", errInvalidJSONRPC)
 	}
+
 	if expectedID != "" {
-		if rawID, hasID := top["id"]; hasID {
-			if canonicalJSONID(rawID) != expectedID {
-				return body, false, nil
-			}
+		idVal, hasID := top["id"]
+		if !hasID {
+			return nil, false, fmt.Errorf("%w: response missing id", errInvalidJSONRPC)
 		}
-	}
-	rawResult, hasResult := top["result"]
-	if !hasResult || len(bytes.TrimSpace(rawResult)) == 0 {
-		return body, false, nil
-	}
-	var result map[string]json.RawMessage
-	if err := json.Unmarshal(rawResult, &result); err != nil || result == nil {
-		return body, false, nil
-	}
-	rawTools, hasTools := result["tools"]
-	if !hasTools || len(bytes.TrimSpace(rawTools)) == 0 {
-		return body, false, nil
-	}
-	var tools []json.RawMessage
-	if err := json.Unmarshal(rawTools, &tools); err != nil || tools == nil {
-		return body, false, nil
-	}
-
-	filtered := make([]json.RawMessage, 0, len(tools))
-	for _, rawTool := range tools {
-		var toolObj map[string]json.RawMessage
-		if err := json.Unmarshal(rawTool, &toolObj); err != nil {
-			continue
+		encodedID, err := json.Marshal(idVal)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w: invalid response id", errInvalidJSONRPC)
 		}
-		var name string
-		if rawName, ok := toolObj["name"]; ok {
-			if err := json.Unmarshal(rawName, &name); err != nil {
-				continue
-			}
-		}
-		if EvaluateToolPolicy(connRules, bindingRules, name) {
-			filtered = append(filtered, rawTool)
+		if string(encodedID) != expectedID {
+			return nil, false, fmt.Errorf("%w: response id mismatch", errInvalidJSONRPC)
 		}
 	}
 
-	filteredToolsJSON, err := json.Marshal(filtered)
-	if err != nil {
-		return nil, false, err
+	didFilter := false
+	if rawResult, hasResult := top["result"]; hasResult {
+		if resultObj, ok := rawResult.(map[string]any); ok {
+			if rawTools, hasTools := resultObj["tools"]; hasTools {
+				toolsArr, ok := rawTools.([]any)
+				if !ok {
+					return nil, false, fmt.Errorf("%w: result.tools must be an array", errInvalidJSONRPC)
+				}
+				filtered := make([]any, 0, len(toolsArr))
+				for _, item := range toolsArr {
+					toolObj, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					name, ok := toolObj["name"].(string)
+					if !ok {
+						continue
+					}
+					if EvaluateToolPolicy(connRules, bindingRules, name) {
+						filtered = append(filtered, toolObj)
+					}
+				}
+				resultObj["tools"] = filtered
+				top["result"] = resultObj
+				didFilter = true
+			}
+		}
 	}
-	result["tools"] = filteredToolsJSON
-	updatedResult, err := json.Marshal(result)
-	if err != nil {
-		return nil, false, err
-	}
-	top["result"] = updatedResult
+
 	updatedTop, err := json.Marshal(top)
 	if err != nil {
 		return nil, false, err
 	}
-	return updatedTop, true, nil
-}
-
-func canonicalJSONID(raw json.RawMessage) string {
-	val, err := decodeStrictJSONValue(raw)
-	if err != nil {
-		return string(bytes.TrimSpace(raw))
-	}
-	out, err := json.Marshal(val)
-	if err != nil {
-		return string(bytes.TrimSpace(raw))
-	}
-	return string(out)
+	return updatedTop, didFilter, nil
 }
 
 // sanitizeAuditPathSegment strips control characters, replaces '/' and '\\' with '_',
