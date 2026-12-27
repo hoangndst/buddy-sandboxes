@@ -103,6 +103,35 @@ func TestParseMCPRequestPath(t *testing.T) {
 	}
 }
 
+func TestIsAllowedMCPMethod(t *testing.T) {
+	allowed := []string{
+		"initialize",
+		"ping",
+		"tools/list",
+		"tools/call",
+		"completion/complete",
+		"notifications/initialized",
+	}
+	for _, method := range allowed {
+		if !isAllowedMCPMethod(method) {
+			t.Errorf("expected method %q to be allowed", method)
+		}
+	}
+
+	denied := []string{
+		"resources/list",
+		"resources/read",
+		"prompts/list",
+		"prompts/get",
+		"sampling/createMessage",
+	}
+	for _, method := range denied {
+		if isAllowedMCPMethod(method) {
+			t.Errorf("expected method %q to be denied", method)
+		}
+	}
+}
+
 func TestParseAndRemarshalMCPRequest(t *testing.T) {
 	parsed, err := parseAndRemarshalMCPRequest([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_issue","arguments":{"id":"123"}}}`))
 	if err != nil {

@@ -41,10 +41,6 @@ func isAllowedMCPMethod(method string) bool {
 		"ping",
 		"tools/list",
 		"tools/call",
-		"resources/list",
-		"resources/read",
-		"prompts/list",
-		"prompts/get",
 		"completion/complete":
 		return true
 	default:

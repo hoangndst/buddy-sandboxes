@@ -207,6 +207,61 @@ func TestBrokerMCPKindMismatch(t *testing.T) {
 	}
 }
 
+func TestBrokerMCPMethodAllowlist(t *testing.T) {
+	sessions := newFakeMCPSessionStore()
+	upstreamCalls := 0
+	broker, audit := newTestMCPBroker(
+		t,
+		KindMCP,
+		[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+		[]ToolRule{{Name: "get_issue", Effect: EffectAllow}},
+		sessions,
+		nil,
+		func(w http.ResponseWriter, _ *http.Request) {
+			upstreamCalls++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+		},
+	)
+
+	reqPing := httptest.NewRequest(http.MethodPost, "/mcp/linear-mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	reqPing.Header.Set("X-Buddy-Connector-Token", "tok-a")
+	reqPing.Header.Set("Content-Type", "application/json")
+	rrPing := httptest.NewRecorder()
+	broker.ServeHTTP(rrPing, reqPing)
+	if rrPing.Code != http.StatusOK || upstreamCalls != 1 {
+		t.Fatalf("expected ping allowed (status=200 calls=1), got status=%d calls=%d body=%s", rrPing.Code, upstreamCalls, rrPing.Body.String())
+	}
+
+	deniedMethods := []string{
+		"resources/list",
+		"resources/read",
+		"prompts/list",
+		"prompts/get",
+	}
+	for _, method := range deniedMethods {
+		t.Run(method, func(t *testing.T) {
+			callsBefore := upstreamCalls
+			payload := `{"jsonrpc":"2.0","id":2,"method":"` + method + `"}`
+			req := httptest.NewRequest(http.MethodPost, "/mcp/linear-mcp", strings.NewReader(payload))
+			req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			broker.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "-32601") {
+				t.Fatalf("expected HTTP 200 -32601 for %s, got %d body=%s", method, rr.Code, rr.Body.String())
+			}
+			if upstreamCalls != callsBefore {
+				t.Fatalf("denied method %s must not reach upstream", method)
+			}
+			lastEv := audit.events[len(audit.events)-1]
+			if lastEv.Decision != DecisionDeny || lastEv.Reason != "mcp_method_denied" {
+				t.Fatalf("unexpected audit for %s: %+v", method, lastEv)
+			}
+		})
+	}
+}
+
 func TestBrokerMCPToolsListAndCallFiltering(t *testing.T) {
 	sessions := newFakeMCPSessionStore()
 	upstreamCalls := 0
