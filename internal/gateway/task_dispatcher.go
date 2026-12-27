@@ -500,11 +500,24 @@ func (d *TaskDispatcher) issuePlatformMCPCapabilityForSandbox(
 		parentScheduleID = strings.TrimSpace(*task.ScheduleID)
 	}
 
+	if sbx.UID != "" {
+		if !sbx.Spec.Network.AllowAPIBroker {
+			slog.Warn("skipping platform mcp capability for existing sandbox without AllowAPIBroker",
+				"namespace", sbx.Namespace,
+				"sandbox", sbx.Name,
+				"taskID", task.ID,
+				"executionID", exec.ID,
+			)
+			return nil, nil
+		}
+	} else {
+		sbx.Spec.Network.AllowAPIBroker = true
+	}
+
 	if sbx.Annotations == nil {
 		sbx.Annotations = make(map[string]string)
 	}
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
-	sbx.Spec.Network.AllowAPIBroker = true
 
 	rawToken, capRow, err := ps.IssuePlatformMCPCapability(ctx, store.IssuePlatformMCPCapabilityInput{
 		Namespace:        task.Namespace,

@@ -108,6 +108,23 @@ func TestPlatformMCPCapabilityIssueActivateRevokeParity(t *testing.T) {
 		},
 	}
 
+	// Existing sandbox without AllowAPIBroker must be skipped (mutating in memory does not patch K8s).
+	skippedHash, err := d.issuePlatformMCPCapabilityForSandbox(context.Background(), task, exec, profile, plan, sbx, "exec1")
+	if err != nil {
+		t.Fatalf("issuePlatformMCPCapabilityForSandbox (existing without broker): %v", err)
+	}
+	if len(skippedHash) != 0 {
+		t.Fatalf("expected nil hash for existing sandbox without AllowAPIBroker, got %x", skippedHash)
+	}
+	if sbx.Spec.Network.AllowAPIBroker {
+		t.Fatal("expected AllowAPIBroker to remain false on existing sandbox")
+	}
+	if len(ps.issued) != 0 {
+		t.Fatalf("expected 0 issued capabilities when skipped, got %d", len(ps.issued))
+	}
+
+	// Existing sandbox with AllowAPIBroker already enabled receives capability normally.
+	sbx.Spec.Network.AllowAPIBroker = true
 	hash, err := d.issuePlatformMCPCapabilityForSandbox(context.Background(), task, exec, profile, plan, sbx, "exec1")
 	if err != nil {
 		t.Fatalf("issuePlatformMCPCapabilityForSandbox: %v", err)

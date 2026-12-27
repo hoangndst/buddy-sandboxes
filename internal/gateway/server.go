@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -1081,6 +1083,14 @@ func (s *Server) IsDraining() bool {
 func (s *Server) Start() error {
 	s.startTokenMonitor()
 	defer s.stopTokenMonitor()
+	var platformMCPLn net.Listener
+	if s.platformMCPServer != nil {
+		ln, err := net.Listen("tcp", s.platformMCPServer.Addr)
+		if err != nil {
+			return fmt.Errorf("bind platform mcp listener %s: %w", s.platformMCPServer.Addr, err)
+		}
+		platformMCPLn = ln
+	}
 	if s.taskDispatcher != nil || s.imagePrePuller != nil {
 		s.dispatcherMu.Lock()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1093,25 +1103,30 @@ func (s *Server) Start() error {
 			go s.imagePrePuller.Run(ctx)
 		}
 	}
-	if s.platformMCPServer != nil {
+	if platformMCPLn != nil {
 		go func() {
-			if err := s.platformMCPServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				fmt.Printf("platform mcp listener terminated with error: %v\n", err)
+			if err := s.platformMCPServer.Serve(platformMCPLn); err != nil && err != http.ErrServerClosed {
+				slog.Error("platform mcp listener terminated with error", "addr", s.platformMCPServer.Addr, "error", err)
 			}
 		}()
 	}
 
 	err := s.httpServer.ListenAndServe()
-	if err != nil && err != http.ErrServerClosed && (s.taskDispatcher != nil || s.imagePrePuller != nil) {
-		if s.taskDispatcher != nil {
-			_ = s.taskDispatcher.Stop(context.Background())
+	if err != nil && err != http.ErrServerClosed {
+		if s.platformMCPServer != nil {
+			_ = s.platformMCPServer.Close()
 		}
-		s.dispatcherMu.Lock()
-		if s.dispatcherCancel != nil {
-			s.dispatcherCancel()
-			s.dispatcherCancel = nil
+		if s.taskDispatcher != nil || s.imagePrePuller != nil {
+			if s.taskDispatcher != nil {
+				_ = s.taskDispatcher.Stop(context.Background())
+			}
+			s.dispatcherMu.Lock()
+			if s.dispatcherCancel != nil {
+				s.dispatcherCancel()
+				s.dispatcherCancel = nil
+			}
+			s.dispatcherMu.Unlock()
 		}
-		s.dispatcherMu.Unlock()
 	}
 	return err
 }

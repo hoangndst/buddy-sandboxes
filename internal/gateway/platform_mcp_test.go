@@ -417,3 +417,65 @@ func TestSessionFingerprintInvariantWhenConnectorsChange(t *testing.T) {
 		t.Fatal("TaskJSON SessionFingerprint mutated")
 	}
 }
+
+func TestPlatformMCPProtocolVersionNegotiation(t *testing.T) {
+	mcpStore := newFakePlatformMCPStore()
+	token := "bmcp_proto_token"
+	mcpStore.caps[token] = activeTestCap(token)
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{Store: mcpStore})
+
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "supported 2025-06-18",
+			body: `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+			want: "2025-06-18",
+		},
+		{
+			name: "supported 2025-03-26",
+			body: `{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
+			want: "2025-03-26",
+		},
+		{
+			name: "supported 2024-11-05",
+			body: `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`,
+			want: "2024-11-05",
+		},
+		{
+			name: "unsupported version defaults to 2025-03-26",
+			body: `{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}`,
+			want: "2025-03-26",
+		},
+		{
+			name: "missing params defaults to 2025-03-26",
+			body: `{"jsonrpc":"2.0","id":5,"method":"initialize"}`,
+			want: "2025-03-26",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postPlatformMCP(h, token, tc.body, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			if gotHeader := rec.Header().Get("Mcp-Protocol-Version"); gotHeader != tc.want {
+				t.Errorf("Mcp-Protocol-Version header = %q, want %q", gotHeader, tc.want)
+			}
+			var resp struct {
+				Result struct {
+					ProtocolVersion string `json:"protocolVersion"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.Result.ProtocolVersion != tc.want {
+				t.Errorf("result.protocolVersion = %q, want %q", resp.Result.ProtocolVersion, tc.want)
+			}
+		})
+	}
+}

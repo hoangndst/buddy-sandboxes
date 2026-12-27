@@ -25,8 +25,8 @@ const (
 	// PlatformMCPPath is the sole HTTP path served on the internal Platform MCP listener.
 	PlatformMCPPath = "/mcp"
 
-	// PlatformMCPProtocolVersion is the MCP protocol version returned by initialize.
-	PlatformMCPProtocolVersion = "2024-11-05"
+	// PlatformMCPProtocolVersion is the default MCP protocol version returned by initialize.
+	PlatformMCPProtocolVersion = "2025-03-26"
 
 	maxPlatformMCPBodyBytes        = 1 << 20 // 1 MiB
 	maxConnectorsIndexBytes        = 4096    // 4 KiB
@@ -41,11 +41,25 @@ const (
 )
 
 var (
+	supportedPlatformMCPProtocolVersions = []string{
+		"2025-06-18",
+		"2025-03-26",
+		"2024-11-05",
+	}
+
 	errPlatformMCPBatch    = errors.New("batch JSON-RPC requests are not supported")
 	errPlatformMCPInvalid  = errors.New("invalid JSON-RPC request")
 	errPlatformMCPDupKey   = errors.New("duplicate JSON object key")
 	errPlatformMCPTooLarge = errors.New("request body exceeds 1 MiB limit")
 )
+
+func negotiatePlatformMCPProtocolVersion(requested string) string {
+	trimmed := strings.TrimSpace(requested)
+	if slices.Contains(supportedPlatformMCPProtocolVersions, trimmed) {
+		return trimmed
+	}
+	return PlatformMCPProtocolVersion
+}
 
 // PlatformMCPCapabilityLifecycle manages internal Platform MCP capability tokens.
 type PlatformMCPCapabilityLifecycle interface {
@@ -313,8 +327,11 @@ func (h *PlatformMCPHandler) dispatch(
 ) {
 	switch req.Method {
 	case "initialize":
+		requested, _ := req.Params["protocolVersion"].(string)
+		negotiated := negotiatePlatformMCPProtocolVersion(requested)
+		w.Header().Set("Mcp-Protocol-Version", negotiated)
 		writeJSONRPCResult(w, req.ID, map[string]any{
-			"protocolVersion": PlatformMCPProtocolVersion,
+			"protocolVersion": negotiated,
 			"serverInfo": map[string]any{
 				"name":    "buddy-platform",
 				"version": "1.0",

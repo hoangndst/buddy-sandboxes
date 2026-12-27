@@ -1622,20 +1622,40 @@ var _ = Describe("Sandbox Controller", func() {
 			netpol := &networkingv1.NetworkPolicy{}
 			netpolKey := types.NamespacedName{Namespace: namespace, Name: fmt.Sprintf("%s-netpol", m7Name)}
 			Expect(k8sClient.Get(ctx, netpolKey, netpol)).To(Succeed())
-			Expect(netpol.Spec.Egress).To(HaveLen(4))
-			brokerRule := netpol.Spec.Egress[2]
-			Expect(brokerRule.Ports).To(HaveLen(1))
-			Expect(brokerRule.Ports[0].Port.IntVal).To(Equal(int32(8080)))
-			Expect(brokerRule.To).To(HaveLen(2))
-			Expect(brokerRule.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
-			Expect(brokerRule.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-api"))
-			Expect(brokerRule.To[1].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
-			Expect(brokerRule.To[1].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-connector-gateway"))
-			gitBrokerRule := netpol.Spec.Egress[3]
+			Expect(netpol.Spec.Egress).To(HaveLen(5))
+			apiBrokerRule := netpol.Spec.Egress[2]
+			Expect(apiBrokerRule.Ports).To(HaveLen(2))
+			Expect(apiBrokerRule.Ports[0].Port.IntVal).To(Equal(int32(8080)))
+			Expect(apiBrokerRule.Ports[1].Port.IntVal).To(Equal(int32(8082)))
+			Expect(apiBrokerRule.To).To(HaveLen(1))
+			Expect(apiBrokerRule.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
+			Expect(apiBrokerRule.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-api"))
+			connectorBrokerRule := netpol.Spec.Egress[3]
+			Expect(connectorBrokerRule.Ports).To(HaveLen(1))
+			Expect(connectorBrokerRule.Ports[0].Port.IntVal).To(Equal(int32(8080)))
+			Expect(connectorBrokerRule.To).To(HaveLen(1))
+			Expect(connectorBrokerRule.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
+			Expect(connectorBrokerRule.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-connector-gateway"))
+			gitBrokerRule := netpol.Spec.Egress[4]
 			Expect(gitBrokerRule.Ports).To(HaveLen(1))
 			Expect(gitBrokerRule.Ports[0].Port.IntVal).To(Equal(int32(8080)))
+			Expect(gitBrokerRule.To).To(HaveLen(1))
 			Expect(gitBrokerRule.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
 			Expect(gitBrokerRule.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-api"))
+
+			// Verify port 8082 egress targets buddy-api only (never buddy-connector-gateway)
+			var foundPlatformMCPRule bool
+			for _, egressRule := range netpol.Spec.Egress {
+				for _, port := range egressRule.Ports {
+					if port.Port != nil && port.Port.IntVal == 8082 {
+						foundPlatformMCPRule = true
+						Expect(egressRule.To).To(HaveLen(1))
+						Expect(egressRule.To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
+						Expect(egressRule.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-api"))
+					}
+				}
+			}
+			Expect(foundPlatformMCPRule).To(BeTrue())
 
 			// Verify no 0.0.0.0/0 IPBlock rule exists
 			for _, egressRule := range netpol.Spec.Egress {
@@ -1677,7 +1697,7 @@ var _ = Describe("Sandbox Controller", func() {
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: m7Key})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, netpolKey, netpol)).To(Succeed())
-			Expect(netpol.Spec.Egress).To(HaveLen(4))
+			Expect(netpol.Spec.Egress).To(HaveLen(5))
 
 			// Verify git-init initContainer has proxy env vars too
 			Expect(pod.Spec.InitContainers).To(HaveLen(1))
