@@ -330,3 +330,53 @@ func TestParsePluginArchiveRejectsUnsafeEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePluginArchiveSkipsUnrelatedTopLevelFiles(t *testing.T) {
+	entries := make([]struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}, 0, 602)
+	entries = append(entries,
+		struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{name: "repo-sha/plugin.json", content: `{"name":"demo","version":"1.0.0","description":"Demo plugin"}`},
+		struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{name: "repo-sha/skills/demo/SKILL.md", content: "---\ndescription: Demo skill\n---\n# Demo\n"},
+	)
+	for i := 0; i < 600; i++ {
+		entries = append(entries, struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{name: fmt.Sprintf("repo-sha/docs/file-%03d.md", i), content: "unrelated doc\n"})
+	}
+
+	tarball := buildTestTarGz(t, entries)
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if parsed.Manifest.Name != "demo" || parsed.Manifest.Version != "1.0.0" {
+		t.Fatalf("unexpected manifest: %+v", parsed.Manifest)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "demo" {
+		t.Fatalf("unexpected skills: %+v", parsed.DiscoveredSkills)
+	}
+	if len(parsed.SkippedPaths) != 0 {
+		t.Fatalf("expected 0 skipped paths, got %v", parsed.SkippedPaths)
+	}
+}

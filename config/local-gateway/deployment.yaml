@@ -90,6 +90,8 @@ spec:
           value: '{"resourceQuota":{"pods":"20","requests.cpu":"8","requests.memory":"16Gi","limits.cpu":"16","limits.memory":"32Gi","persistentvolumeclaims":"5","requests.storage":"50Gi"},"defaultRequests":{"cpu":"100m","memory":"256Mi"},"defaultLimits":{"cpu":"2","memory":"2Gi"}}'
         - name: BUDDY_REQUIRE_PINNED_DIGESTS
           value: "false"
+        - name: BUDDY_PLUGIN_CACHE_DIR
+          value: "/var/cache/buddy-plugins"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -103,6 +105,8 @@ spec:
         - name: provider-encryption-keys
           mountPath: /var/run/buddy/encryption
           readOnly: true
+        - name: plugin-cache
+          mountPath: /var/cache/buddy-plugins
         readinessProbe:
           httpGet:
             path: /readyz
@@ -133,3 +137,5 @@ spec:
           items:
           - key: keys.json
             path: keys.json
+      - name: plugin-cache
+        emptyDir: {}

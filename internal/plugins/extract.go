@@ -21,7 +21,7 @@ const (
 	// MaxFileBytes is the maximum allowed single file size inside an archive (1 MiB).
 	MaxFileBytes = 1 << 20
 	// MaxFiles is the maximum allowed file count inside an archive.
-	MaxFiles = 512
+	MaxFiles = 2048
 	// MaxDepth is the maximum allowed relative directory depth inside an archive.
 	MaxDepth      = 8
 	skillFileName = "SKILL.md"
@@ -147,6 +147,20 @@ func isSkippedPrefix(rel string) bool {
 		return true
 	}
 	return false
+}
+
+func isPluginFilePath(rel string) bool {
+	if rel == "plugin.json" || rel == "mcp.json" {
+		return true
+	}
+	if strings.HasPrefix(rel, "skills/") {
+		return true
+	}
+	// Allow subpath-scoped plugin files (<subpath>/plugin.json, <subpath>/mcp.json, <subpath>/skills/**).
+	if strings.HasSuffix(rel, "/plugin.json") || strings.HasSuffix(rel, "/mcp.json") {
+		return true
+	}
+	return strings.Contains(rel, "/skills/")
 }
 
 type rawArchiveEntry struct {
@@ -290,6 +304,9 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		}
 		if e.mode&0o111 != 0 {
 			skipped = append(skipped, rel)
+			continue
+		}
+		if !isPluginFilePath(rel) {
 			continue
 		}
 		files[rel] = e.data
