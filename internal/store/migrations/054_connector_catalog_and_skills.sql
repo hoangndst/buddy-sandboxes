@@ -60,11 +60,11 @@ ALTER TABLE skills
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'skills_namespace_id_unique') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'skills_namespace_id_unique' AND conrelid = 'skills'::regclass) THEN
         ALTER TABLE skills
             ADD CONSTRAINT skills_namespace_id_unique UNIQUE (namespace, id);
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'skills_git_pointer_check') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'skills_git_pointer_check' AND conrelid = 'skills'::regclass) THEN
         ALTER TABLE skills
             ADD CONSTRAINT skills_git_pointer_check CHECK (
                 (source_type = 'inline' AND source_repo = '' AND pinned_commit_sha = '')
