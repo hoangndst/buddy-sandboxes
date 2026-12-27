@@ -5,6 +5,9 @@ import { ConsoleLayout } from "@/app/console-layout";
 import { StatusBadge } from "@/components/status-badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Separator } from "@/components/ui/separator";
+import { canManageNamespace } from "@/lib/console-access";
+import { getConsoleIdentity } from "@/lib/console-identity";
+import { getSession } from "@/lib/session";
 import { gatewayGet } from "@/lib/gateway";
 import type { Skill } from "../skill-types";
 import { SkillContentView, SkillDetailsCard, SkillHeaderActions } from "./skill-detail";
@@ -19,9 +22,14 @@ export async function generateMetadata({ params }: { params: Promise<{ name: str
 export default async function SkillDetailPage({ params }: { params: Promise<{ name: string }> }) {
   await connection();
   const { name } = await params;
-  const skill = await gatewayGet<Skill>(`skills/${encodeURIComponent(name)}`);
+  const [skill, session, identity] = await Promise.all([
+    gatewayGet<Skill>(`skills/${encodeURIComponent(name)}`),
+    getSession(),
+    getConsoleIdentity(),
+  ]);
   if (!skill) redirect("/login");
   if (!skill.id) notFound();
+  const canManage = canManageNamespace(identity ?? session.identity);
   const breadcrumb = (
     <Breadcrumb className="min-w-0">
       <BreadcrumbList className="flex-nowrap whitespace-nowrap">
@@ -42,13 +50,13 @@ export default async function SkillDetailPage({ params }: { params: Promise<{ na
             <h1 className="wrap-anywhere font-mono text-3xl font-medium tracking-tight">{skill.name}</h1>
             {skill.description && <p className="text-sm text-muted-foreground">{skill.description}</p>}
           </div>
-          <SkillHeaderActions skill={skill} />
+          <SkillHeaderActions skill={skill} canManage={canManage} />
         </header>
         <Separator />
         <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
           <SkillContentView skill={skill} />
           <aside className="min-w-0 xl:sticky xl:top-4" aria-label="Skill details">
-            <SkillDetailsCard skill={skill} />
+            <SkillDetailsCard skill={skill} canManage={canManage} />
           </aside>
         </div>
       </article>

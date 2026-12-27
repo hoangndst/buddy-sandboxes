@@ -19,7 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { copySkillYaml, skillRequest } from "../skill-client";
 import { formatBytes, skillPath, skillStats, type Skill } from "../skill-types";
 
-export function SkillHeaderActions({ skill }: { skill: Skill }) {
+export function SkillHeaderActions({ skill, canManage = false }: { skill: Skill; canManage?: boolean }) {
   const href = `/skills/${encodeURIComponent(skill.name)}`;
   return (
     <div className="flex flex-wrap gap-2">
@@ -27,11 +27,13 @@ export function SkillHeaderActions({ skill }: { skill: Skill }) {
         <CopySimpleIcon data-icon="inline-start" aria-hidden="true" />
         Copy YAML
       </Button>
-      <Button variant="outline" nativeButton={false} render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</Button>
+      {canManage && <Button variant="outline" nativeButton={false} render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</Button>}
+      {canManage && (
       <Button nativeButton={false} render={<Link href={`${href}/edit`} />}>
         <PencilSimpleIcon data-icon="inline-start" aria-hidden="true" />
         Edit
       </Button>
+      )}
     </div>
   );
 }
@@ -75,7 +77,7 @@ export function SkillContentView({ skill }: { skill: Skill }) {
   );
 }
 
-export function SkillDetailsCard({ skill }: { skill: Skill }) {
+export function SkillDetailsCard({ skill, canManage = false }: { skill: Skill; canManage?: boolean }) {
   const router = useRouter();
   const [enabled, setEnabled] = useState(skill.enabled);
   const [saving, setSaving] = useState(false);
@@ -112,6 +114,12 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
   }
 
   const rows: [string, string, string?][] = [
+    ["Source", skill.sourceType === "git_pointer" ? "Git pointer" : "Inline"],
+    ["Namespace default", skill.defaultForNamespace ? "Yes" : "No"],
+    ...(skill.connectorSlug ? [["Connector", skill.connectorSlug] as [string, string]] : []),
+    ...(skill.sourceRepo ? [["Repository", skill.sourceRepo] as [string, string]] : []),
+    ...(skill.pinnedCommitSha ? [["Commit", skill.pinnedCommitSha] as [string, string]] : []),
+    ...(skill.subpath ? [["Subpath", skill.subpath] as [string, string]] : []),
     ["Lines", lines.toLocaleString()],
     ["Size", formatBytes(bytes)],
     ...(skill.createdAt ? [["Created", formatRelativeTime(skill.createdAt), new Date(skill.createdAt).toLocaleString()] as [string, string, string]] : []),
@@ -124,10 +132,14 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
         <CardTitle>Details</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {canManage ? (
         <Field orientation="horizontal">
           <FieldLabel htmlFor="skill-detail-enabled">Enabled</FieldLabel>
           <Switch id="skill-detail-enabled" checked={enabled} disabled={saving} onCheckedChange={(next) => void toggle(next)} />
         </Field>
+        ) : (
+          <p className="text-xs text-muted-foreground">{skill.enabled ? "Enabled" : "Disabled"}</p>
+        )}
         <Separator />
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Path in sandbox</span>
@@ -145,7 +157,7 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
           ))}
         </dl>
       </CardContent>
-      <CardFooter>
+      {canManage && <CardFooter>
         <AlertDialog>
           <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={deleting} />}>
             <TrashIcon data-icon="inline-start" aria-hidden="true" />
@@ -165,7 +177,7 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </CardFooter>
+      </CardFooter>}
     </Card>
   );
 }

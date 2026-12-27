@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { getConsoleIdentity } from "@/lib/console-identity";
 import { getSession } from "@/lib/session";
+import { canManageNamespace } from "@/lib/console-access";
 import { SkillsConsole } from "./skills-console";
 export const instant = false;
 export const metadata = { title: "Skills" };
@@ -11,14 +12,15 @@ export default async function SkillsPage() {
     getSession(),
     getConsoleIdentity(),
   ]);
+  const currentIdentity = identity ?? session.identity;
   const namespace =
     session.activeNamespace ||
-    identity?.activeNamespace ||
-    identity?.namespace ||
+    currentIdentity?.activeNamespace ||
+    currentIdentity?.namespace ||
     "";
   return (
     <ConsoleLayout>
-      <SkillsConsole key={namespace} />
+      <SkillsConsole key={namespace} canManage={canManageNamespace(currentIdentity)} />
     </ConsoleLayout>
   );
 }

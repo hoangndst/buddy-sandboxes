@@ -23,7 +23,7 @@ import { skillImportStorageKey, skillStats, starterSkills, type Skill, type Skil
 
 type StatusFilter = "all" | "enabled" | "disabled";
 
-export function SkillsConsole() {
+export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
   const router = useRouter();
   const [skills, setSkills] = useState<Skill[]>();
   const [error, setError] = useState("");
@@ -106,6 +106,7 @@ export function SkillsConsole() {
           <h1 className="text-3xl font-medium tracking-tight">Skills</h1>
           <p className="text-sm text-muted-foreground">Reusable instructions for agents in this namespace.</p>
         </div>
+        {canManage && (
         <div className="flex flex-wrap gap-2">
           <ImportSkillButton onImport={openImported} />
           <Button nativeButton={false} render={<Link href="/skills/new" />}>
@@ -113,6 +114,7 @@ export function SkillsConsole() {
             Create skill
           </Button>
         </div>
+        )}
       </header>
 
       {error ? (
@@ -126,6 +128,7 @@ export function SkillsConsole() {
               <EmptyTitle>No skills yet</EmptyTitle>
               <EmptyDescription>Create a skill to share instructions across agents.</EmptyDescription>
             </EmptyHeader>
+            {canManage && (
             <EmptyContent className="flex-row flex-wrap justify-center">
               <Button nativeButton={false} render={<Link href="/skills/new" />}>
                 <PlusIcon data-icon="inline-start" aria-hidden="true" />
@@ -133,8 +136,9 @@ export function SkillsConsole() {
               </Button>
               <ImportSkillButton onImport={openImported} />
             </EmptyContent>
+            )}
           </Empty>
-          <div className="grid gap-4 sm:grid-cols-3">
+          {canManage && <div className="grid gap-4 sm:grid-cols-3">
             {starterSkills.map((template) => (
               <Card key={template.name} size="sm">
                 <CardHeader>
@@ -148,7 +152,7 @@ export function SkillsConsole() {
                 </CardFooter>
               </Card>
             ))}
-          </div>
+          </div>}
         </>
       ) : (
         <>
@@ -189,6 +193,7 @@ export function SkillsConsole() {
                     <TableHead className="hidden w-64 lg:table-cell">Description</TableHead>
                     <TableHead className="hidden w-24 lg:table-cell">Size</TableHead>
                     <TableHead className="hidden w-24 sm:table-cell">Updated</TableHead>
+                    <TableHead className="hidden w-28 lg:table-cell">Source</TableHead>
                     <TableHead className="w-16">Enabled</TableHead>
                     <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
@@ -205,8 +210,13 @@ export function SkillsConsole() {
                         <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
                         <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
+                        <TableCell className="hidden text-muted-foreground lg:table-cell">{skill.sourceType === "git_pointer" ? "Git pointer" : "Inline"}</TableCell>
                         <TableCell>
-                          <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />
+                          {canManage ? (
+                            <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />
+                          ) : (
+                            <span className="text-muted-foreground">{skill.enabled ? "On" : "Off"}</span>
+                          )}
                         </TableCell>
                         <TableCell className="text-right">
                           <DropdownMenu>
@@ -216,14 +226,18 @@ export function SkillsConsole() {
                             <DropdownMenuContent align="end">
                               <DropdownMenuGroup>
                                 <DropdownMenuItem render={<Link href={href} />}>View</DropdownMenuItem>
-                                <DropdownMenuItem render={<Link href={`${href}/edit`} />}>Edit</DropdownMenuItem>
-                                <DropdownMenuItem render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>
+                                {canManage && <DropdownMenuItem render={<Link href={`${href}/edit`} />}>Edit</DropdownMenuItem>}
+                                {canManage && <DropdownMenuItem render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>}
                                 <DropdownMenuItem onClick={() => void copySkillYaml(skill)}>Copy YAML</DropdownMenuItem>
                               </DropdownMenuGroup>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuGroup>
-                                <DropdownMenuItem variant="destructive" onClick={() => setTarget(skill)}>Delete</DropdownMenuItem>
-                              </DropdownMenuGroup>
+                              {canManage && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuGroup>
+                                    <DropdownMenuItem variant="destructive" onClick={() => setTarget(skill)}>Delete</DropdownMenuItem>
+                                  </DropdownMenuGroup>
+                                </>
+                              )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </TableCell>

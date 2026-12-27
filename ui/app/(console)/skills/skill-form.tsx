@@ -15,6 +15,9 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { connectorGet } from "@/lib/connector-client";
+import type { Connector } from "@/lib/connector-types";
 import { ImportSkillButton, skillRequest } from "./skill-client";
 import { blankSkill, formatBytes, skillContentLimit, skillImportStorageKey, skillNamePattern, skillPath, skillStats, type Skill, type SkillDraft } from "./skill-types";
 
@@ -31,12 +34,13 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
   const router = useRouter();
   const [draft, setDraft] = useState<SkillDraft>(() =>
     skill
-      ? { name: skill.name, description: skill.description ?? "", content: skill.content ?? "", enabled: skill.enabled }
+      ? { name: skill.name, description: skill.description ?? "", content: skill.content ?? "", enabled: skill.enabled, connectorSlug: skill.connectorSlug ?? "", defaultForNamespace: Boolean(skill.defaultForNamespace) }
       : initial ?? blankSkill,
   );
   const [mode, setMode] = useState<"write" | "preview">("write");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [connectors, setConnectors] = useState<Connector[]>([]);
 
   useEffect(() => {
     if (!fromImport || skill) return;
@@ -52,6 +56,14 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
     void Promise.resolve().then(() => setDraft({ ...blankSkill, ...imported }));
   }, [fromImport, skill]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void connectorGet<{ connectors: Connector[] | null }>("connectors", controller.signal)
+      .then((body) => { if (!controller.signal.aborted) setConnectors(body.connectors ?? []); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
   const { bytes, lines } = skillStats(draft.content);
   const tooLarge = bytes > skillContentLimit;
   const cancelHref = skill ? `/skills/${encodeURIComponent(skill.name)}` : "/skills";
@@ -62,7 +74,13 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
     setBusy(true);
     setError("");
     const name = draft.name.trim();
-    const body = { description: draft.description.trim(), content: draft.content, enabled: draft.enabled };
+    const body = {
+      description: draft.description.trim(),
+      content: draft.content,
+      enabled: draft.enabled,
+      connectorSlug: draft.connectorSlug.trim(),
+      defaultForNamespace: draft.defaultForNamespace,
+    };
     try {
       await skillRequest(skill?.name, skill ? "PATCH" : "POST", skill ? body : { name, ...body });
       toast.add({ title: skill ? "Skill updated" : "Skill created", type: "success" });
@@ -188,6 +206,26 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
             <Field orientation="horizontal">
               <FieldLabel htmlFor="skill-enabled">Enabled</FieldLabel>
               <Switch id="skill-enabled" checked={draft.enabled} disabled={busy} onCheckedChange={(enabled) => setDraft({ ...draft, enabled })} />
+            </Field>
+            <Field orientation="horizontal">
+              <FieldLabel htmlFor="skill-default">Namespace default</FieldLabel>
+              <Switch id="skill-default" checked={draft.defaultForNamespace} disabled={busy} onCheckedChange={(defaultForNamespace) => setDraft({ ...draft, defaultForNamespace })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="skill-connector">Connector</FieldLabel>
+              <Select
+                items={{ __none__: "None", ...Object.fromEntries(connectors.map((item) => [item.slug, item.displayName || item.slug])) }}
+                value={draft.connectorSlug || "__none__"}
+                onValueChange={(next) => { if (next) setDraft({ ...draft, connectorSlug: next === "__none__" ? "" : next }); }}
+              >
+                <SelectTrigger id="skill-connector" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="__none__">None</SelectItem>
+                    {connectors.map((item) => <SelectItem key={item.slug} value={item.slug}>{item.displayName || item.slug}</SelectItem>)}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </Field>
             {error && (
               <Alert variant="destructive">
