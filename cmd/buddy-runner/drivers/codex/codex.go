@@ -58,6 +58,26 @@ func New(starter drivers.ProcessStarter) *Driver {
 	}
 }
 
+// BuildStartArgs constructs CLI arguments for codex app-server.
+// When Platform MCP environment variables are present, it configures the buddy_platform
+// MCP server using env_http_headers so the raw token never appears in argv.
+func BuildStartArgs(cfg drivers.RunConfig) []string {
+	args := []string{"app-server"}
+	if mcpURL, _ := drivers.PlatformMCPConfigFromEnv(cfg.Env); mcpURL != "" {
+		urlTOML, _ := json.Marshal(mcpURL)
+		envHeaders := fmt.Sprintf(
+			"mcp_servers.buddy_platform.env_http_headers={%q=%q}",
+			drivers.HeaderPlatformMCPToken,
+			drivers.EnvPlatformMCPToken,
+		)
+		args = append(args,
+			"-c", "mcp_servers.buddy_platform.url="+string(urlTOML),
+			"-c", envHeaders,
+		)
+	}
+	return append(args, cfg.Args...)
+}
+
 func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.mu.Lock()
 	if d.started {
@@ -72,7 +92,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	if bin == "" {
 		bin = defaultBinary
 	}
-	args := append([]string{"app-server"}, cfg.Args...)
+	args := BuildStartArgs(cfg)
 	runCtx, cancel := context.WithCancel(ctx)
 	proc, err := d.starter(runCtx, bin, args, cfg.WorkDir, cfg.Env)
 	if err != nil {

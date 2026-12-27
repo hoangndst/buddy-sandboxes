@@ -1,0 +1,1071 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
+)
+
+const (
+	// HeaderPlatformMCPToken is the sole authentication header accepted on the internal Platform MCP listener.
+	HeaderPlatformMCPToken = "X-Buddy-Platform-MCP-Token"
+
+	// PlatformMCPPath is the sole HTTP path served on the internal Platform MCP listener.
+	PlatformMCPPath = "/mcp"
+
+	// PlatformMCPProtocolVersion is the MCP protocol version returned by initialize.
+	PlatformMCPProtocolVersion = "2024-11-05"
+
+	maxPlatformMCPBodyBytes        = 1 << 20 // 1 MiB
+	maxConnectorsIndexBytes        = 4096    // 4 KiB
+	maxConnectorIndexDescChars     = 120
+	defaultPlatformMCPScheduleCap  = 100
+	platformMCPRequestTimeout      = 10 * time.Second
+	jsonRPCErrorInvalidRequest     = -32600
+	jsonRPCErrorMethodNotFound     = -32601
+	jsonRPCErrorInvalidParams      = -32602
+	jsonRPCErrorForbidden          = -32003
+	jsonRPCErrorNotFoundOrNotBound = -32004
+)
+
+var (
+	errPlatformMCPBatch    = errors.New("batch JSON-RPC requests are not supported")
+	errPlatformMCPInvalid  = errors.New("invalid JSON-RPC request")
+	errPlatformMCPDupKey   = errors.New("duplicate JSON object key")
+	errPlatformMCPTooLarge = errors.New("request body exceeds 1 MiB limit")
+)
+
+// PlatformMCPCapabilityLifecycle manages internal Platform MCP capability tokens.
+type PlatformMCPCapabilityLifecycle interface {
+	IssuePlatformMCPCapability(ctx context.Context, in store.IssuePlatformMCPCapabilityInput) (string, *store.PlatformMCPCapability, error)
+	ActivatePlatformMCPCapability(ctx context.Context, tokenHash []byte, sandboxUID string) error
+	RevokePlatformMCPCapability(ctx context.Context, tokenHash []byte) error
+	RevokeSandboxPlatformMCPCapabilities(ctx context.Context, namespace, sandboxName, creationID string) error
+	SweepExpiredPlatformMCPCapabilities(ctx context.Context) (int64, error)
+}
+
+// PlatformMCPStore provides capability verification, audit logging, and scoped schedule reads.
+type PlatformMCPStore interface {
+	VerifyPlatformMCPCapability(ctx context.Context, rawToken string) (*store.PlatformMCPCapability, error)
+	InsertPlatformMCPAuditEvent(ctx context.Context, ev store.PlatformMCPAuditEvent) error
+	ListSchedulesForCapability(ctx context.Context, namespace, userID, agentID string, includeSuspended bool, limit int) ([]store.PlatformMCPScheduleSummary, error)
+}
+
+// PlatformMCPConnectorReader reads namespace connectors and bindings for execution-scoped discovery.
+type PlatformMCPConnectorReader interface {
+	ListConnectors(ctx context.Context, namespace string) ([]connectors.Connector, error)
+	ListBindings(ctx context.Context, namespace, targetType, targetID string) ([]connectors.Binding, error)
+}
+
+// PlatformMCPHandlerConfig configures the internal read-only Platform MCP HTTP handler.
+type PlatformMCPHandlerConfig struct {
+	Store         PlatformMCPStore
+	Connectors    PlatformMCPConnectorReader
+	BrokerBaseURL string
+}
+
+// PlatformMCPHandler serves the internal read-only Platform MCP JSON-RPC 2.0 endpoint on :8082.
+type PlatformMCPHandler struct {
+	store         PlatformMCPStore
+	connectors    PlatformMCPConnectorReader
+	brokerBaseURL string
+}
+
+// NewPlatformMCPHandler constructs a new PlatformMCPHandler.
+func NewPlatformMCPHandler(cfg PlatformMCPHandlerConfig) *PlatformMCPHandler {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BrokerBaseURL), "/")
+	if base == "" {
+		base = connectorGatewayURL()
+	}
+	return &PlatformMCPHandler{
+		store:         cfg.Store,
+		connectors:    cfg.Connectors,
+		brokerBaseURL: base,
+	}
+}
+
+// ServeHTTP handles requests strictly on POST /mcp and returns 404 for all other paths.
+func (h *PlatformMCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != PlatformMCPPath {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.store == nil {
+		http.Error(w, "platform mcp unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	rawToken := strings.TrimSpace(r.Header.Get(HeaderPlatformMCPToken))
+	if !strings.HasPrefix(rawToken, store.PlatformMCPTokenPrefix) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), platformMCPRequestTimeout)
+	defer cancel()
+
+	capRow, err := h.store.VerifyPlatformMCPCapability(ctx, rawToken)
+	if err != nil {
+		if errors.Is(err, store.ErrPlatformMCPUnauthorized) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Strict HTTP hygiene checks.
+	if strings.TrimSpace(r.Header.Get("Content-Encoding")) != "" {
+		http.Error(w, "content-encoding is not supported", http.StatusUnsupportedMediaType)
+		return
+	}
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != providerJSONContentType {
+		http.Error(w, "content-type must be application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	if cs := strings.ToLower(strings.TrimSpace(params["charset"])); cs != "" && cs != "utf-8" {
+		http.Error(w, "unsupported charset", http.StatusUnsupportedMediaType)
+		return
+	}
+
+	body, err := readLimitedBody(r.Body, maxPlatformMCPBodyBytes)
+	if err != nil {
+		if errors.Is(err, errPlatformMCPTooLarge) {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		return
+	}
+
+	req, err := parseStrictJSONRPCRequest(body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	reqID := strings.TrimSpace(r.Header.Get("X-Request-Id"))
+	h.dispatch(ctx, w, capRow, req, reqID)
+}
+
+type strictJSONRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  map[string]any  `json:"params,omitempty"`
+}
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	if r == nil {
+		return nil, errPlatformMCPInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errPlatformMCPTooLarge
+	}
+	return data, nil
+}
+
+func parseStrictJSONRPCRequest(raw []byte) (strictJSONRPCRequest, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return strictJSONRPCRequest{}, errPlatformMCPInvalid
+	}
+	if trimmed[0] == '[' {
+		return strictJSONRPCRequest{}, errPlatformMCPBatch
+	}
+	if trimmed[0] != '{' {
+		return strictJSONRPCRequest{}, errPlatformMCPInvalid
+	}
+
+	val, err := decodeStrictJSON(trimmed)
+	if err != nil {
+		return strictJSONRPCRequest{}, err
+	}
+	obj, ok := val.(map[string]any)
+	if !ok {
+		return strictJSONRPCRequest{}, errPlatformMCPInvalid
+	}
+
+	var out strictJSONRPCRequest
+	if v, ok := obj["jsonrpc"].(string); ok {
+		out.JSONRPC = v
+	}
+	if out.JSONRPC != "2.0" {
+		return strictJSONRPCRequest{}, errPlatformMCPInvalid
+	}
+	method, ok := obj["method"].(string)
+	if !ok || method == "" {
+		return strictJSONRPCRequest{}, errPlatformMCPInvalid
+	}
+	out.Method = method
+	if idVal, exists := obj["id"]; exists {
+		encoded, err := json.Marshal(idVal)
+		if err != nil {
+			return strictJSONRPCRequest{}, errPlatformMCPInvalid
+		}
+		out.ID = encoded
+	}
+	if paramsVal, exists := obj["params"]; exists && paramsVal != nil {
+		paramsObj, ok := paramsVal.(map[string]any)
+		if !ok {
+			return strictJSONRPCRequest{}, errPlatformMCPInvalid
+		}
+		out.Params = paramsObj
+	}
+	return out, nil
+}
+
+func decodeStrictJSON(data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	val, err := readStrictJSONValue(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errPlatformMCPInvalid
+	}
+	return val, nil
+}
+
+func readStrictJSONValue(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, errPlatformMCPInvalid
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := make(map[string]any)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, errPlatformMCPInvalid
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, errPlatformMCPInvalid
+			}
+			if _, dup := obj[key]; dup {
+				return nil, errPlatformMCPDupKey
+			}
+			val, err := readStrictJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			obj[key] = val
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim('}') {
+			return nil, errPlatformMCPInvalid
+		}
+		return obj, nil
+	case '[':
+		arr := make([]any, 0)
+		for dec.More() {
+			val, err := readStrictJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim(']') {
+			return nil, errPlatformMCPInvalid
+		}
+		return arr, nil
+	default:
+		return nil, errPlatformMCPInvalid
+	}
+}
+
+func (h *PlatformMCPHandler) dispatch(
+	ctx context.Context,
+	w http.ResponseWriter,
+	capRow *store.PlatformMCPCapability,
+	req strictJSONRPCRequest,
+	reqID string,
+) {
+	switch req.Method {
+	case "initialize":
+		writeJSONRPCResult(w, req.ID, map[string]any{
+			"protocolVersion": PlatformMCPProtocolVersion,
+			"serverInfo": map[string]any{
+				"name":    "buddy-platform",
+				"version": "1.0",
+			},
+			"capabilities": map[string]any{
+				"tools": map[string]any{},
+			},
+		})
+	case "notifications/initialized":
+		w.WriteHeader(http.StatusAccepted)
+	case "ping":
+		writeJSONRPCResult(w, req.ID, map[string]any{})
+	case "tools/list":
+		writeJSONRPCResult(w, req.ID, map[string]any{
+			"tools": h.authorizedTools(capRow),
+		})
+	case "tools/call":
+		h.handleToolCall(ctx, w, capRow, req, reqID)
+	default:
+		writeJSONRPCError(w, req.ID, jsonRPCErrorMethodNotFound, "method not found")
+	}
+}
+
+func (h *PlatformMCPHandler) authorizedTools(capRow *store.PlatformMCPCapability) []map[string]any {
+	tools := make([]map[string]any, 0, 3)
+	if capRow.HasScope(store.PlatformMCPScopeConnectorsRead) {
+		tools = append(tools,
+			map[string]any{
+				"name":        "list_connectors",
+				"description": "List external connectors explicitly bound to this execution.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"kind": map[string]any{
+							"type": "string",
+							"enum": []string{connectors.KindHTTP, connectors.KindMCP},
+						},
+					},
+					"additionalProperties": false,
+				},
+			},
+			map[string]any{
+				"name":        "describe_connector",
+				"description": "Return effective narrowed rules and proxy URL for a bound connector.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"slug": map[string]any{
+							"type": "string",
+						},
+					},
+					"required":             []string{"slug"},
+					"additionalProperties": false,
+				},
+			},
+		)
+	}
+	if capRow.HasScope(store.PlatformMCPScopeSchedulesRead) {
+		tools = append(tools, map[string]any{
+			"name":        "list_schedules",
+			"description": "List recurring schedules owned by this user and agent in the current namespace.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"includeSuspended": map[string]any{
+						"type": "boolean",
+					},
+				},
+				"additionalProperties": false,
+			},
+		})
+	}
+	return tools
+}
+
+func (h *PlatformMCPHandler) handleToolCall(
+	ctx context.Context,
+	w http.ResponseWriter,
+	capRow *store.PlatformMCPCapability,
+	req strictJSONRPCRequest,
+	reqID string,
+) {
+	start := time.Now()
+	if req.Params == nil {
+		writeJSONRPCError(w, req.ID, jsonRPCErrorInvalidParams, "params object is required")
+		return
+	}
+	toolName, ok := req.Params["name"].(string)
+	if !ok || strings.TrimSpace(toolName) == "" {
+		writeJSONRPCError(w, req.ID, jsonRPCErrorInvalidParams, "params.name must be a non-empty string")
+		return
+	}
+	toolName = strings.TrimSpace(toolName)
+	var args map[string]any
+	if rawArgs, exists := req.Params["arguments"]; exists && rawArgs != nil {
+		argsObj, ok := rawArgs.(map[string]any)
+		if !ok {
+			writeJSONRPCError(w, req.ID, jsonRPCErrorInvalidParams, "params.arguments must be an object")
+			return
+		}
+		args = argsObj
+	} else {
+		args = map[string]any{}
+	}
+
+	writeAudit := func(targetID, decision, reason string) bool {
+		err := h.store.InsertPlatformMCPAuditEvent(ctx, store.PlatformMCPAuditEvent{
+			Namespace:        capRow.Namespace,
+			CapabilityID:     capRow.ID,
+			UserID:           capRow.UserID,
+			ExecutionID:      capRow.ExecutionID,
+			TaskID:           capRow.TaskID,
+			AgentID:          capRow.AgentID,
+			ThreadID:         capRow.ThreadID,
+			ParentScheduleID: capRow.ParentScheduleID,
+			SandboxName:      capRow.SandboxName,
+			ToolName:         toolName,
+			TargetID:         targetID,
+			Decision:         decision,
+			Reason:           reason,
+			LatencyMS:        int(time.Since(start).Milliseconds()),
+			RequestID:        reqID,
+		})
+		if err != nil {
+			http.Error(w, "audit log unavailable", http.StatusServiceUnavailable)
+			return false
+		}
+		return true
+	}
+
+	switch toolName {
+	case "list_connectors":
+		h.callListConnectors(ctx, w, capRow, req.ID, args, writeAudit)
+	case "describe_connector":
+		h.callDescribeConnector(ctx, w, capRow, req.ID, args, writeAudit)
+	case "list_schedules":
+		h.callListSchedules(ctx, w, capRow, req.ID, args, writeAudit)
+	default:
+		if writeAudit(toolName, store.PlatformMCPDecisionDeny, "unknown_tool") {
+			writeJSONRPCError(w, req.ID, jsonRPCErrorMethodNotFound, "unknown tool")
+		}
+	}
+}
+
+type platformMCPAuditFn func(targetID, decision, reason string) bool
+
+func (h *PlatformMCPHandler) callListConnectors(
+	ctx context.Context,
+	w http.ResponseWriter,
+	capRow *store.PlatformMCPCapability,
+	reqID json.RawMessage,
+	args map[string]any,
+	writeAudit platformMCPAuditFn,
+) {
+	if !capRow.HasScope(store.PlatformMCPScopeConnectorsRead) {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "scope_denied") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, "scope connectors:read required")
+		}
+		return
+	}
+	kindFilter, err := parseListConnectorsArgs(args)
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
+	}
+	entries, err := h.resolveBoundConnectors(ctx, capRow)
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionError, "connector_lookup_failed") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidRequest, "failed to load connectors")
+		}
+		return
+	}
+	items := make([]platformMCPConnectorSummary, 0, len(entries))
+	for _, entry := range entries {
+		if kindFilter != "" && entry.kind != kindFilter {
+			continue
+		}
+		items = append(items, platformMCPConnectorSummary{
+			Slug:        entry.connector.Slug,
+			DisplayName: entry.connector.DisplayName,
+			Description: entry.connector.Description,
+			Kind:        entry.kind,
+			ProxyURL:    h.connectorProxyURL(entry.kind, entry.connector.Slug),
+			Enabled:     entry.connector.Enabled,
+		})
+	}
+	if writeAudit("", store.PlatformMCPDecisionAllow, "") {
+		writeMCPToolResult(w, reqID, map[string]any{"connectors": items})
+	}
+}
+
+func (h *PlatformMCPHandler) callDescribeConnector(
+	ctx context.Context,
+	w http.ResponseWriter,
+	capRow *store.PlatformMCPCapability,
+	reqID json.RawMessage,
+	args map[string]any,
+	writeAudit platformMCPAuditFn,
+) {
+	if !capRow.HasScope(store.PlatformMCPScopeConnectorsRead) {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "scope_denied") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, "scope connectors:read required")
+		}
+		return
+	}
+	slug, err := parseDescribeConnectorArgs(args)
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
+	}
+	entries, err := h.resolveBoundConnectors(ctx, capRow)
+	if err != nil {
+		if writeAudit(slug, store.PlatformMCPDecisionError, "connector_lookup_failed") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidRequest, "failed to load connectors")
+		}
+		return
+	}
+	var matched *resolvedBoundConnector
+	for i := range entries {
+		if entries[i].connector.Slug == slug {
+			matched = &entries[i]
+			break
+		}
+	}
+	if matched == nil {
+		if writeAudit(slug, store.PlatformMCPDecisionDeny, "connector_not_bound") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorNotFoundOrNotBound, "connector not found or not bound")
+		}
+		return
+	}
+	detail := h.buildConnectorDetail(*matched)
+	if writeAudit(matched.connector.Slug, store.PlatformMCPDecisionAllow, "") {
+		writeMCPToolResult(w, reqID, detail)
+	}
+}
+
+func (h *PlatformMCPHandler) callListSchedules(
+	ctx context.Context,
+	w http.ResponseWriter,
+	capRow *store.PlatformMCPCapability,
+	reqID json.RawMessage,
+	args map[string]any,
+	writeAudit platformMCPAuditFn,
+) {
+	if !capRow.HasScope(store.PlatformMCPScopeSchedulesRead) {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "scope_denied") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, "scope schedules:read required")
+		}
+		return
+	}
+	includeSuspended, err := parseListSchedulesArgs(args)
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
+	}
+	schedules, err := h.store.ListSchedulesForCapability(
+		ctx,
+		capRow.Namespace,
+		capRow.UserID,
+		capRow.AgentID,
+		includeSuspended,
+		defaultPlatformMCPScheduleCap,
+	)
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionError, "schedule_lookup_failed") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidRequest, "failed to load schedules")
+		}
+		return
+	}
+	if schedules == nil {
+		schedules = []store.PlatformMCPScheduleSummary{}
+	}
+	if writeAudit("", store.PlatformMCPDecisionAllow, "") {
+		writeMCPToolResult(w, reqID, map[string]any{"schedules": schedules})
+	}
+}
+
+type platformMCPConnectorSummary struct {
+	Slug        string `json:"slug"`
+	DisplayName string `json:"displayName"`
+	Description string `json:"description,omitempty"`
+	Kind        string `json:"kind"`
+	ProxyURL    string `json:"proxyUrl"`
+	Enabled     bool   `json:"enabled"`
+}
+
+type platformMCPConnectorDetail struct {
+	Slug                  string                `json:"slug"`
+	DisplayName           string                `json:"displayName"`
+	Description           string                `json:"description,omitempty"`
+	Kind                  string                `json:"kind"`
+	ProxyURL              string                `json:"proxyUrl"`
+	AuthType              string                `json:"authType"`
+	EffectiveRules        []connectors.Rule     `json:"effectiveRules"`
+	EffectiveAllowedTools []connectors.ToolRule `json:"effectiveAllowedTools"`
+	RateLimitRPS          int                   `json:"rateLimitRps"`
+	UsageHint             string                `json:"usageHint"`
+}
+
+type resolvedBoundConnector struct {
+	connector connectors.Connector
+	bindings  []connectors.Binding
+	kind      string
+}
+
+func (h *PlatformMCPHandler) resolveBoundConnectors(ctx context.Context, capRow *store.PlatformMCPCapability) ([]resolvedBoundConnector, error) {
+	if h.connectors == nil || capRow == nil {
+		return nil, nil
+	}
+	targets := []struct {
+		targetType string
+		targetID   string
+	}{
+		{connectors.TargetTask, strings.TrimSpace(capRow.TaskID)},
+		{connectors.TargetSandbox, strings.TrimSpace(capRow.SandboxName)},
+		{connectors.TargetThread, strings.TrimSpace(capRow.ThreadID)},
+		{connectors.TargetAgent, strings.TrimSpace(capRow.AgentID)},
+	}
+	byConnectorID := make(map[string][]connectors.Binding)
+	for _, t := range targets {
+		if t.targetID == "" {
+			continue
+		}
+		bindings, err := h.connectors.ListBindings(ctx, capRow.Namespace, t.targetType, t.targetID)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bindings {
+			if b.Enabled && b.ConnectorID != "" {
+				byConnectorID[b.ConnectorID] = append(byConnectorID[b.ConnectorID], b)
+			}
+		}
+	}
+	if len(byConnectorID) == 0 {
+		return nil, nil
+	}
+	conns, err := h.connectors.ListConnectors(ctx, capRow.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]resolvedBoundConnector, 0, len(byConnectorID))
+	for _, c := range conns {
+		if !c.Enabled {
+			continue
+		}
+		binds, ok := byConnectorID[c.ID]
+		if !ok {
+			continue
+		}
+		kind := c.Kind
+		if kind == "" {
+			kind = connectors.KindHTTP
+		}
+		out = append(out, resolvedBoundConnector{
+			connector: c,
+			bindings:  binds,
+			kind:      kind,
+		})
+	}
+	slices.SortFunc(out, func(a, b resolvedBoundConnector) int {
+		return strings.Compare(a.connector.Slug, b.connector.Slug)
+	})
+	return out, nil
+}
+
+func (h *PlatformMCPHandler) connectorProxyURL(kind, slug string) string {
+	if kind == connectors.KindMCP {
+		return h.brokerBaseURL + "/mcp/" + slug
+	}
+	return h.brokerBaseURL + "/c/" + slug
+}
+
+const platformMCPAuthTypeNone = "none"
+
+func (h *PlatformMCPHandler) buildConnectorDetail(rc resolvedBoundConnector) platformMCPConnectorDetail {
+	authType := platformMCPAuthTypeNone
+	if strings.TrimSpace(rc.connector.CredentialID) != "" {
+		authType = "managed"
+	}
+	proxyURL := h.connectorProxyURL(rc.kind, rc.connector.Slug)
+	effectiveRules := []connectors.Rule{}
+	effectiveTools := []connectors.ToolRule{}
+	usageHint := fmt.Sprintf("Send HTTP requests to %s with header X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN.", proxyURL)
+	if rc.kind == connectors.KindMCP {
+		effectiveTools = narrowToolRules(rc.connector.AllowedTools, rc.bindings)
+		usageHint = fmt.Sprintf("Send MCP JSON-RPC requests to %s with header X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN.", proxyURL)
+	} else {
+		effectiveRules = narrowHTTPRules(rc.connector.Rules, rc.bindings)
+	}
+	return platformMCPConnectorDetail{
+		Slug:                  rc.connector.Slug,
+		DisplayName:           rc.connector.DisplayName,
+		Description:           rc.connector.Description,
+		Kind:                  rc.kind,
+		ProxyURL:              proxyURL,
+		AuthType:              authType,
+		EffectiveRules:        effectiveRules,
+		EffectiveAllowedTools: effectiveTools,
+		RateLimitRPS:          rc.connector.RateLimitRPS,
+		UsageHint:             usageHint,
+	}
+}
+
+// narrowHTTPRules returns the narrowed rule view combining connector rules and the union
+// of binding allow rules (default-deny; explicit deny overrides allow).
+func narrowHTTPRules(connRules []connectors.Rule, bindings []connectors.Binding) []connectors.Rule {
+	out := make([]connectors.Rule, 0, len(connRules))
+	for _, cr := range connRules {
+		if cr.Effect == connectors.EffectDeny {
+			out = append(out, cr)
+			continue
+		}
+		if cr.Effect != connectors.EffectAllow {
+			continue
+		}
+		for _, b := range bindings {
+			for _, br := range b.Rules {
+				if br.Effect == connectors.EffectAllow {
+					if methods := intersectMethods(cr.Methods, br.Methods); len(methods) > 0 {
+						path := narrowerPattern(cr.PathPattern, br.PathPattern)
+						if path != "" {
+							out = append(out, connectors.Rule{
+								Methods:     methods,
+								PathPattern: path,
+								Effect:      connectors.EffectAllow,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, b := range bindings {
+		for _, br := range b.Rules {
+			if br.Effect == connectors.EffectDeny {
+				out = append(out, br)
+			}
+		}
+	}
+	return out
+}
+
+func intersectMethods(a, b []string) []string {
+	aWild := containsMethod(a, "*")
+	bWild := containsMethod(b, "*")
+	if aWild && bWild {
+		return []string{"*"}
+	}
+	if aWild {
+		return slices.Clone(b)
+	}
+	if bWild {
+		return slices.Clone(a)
+	}
+	var out []string
+	for _, m := range a {
+		if containsMethod(b, m) && !containsMethod(out, m) {
+			out = append(out, strings.ToUpper(m))
+		}
+	}
+	return out
+}
+
+func containsMethod(list []string, target string) bool {
+	upper := strings.ToUpper(target)
+	for _, m := range list {
+		if strings.ToUpper(m) == upper {
+			return true
+		}
+	}
+	return false
+}
+
+func narrowerPattern(a, b string) string {
+	if a == b {
+		return a
+	}
+	if connectors.MatchPathPattern(a, b) {
+		return b
+	}
+	if connectors.MatchPathPattern(b, a) {
+		return a
+	}
+	return ""
+}
+
+// narrowToolRules returns the narrowed MCP tool allow/deny rules across the connector and bindings.
+func narrowToolRules(connRules []connectors.ToolRule, bindings []connectors.Binding) []connectors.ToolRule {
+	out := make([]connectors.ToolRule, 0, len(connRules))
+	for _, cr := range connRules {
+		if cr.Effect == connectors.EffectDeny {
+			out = append(out, cr)
+			continue
+		}
+		if cr.Effect != connectors.EffectAllow {
+			continue
+		}
+		for _, b := range bindings {
+			for _, br := range b.AllowedTools {
+				if br.Effect != connectors.EffectAllow {
+					continue
+				}
+				if pat := narrowerToolPattern(cr.Name, br.Name); pat != "" {
+					out = append(out, connectors.ToolRule{
+						Name:   pat,
+						Effect: connectors.EffectAllow,
+					})
+				}
+			}
+		}
+	}
+	for _, b := range bindings {
+		for _, br := range b.AllowedTools {
+			if br.Effect == connectors.EffectDeny {
+				out = append(out, br)
+			}
+		}
+	}
+	return out
+}
+
+func narrowerToolPattern(a, b string) string {
+	if a == b {
+		return a
+	}
+	if a == "*" {
+		return b
+	}
+	if b == "*" {
+		return a
+	}
+	if strings.HasSuffix(a, "*") && strings.HasPrefix(b, strings.TrimSuffix(a, "*")) {
+		return b
+	}
+	if strings.HasSuffix(b, "*") && strings.HasPrefix(a, strings.TrimSuffix(b, "*")) {
+		return a
+	}
+	return ""
+}
+
+func parseListConnectorsArgs(args map[string]any) (string, error) {
+	for k := range args {
+		if k != "kind" {
+			return "", fmt.Errorf("unknown parameter %q", k)
+		}
+	}
+	rawKind, ok := args["kind"]
+	if !ok || rawKind == nil {
+		return "", nil
+	}
+	kind, ok := rawKind.(string)
+	if !ok {
+		return "", fmt.Errorf("kind must be a string")
+	}
+	switch kind {
+	case connectors.KindHTTP, connectors.KindMCP:
+		return kind, nil
+	default:
+		return "", fmt.Errorf("kind must be \"http\" or \"mcp\"")
+	}
+}
+
+func parseDescribeConnectorArgs(args map[string]any) (string, error) {
+	for k := range args {
+		if k != "slug" {
+			return "", fmt.Errorf("unknown parameter %q", k)
+		}
+	}
+	rawSlug, ok := args["slug"]
+	if !ok {
+		return "", fmt.Errorf("slug is required")
+	}
+	slug, ok := rawSlug.(string)
+	if !ok || strings.TrimSpace(slug) == "" {
+		return "", fmt.Errorf("slug must be a non-empty string")
+	}
+	slug = strings.TrimSpace(slug)
+	if err := connectors.ValidateSlug(slug); err != nil {
+		return "", fmt.Errorf("invalid slug")
+	}
+	return slug, nil
+}
+
+func parseListSchedulesArgs(args map[string]any) (bool, error) {
+	for k := range args {
+		if k != "includeSuspended" {
+			return false, fmt.Errorf("unknown parameter %q", k)
+		}
+	}
+	raw, ok := args["includeSuspended"]
+	if !ok || raw == nil {
+		return true, nil
+	}
+	v, ok := raw.(bool)
+	if !ok {
+		return false, fmt.Errorf("includeSuspended must be a boolean")
+	}
+	return v, nil
+}
+
+func writeMCPToolResult(w http.ResponseWriter, id json.RawMessage, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		writeJSONRPCError(w, id, jsonRPCErrorInvalidRequest, "failed to encode result")
+		return
+	}
+	writeJSONRPCResult(w, id, map[string]any{
+		"content": []map[string]any{
+			{
+				"type": "text",
+				"text": string(raw),
+			},
+		},
+		"structuredContent": payload,
+	})
+}
+
+func writeJSONRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
+	resp := map[string]any{
+		"jsonrpc": "2.0",
+		"result":  result,
+	}
+	if len(id) > 0 {
+		resp["id"] = id
+	}
+	writeJSONResponse(w, http.StatusOK, resp)
+}
+
+func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+	resp := map[string]any{
+		"jsonrpc": "2.0",
+		"error": map[string]any{
+			"code":    code,
+			"message": message,
+		},
+	}
+	if len(id) > 0 {
+		resp["id"] = id
+	}
+	writeJSONResponse(w, http.StatusOK, resp)
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", providerJSONContentType)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// ConnectorIndexEntry is a secret-free summary written into <buddy_connectors> and /run/buddy/connectors.json.
+type ConnectorIndexEntry struct {
+	Slug        string `json:"slug"`
+	DisplayName string `json:"displayName,omitempty"`
+	Description string `json:"description,omitempty"`
+	Kind        string `json:"kind"`
+	ProxyURL    string `json:"proxyUrl"`
+}
+
+func sanitizeConnectorIndexText(s string, maxChars int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' || unicode.IsControl(r) {
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		switch r {
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		default:
+			b.WriteRune(r)
+		}
+		lastSpace = r == ' '
+	}
+	out := strings.TrimSpace(b.String())
+	if maxChars > 0 {
+		runes := []rune(out)
+		if len(runes) > maxChars {
+			out = strings.TrimSpace(string(runes[:maxChars])) + "..."
+		}
+	}
+	return out
+}
+
+// RenderBuddyConnectorsIndex renders the compact <buddy_connectors> startup block (max 4 KiB).
+// Returns nil when entries is empty.
+func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
+	if len(entries) == 0 {
+		return nil
+	}
+	const (
+		header = "<buddy_connectors>\nBound external connectors (authenticated via BUDDY_BROKER_TOKEN):\n"
+		footer = "Use platform MCP tools (list_connectors, describe_connector, list_schedules) when available for effective rules and schedule inspection.\n</buddy_connectors>"
+		trunc  = "- ... (truncated; call list_connectors for full list)\n"
+	)
+	var b strings.Builder
+	b.WriteString(header)
+	budget := maxConnectorsIndexBytes - len(footer) - len(trunc)
+	for _, e := range entries {
+		kind := e.Kind
+		if kind == "" {
+			kind = connectors.KindHTTP
+		}
+		label := sanitizeConnectorIndexText(e.Description, maxConnectorIndexDescChars)
+		if label == "" {
+			label = sanitizeConnectorIndexText(e.DisplayName, maxConnectorIndexDescChars)
+		}
+		urlPart := "$BUDDY_BROKER_URL/c/" + e.Slug
+		if kind == connectors.KindMCP {
+			urlPart = "$BUDDY_BROKER_URL/mcp/" + e.Slug
+		}
+		var line string
+		if label != "" {
+			line = fmt.Sprintf("- %s (%s): %s | url=%s\n", e.Slug, kind, label, urlPart)
+		} else {
+			line = fmt.Sprintf("- %s (%s) | url=%s\n", e.Slug, kind, urlPart)
+		}
+		if b.Len()+len(line) > budget {
+			b.WriteString(trunc)
+			break
+		}
+		b.WriteString(line)
+	}
+	b.WriteString(footer)
+	return []byte(b.String())
+}
+
+// AppendBuddyConnectorsIndex appends <buddy_connectors> to systemPromptText without altering SessionFingerprint.
+func AppendBuddyConnectorsIndex(systemPromptText []byte, entries []ConnectorIndexEntry) []byte {
+	block := RenderBuddyConnectorsIndex(entries)
+	if len(block) == 0 {
+		return systemPromptText
+	}
+	trimmed := bytes.TrimRight(systemPromptText, "\n")
+	if len(trimmed) == 0 {
+		return block
+	}
+	out := make([]byte, 0, len(trimmed)+2+len(block))
+	out = append(out, trimmed...)
+	out = append(out, '\n', '\n')
+	out = append(out, block...)
+	return out
+}

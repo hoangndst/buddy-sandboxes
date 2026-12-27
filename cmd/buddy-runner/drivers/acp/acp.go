@@ -148,10 +148,11 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("acp initialize: %w", err)
 	}
 
+	mcpServers := buildACPMCPServers(cfg.Env)
 	method := methodSessionNew
 	params := map[string]any{
 		"cwd":        cfg.WorkDir,
-		"mcpServers": []any{},
+		"mcpServers": mcpServers,
 	}
 	if cfg.SessionID != "" {
 		method = methodSessionLoad
@@ -165,7 +166,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		method = methodSessionNew
 		params = map[string]any{
 			"cwd":        cfg.WorkDir,
-			"mcpServers": []any{},
+			"mcpServers": mcpServers,
 		}
 		res, err = d.callRPC(ctx, method, params)
 	}
@@ -196,6 +197,26 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		}
 	}
 	return nil
+}
+
+func buildACPMCPServers(env []string) []any {
+	mcpURL, mcpToken := drivers.PlatformMCPConfigFromEnv(env)
+	if mcpURL == "" || mcpToken == "" {
+		return []any{}
+	}
+	return []any{
+		map[string]any{
+			"type": "http",
+			"name": "buddy-platform",
+			"url":  mcpURL,
+			"headers": []map[string]string{
+				{
+					"name":  drivers.HeaderPlatformMCPToken,
+					"value": mcpToken,
+				},
+			},
+		},
+	}
 }
 
 // resolveACPAutoEditMode inspects the standard ACP modes block returned by

@@ -13,3 +13,7 @@ spec:
     port: 8080
     targetPort: http
     protocol: TCP
+  - name: platform-mcp
+    port: 8082
+    targetPort: platform-mcp
+    protocol: TCP

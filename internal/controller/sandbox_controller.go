@@ -937,9 +937,13 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 	}
 	if netSpec.AllowAPIBroker {
 		brokerPort := intstr.FromInt32(8080)
+		platformMCPPort := intstr.FromInt32(8082)
 		tcpProto := corev1.ProtocolTCP
 		egressRules = append(egressRules, networkingv1.NetworkPolicyEgressRule{
-			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcpProto, Port: &brokerPort}},
+			Ports: []networkingv1.NetworkPolicyPort{
+				{Protocol: &tcpProto, Port: &brokerPort},
+				{Protocol: &tcpProto, Port: &platformMCPPort},
+			},
 			To: []networkingv1.NetworkPolicyPeer{
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
@@ -949,6 +953,11 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 						"app.kubernetes.io/name": "buddy-api",
 					}},
 				},
+			},
+		})
+		egressRules = append(egressRules, networkingv1.NetworkPolicyEgressRule{
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcpProto, Port: &brokerPort}},
+			To: []networkingv1.NetworkPolicyPeer{
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
