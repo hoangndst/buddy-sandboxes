@@ -58,7 +58,9 @@ var (
 	ErrMCPSessionCollision = errors.New("mcp session collision")
 
 	slugRegexp       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	iconKeyRegexp    = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 	headerNameRegexp = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+	maxIconURLLen    = 2048
 
 	forbiddenAuthHeaders = map[string]struct{}{
 		"host":                    {},
@@ -153,6 +155,8 @@ type Connector struct {
 	Slug         string     `json:"slug"`
 	DisplayName  string     `json:"displayName"`
 	Description  string     `json:"description,omitempty"`
+	IconKey      string     `json:"iconKey,omitempty"`
+	IconURL      string     `json:"iconUrl,omitempty"`
 	UpstreamURL  string     `json:"upstreamUrl"`
 	CredentialID string     `json:"credentialId,omitempty"`
 	CatalogSlug  string     `json:"catalogSlug,omitempty"`
@@ -281,6 +285,57 @@ func BuildAAD(namespace, credentialID string) []byte {
 func ValidateSlug(slug string) error {
 	if !slugRegexp.MatchString(slug) {
 		return fmt.Errorf("%w: invalid connector slug %q", ErrInvalidInput, slug)
+	}
+	return nil
+}
+
+// ValidateIconKey checks that an optional icon key is empty or 1-64 lowercase
+// alphanumeric, dash, or underscore characters.
+func ValidateIconKey(key string) error {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return nil
+	}
+	if !iconKeyRegexp.MatchString(trimmed) {
+		return fmt.Errorf("%w: iconKey must be 1-64 lowercase alphanumeric, dash, or underscore characters", ErrInvalidInput)
+	}
+	return nil
+}
+
+// ValidateIconURL checks that an optional icon URL is empty or a valid https:// URL with a host.
+// Rejects non-https schemes (http, data, javascript, etc.), userinfo, control characters,
+// whitespace, backslashes, quotes, and angle brackets.
+func ValidateIconURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > maxIconURLLen {
+		return fmt.Errorf("%w: iconUrl exceeds max length %d", ErrInvalidInput, maxIconURLLen)
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: iconUrl must not contain whitespace or control characters", ErrInvalidInput)
+		}
+	}
+	if strings.ContainsAny(trimmed, `\<>"'`) {
+		return fmt.Errorf("%w: iconUrl contains forbidden characters", ErrInvalidInput)
+	}
+	if !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+		return fmt.Errorf("%w: iconUrl must use https:// scheme", ErrInvalidInput)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("%w: invalid iconUrl: %v", ErrInvalidInput, err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return fmt.Errorf("%w: iconUrl must use https:// scheme", ErrInvalidInput)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("%w: iconUrl must not contain userinfo", ErrInvalidInput)
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return fmt.Errorf("%w: iconUrl host is required", ErrInvalidInput)
 	}
 	return nil
 }

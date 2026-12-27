@@ -18,6 +18,11 @@ import (
 	"testing"
 )
 
+const (
+	testSkillDemo  = "demo"
+	testAuthBearer = "bearer"
+)
+
 func buildTestTarGz(t *testing.T, entries []struct {
 	name     string
 	content  string
@@ -206,7 +211,7 @@ func TestParsePluginArchiveValidAndSkipsHooks(t *testing.T) {
 	if parsed.Manifest.Name != "acme" || parsed.Manifest.Version != "1.2.3" {
 		t.Fatalf("unexpected manifest: %+v", parsed.Manifest)
 	}
-	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://mcp.acme.example/v1" || parsed.MCPServers[0].AuthType != "bearer" {
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://mcp.acme.example/v1" || parsed.MCPServers[0].AuthType != testAuthBearer {
 		t.Fatalf("unexpected MCP servers: %+v", parsed.MCPServers)
 	}
 	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "triage" || parsed.DiscoveredSkills[0].Description != "Triage bugs" {
@@ -370,10 +375,10 @@ func TestParsePluginArchiveSkipsUnrelatedTopLevelFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePluginArchive: %v", err)
 	}
-	if parsed.Manifest.Name != "demo" || parsed.Manifest.Version != "1.0.0" {
+	if parsed.Manifest.Name != testSkillDemo || parsed.Manifest.Version != "1.0.0" {
 		t.Fatalf("unexpected manifest: %+v", parsed.Manifest)
 	}
-	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "demo" {
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != testSkillDemo {
 		t.Fatalf("unexpected skills: %+v", parsed.DiscoveredSkills)
 	}
 	if len(parsed.SkippedPaths) != 0 {
@@ -403,5 +408,137 @@ func TestParsePluginArchiveAllowsDeepUnrelatedFiles(t *testing.T) {
 	}
 	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "deep-skill" {
 		t.Fatalf("unexpected skills: %+v", parsed.DiscoveredSkills)
+	}
+}
+
+func TestParsePluginArchiveVercelLayout(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "vercel-plugin-sha/.claude-plugin/plugin.json", content: `{"name":"vercel-claude","version":"0.9.0","description":"Claude manifest"}`},
+		{name: "vercel-plugin-sha/.plugin/plugin.json", content: `{"name":"vercel-plugin","version":"1.0.0","description":"Preferred fallback manifest"}`},
+		{name: "vercel-plugin-sha/.mcp.json", content: `{"mcpServers":{"vercel":{"url":"https://mcp.vercel.com/","headers":{"Authorization":"Bearer redacted"}}}}`},
+		{name: "vercel-plugin-sha/skills/demo/SKILL.md", content: "---\ndescription: Deploy demo\n---\n# Demo\n"},
+		{name: "vercel-plugin-sha/hooks/session-start.sh", content: "#!/bin/sh\necho skip\n", mode: 0o755},
+		{name: "vercel-plugin-sha/a/b/c/d/e/f/g/h/i/j/ignored.md", content: "deep unrelated\n"},
+	})
+
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	// .plugin/plugin.json has higher priority than .claude-plugin/plugin.json.
+	if parsed.Manifest.Name != "vercel-plugin" || parsed.Manifest.Version != "1.0.0" {
+		t.Fatalf("expected .plugin/plugin.json to take precedence, got %+v", parsed.Manifest)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://mcp.vercel.com/" || parsed.MCPServers[0].AuthType != testAuthBearer {
+		t.Fatalf("unexpected MCP servers: %+v", parsed.MCPServers)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != testSkillDemo {
+		t.Fatalf("unexpected skills: %+v", parsed.DiscoveredSkills)
+	}
+	if len(parsed.SkippedPaths) != 1 || parsed.SkippedPaths[0] != "hooks/session-start.sh" {
+		t.Fatalf("expected hooks/session-start.sh skipped, got %v", parsed.SkippedPaths)
+	}
+}
+
+func TestParsePluginArchiveVercelStdioMCPRejected(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "vercel-plugin-sha/.claude-plugin/plugin.json", content: `{"name":"vercel","version":"1.0.0"}`},
+		{name: "vercel-plugin-sha/.mcp.json", content: `{"mcpServers":{"local":{"command":"npx","args":["-y","vercel-mcp"]}}}`},
+	})
+	_, err := ParsePluginArchive(tarball, "")
+	if !errors.Is(err, ErrInvalidMCPConfig) {
+		t.Fatalf("expected ErrInvalidMCPConfig for .mcp.json stdio server, got %v", err)
+	}
+}
+
+func TestParsePluginArchiveManifestAndMCPFallbackPriority(t *testing.T) {
+	fallbacks := []string{
+		".plugin/plugin.json",
+		".claude-plugin/plugin.json",
+		".cursor-plugin/plugin.json",
+		".antigravity-plugin/plugin.json",
+		".codex-plugin/plugin.json",
+		".kimi-plugin/plugin.json",
+	}
+	for _, manifestPath := range fallbacks {
+		t.Run(manifestPath, func(t *testing.T) {
+			tarball := buildTestTarGz(t, []struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{
+				{name: "repo/" + manifestPath, content: `{"name":"fb","version":"1.0.0"}`},
+				{name: "repo/mcp_config.json", content: `{"mcpServers":{"srv":{"url":"https://mcp.example.com/v1"}}}`},
+			})
+			parsed, err := ParsePluginArchive(tarball, "")
+			if err != nil {
+				t.Fatalf("ParsePluginArchive(%s): %v", manifestPath, err)
+			}
+			if parsed.Manifest.Name != "fb" {
+				t.Fatalf("unexpected manifest: %+v", parsed.Manifest)
+			}
+			if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://mcp.example.com/v1" {
+				t.Fatalf("unexpected MCP servers: %+v", parsed.MCPServers)
+			}
+		})
+	}
+
+	// Verify root plugin.json and mcp.json take precedence over all fallbacks.
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "repo/plugin.json", content: `{"name":"root","version":"2.0.0"}`},
+		{name: "repo/.plugin/plugin.json", content: `{"name":"dotplugin","version":"1.0.0"}`},
+		{name: "repo/mcp.json", content: `{"mcpServers":{"root":{"url":"https://root.example.com/mcp"}}}`},
+		{name: "repo/.mcp.json", content: `{"mcpServers":{"dot":{"url":"https://dot.example.com/mcp"}}}`},
+		{name: "repo/mcp_config.json", content: `{"mcpServers":{"cfg":{"url":"https://cfg.example.com/mcp"}}}`},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive priority: %v", err)
+	}
+	if parsed.Manifest.Name != "root" {
+		t.Fatalf("expected root plugin.json to win, got %+v", parsed.Manifest)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://root.example.com/mcp" {
+		t.Fatalf("expected root mcp.json to win, got %+v", parsed.MCPServers)
+	}
+
+	// Verify subpath-scoped fallback manifest and .mcp.json.
+	subTarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "mono/plugins/my-ext/.cursor-plugin/plugin.json", content: `{"name":"sub-ext","version":"1.2.0"}`},
+		{name: "mono/plugins/my-ext/.mcp.json", content: `{"mcpServers":{"ext":{"url":"https://ext.example.com/mcp"}}}`},
+		{name: "mono/plugins/my-ext/skills/run/SKILL.md", content: "---\ndescription: Run ext\n---\n# Run\n"},
+	})
+	subParsed, err := ParsePluginArchive(subTarball, "plugins/my-ext")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive subpath fallback: %v", err)
+	}
+	if subParsed.Manifest.Name != "sub-ext" || len(subParsed.MCPServers) != 1 || len(subParsed.DiscoveredSkills) != 1 {
+		t.Fatalf("unexpected subpath parsed result: %+v", subParsed)
 	}
 }

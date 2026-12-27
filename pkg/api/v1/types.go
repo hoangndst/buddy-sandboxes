@@ -1043,6 +1043,7 @@ type ConnectorCatalogItem struct {
 	Slug                  string                     `json:"slug"`
 	DisplayName           string                     `json:"displayName"`
 	Description           string                     `json:"description,omitempty"`
+	IconKey               string                     `json:"iconKey,omitempty"`
 	IconURL               string                     `json:"iconUrl,omitempty"`
 	Category              string                     `json:"category"`
 	Kind                  string                     `json:"kind"`
@@ -1069,6 +1070,7 @@ type UpsertConnectorCatalogRequest struct {
 	Slug                  string                     `json:"slug"`
 	DisplayName           string                     `json:"displayName"`
 	Description           string                     `json:"description,omitempty"`
+	IconKey               string                     `json:"iconKey,omitempty"`
 	IconURL               string                     `json:"iconUrl,omitempty"`
 	Category              string                     `json:"category,omitempty"`
 	Kind                  string                     `json:"kind"`
@@ -1085,6 +1087,7 @@ type UpsertConnectorCatalogRequest struct {
 type UpdateConnectorCatalogRequest struct {
 	DisplayName           *string                    `json:"displayName,omitempty"`
 	Description           *string                    `json:"description,omitempty"`
+	IconKey               *string                    `json:"iconKey,omitempty"`
 	IconURL               *string                    `json:"iconUrl,omitempty"`
 	Category              *string                    `json:"category,omitempty"`
 	Kind                  *string                    `json:"kind,omitempty"`

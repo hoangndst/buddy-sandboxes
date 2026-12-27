@@ -18,6 +18,7 @@ type ConnectorCatalogEntry struct {
 	Slug                  string
 	DisplayName           string
 	Description           string
+	IconKey               string
 	IconURL               string
 	Category              string
 	Kind                  string
@@ -46,6 +47,7 @@ type ConnectorCatalogEntry struct {
 type ConnectorCatalogPatch struct {
 	DisplayName           *string
 	Description           *string
+	IconKey               *string
 	IconURL               *string
 	Category              *string
 	Kind                  *string
@@ -71,7 +73,7 @@ const (
 	pgCodeInvalidTextRepr   = "22P02"
 	pgCodeUniqueViolation   = "23505"
 	connectorCatalogColumns = `
-	id, slug, display_name, description, icon_url, category, kind,
+	id, slug, display_name, description, icon_key, icon_url, category, kind,
 	default_upstream_url, default_auth_type, default_header_name, default_query_param,
 	suggested_rules, suggested_allowed_tools,
 	plugin_source_repo, plugin_commit_sha, plugin_subpath, plugin_version,
@@ -82,7 +84,7 @@ const (
 func scanConnectorCatalog(row pgx.Row) (ConnectorCatalogEntry, error) {
 	var e ConnectorCatalogEntry
 	err := row.Scan(
-		&e.ID, &e.Slug, &e.DisplayName, &e.Description, &e.IconURL, &e.Category, &e.Kind,
+		&e.ID, &e.Slug, &e.DisplayName, &e.Description, &e.IconKey, &e.IconURL, &e.Category, &e.Kind,
 		&e.DefaultUpstreamURL, &e.DefaultAuthType, &e.DefaultHeaderName, &e.DefaultQueryParam,
 		&e.SuggestedRules, &e.SuggestedAllowedTools,
 		&e.PluginSourceRepo, &e.PluginCommitSHA, &e.PluginSubpath, &e.PluginVersion,
@@ -176,23 +178,23 @@ func (p *Postgres) CreateConnectorCatalog(ctx context.Context, e ConnectorCatalo
 	}
 	row := p.Pool.QueryRow(ctx, `
 		INSERT INTO connector_catalog (
-			id, slug, display_name, description, icon_url, category, kind,
+			id, slug, display_name, description, icon_key, icon_url, category, kind,
 			default_upstream_url, default_auth_type, default_header_name, default_query_param,
 			suggested_rules, suggested_allowed_tools,
 			plugin_source_repo, plugin_commit_sha, plugin_subpath, plugin_version,
 			plugin_etag, plugin_archive_sha256, plugin_imported_at,
 			enabled, built_in, created_by, updated_by, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11,
-			$12::jsonb, $13::jsonb,
-			$14, $15, $16, $17,
-			$18, $19, $20,
-			$21, $22, $23, $24, NOW(), NOW()
+			$1, $2, $3, $4, $5, $6, $7, $8,
+			$9, $10, $11, $12,
+			$13::jsonb, $14::jsonb,
+			$15, $16, $17, $18,
+			$19, $20, $21,
+			$22, $23, $24, $25, NOW(), NOW()
 		)
 		RETURNING `+connectorCatalogColumns,
 		e.ID, strings.TrimSpace(e.Slug), strings.TrimSpace(e.DisplayName),
-		e.Description, e.IconURL, category, kind,
+		e.Description, strings.TrimSpace(e.IconKey), e.IconURL, category, kind,
 		e.DefaultUpstreamURL, authType, e.DefaultHeaderName, e.DefaultQueryParam,
 		string(normalizeJSONArray(e.SuggestedRules)), string(normalizeJSONArray(e.SuggestedAllowedTools)),
 		e.PluginSourceRepo, strings.ToLower(strings.TrimSpace(e.PluginCommitSHA)),
@@ -230,23 +232,24 @@ func (p *Postgres) UpsertConnectorCatalog(ctx context.Context, e ConnectorCatalo
 	}
 	row := p.Pool.QueryRow(ctx, `
 		INSERT INTO connector_catalog (
-			id, slug, display_name, description, icon_url, category, kind,
+			id, slug, display_name, description, icon_key, icon_url, category, kind,
 			default_upstream_url, default_auth_type, default_header_name, default_query_param,
 			suggested_rules, suggested_allowed_tools,
 			plugin_source_repo, plugin_commit_sha, plugin_subpath, plugin_version,
 			plugin_etag, plugin_archive_sha256, plugin_imported_at,
 			enabled, built_in, created_by, updated_by, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7,
-			$8, $9, $10, $11,
-			$12::jsonb, $13::jsonb,
-			$14, $15, $16, $17,
-			$18, $19, $20,
-			$21, $22, $23, $24, NOW(), NOW()
+			$1, $2, $3, $4, $5, $6, $7, $8,
+			$9, $10, $11, $12,
+			$13::jsonb, $14::jsonb,
+			$15, $16, $17, $18,
+			$19, $20, $21,
+			$22, $23, $24, $25, NOW(), NOW()
 		)
 		ON CONFLICT (slug) DO UPDATE SET
 			display_name            = EXCLUDED.display_name,
 			description             = EXCLUDED.description,
+			icon_key                = EXCLUDED.icon_key,
 			icon_url                = EXCLUDED.icon_url,
 			category                = EXCLUDED.category,
 			kind                    = EXCLUDED.kind,
@@ -268,7 +271,7 @@ func (p *Postgres) UpsertConnectorCatalog(ctx context.Context, e ConnectorCatalo
 			updated_at              = NOW()
 		RETURNING `+connectorCatalogColumns,
 		e.ID, strings.TrimSpace(e.Slug), strings.TrimSpace(e.DisplayName),
-		e.Description, e.IconURL, category, kind,
+		e.Description, strings.TrimSpace(e.IconKey), e.IconURL, category, kind,
 		e.DefaultUpstreamURL, authType, e.DefaultHeaderName, e.DefaultQueryParam,
 		string(normalizeJSONArray(e.SuggestedRules)), string(normalizeJSONArray(e.SuggestedAllowedTools)),
 		e.PluginSourceRepo, strings.ToLower(strings.TrimSpace(e.PluginCommitSHA)),
@@ -312,29 +315,30 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 		UPDATE connector_catalog
 		SET display_name            = COALESCE($2, display_name),
 		    description             = COALESCE($3, description),
-		    icon_url                = COALESCE($4, icon_url),
-		    category                = COALESCE($5, category),
-		    kind                    = COALESCE($6, kind),
-		    default_upstream_url    = COALESCE($7, default_upstream_url),
-		    default_auth_type       = COALESCE($8, default_auth_type),
-		    default_header_name     = COALESCE($9, default_header_name),
-		    default_query_param     = COALESCE($10, default_query_param),
-		    suggested_rules         = COALESCE($11::jsonb, suggested_rules),
-		    suggested_allowed_tools = COALESCE($12::jsonb, suggested_allowed_tools),
-		    plugin_source_repo      = COALESCE($13, plugin_source_repo),
-		    plugin_commit_sha       = COALESCE($14, plugin_commit_sha),
-		    plugin_subpath          = COALESCE($15, plugin_subpath),
-		    plugin_version          = COALESCE($16, plugin_version),
-		    plugin_etag             = COALESCE($17, plugin_etag),
-		    plugin_archive_sha256   = COALESCE($18, plugin_archive_sha256),
-		    plugin_imported_at      = COALESCE($19, plugin_imported_at),
-		    enabled                 = COALESCE($20, enabled),
-		    updated_by              = COALESCE($21, updated_by),
+		    icon_key                = COALESCE($4, icon_key),
+		    icon_url                = COALESCE($5, icon_url),
+		    category                = COALESCE($6, category),
+		    kind                    = COALESCE($7, kind),
+		    default_upstream_url    = COALESCE($8, default_upstream_url),
+		    default_auth_type       = COALESCE($9, default_auth_type),
+		    default_header_name     = COALESCE($10, default_header_name),
+		    default_query_param     = COALESCE($11, default_query_param),
+		    suggested_rules         = COALESCE($12::jsonb, suggested_rules),
+		    suggested_allowed_tools = COALESCE($13::jsonb, suggested_allowed_tools),
+		    plugin_source_repo      = COALESCE($14, plugin_source_repo),
+		    plugin_commit_sha       = COALESCE($15, plugin_commit_sha),
+		    plugin_subpath          = COALESCE($16, plugin_subpath),
+		    plugin_version          = COALESCE($17, plugin_version),
+		    plugin_etag             = COALESCE($18, plugin_etag),
+		    plugin_archive_sha256   = COALESCE($19, plugin_archive_sha256),
+		    plugin_imported_at      = COALESCE($20, plugin_imported_at),
+		    enabled                 = COALESCE($21, enabled),
+		    updated_by              = COALESCE($22, updated_by),
 		    updated_at              = NOW()
 		WHERE slug = $1
 		RETURNING `+connectorCatalogColumns,
 		strings.TrimSpace(slug),
-		patch.DisplayName, patch.Description, patch.IconURL, patch.Category, patch.Kind,
+		patch.DisplayName, patch.Description, patch.IconKey, patch.IconURL, patch.Category, patch.Kind,
 		patch.DefaultUpstreamURL, patch.DefaultAuthType, patch.DefaultHeaderName, patch.DefaultQueryParam,
 		rulesParam, toolsParam,
 		patch.PluginSourceRepo, commitSHA, patch.PluginSubpath, patch.PluginVersion,

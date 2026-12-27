@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +84,8 @@ type ConnectorRecord struct {
 	Slug         string
 	DisplayName  string
 	Description  string
+	IconKey      string
+	IconURL      string
 	UpstreamURL  string
 	CredentialID string
 	CatalogSlug  string
@@ -104,6 +107,8 @@ type CreateConnectorInput struct {
 	Slug         string
 	DisplayName  string
 	Description  string
+	IconKey      string
+	IconURL      string
 	UpstreamURL  string
 	CredentialID string
 	CatalogSlug  string
@@ -119,6 +124,8 @@ type CreateConnectorInput struct {
 type UpdateConnectorInput struct {
 	DisplayName  *string
 	Description  *string
+	IconKey      *string
+	IconURL      *string
 	UpstreamURL  *string
 	CredentialID *string
 	Kind         *string
@@ -260,6 +267,8 @@ type ConnectorResponse struct {
 	Slug         string              `json:"slug"`
 	DisplayName  string              `json:"displayName,omitempty"`
 	Description  string              `json:"description,omitempty"`
+	IconKey      string              `json:"iconKey,omitempty"`
+	IconURL      string              `json:"iconUrl,omitempty"`
 	UpstreamURL  string              `json:"upstreamUrl"`
 	CredentialID string              `json:"credentialId"`
 	CatalogSlug  string              `json:"catalogSlug,omitempty"`
@@ -279,6 +288,8 @@ type CreateConnectorRequest struct {
 	Slug         string              `json:"slug"`
 	DisplayName  string              `json:"displayName,omitempty"`
 	Description  string              `json:"description,omitempty"`
+	IconKey      string              `json:"iconKey,omitempty"`
+	IconURL      string              `json:"iconUrl,omitempty"`
 	UpstreamURL  string              `json:"upstreamUrl"`
 	CredentialID string              `json:"credentialId"`
 	CatalogSlug  string              `json:"catalogSlug,omitempty"`
@@ -293,8 +304,11 @@ type CreateConnectorRequest struct {
 type UpdateConnectorRequest struct {
 	DisplayName  *string              `json:"displayName,omitempty"`
 	Description  *string              `json:"description,omitempty"`
+	IconKey      *string              `json:"iconKey,omitempty"`
+	IconURL      *string              `json:"iconUrl,omitempty"`
 	UpstreamURL  *string              `json:"upstreamUrl,omitempty"`
 	CredentialID *string              `json:"credentialId,omitempty"`
+	CatalogSlug  *string              `json:"catalogSlug,omitempty"`
 	Kind         *string              `json:"kind,omitempty"`
 	Rules        *[]ConnectorRule     `json:"rules,omitempty"`
 	AllowedTools *[]ConnectorToolRule `json:"allowedTools,omitempty"`
@@ -368,11 +382,32 @@ type ConnectorHandlers struct {
 	catalogStore   ConnectorCatalogStore
 	secretResolver ConnectorSecretResolver
 	discoverOpts   connectors.DiscoverOptions
+	requireCatalog bool
 }
 
 // NewConnectorHandlers creates a new ConnectorHandlers backed by the given store.
 func NewConnectorHandlers(s connectorStore) *ConnectorHandlers {
 	return &ConnectorHandlers{store: s}
+}
+
+// LoadConnectorsRequireCatalogFromEnv parses CONNECTORS_REQUIRE_CATALOG (default false).
+func LoadConnectorsRequireCatalogFromEnv() bool {
+	raw := strings.TrimSpace(os.Getenv("CONNECTORS_REQUIRE_CATALOG"))
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false
+	}
+	return v
+}
+
+// SetRequireCatalog enforces catalog-backed connectors on POST and locks immutable fields on PATCH.
+func (h *ConnectorHandlers) SetRequireCatalog(required bool) {
+	if h != nil {
+		h.requireCatalog = required
+	}
 }
 
 // SetCatalogStore enables template pre-population when creating connectors with catalogSlug.
@@ -649,12 +684,55 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 	req.Slug = strings.TrimSpace(req.Slug)
 	req.DisplayName = strings.TrimSpace(req.DisplayName)
 	req.Description = strings.TrimSpace(req.Description)
+	req.IconKey = strings.TrimSpace(req.IconKey)
+	req.IconURL = strings.TrimSpace(req.IconURL)
 	req.UpstreamURL = strings.TrimSpace(req.UpstreamURL)
 	req.CredentialID = strings.TrimSpace(req.CredentialID)
 	req.CatalogSlug = strings.ToLower(strings.TrimSpace(req.CatalogSlug))
 	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
 
-	if req.CatalogSlug != "" && h.catalogStore != nil {
+	if h.requireCatalog {
+		if req.CatalogSlug == "" {
+			writeJSONError(w, http.StatusBadRequest, "catalogSlug is required when CONNECTORS_REQUIRE_CATALOG is enabled")
+			return
+		}
+		if h.catalogStore == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "Connector catalog store unavailable")
+			return
+		}
+		tmpl, err := h.catalogStore.GetConnectorCatalogBySlug(r.Context(), req.CatalogSlug, true)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "Catalog template not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+			return
+		}
+		if !tmpl.Enabled {
+			writeJSONError(w, http.StatusForbidden, "Catalog template is disabled")
+			return
+		}
+		if req.Kind == "" {
+			req.Kind = tmpl.Kind
+		} else if req.Kind != tmpl.Kind {
+			writeJSONError(w, http.StatusBadRequest, "kind must match catalog template")
+			return
+		}
+		if tmpl.DefaultUpstreamURL != "" {
+			if req.UpstreamURL == "" {
+				req.UpstreamURL = tmpl.DefaultUpstreamURL
+			} else if !sameCatalogUpstreamURL(req.UpstreamURL, tmpl.DefaultUpstreamURL) {
+				writeJSONError(w, http.StatusBadRequest, "upstreamUrl must match catalog template defaultUpstreamUrl")
+				return
+			}
+		}
+		if err := verifyCatalogCredentialAuthType(r.Context(), cs, actor.namespace, req.CredentialID, tmpl.DefaultAuthType); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		applyCatalogDefaults(&req, tmpl)
+	} else if req.CatalogSlug != "" && h.catalogStore != nil {
 		tmpl, err := h.catalogStore.GetConnectorCatalogBySlug(r.Context(), req.CatalogSlug, false)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -664,30 +742,7 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 			return
 		}
-		if req.Kind == "" {
-			req.Kind = tmpl.Kind
-		}
-		if req.UpstreamURL == "" {
-			req.UpstreamURL = tmpl.DefaultUpstreamURL
-		}
-		if req.DisplayName == "" {
-			req.DisplayName = tmpl.DisplayName
-		}
-		if req.Description == "" {
-			req.Description = tmpl.Description
-		}
-		if len(req.Rules) == 0 && len(tmpl.SuggestedRules) > 0 {
-			var suggested []ConnectorRule
-			if err := json.Unmarshal(tmpl.SuggestedRules, &suggested); err == nil {
-				req.Rules = suggested
-			}
-		}
-		if len(req.AllowedTools) == 0 && len(tmpl.SuggestedAllowedTools) > 0 {
-			var suggested []ConnectorToolRule
-			if err := json.Unmarshal(tmpl.SuggestedAllowedTools, &suggested); err == nil {
-				req.AllowedTools = suggested
-			}
-		}
+		applyCatalogDefaults(&req, tmpl)
 	}
 	if req.Kind == "" {
 		req.Kind = connectors.KindHTTP
@@ -708,6 +763,8 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 		Slug:         req.Slug,
 		DisplayName:  req.DisplayName,
 		Description:  req.Description,
+		IconKey:      req.IconKey,
+		IconURL:      req.IconURL,
 		UpstreamURL:  req.UpstreamURL,
 		CredentialID: req.CredentialID,
 		CatalogSlug:  req.CatalogSlug,
@@ -796,6 +853,27 @@ func (h *ConnectorHandlers) UpdateConnectorHandler(w http.ResponseWriter, r *htt
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if h.requireCatalog {
+		if req.UpstreamURL != nil || req.Kind != nil || req.CatalogSlug != nil {
+			writeJSONError(w, http.StatusForbidden, "Cannot modify upstreamUrl, kind, or catalogSlug when CONNECTORS_REQUIRE_CATALOG is enabled")
+			return
+		}
+		if req.CredentialID != nil && h.catalogStore != nil {
+			existing, err := cs.GetConnectorBySlug(r.Context(), actor.namespace, slug)
+			if err != nil {
+				writeConnectorStoreError(w, err, msgConnectorNotFound, "")
+				return
+			}
+			if existing.CatalogSlug != "" {
+				if tmpl, err := h.catalogStore.GetConnectorCatalogBySlug(r.Context(), existing.CatalogSlug, true); err == nil {
+					if err := verifyCatalogCredentialAuthType(r.Context(), cs, actor.namespace, *req.CredentialID, tmpl.DefaultAuthType); err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+				}
+			}
+		}
+	}
 	var rules *[]ConnectorRule
 	if req.Rules != nil {
 		cp := cloneConnectorRules(*req.Rules)
@@ -809,6 +887,8 @@ func (h *ConnectorHandlers) UpdateConnectorHandler(w http.ResponseWriter, r *htt
 	updated, err := cs.UpdateConnector(r.Context(), actor.namespace, slug, UpdateConnectorInput{
 		DisplayName:  req.DisplayName,
 		Description:  req.Description,
+		IconKey:      req.IconKey,
+		IconURL:      req.IconURL,
 		UpstreamURL:  req.UpstreamURL,
 		CredentialID: req.CredentialID,
 		Kind:         req.Kind,
@@ -1063,8 +1143,74 @@ func validateConnectorCredentialUpdate(req *UpdateConnectorCredentialRequest) er
 	return nil
 }
 
+func applyCatalogDefaults(req *CreateConnectorRequest, tmpl *store.ConnectorCatalogEntry) {
+	if req.Kind == "" {
+		req.Kind = tmpl.Kind
+	}
+	if req.UpstreamURL == "" {
+		req.UpstreamURL = tmpl.DefaultUpstreamURL
+	}
+	if req.DisplayName == "" {
+		req.DisplayName = tmpl.DisplayName
+	}
+	if req.Description == "" {
+		req.Description = tmpl.Description
+	}
+	if req.IconKey == "" {
+		req.IconKey = tmpl.IconKey
+	}
+	if req.IconURL == "" {
+		req.IconURL = tmpl.IconURL
+	}
+	if len(req.Rules) == 0 && len(tmpl.SuggestedRules) > 0 {
+		var suggested []ConnectorRule
+		if err := json.Unmarshal(tmpl.SuggestedRules, &suggested); err == nil {
+			req.Rules = suggested
+		}
+	}
+	if len(req.AllowedTools) == 0 && len(tmpl.SuggestedAllowedTools) > 0 {
+		var suggested []ConnectorToolRule
+		if err := json.Unmarshal(tmpl.SuggestedAllowedTools, &suggested); err == nil {
+			req.AllowedTools = suggested
+		}
+	}
+}
+
+func sameCatalogUpstreamURL(a, b string) bool {
+	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
+}
+
+func verifyCatalogCredentialAuthType(ctx context.Context, cs connectorStore, namespace, credentialID, defaultAuthType string) error {
+	if credentialID == "" || defaultAuthType == "" {
+		return nil
+	}
+	creds, err := cs.ListConnectorCredentials(ctx, namespace)
+	if err != nil {
+		return err
+	}
+	for i := range creds {
+		if creds[i].ID != credentialID {
+			continue
+		}
+		if defaultAuthType == platformMCPAuthTypeNone {
+			return errors.New("credentialId is not allowed for catalog template with defaultAuthType none")
+		}
+		if !strings.EqualFold(creds[i].AuthType, defaultAuthType) {
+			return errors.New("credential authType must match catalog template defaultAuthType")
+		}
+		return nil
+	}
+	return nil
+}
+
 func validateConnectorCreate(req CreateConnectorRequest) error {
 	if err := connectors.ValidateSlug(req.Slug); err != nil {
+		return err
+	}
+	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
+		return err
+	}
+	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
 		return err
 	}
 	if _, err := connectors.ValidateUpstreamURL(req.UpstreamURL); err != nil {
@@ -1093,6 +1239,20 @@ func validateConnectorUpdate(req *UpdateConnectorRequest) error {
 	if req.Description != nil {
 		v := strings.TrimSpace(*req.Description)
 		req.Description = &v
+	}
+	if req.IconKey != nil {
+		v := strings.TrimSpace(*req.IconKey)
+		if err := connectors.ValidateIconKey(v); err != nil {
+			return err
+		}
+		req.IconKey = &v
+	}
+	if req.IconURL != nil {
+		v := strings.TrimSpace(*req.IconURL)
+		if err := connectors.ValidateIconURL(v); err != nil {
+			return err
+		}
+		req.IconURL = &v
 	}
 	if req.UpstreamURL != nil {
 		v := strings.TrimSpace(*req.UpstreamURL)
@@ -1209,6 +1369,8 @@ func connectorToResponse(c *ConnectorRecord) ConnectorResponse {
 		Slug:         c.Slug,
 		DisplayName:  c.DisplayName,
 		Description:  c.Description,
+		IconKey:      c.IconKey,
+		IconURL:      c.IconURL,
 		UpstreamURL:  c.UpstreamURL,
 		CredentialID: c.CredentialID,
 		CatalogSlug:  c.CatalogSlug,
