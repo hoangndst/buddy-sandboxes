@@ -339,3 +339,14 @@ Precedence for name collisions is explicit `agent_skills` > `connectorSlug` > `d
 - **No GraphQL operation filtering**: HTTP policy rules match on HTTP method and path pattern only. For GraphQL connectors such as Linear (`/graphql`), the gateway cannot distinguish queries from mutations inside the request body.
 - **Fail-closed audit writes (`503 Service Unavailable`)**: `buddy-connector-gateway` persists each audit event before returning the response. If the database audit write fails, the gateway fails closed with HTTP `503` instead of returning the upstream response or proceeding silently.
 - **`BytesOut` is always `0`**: Because the fail-closed audit record is written before the upstream response body is streamed to the caller, the `bytesOut` audit field is recorded as `0`.
+
+## Internal Platform MCP (v1 Read-Only)
+
+`buddy-api` hosts a separate internal JSON-RPC 2.0 MCP endpoint on `:8082` (`POST /mcp`) configured with `--platform-mcp-addr` / `PLATFORM_MCP_ADDR` and `PLATFORM_MCP_URL` (default `http://buddy-api.buddy-sandboxes-system.svc:8082/mcp`). Setting `PLATFORM_MCP_ADDR` to empty disables the listener.
+
+- **Listener isolation:** `:8082` serves only `POST /mcp` outside `/api/v1`, `AuthMiddleware`, and `SessionRoutePolicy`. All other paths return `404`; non-POST methods return `405`.
+- **Network restriction:** Kubernetes NetworkPolicy allows TCP `:8082` ingress on `buddy-api` only from tenant pods labeled `sandboxes.buddy.io/api-broker: "true"`. Tenant sandboxes with `spec.network.allowAPIBroker: true` allow egress to `buddy-api:8082`.
+- **Token separation:** Executions receive a dedicated `bmcp_` token in `BUDDY_PLATFORM_MCP_TOKEN` sent via `X-Buddy-Platform-MCP-Token`. Only the SHA-256 hash is stored in `platform_mcp_capabilities` (`055_platform_mcp.sql`). User, session, CLI, and `BUDDY_BROKER_TOKEN` credentials are rejected with `401` on `:8082`; `bmcp_` tokens are rejected with `401` on `:8080`.
+- **Lifecycle:** Capabilities are issued in `pending` state before launch, activated with `sandbox_uid` once the sandbox UID is known, and revoked on release across dedicated, warm thread, and pool scratch runners as well as budget cleanup, orphan reaping, execution sweeps, and sandbox invalidation.
+- **Read-only tools:** v1 exposes `list_connectors`, `describe_connector`, and `list_schedules`. Outputs omit secrets, credential IDs, upstream URLs, and schedule prompts. Audit events are recorded in append-only `platform_mcp_audit_events`; audit write failures fail closed with HTTP `503`.
+- **Startup index:** Bound connectors are rendered as a sanitized `<buddy_connectors>` block (capped at 4 KiB) appended to `plan.SystemPromptText` after `agents.PlanWithExecution` so `SessionFingerprint` remains invariant for warm threads. The same summary list is written to `/run/buddy/connectors.json`.

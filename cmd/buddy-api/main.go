@@ -207,10 +207,12 @@ func main() {
 		return
 	}
 	var listenAddr string
+	var platformMCPAddr string
 	var drainTimeoutSec int
 	var wsOriginsFlag string
 
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address on which the gateway listens for HTTP and WebSocket requests.")
+	flag.StringVar(&platformMCPAddr, "platform-mcp-addr", envOrDefault("PLATFORM_MCP_ADDR", ":8082"), "Address on which the internal Platform MCP server listens (empty disables it).")
 	flag.IntVar(&drainTimeoutSec, "drain-timeout", 60, "Grace period in seconds to wait for active terminal sessions to complete on SIGTERM.")
 	flag.StringVar(&wsOriginsFlag, "ws-allowed-origins", "", "Comma-separated HTTP(S) origins or host patterns allowed to open browser WebSockets.")
 	flag.Parse()
@@ -316,6 +318,7 @@ func main() {
 	sandboxState.SetInvalidationHandler(func(namespace, sandboxName, creationID string) {
 		_ = brokerCapabilities.RevokeSandbox(context.Background(), namespace, sandboxName, creationID)
 		revokeSandboxConnectors(connectorStore, namespace, sandboxName, creationID)
+		_ = database.RevokeSandboxPlatformMCPCapabilities(context.Background(), namespace, sandboxName, creationID)
 		credentialStore.Revoke(namespace, sandboxName, creationID)
 	})
 	providerHandler, err := gateway.NewOpenAIProxy(gateway.OpenAIProxyConfig{
@@ -369,8 +372,13 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	platformMCPAddr, platformMCPURL, platformMCPHandler := initPlatformMCP(platformMCPAddr, database, connectorStore)
 	serverCfg := gateway.Config{
 		ListenAddr:              listenAddr,
+		PlatformMCPListenAddr:   platformMCPAddr,
+		PlatformMCPHandler:      platformMCPHandler,
+		PlatformMCPCapabilities: database,
+		PlatformMCPURL:          platformMCPURL,
 		DrainTimeout:            time.Duration(drainTimeoutSec) * time.Second,
 		WSAllowedOrigins:        runtimeCfg.wsAllowedOrigins,
 		PropagationDelay:        5 * time.Second,
@@ -453,6 +461,29 @@ func revokeSandboxConnectors(cs *connectors.Store, namespace, sandboxName, creat
 	if cs != nil {
 		_ = cs.RevokeSandboxCapabilities(context.Background(), namespace, sandboxName, creationID)
 	}
+}
+
+func initPlatformMCP(addr string, database *store.Postgres, connectorStore *connectors.Store) (string, string, http.Handler) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return "", "", nil
+	}
+	mcpURL := strings.TrimSpace(os.Getenv("PLATFORM_MCP_URL"))
+	if mcpURL == "" {
+		mcpURL = "http://buddy-api.buddy-sandboxes-system.svc:8082/mcp"
+	}
+	h := gateway.NewPlatformMCPHandler(gateway.PlatformMCPHandlerConfig{
+		Store:      database,
+		Connectors: connectorStore,
+	})
+	return addr, mcpURL, h
+}
+
+func envOrDefault(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return fallback
 }
 
 func getEnvInt(key string, defaultVal int) int {

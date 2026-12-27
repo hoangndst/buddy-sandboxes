@@ -32,7 +32,14 @@ spec:
         - name: http
           containerPort: 8080
           protocol: TCP
+        - name: platform-mcp
+          containerPort: 8082
+          protocol: TCP
         env:
+        - name: PLATFORM_MCP_ADDR
+          value: ":8082"
+        - name: PLATFORM_MCP_URL
+          value: "http://buddy-api.buddy-sandboxes-system.svc:8082/mcp"
         - name: BUDDY_PREPULL_NAMESPACE
           value: buddy-prepull
         - name: BUDDY_DATABASE_URL

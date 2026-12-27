@@ -21,6 +21,8 @@ spec:
     ports:
     - protocol: TCP
       port: 8080
+    - protocol: TCP
+      port: 8082
   - from:
     - namespaceSelector:
         matchLabels:

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -72,6 +74,7 @@ type IdentityDataStore interface {
 // Server represents the buddy-api gateway HTTP server.
 type Server struct {
 	httpServer          *http.Server
+	platformMCPServer   *http.Server
 	router              chi.Router
 	sandboxRouter       chi.Router
 	humaAPI             huma.API
@@ -132,6 +135,10 @@ type Server struct {
 // Config configures the Server.
 type Config struct {
 	ListenAddr              string
+	PlatformMCPListenAddr   string
+	PlatformMCPHandler      http.Handler
+	PlatformMCPCapabilities PlatformMCPCapabilityLifecycle
+	PlatformMCPURL          string
 	WSAllowedOrigins        []string
 	DrainTimeout            time.Duration
 	PropagationDelay        time.Duration
@@ -330,6 +337,12 @@ func NewServer(cfg Config) *Server {
 		}
 		if cfg.ConnectorCapabilities != nil {
 			s.taskDispatcher.SetConnectorStore(cfg.ConnectorCapabilities)
+		}
+		if cfg.PlatformMCPCapabilities != nil {
+			s.taskDispatcher.SetPlatformMCPStore(cfg.PlatformMCPCapabilities)
+		}
+		if cfg.PlatformMCPURL != "" {
+			s.taskDispatcher.SetPlatformMCPURL(cfg.PlatformMCPURL)
 		}
 		if cfg.HarnessStore != nil {
 			s.taskDispatcher.SetHarnesses(cfg.HarnessStore)
@@ -810,6 +823,14 @@ func NewServer(cfg Config) *Server {
 		Addr:    cfg.ListenAddr,
 		Handler: r,
 	}
+	if strings.TrimSpace(cfg.PlatformMCPListenAddr) != "" && cfg.PlatformMCPHandler != nil {
+		s.platformMCPServer = &http.Server{
+			Addr:              strings.TrimSpace(cfg.PlatformMCPListenAddr),
+			Handler:           cfg.PlatformMCPHandler,
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+	}
 
 	return s
 }
@@ -1062,6 +1083,14 @@ func (s *Server) IsDraining() bool {
 func (s *Server) Start() error {
 	s.startTokenMonitor()
 	defer s.stopTokenMonitor()
+	var platformMCPLn net.Listener
+	if s.platformMCPServer != nil {
+		ln, err := net.Listen("tcp", s.platformMCPServer.Addr)
+		if err != nil {
+			return fmt.Errorf("bind platform mcp listener %s: %w", s.platformMCPServer.Addr, err)
+		}
+		platformMCPLn = ln
+	}
 	if s.taskDispatcher != nil || s.imagePrePuller != nil {
 		s.dispatcherMu.Lock()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1074,17 +1103,30 @@ func (s *Server) Start() error {
 			go s.imagePrePuller.Run(ctx)
 		}
 	}
+	if platformMCPLn != nil {
+		go func() {
+			if err := s.platformMCPServer.Serve(platformMCPLn); err != nil && err != http.ErrServerClosed {
+				slog.Error("platform mcp listener terminated with error", "addr", s.platformMCPServer.Addr, "error", err)
+			}
+		}()
+	}
+
 	err := s.httpServer.ListenAndServe()
-	if err != nil && err != http.ErrServerClosed && (s.taskDispatcher != nil || s.imagePrePuller != nil) {
-		if s.taskDispatcher != nil {
-			_ = s.taskDispatcher.Stop(context.Background())
+	if err != nil && err != http.ErrServerClosed {
+		if s.platformMCPServer != nil {
+			_ = s.platformMCPServer.Close()
 		}
-		s.dispatcherMu.Lock()
-		if s.dispatcherCancel != nil {
-			s.dispatcherCancel()
-			s.dispatcherCancel = nil
+		if s.taskDispatcher != nil || s.imagePrePuller != nil {
+			if s.taskDispatcher != nil {
+				_ = s.taskDispatcher.Stop(context.Background())
+			}
+			s.dispatcherMu.Lock()
+			if s.dispatcherCancel != nil {
+				s.dispatcherCancel()
+				s.dispatcherCancel = nil
+			}
+			s.dispatcherMu.Unlock()
 		}
-		s.dispatcherMu.Unlock()
 	}
 	return err
 }
@@ -1103,6 +1145,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	// Phase 2: Close HTTP listener so no new TCP handshakes occur
 	_ = s.httpServer.Close()
+	if s.platformMCPServer != nil {
+		_ = s.platformMCPServer.Close()
+	}
 
 	if s.taskDispatcher != nil {
 		_ = s.taskDispatcher.Stop(ctx)

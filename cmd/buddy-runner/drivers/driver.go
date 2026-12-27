@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 )
 
 // Event types emitted by bidirectional runner drivers.
@@ -151,3 +152,33 @@ type ProcessStarter func(
 	workDir string,
 	env []string,
 ) (Process, error)
+
+const (
+	// EnvPlatformMCPURL is the internal Platform MCP endpoint URL env var.
+	EnvPlatformMCPURL = "BUDDY_PLATFORM_MCP_URL"
+	// EnvPlatformMCPToken is the raw bmcp_ capability token env var.
+	EnvPlatformMCPToken = "BUDDY_PLATFORM_MCP_TOKEN"
+	// HeaderPlatformMCPToken is the HTTP header carrying the capability token.
+	HeaderPlatformMCPToken = "X-Buddy-Platform-MCP-Token"
+)
+
+// PlatformMCPConfigFromEnv extracts BUDDY_PLATFORM_MCP_URL and BUDDY_PLATFORM_MCP_TOKEN
+// from a KEY=VALUE environment slice. Returns empty strings if either value is missing.
+func PlatformMCPConfigFromEnv(env []string) (url, token string) {
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case EnvPlatformMCPURL:
+			url = strings.TrimSpace(v)
+		case EnvPlatformMCPToken:
+			token = strings.TrimSpace(v)
+		}
+	}
+	if url == "" || token == "" {
+		return "", ""
+	}
+	return url, token
+}

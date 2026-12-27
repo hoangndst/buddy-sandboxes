@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,10 +16,11 @@ import (
 )
 
 const (
-	defaultBinary   = "/usr/local/bin/claude"
-	kindElicitation = "elicitation"
-	statusCompleted = "completed"
-	statusFailed    = "failed"
+	defaultBinary    = "/usr/local/bin/claude"
+	defaultMCPConfig = "/run/buddy/mcp.json"
+	kindElicitation  = "elicitation"
+	statusCompleted  = "completed"
+	statusFailed     = "failed"
 )
 
 type subagentMeta struct {
@@ -40,6 +42,7 @@ type Driver struct {
 	pendingFileChanges map[string][]drivers.Event
 	pendingSubagents   map[string]subagentMeta
 	sessionID          string
+	mcpConfigPath      string
 	started            bool
 	closed             bool
 	eventsClosed       bool
@@ -97,16 +100,30 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	if bin == "" {
 		bin = defaultBinary
 	}
+	args := BuildArgs(cfg)
+	var mcpConfigPath string
+	if mcpURL, mcpToken := drivers.PlatformMCPConfigFromEnv(cfg.Env); mcpURL != "" && mcpToken != "" {
+		p, err := writePlatformMCPConfig(mcpURL, mcpToken)
+		if err != nil {
+			return fmt.Errorf("write claude mcp config: %w", err)
+		}
+		mcpConfigPath = p
+		args = append(args, "--mcp-config", mcpConfigPath)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
-	proc, err := d.starter(runCtx, bin, BuildArgs(cfg), cfg.WorkDir, cfg.Env)
+	proc, err := d.starter(runCtx, bin, args, cfg.WorkDir, cfg.Env)
 	if err != nil {
 		cancel()
+		if mcpConfigPath != "" {
+			_ = os.Remove(mcpConfigPath)
+		}
 		return err
 	}
 	d.mu.Lock()
 	d.proc = proc
 	d.stdin = proc.Stdin()
 	d.cancelFn = cancel
+	d.mcpConfigPath = mcpConfigPath
 	d.mu.Unlock()
 
 	d.wg.Add(1)
@@ -193,6 +210,8 @@ func (d *Driver) Close() error {
 	cancel := d.cancelFn
 	stdin := d.stdin
 	proc := d.proc
+	mcpConfigPath := d.mcpConfigPath
+	d.mcpConfigPath = ""
 	d.mu.Unlock()
 
 	d.closeDone()
@@ -206,9 +225,56 @@ func (d *Driver) Close() error {
 	if proc != nil {
 		err = proc.Wait()
 	}
+	if mcpConfigPath != "" {
+		_ = os.Remove(mcpConfigPath)
+	}
 	d.wg.Wait()
 	d.closeEvents()
 	return err
+}
+
+func writePlatformMCPConfig(mcpURL, mcpToken string) (string, error) {
+	payload := map[string]any{
+		"mcpServers": map[string]any{
+			"buddy-platform": map[string]any{
+				"type": "http",
+				"url":  mcpURL,
+				"headers": map[string]string{
+					drivers.HeaderPlatformMCPToken: mcpToken,
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	target := defaultMCPConfig
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err == nil {
+		if err := os.WriteFile(target, raw, 0o600); err == nil {
+			return target, nil
+		}
+	}
+	f, err := os.CreateTemp("", "buddy-mcp-*.json")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 func (d *Driver) closeEvents() {
