@@ -467,3 +467,129 @@ func postOAuthTokenFormForTest(t *testing.T, handler http.HandlerFunc) *mockOAut
 		},
 	}
 }
+
+func TestDiscoverOAuthMetadata_IssuerValidation(t *testing.T) {
+	t.Run("accepts normalized issuer match", func(t *testing.T) {
+		mockSrv := postOAuthTokenFormForTest(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/.well-known/oauth-protected-resource":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"authorization_servers": []string{"https://auth.example.com/"},
+				})
+			case "/.well-known/oauth-authorization-server":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issuer":                           "https://AUTH.EXAMPLE.COM:443",
+					"authorization_endpoint":           "https://auth.example.com/authorize",
+					"token_endpoint":                   "https://auth.example.com/token",
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		defer mockSrv.Close()
+
+		if _, err := DiscoverOAuthMetadata(context.Background(), "https://mcp.example.com", mockSrv.opts); err != nil {
+			t.Fatalf("expected normalized issuer match to succeed, got %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		issuer string
+	}{
+		{name: "mismatch", issuer: "https://other.example.com"},
+		{name: "missing", issuer: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockSrv := postOAuthTokenFormForTest(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/.well-known/oauth-protected-resource":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"authorization_servers": []string{"https://auth.example.com"},
+					})
+				case "/.well-known/oauth-authorization-server":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"issuer":                           tc.issuer,
+						"authorization_endpoint":           "https://auth.example.com/authorize",
+						"token_endpoint":                   "https://auth.example.com/token",
+						"code_challenge_methods_supported": []string{"S256"},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			defer mockSrv.Close()
+
+			_, err := DiscoverOAuthMetadata(context.Background(), "https://mcp.example.com", mockSrv.opts)
+			if !errors.Is(err, ErrOAuthDiscovery) {
+				t.Fatalf("expected ErrOAuthDiscovery for %s issuer, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestOAuthTokenMinter_NoRefreshTokenLifecycle(t *testing.T) {
+	ks := newTestKeySet(t)
+	now := time.Now().UTC()
+	accessCT, accessKV, _ := ks.EncryptWithAAD([]byte("access-only"), BuildOAuthAAD(OAuthAADPurposeAccessToken, "ns-1", "ccred_1"))
+
+	t.Run("returns valid token inside refresh skew window", func(t *testing.T) {
+		exp := now.Add(30 * time.Second)
+		backend := &memOAuthTokenBackend{
+			row: &OAuthTokenRecord{
+				CredentialID:          "ccred_1",
+				Namespace:             "ns-1",
+				Status:                OAuthStatusConnected,
+				AccessTokenCiphertext: accessCT,
+				AccessTokenKeyVersion: accessKV,
+				ExpiresAt:             &exp,
+			},
+		}
+		minter := NewOAuthTokenMinter(backend, ks, OAuthClientOptions{})
+		minter.now = func() time.Time { return now }
+
+		tok, err := minter.ResolveAccessToken(context.Background(), "ns-1", "ccred_1")
+		if err != nil {
+			t.Fatalf("expected valid token inside skew window, got err=%v", err)
+		}
+		if tok != "access-only" {
+			t.Fatalf("got token %q, want access-only", tok)
+		}
+		if backend.row.Status != OAuthStatusConnected {
+			t.Fatalf("expected status connected, got %q", backend.row.Status)
+		}
+	})
+
+	t.Run("marks expired once past expiresAt", func(t *testing.T) {
+		exp := now.Add(-1 * time.Second)
+		backend := &memOAuthTokenBackend{
+			row: &OAuthTokenRecord{
+				CredentialID:          "ccred_1",
+				Namespace:             "ns-1",
+				Status:                OAuthStatusConnected,
+				AccessTokenCiphertext: accessCT,
+				AccessTokenKeyVersion: accessKV,
+				ExpiresAt:             &exp,
+			},
+		}
+		minter := NewOAuthTokenMinter(backend, ks, OAuthClientOptions{})
+		minter.now = func() time.Time { return now }
+
+		_, err := minter.ResolveAccessToken(context.Background(), "ns-1", "ccred_1")
+		if !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized, got %v", err)
+		}
+		if backend.row.Status != OAuthStatusExpired {
+			t.Fatalf("expected status expired, got %q", backend.row.Status)
+		}
+		if backend.row.RefreshError != oauthAccessExpiredNoRefreshMsg {
+			t.Fatalf("expected refresh_error %q, got %q", oauthAccessExpiredNoRefreshMsg, backend.row.RefreshError)
+		}
+		if backend.row.AccessTokenCiphertext != nil {
+			t.Fatal("expected access token ciphertext to be wiped on expiry")
+		}
+	})
+}

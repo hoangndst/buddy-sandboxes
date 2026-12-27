@@ -306,6 +306,10 @@ func DiscoverOAuthMetadata(ctx context.Context, upstreamURL string, opts OAuthCl
 		return nil, fmt.Errorf("%w: failed to fetch authorization server metadata: %v", ErrOAuthDiscovery, lastErr)
 	}
 
+	if err := validateOAuthIssuerMatch(prm.AuthorizationServers[0], asMeta.Issuer); err != nil {
+		return nil, err
+	}
+
 	if !supportsPKCES256(asMeta.CodeChallengeMethodsSupported) {
 		return nil, ErrOAuthPKCERequired
 	}
@@ -514,6 +518,32 @@ func supportsPKCES256(methods []string) bool {
 		}
 	}
 	return false
+}
+
+func validateOAuthIssuerMatch(expected, actual string) error {
+	normExpected, err := normalizeOAuthIssuer(expected)
+	if err != nil {
+		return fmt.Errorf("%w: invalid expected issuer: %v", ErrOAuthDiscovery, err)
+	}
+	normActual, err := normalizeOAuthIssuer(actual)
+	if err != nil {
+		return fmt.Errorf("%w: invalid metadata issuer: %v", ErrOAuthDiscovery, err)
+	}
+	if normExpected != normActual {
+		return fmt.Errorf("%w: authorization server issuer mismatch", ErrOAuthDiscovery)
+	}
+	return nil
+}
+
+func normalizeOAuthIssuer(raw string) (string, error) {
+	u, err := ValidateUpstreamURL(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Hostname())
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	return u.String(), nil
 }
 
 // BuildOAuthAuthorizationURL constructs the authorization redirect URL with PKCE S256 parameters.

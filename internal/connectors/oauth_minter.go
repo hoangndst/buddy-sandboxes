@@ -10,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const oauthRefreshTxTimeout = 15 * time.Second
+const (
+	oauthRefreshTxTimeout          = 15 * time.Second
+	oauthAccessExpiredNoRefreshMsg = "oauth access token expired without refresh token"
+)
 
 // OAuthTokenRecord represents a row in connector_oauth_tokens.
 type OAuthTokenRecord struct {
@@ -106,7 +109,22 @@ func (m *OAuthTokenMinter) ResolveAccessToken(ctx context.Context, namespace, cr
 			resolvedToken = tok
 			return nil
 		}
-		if locked.Status != OAuthStatusConnected || len(locked.RefreshTokenCiphertext) == 0 {
+		if locked.Status != OAuthStatusConnected {
+			authFailed = true
+			return nil
+		}
+		if len(locked.RefreshTokenCiphertext) == 0 {
+			if len(locked.AccessTokenCiphertext) > 0 && (locked.ExpiresAt == nil || locked.ExpiresAt.After(checkNow)) {
+				tok, decErr := m.decryptAccessToken(locked)
+				if decErr != nil {
+					return decErr
+				}
+				resolvedToken = tok
+				return nil
+			}
+			if markErr := tx.MarkExpired(lockedCtx, oauthAccessExpiredNoRefreshMsg); markErr != nil {
+				return fmt.Errorf("mark oauth token expired: %w", markErr)
+			}
 			authFailed = true
 			return nil
 		}

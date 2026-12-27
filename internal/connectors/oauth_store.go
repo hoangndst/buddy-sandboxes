@@ -319,7 +319,8 @@ func (s *Store) SaveConnectedOAuthToken(ctx context.Context, in OAuthConnectedTo
 	return nil
 }
 
-// DisconnectOAuthToken wipes all encrypted OAuth tokens for a credential and marks it disconnected.
+// DisconnectOAuthToken wipes all encrypted OAuth tokens for a credential, deletes any
+// pending authorization states for that credential, and marks it disconnected.
 func (s *Store) DisconnectOAuthToken(ctx context.Context, namespace, credentialID string) error {
 	cred, err := s.GetCredential(ctx, namespace, credentialID)
 	if err != nil {
@@ -328,7 +329,20 @@ func (s *Store) DisconnectOAuthToken(ctx context.Context, namespace, credentialI
 	if cred.AuthType != AuthOAuth2 {
 		return fmt.Errorf("%w: credential is not an oauth2 credential", ErrInvalidInput)
 	}
-	_, err = s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin disconnect oauth token tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM connector_oauth_states
+		WHERE namespace = $1 AND credential_id = $2
+	`, namespace, credentialID); err != nil {
+		return fmt.Errorf("delete pending oauth states: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
 		INSERT INTO connector_oauth_tokens (credential_id, namespace, status, refresh_error, updated_at)
 		VALUES ($1, $2, 'disconnected', '', now())
 		ON CONFLICT (credential_id) DO UPDATE SET
@@ -347,5 +361,20 @@ func (s *Store) DisconnectOAuthToken(ctx context.Context, namespace, credentialI
 	if err != nil {
 		return fmt.Errorf("disconnect oauth token: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit disconnect oauth token tx: %w", err)
+	}
 	return nil
+}
+
+// SweepExpiredOAuthStates deletes expired OAuth authorization state rows.
+func (s *Store) SweepExpiredOAuthStates(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM connector_oauth_states
+		WHERE expires_at < now()
+	`)
+	if err != nil {
+		return 0, fmt.Errorf("sweep expired oauth states: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
