@@ -2539,7 +2539,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/connectors",
 		Summary:       "Create connector",
-		Description:   "Creates a declarative outbound API connector with HTTPS upstream URL validation and default-deny allow/deny path policy rules. Requires namespace admin or owner role.",
+		Description:   "Creates a declarative outbound HTTP or remote MCP connector with HTTPS upstream URL validation, default-deny allow/deny path policy rules, and MCP allowedTools rules. Requires namespace admin or owner role.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *CreateConnectorOpenAPIInput) (*ConnectorOutput, error) {

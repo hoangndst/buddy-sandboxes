@@ -73,7 +73,9 @@ type CreateConnectorInput struct {
 	UpstreamURL  string
 	CredentialID string
 	Enabled      *bool
+	Kind         string
 	Rules        []Rule
+	AllowedTools []ToolRule
 	RateLimitRPS int
 	CreatedBy    string
 }
@@ -87,20 +89,23 @@ type UpdateConnectorInput struct {
 	UpstreamURL  *string
 	CredentialID *string
 	Enabled      *bool
+	Kind         *string
 	Rules        *[]Rule
+	AllowedTools *[]ToolRule
 	RateLimitRPS *int
 	UpdatedBy    string
 }
 
 // CreateBindingInput defines parameters for creating a connector binding.
 type CreateBindingInput struct {
-	Namespace   string
-	ConnectorID string
-	TargetType  string
-	TargetID    string
-	Enabled     *bool
-	Rules       []Rule
-	CreatedBy   string
+	Namespace    string
+	ConnectorID  string
+	TargetType   string
+	TargetID     string
+	Enabled      *bool
+	Rules        []Rule
+	AllowedTools []ToolRule
+	CreatedBy    string
 }
 
 // IssueCapabilityInput defines parameters for issuing a pending connector capability token.
@@ -174,6 +179,31 @@ func unmarshalRules(data []byte) ([]Rule, error) {
 	}
 	if rules == nil {
 		rules = []Rule{}
+	}
+	return rules, nil
+}
+
+func marshalToolRules(rules []ToolRule) ([]byte, error) {
+	if rules == nil {
+		rules = []ToolRule{}
+	}
+	data, err := json.Marshal(rules)
+	if err != nil {
+		return nil, fmt.Errorf("marshal tool rules: %w", err)
+	}
+	return data, nil
+}
+
+func unmarshalToolRules(data []byte) ([]ToolRule, error) {
+	if len(data) == 0 {
+		return []ToolRule{}, nil
+	}
+	var rules []ToolRule
+	if err := json.Unmarshal(data, &rules); err != nil {
+		return nil, fmt.Errorf("unmarshal tool rules: %w", err)
+	}
+	if rules == nil {
+		rules = []ToolRule{}
 	}
 	return rules, nil
 }
@@ -452,10 +482,24 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 	if err := ValidateRules(in.Rules); err != nil {
 		return nil, err
 	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = KindHTTP
+	}
+	if err := ValidateKind(kind); err != nil {
+		return nil, err
+	}
+	if err := ValidateToolRules(in.AllowedTools); err != nil {
+		return nil, err
+	}
 	if in.RateLimitRPS < 0 {
 		return nil, fmt.Errorf("%w: rateLimitRps must be non-negative", ErrInvalidInput)
 	}
 	rulesJSON, err := marshalRules(in.Rules)
+	if err != nil {
+		return nil, err
+	}
+	allowedToolsJSON, err := marshalToolRules(in.AllowedTools)
 	if err != nil {
 		return nil, err
 	}
@@ -474,17 +518,18 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 
 	var conn Connector
 	var rawRules []byte
+	var rawAllowedTools []byte
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO connectors (
 			id, namespace, slug, display_name, description, upstream_url, credential_id,
-			enabled, rules, rate_limit_rps, created_by, updated_by
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
+			enabled, kind, rules, allowed_tools, rate_limit_rps, created_by, updated_by
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
 		RETURNING id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''),
-			enabled, rules, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
+			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 	`, id, ns, slug, displayName, strings.TrimSpace(in.Description), strings.TrimSpace(in.UpstreamURL),
-		nullableString(in.CredentialID), enabled, rulesJSON, in.RateLimitRPS, nullableString(in.CreatedBy)).Scan(
+		nullableString(in.CredentialID), enabled, kind, rulesJSON, allowedToolsJSON, in.RateLimitRPS, nullableString(in.CreatedBy)).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
-		&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &rawRules, &conn.RateLimitRPS,
+		&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
 	if err != nil {
@@ -497,6 +542,10 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 		return nil, fmt.Errorf("create connector: %w", err)
 	}
 	conn.Rules, err = unmarshalRules(rawRules)
+	if err != nil {
+		return nil, err
+	}
+	conn.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
 	if err != nil {
 		return nil, err
 	}
@@ -516,13 +565,14 @@ func (s *Store) GetConnectorByID(ctx context.Context, namespace, id string) (*Co
 func (s *Store) getConnector(ctx context.Context, where, namespace, key string) (*Connector, error) {
 	var conn Connector
 	var rawRules []byte
+	var rawAllowedTools []byte
 	query := `
 		SELECT id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''),
-			enabled, rules, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
+			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 		FROM connectors ` + where
 	err := s.pool.QueryRow(ctx, query, namespace, key).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
-		&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &rawRules, &conn.RateLimitRPS,
+		&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
 	if err != nil {
@@ -535,6 +585,10 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 	if err != nil {
 		return nil, err
 	}
+	conn.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
+	if err != nil {
+		return nil, err
+	}
 	return &conn, nil
 }
 
@@ -542,7 +596,7 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connector, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''),
-			enabled, rules, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
+			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 		FROM connectors
 		WHERE namespace=$1
 		ORDER BY slug ASC, id ASC
@@ -556,14 +610,19 @@ func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connect
 	for rows.Next() {
 		var conn Connector
 		var rawRules []byte
+		var rawAllowedTools []byte
 		if err := rows.Scan(
 			&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
-			&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &rawRules, &conn.RateLimitRPS,
+			&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 			&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan connector: %w", err)
 		}
 		conn.Rules, err = unmarshalRules(rawRules)
+		if err != nil {
+			return nil, err
+		}
+		conn.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
 		if err != nil {
 			return nil, err
 		}
@@ -619,10 +678,27 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
+	kind := existing.Kind
+	if kind == "" {
+		kind = KindHTTP
+	}
+	if in.Kind != nil {
+		kind = strings.TrimSpace(*in.Kind)
+		if err := ValidateKind(kind); err != nil {
+			return nil, err
+		}
+	}
 	rules := existing.Rules
 	if in.Rules != nil {
 		rules = *in.Rules
 		if err := ValidateRules(rules); err != nil {
+			return nil, err
+		}
+	}
+	allowedTools := existing.AllowedTools
+	if in.AllowedTools != nil {
+		allowedTools = *in.AllowedTools
+		if err := ValidateToolRules(allowedTools); err != nil {
 			return nil, err
 		}
 	}
@@ -637,20 +713,25 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	if err != nil {
 		return nil, err
 	}
+	allowedToolsJSON, err := marshalToolRules(allowedTools)
+	if err != nil {
+		return nil, err
+	}
 
 	var conn Connector
 	var rawRules []byte
+	var rawAllowedTools []byte
 	err = s.pool.QueryRow(ctx, `
 		UPDATE connectors
 		SET display_name=$3, description=$4, upstream_url=$5, credential_id=$6,
-			enabled=$7, rules=$8, rate_limit_rps=$9, updated_by=$10, updated_at=now()
+			enabled=$7, kind=$8, rules=$9, allowed_tools=$10, rate_limit_rps=$11, updated_by=$12, updated_at=now()
 		WHERE namespace=$1 AND slug=$2
 		RETURNING id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''),
-			enabled, rules, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
+			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 	`, in.Namespace, in.Slug, displayName, description, upstreamURL, nullableString(credID),
-		enabled, rulesJSON, rateLimit, nullableString(in.UpdatedBy)).Scan(
+		enabled, kind, rulesJSON, allowedToolsJSON, rateLimit, nullableString(in.UpdatedBy)).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
-		&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &rawRules, &conn.RateLimitRPS,
+		&conn.UpstreamURL, &conn.CredentialID, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
 	if err != nil {
@@ -663,6 +744,10 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 		return nil, fmt.Errorf("update connector: %w", err)
 	}
 	conn.Rules, err = unmarshalRules(rawRules)
+	if err != nil {
+		return nil, err
+	}
+	conn.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +780,14 @@ func (s *Store) CreateBinding(ctx context.Context, in CreateBindingInput) (*Bind
 	if err := ValidateRules(in.Rules); err != nil {
 		return nil, err
 	}
+	if err := ValidateToolRules(in.AllowedTools); err != nil {
+		return nil, err
+	}
 	rulesJSON, err := marshalRules(in.Rules)
+	if err != nil {
+		return nil, err
+	}
+	allowedToolsJSON, err := marshalToolRules(in.AllowedTools)
 	if err != nil {
 		return nil, err
 	}
@@ -710,15 +802,16 @@ func (s *Store) CreateBinding(ctx context.Context, in CreateBindingInput) (*Bind
 
 	var b Binding
 	var rawRules []byte
+	var rawAllowedTools []byte
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO connector_bindings (
-			id, namespace, connector_id, target_type, target_id, enabled, rules, created_by, updated_by
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)
-		RETURNING id, namespace, connector_id, target_type, target_id, enabled, rules,
+			id, namespace, connector_id, target_type, target_id, enabled, rules, allowed_tools, created_by, updated_by
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
+		RETURNING id, namespace, connector_id, target_type, target_id, enabled, rules, allowed_tools,
 			COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-	`, id, ns, connID, in.TargetType, targetID, enabled, rulesJSON, nullableString(in.CreatedBy)).Scan(
+	`, id, ns, connID, in.TargetType, targetID, enabled, rulesJSON, allowedToolsJSON, nullableString(in.CreatedBy)).Scan(
 		&b.ID, &b.Namespace, &b.ConnectorID, &b.TargetType, &b.TargetID,
-		&b.Enabled, &rawRules, &b.CreatedBy, &b.UpdatedBy, &b.CreatedAt, &b.UpdatedAt,
+		&b.Enabled, &rawRules, &rawAllowedTools, &b.CreatedBy, &b.UpdatedBy, &b.CreatedAt, &b.UpdatedAt,
 	)
 	if err != nil {
 		if isPGCode(err, pgUniqueViolation) {
@@ -733,13 +826,17 @@ func (s *Store) CreateBinding(ctx context.Context, in CreateBindingInput) (*Bind
 	if err != nil {
 		return nil, err
 	}
+	b.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
+	if err != nil {
+		return nil, err
+	}
 	return &b, nil
 }
 
 // ListBindings lists bindings in a namespace, optionally filtered by targetType and targetId.
 func (s *Store) ListBindings(ctx context.Context, namespace, targetType, targetID string) ([]Binding, error) {
 	query := `
-		SELECT id, namespace, connector_id, target_type, target_id, enabled, rules,
+		SELECT id, namespace, connector_id, target_type, target_id, enabled, rules, allowed_tools,
 			COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 		FROM connector_bindings
 		WHERE namespace=$1`
@@ -764,13 +861,18 @@ func (s *Store) ListBindings(ctx context.Context, namespace, targetType, targetI
 	for rows.Next() {
 		var b Binding
 		var rawRules []byte
+		var rawAllowedTools []byte
 		if err := rows.Scan(
 			&b.ID, &b.Namespace, &b.ConnectorID, &b.TargetType, &b.TargetID,
-			&b.Enabled, &rawRules, &b.CreatedBy, &b.UpdatedBy, &b.CreatedAt, &b.UpdatedAt,
+			&b.Enabled, &rawRules, &rawAllowedTools, &b.CreatedBy, &b.UpdatedBy, &b.CreatedAt, &b.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan connector binding: %w", err)
 		}
 		b.Rules, err = unmarshalRules(rawRules)
+		if err != nil {
+			return nil, err
+		}
+		b.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
 		if err != nil {
 			return nil, err
 		}
@@ -919,6 +1021,88 @@ func (s *Store) SweepExpiredCapabilities(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
+// UpsertMCPSession records ownership of an upstream MCP session ID (stored as SHA-256 hash).
+// If an existing row belongs to a different execution_key or namespace, ErrMCPSessionCollision is returned.
+func (s *Store) UpsertMCPSession(ctx context.Context, namespace, connectorID, sessionID, executionKey string, expiresAt time.Time) error {
+	hash := sha256.Sum256([]byte(sessionID))
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO connector_mcp_sessions (
+			connector_id, session_id_hash, execution_key, namespace, expires_at
+		) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (connector_id, session_id_hash) DO NOTHING
+	`, connectorID, hash[:], executionKey, namespace, expiresAt); err != nil {
+		return fmt.Errorf("upsert mcp session: %w", err)
+	}
+	var existingExec, existingNS string
+	var revokedAt *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT execution_key, namespace, revoked_at
+		FROM connector_mcp_sessions
+		WHERE connector_id=$1 AND session_id_hash=$2
+	`, connectorID, hash[:]).Scan(&existingExec, &existingNS, &revokedAt)
+	if err != nil {
+		return fmt.Errorf("verify upserted mcp session: %w", err)
+	}
+	if existingExec != executionKey || existingNS != namespace {
+		return ErrMCPSessionCollision
+	}
+	if revokedAt != nil {
+		return ErrMCPSessionCollision
+	}
+	return nil
+}
+
+// VerifyMCPSession reports whether the given session ID is active, unrevoked, and owned by executionKey and namespace.
+func (s *Store) VerifyMCPSession(ctx context.Context, namespace, connectorID, sessionID, executionKey string) (bool, error) {
+	hash := sha256.Sum256([]byte(sessionID))
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM connector_mcp_sessions
+			WHERE connector_id=$1
+			  AND session_id_hash=$2
+			  AND execution_key=$3
+			  AND namespace=$4
+			  AND revoked_at IS NULL
+			  AND expires_at > now()
+		)
+	`, connectorID, hash[:], executionKey, namespace).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("verify mcp session: %w", err)
+	}
+	return ok, nil
+}
+
+// RevokeMCPSession marks an owned MCP session as revoked across all replicas.
+func (s *Store) RevokeMCPSession(ctx context.Context, namespace, connectorID, sessionID, executionKey string) error {
+	hash := sha256.Sum256([]byte(sessionID))
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE connector_mcp_sessions
+		SET revoked_at=now()
+		WHERE connector_id=$1
+		  AND session_id_hash=$2
+		  AND execution_key=$3
+		  AND namespace=$4
+		  AND revoked_at IS NULL
+	`, connectorID, hash[:], executionKey, namespace); err != nil {
+		return fmt.Errorf("revoke mcp session: %w", err)
+	}
+	return nil
+}
+
+// SweepExpiredMCPSessions deletes expired sessions and revoked sessions older than one hour.
+func (s *Store) SweepExpiredMCPSessions(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM connector_mcp_sessions
+		WHERE expires_at <= now()
+		   OR (revoked_at IS NOT NULL AND revoked_at <= now() - interval '1 hour')
+	`)
+	if err != nil {
+		return 0, fmt.Errorf("sweep expired mcp sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // AuthenticateToken performs a direct SHA-256 lookup with no TTL cache.
 func (s *Store) AuthenticateToken(ctx context.Context, rawToken string) (Capability, error) {
 	if rawToken == "" {
@@ -1004,14 +1188,15 @@ func (s *Store) ResolveConnectorAndBinding(ctx context.Context, namespace, slug 
 		}
 		var b Binding
 		var rawRules []byte
+		var rawAllowedTools []byte
 		err := s.pool.QueryRow(ctx, `
-			SELECT id, namespace, connector_id, target_type, target_id, enabled, rules,
+			SELECT id, namespace, connector_id, target_type, target_id, enabled, rules, allowed_tools,
 				COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 			FROM connector_bindings
 			WHERE namespace=$1 AND connector_id=$2 AND target_type=$3 AND target_id=$4 AND enabled=true
 		`, namespace, conn.ID, c.targetType, c.targetID).Scan(
 			&b.ID, &b.Namespace, &b.ConnectorID, &b.TargetType, &b.TargetID,
-			&b.Enabled, &rawRules, &b.CreatedBy, &b.UpdatedBy, &b.CreatedAt, &b.UpdatedAt,
+			&b.Enabled, &rawRules, &rawAllowedTools, &b.CreatedBy, &b.UpdatedBy, &b.CreatedAt, &b.UpdatedAt,
 		)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
@@ -1020,6 +1205,10 @@ func (s *Store) ResolveConnectorAndBinding(ctx context.Context, namespace, slug 
 			return Connector{}, Binding{}, fmt.Errorf("resolve connector binding: %w", err)
 		}
 		b.Rules, err = unmarshalRules(rawRules)
+		if err != nil {
+			return Connector{}, Binding{}, err
+		}
+		b.AllowedTools, err = unmarshalToolRules(rawAllowedTools)
 		if err != nil {
 			return Connector{}, Binding{}, err
 		}

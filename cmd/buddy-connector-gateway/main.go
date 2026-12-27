@@ -136,6 +136,7 @@ func main() {
 		Resolver:         connStore,
 		Secrets:          connStore,
 		Audit:            connStore,
+		MCPSessions:      connStore,
 		DefaultRateLimit: cfg.rateLimitRPS,
 		Logger:           logger,
 	})

@@ -337,6 +337,15 @@
       "ConnectorBindingResponse": {
         "additionalProperties": false,
         "properties": {
+          "allowedTools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "connectorId": {
             "type": "string"
           },
@@ -380,6 +389,7 @@
           "targetType",
           "targetId",
           "rules",
+          "allowedTools",
           "createdAt"
         ],
         "type": "object"
@@ -445,6 +455,15 @@
       "ConnectorResponse": {
         "additionalProperties": false,
         "properties": {
+          "allowedTools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -465,6 +484,9 @@
             "type": "boolean"
           },
           "id": {
+            "type": "string"
+          },
+          "kind": {
             "type": "string"
           },
           "namespace": {
@@ -503,7 +525,9 @@
           "slug",
           "upstreamUrl",
           "credentialId",
+          "kind",
           "rules",
+          "allowedTools",
           "enabled",
           "createdAt",
           "updatedAt"
@@ -661,6 +685,15 @@
       "CreateConnectorBindingRequest": {
         "additionalProperties": false,
         "properties": {
+          "allowedTools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "connectorId": {
             "type": "string"
           },
@@ -721,6 +754,15 @@
       "CreateConnectorRequest": {
         "additionalProperties": false,
         "properties": {
+          "allowedTools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "credentialId": {
             "type": "string"
           },
@@ -732,6 +774,9 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
           },
           "rateLimitRps": {
             "format": "int64",
@@ -756,8 +801,7 @@
         "required": [
           "slug",
           "upstreamUrl",
-          "credentialId",
-          "rules"
+          "credentialId"
         ],
         "type": "object"
       },
@@ -3813,6 +3857,22 @@
         ],
         "type": "object"
       },
+      "ToolRule": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "effect"
+        ],
+        "type": "object"
+      },
       "UpdateAdminHarnessInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3922,6 +3982,12 @@
       "UpdateConnectorRequest": {
         "additionalProperties": false,
         "properties": {
+          "allowedTools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolRule"
+            },
+            "type": "array"
+          },
           "credentialId": {
             "type": "string"
           },
@@ -3933,6 +3999,9 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
           },
           "rateLimitRps": {
             "format": "int64",
@@ -7027,7 +7096,7 @@
         ]
       },
       "post": {
-        "description": "Creates a declarative outbound API connector with HTTPS upstream URL validation and default-deny allow/deny path policy rules. Requires namespace admin or owner role.",
+        "description": "Creates a declarative outbound HTTP or remote MCP connector with HTTPS upstream URL validation, default-deny allow/deny path policy rules, and MCP allowedTools rules. Requires namespace admin or owner role.",
         "operationId": "createConnector",
         "requestBody": {
           "content": {

@@ -25,12 +25,21 @@ const (
 	DialTimeout           = 5 * time.Second
 	ResponseHeaderTimeout = 30 * time.Second
 	RequestTimeout        = 60 * time.Second
+	MCPSSEIdleTimeout     = 5 * time.Minute
+	MCPSSETotalTimeout    = 30 * time.Minute
 	DefaultRateLimitRPS   = 20
 	defaultLimiterIdleTTL = 10 * time.Minute
 	maxLimiterEntries     = 4096
 
-	accessDeniedMsg = "connector access denied"
-	scrubbedMarker  = "[REDACTED]"
+	accessDeniedMsg              = "connector access denied"
+	scrubbedMarker               = "[REDACTED]"
+	reasonUpstreamError          = "upstream_error"
+	reasonInvalidUpstreamURL     = "invalid_upstream_url"
+	reasonInvalidUpstreamRequest = "invalid_upstream_request"
+	reasonConnectorKindMismatch  = "connector_kind_mismatch"
+	reasonSessionNotOwned        = "session_not_owned"
+	mcpMethodToolsCall           = "tools/call"
+	mcpMethodToolsList           = "tools/list"
 )
 
 var allowedOutboundHeaders = []string{
@@ -50,6 +59,7 @@ type BrokerConfig struct {
 	Secrets          SecretProvider
 	Policy           PolicyEvaluator
 	Audit            AuditWriter
+	MCPSessions      MCPSessionStore
 	AllowsSandbox    func(ctx context.Context, cap Capability) bool
 	TransportFactory func(host string) http.RoundTripper
 	ResolverDNS      *net.Resolver
@@ -65,6 +75,7 @@ type Broker struct {
 	secrets          SecretProvider
 	policy           PolicyEvaluator
 	audit            AuditWriter
+	mcpSessions      MCPSessionStore
 	allowsSandbox    func(ctx context.Context, cap Capability) bool
 	transportFactory func(host string) http.RoundTripper
 	dnsResolver      *net.Resolver
@@ -98,6 +109,7 @@ func NewBroker(cfg BrokerConfig) *Broker {
 		secrets:          cfg.Secrets,
 		policy:           policy,
 		audit:            cfg.Audit,
+		mcpSessions:      cfg.MCPSessions,
 		allowsSandbox:    cfg.AllowsSandbox,
 		transportFactory: cfg.TransportFactory,
 		dnsResolver:      cfg.ResolverDNS,
@@ -108,15 +120,25 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	}
 }
 
-// ServeHTTP handles a connector proxy request at /c/<slug>/<upstream-path>.
+// ServeHTTP routes /c/<slug>/<upstream-path> to the REST handler and /mcp/<slug> to the MCP handler.
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	requestID := r.Header.Get("X-Request-Id")
-
 	if hasDuplicateFramingHeaders(r) {
 		writeJSONError(w, http.StatusBadRequest, "duplicate framing headers are forbidden")
 		return
 	}
+	switch {
+	case strings.HasPrefix(r.URL.Path, mcpPathPrefix):
+		b.handleMCPConnector(w, r)
+	case strings.HasPrefix(r.URL.Path, connectorPathPrefix):
+		b.handleHTTPConnector(w, r)
+	default:
+		writeJSONError(w, http.StatusBadRequest, "invalid connector path")
+	}
+}
+
+func (b *Broker) handleHTTPConnector(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	requestID := r.Header.Get("X-Request-Id")
 
 	slug, upstreamPath, err := ParseConnectorRequestPath(r)
 	if err != nil {
@@ -177,7 +199,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.logger.Warn("connector upstream request failed", "connector_id", conn.ID, "slug", slug, "error", scrubbed)
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
-		event.Reason = "upstream_error"
+		event.Reason = reasonUpstreamError
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, event) {
 			return
@@ -265,6 +287,19 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 		return Connector{}, nil, false
 	}
 
+	kind := conn.Kind
+	if kind == "" {
+		kind = KindHTTP
+	}
+	if kind != KindHTTP {
+		event.Decision = DecisionDeny
+		event.StatusCode = http.StatusForbidden
+		event.Reason = reasonConnectorKindMismatch
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		b.writeDeniedOrUnavailable(r.Context(), w, *event)
+		return Connector{}, nil, false
+	}
+
 	if !b.policy.Evaluate(conn.Rules, binding.Rules, r.Method, event.Path) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
@@ -298,7 +333,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	if err != nil {
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
-		event.Reason = "invalid_upstream_url"
+		event.Reason = reasonInvalidUpstreamURL
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return Connector{}, nil, false
@@ -350,7 +385,7 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 	if urlErr != nil {
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
-		event.Reason = "invalid_upstream_url"
+		event.Reason = reasonInvalidUpstreamURL
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return nil, "", nil, false
@@ -409,7 +444,7 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 		b.logger.Error("build upstream request failed", "error", scrubError(err, secretsToScrub))
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
-		event.Reason = "invalid_upstream_request"
+		event.Reason = reasonInvalidUpstreamRequest
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return nil, "", nil, false

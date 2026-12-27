@@ -31,6 +31,7 @@ type fakeConnectorCapabilityStore struct {
 	revokedSandboxes    []fakeSandboxRevoke
 	revokedWithLiveCtx  bool
 	sweepCalls          int
+	mcpSweepCalls       int
 	lastIssuedRawToken  string
 	lastIssuedTokenHash []byte
 }
@@ -129,6 +130,13 @@ func (f *fakeConnectorCapabilityStore) SweepExpiredCapabilities(_ context.Contex
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sweepCalls++
+	return 1, nil
+}
+
+func (f *fakeConnectorCapabilityStore) SweepExpiredMCPSessions(_ context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mcpSweepCalls++
 	return 1, nil
 }
 
@@ -504,5 +512,8 @@ func TestConnectorCleanupBudgetExceededOrphanAndSweeper(t *testing.T) {
 	d.sweepConnectorCapabilities(context.Background())
 	if cs.sweepCalls != 1 {
 		t.Fatalf("expected 1 SweepExpiredCapabilities call, got %d", cs.sweepCalls)
+	}
+	if cs.mcpSweepCalls != 1 {
+		t.Fatalf("expected 1 SweepExpiredMCPSessions call, got %d", cs.mcpSweepCalls)
 	}
 }

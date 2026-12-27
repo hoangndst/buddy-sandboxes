@@ -154,7 +154,9 @@ func (m *memConnectorStore) CreateConnector(_ context.Context, in CreateConnecto
 		Description:  in.Description,
 		UpstreamURL:  in.UpstreamURL,
 		CredentialID: in.CredentialID,
+		Kind:         in.Kind,
 		Rules:        cloneConnectorRules(in.Rules),
+		AllowedTools: cloneConnectorToolRules(in.AllowedTools),
 		Enabled:      in.Enabled,
 		RateLimitRPS: in.RateLimitRPS,
 		CreatedBy:    in.ActorUserID,
@@ -220,8 +222,14 @@ func (m *memConnectorStore) UpdateConnector(_ context.Context, namespace, slug s
 		}
 		target.CredentialID = *in.CredentialID
 	}
+	if in.Kind != nil {
+		target.Kind = *in.Kind
+	}
 	if in.Rules != nil {
 		target.Rules = cloneConnectorRules(*in.Rules)
+	}
+	if in.AllowedTools != nil {
+		target.AllowedTools = cloneConnectorToolRules(*in.AllowedTools)
 	}
 	if in.Enabled != nil {
 		target.Enabled = *in.Enabled
@@ -276,6 +284,7 @@ func (m *memConnectorStore) CreateConnectorBinding(_ context.Context, in CreateC
 		TargetType:    in.TargetType,
 		TargetID:      in.TargetID,
 		Rules:         cloneConnectorRules(in.Rules),
+		AllowedTools:  cloneConnectorToolRules(in.AllowedTools),
 		CreatedBy:     in.ActorUserID,
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -820,5 +829,70 @@ func TestConnectorAuditEventsPaginationAndServerRoutes(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("chi.Walk failed: %v", err)
+	}
+}
+
+func TestConnectorHandlersMCPValidation(t *testing.T) {
+	ms := newMemConnectorStore()
+	router := newConnectorTestRouter(ms)
+
+	rrCred := doConnectorReq(router, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "mcp-tok",
+		"authType": "bearer",
+		"value":    "secret",
+	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
+	if rrCred.Code != http.StatusCreated {
+		t.Fatalf("create cred status=%d body=%s", rrCred.Code, rrCred.Body.String())
+	}
+	cred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rrCred)
+
+	// Invalid kind rejected.
+	rrBadKind := doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "bad-mcp",
+		"upstreamUrl":  "https://mcp.example.com/mcp",
+		"credentialId": cred.ID,
+		"kind":         "grpc",
+	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
+	if rrBadKind.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid kind, got %d", rrBadKind.Code)
+	}
+
+	// Invalid tool rule rejected.
+	rrBadTool := doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "bad-tool",
+		"upstreamUrl":  "https://mcp.example.com/mcp",
+		"credentialId": cred.ID,
+		"kind":         "mcp",
+		"allowedTools": []map[string]string{{"name": "get issue", "effect": "allow"}},
+	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
+	if rrBadTool.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid tool rule, got %d", rrBadTool.Code)
+	}
+
+	// Valid MCP connector created.
+	rrConn := doConnectorReq(router, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "linear-mcp",
+		"upstreamUrl":  "https://mcp.example.com/mcp",
+		"credentialId": cred.ID,
+		"kind":         "mcp",
+		"allowedTools": []map[string]string{{"name": "get_*", "effect": "allow"}, {"name": "delete_*", "effect": "deny"}},
+	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
+	if rrConn.Code != http.StatusCreated {
+		t.Fatalf("create mcp connector status=%d body=%s", rrConn.Code, rrConn.Body.String())
+	}
+	conn := mustDecodeConnectorJSON[ConnectorResponse](t, rrConn)
+	if conn.Kind != connectors.KindMCP || len(conn.AllowedTools) != 2 {
+		t.Fatalf("unexpected mcp connector response: %+v", conn)
+	}
+
+	// Invalid binding tool rule rejected.
+	rrBadBind := doConnectorReq(router, http.MethodPost, "/api/v1/connector-bindings", map[string]any{
+		"connectorSlug": "linear-mcp",
+		"targetType":    "agent",
+		"targetId":      "agent_1",
+		"allowedTools":  []map[string]string{{"name": "", "effect": "allow"}},
+	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
+	if rrBadBind.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid binding tool rule, got %d", rrBadBind.Code)
 	}
 }

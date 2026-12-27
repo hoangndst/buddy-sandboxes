@@ -40,17 +40,21 @@ const (
 
 	EffectAllow = "allow"
 	EffectDeny  = "deny"
+
+	KindHTTP = "http"
+	KindMCP  = "mcp"
 )
 
 var (
-	ErrNotFound         = store.ErrNotFound
-	ErrConflict         = store.ErrConflict
-	ErrInvalidInput     = store.ErrInvalidInput
-	ErrCredentialInUse  = fmt.Errorf("%w: credential is in use by a connector", store.ErrConflict)
-	ErrUnauthorized     = errors.New("connector unauthorized")
-	ErrAccessDenied     = errors.New("connector access denied")
-	ErrInvalidPath      = errors.New("invalid connector path")
-	ErrAuditUnavailable = errors.New("connector audit write failed")
+	ErrNotFound            = store.ErrNotFound
+	ErrConflict            = store.ErrConflict
+	ErrInvalidInput        = store.ErrInvalidInput
+	ErrCredentialInUse     = fmt.Errorf("%w: credential is in use by a connector", store.ErrConflict)
+	ErrUnauthorized        = errors.New("connector unauthorized")
+	ErrAccessDenied        = errors.New("connector access denied")
+	ErrInvalidPath         = errors.New("invalid connector path")
+	ErrAuditUnavailable    = errors.New("connector audit write failed")
+	ErrMCPSessionCollision = errors.New("mcp session collision")
 
 	slugRegexp       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	headerNameRegexp = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
@@ -105,6 +109,12 @@ type Rule struct {
 	Effect      string   `json:"effect"`
 }
 
+// ToolRule defines an allow or deny policy rule for an MCP tool name.
+type ToolRule struct {
+	Name   string `json:"name"`
+	Effect string `json:"effect"`
+}
+
 // Credential stores metadata for an encrypted connector credential.
 // Secret values and ciphertext are never serialized in JSON responses.
 type Credential struct {
@@ -137,35 +147,38 @@ type CredentialSecret struct {
 
 // Connector defines a declarative outbound API connector within a namespace.
 type Connector struct {
-	ID           string    `json:"id"`
-	Namespace    string    `json:"namespace"`
-	Slug         string    `json:"slug"`
-	DisplayName  string    `json:"displayName"`
-	Description  string    `json:"description,omitempty"`
-	UpstreamURL  string    `json:"upstreamUrl"`
-	CredentialID string    `json:"credentialId,omitempty"`
-	Enabled      bool      `json:"enabled"`
-	Rules        []Rule    `json:"rules"`
-	RateLimitRPS int       `json:"rateLimitRps"`
-	CreatedBy    string    `json:"createdBy,omitempty"`
-	UpdatedBy    string    `json:"updatedBy,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID           string     `json:"id"`
+	Namespace    string     `json:"namespace"`
+	Slug         string     `json:"slug"`
+	DisplayName  string     `json:"displayName"`
+	Description  string     `json:"description,omitempty"`
+	UpstreamURL  string     `json:"upstreamUrl"`
+	CredentialID string     `json:"credentialId,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	Kind         string     `json:"kind"`
+	Rules        []Rule     `json:"rules"`
+	AllowedTools []ToolRule `json:"allowedTools"`
+	RateLimitRPS int        `json:"rateLimitRps"`
+	CreatedBy    string     `json:"createdBy,omitempty"`
+	UpdatedBy    string     `json:"updatedBy,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 // Binding grants a target (agent, task, sandbox, or thread) access to a connector.
 type Binding struct {
-	ID          string    `json:"id"`
-	Namespace   string    `json:"namespace"`
-	ConnectorID string    `json:"connectorId"`
-	TargetType  string    `json:"targetType"`
-	TargetID    string    `json:"targetId"`
-	Enabled     bool      `json:"enabled"`
-	Rules       []Rule    `json:"rules"`
-	CreatedBy   string    `json:"createdBy,omitempty"`
-	UpdatedBy   string    `json:"updatedBy,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID           string     `json:"id"`
+	Namespace    string     `json:"namespace"`
+	ConnectorID  string     `json:"connectorId"`
+	TargetType   string     `json:"targetType"`
+	TargetID     string     `json:"targetId"`
+	Enabled      bool       `json:"enabled"`
+	Rules        []Rule     `json:"rules"`
+	AllowedTools []ToolRule `json:"allowedTools"`
+	CreatedBy    string     `json:"createdBy,omitempty"`
+	UpdatedBy    string     `json:"updatedBy,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 // Capability represents an issued connector gateway token bound to a sandbox execution.
@@ -241,6 +254,14 @@ type AuditWriter interface {
 	WriteAuditEvent(ctx context.Context, event AuditEvent) error
 }
 
+// MCPSessionStore persists multi-replica MCP session ownership hashed by SHA-256.
+type MCPSessionStore interface {
+	UpsertMCPSession(ctx context.Context, namespace, connectorID, sessionID, executionKey string, expiresAt time.Time) error
+	VerifyMCPSession(ctx context.Context, namespace, connectorID, sessionID, executionKey string) (bool, error)
+	RevokeMCPSession(ctx context.Context, namespace, connectorID, sessionID, executionKey string) error
+	SweepExpiredMCPSessions(ctx context.Context) (int64, error)
+}
+
 // BuildAAD builds the length-prefixed AAD binding a ciphertext to its namespace and credential ID:
 // "v1" || uint32(len(namespace)) || namespace || uint32(len(credentialID)) || credentialID.
 func BuildAAD(namespace, credentialID string) []byte {
@@ -258,6 +279,38 @@ func BuildAAD(namespace, credentialID string) []byte {
 func ValidateSlug(slug string) error {
 	if !slugRegexp.MatchString(slug) {
 		return fmt.Errorf("%w: invalid connector slug %q", ErrInvalidInput, slug)
+	}
+	return nil
+}
+
+// ValidateKind checks that a connector kind is supported.
+func ValidateKind(kind string) error {
+	switch kind {
+	case KindHTTP, KindMCP:
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid connector kind %q", ErrInvalidInput, kind)
+	}
+}
+
+// ValidateToolRules validates a list of MCP tool policy rules.
+func ValidateToolRules(rules []ToolRule) error {
+	for i, rule := range rules {
+		if rule.Name == "" || strings.TrimSpace(rule.Name) != rule.Name {
+			return fmt.Errorf("%w: tool rule %d name must be non-empty without surrounding whitespace", ErrInvalidInput, i)
+		}
+		for j := 0; j < len(rule.Name); j++ {
+			b := rule.Name[j]
+			if b <= 0x20 || b == 0x7f {
+				return fmt.Errorf("%w: tool rule %d name must not contain whitespace or control characters", ErrInvalidInput, i)
+			}
+		}
+		if starIdx := strings.IndexByte(rule.Name, '*'); starIdx >= 0 && starIdx != len(rule.Name)-1 {
+			return fmt.Errorf("%w: tool rule %d wildcard '*' is only permitted at the end", ErrInvalidInput, i)
+		}
+		if rule.Effect != EffectAllow && rule.Effect != EffectDeny {
+			return fmt.Errorf("%w: tool rule %d effect must be %q or %q", ErrInvalidInput, i, EffectAllow, EffectDeny)
+		}
 	}
 	return nil
 }
