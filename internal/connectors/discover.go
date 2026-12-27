@@ -21,11 +21,13 @@ import (
 )
 
 const (
-	discoverTimeout      = 15 * time.Second
-	discoverCleanup      = 5 * time.Second
-	acceptEncodingHeader = "Accept-Encoding"
-	acceptEncodingValue  = "identity"
-	discoverToolsListID  = "2"
+	discoverTimeout           = 15 * time.Second
+	discoverCleanup           = 5 * time.Second
+	acceptEncodingHeader      = "Accept-Encoding"
+	acceptEncodingValue       = "identity"
+	defaultMCPProtocolVersion = "2025-03-26"
+	discoverInitializeID      = "1"
+	discoverToolsListID       = "2"
 )
 
 // DiscoveredToolAnnotations carries untrusted tool metadata reported by an upstream MCP server.
@@ -114,9 +116,9 @@ func DiscoverTools(ctx context.Context, conn Connector, secret CredentialSecret,
 	initBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
-		"method":  "initialize",
+		"method":  mcpMethodInitialize,
 		"params": map[string]any{
-			"protocolVersion": "2025-03-26",
+			"protocolVersion": defaultMCPProtocolVersion,
 			"capabilities":    map[string]any{},
 			"clientInfo": map[string]any{
 				"name":    "buddy-sandboxes-discovery",
@@ -127,20 +129,36 @@ func DiscoverTools(ctx context.Context, conn Connector, secret CredentialSecret,
 	if err != nil {
 		return nil, err
 	}
-	initResp, initSessionID, err := doMCPPost(ctx, client, endpointURL, secret, "", initBody)
+	initResp, initSessionID, err := doMCPPost(ctx, client, endpointURL, secret, "", "", discoverInitializeID, initBody)
 	if err != nil {
 		return nil, fmt.Errorf("mcp initialize: %w", err)
 	}
-	if _, err := decodeStrictJSONValue(initResp); err != nil {
+	protocolVersion, err := parseInitializeResponse(initResp)
+	if err != nil {
+		if initSessionID != "" {
+			deleteMCPSession(ctx, client, endpointURL, secret, initSessionID, defaultMCPProtocolVersion)
+		}
 		return nil, fmt.Errorf("mcp initialize response: %w", err)
 	}
 
 	// Always clean up ephemeral upstream session on return.
 	if initSessionID != "" {
-		defer deleteMCPSession(ctx, client, endpointURL, secret, initSessionID)
+		defer deleteMCPSession(ctx, client, endpointURL, secret, initSessionID, protocolVersion)
 	}
 
-	// 2. Send tools/list request.
+	// 2. Complete the MCP handshake with notifications/initialized.
+	notifBody, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/initialized",
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := doMCPNotification(ctx, client, endpointURL, secret, initSessionID, protocolVersion, notifBody); err != nil {
+		return nil, fmt.Errorf("mcp notifications/initialized: %w", err)
+	}
+
+	// 3. Send tools/list request.
 	listBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -150,15 +168,37 @@ func DiscoverTools(ctx context.Context, conn Connector, secret CredentialSecret,
 	if err != nil {
 		return nil, err
 	}
-	listResp, listSessionID, err := doMCPPost(ctx, client, endpointURL, secret, initSessionID, listBody)
+	listResp, listSessionID, err := doMCPPost(ctx, client, endpointURL, secret, initSessionID, protocolVersion, discoverToolsListID, listBody)
 	if err != nil {
 		return nil, fmt.Errorf("mcp tools/list: %w", err)
 	}
 	if initSessionID == "" && listSessionID != "" {
-		defer deleteMCPSession(ctx, client, endpointURL, secret, listSessionID)
+		defer deleteMCPSession(ctx, client, endpointURL, secret, listSessionID, protocolVersion)
 	}
 
 	return parseDiscoveredTools(listResp)
+}
+
+func parseInitializeResponse(raw []byte) (string, error) {
+	val, err := decodeStrictJSONValue(raw)
+	if err != nil {
+		return "", err
+	}
+	top, ok := val.(map[string]any)
+	if !ok {
+		return "", fmt.Errorf("%w: initialize response must be a JSON object", errInvalidJSONRPC)
+	}
+	if errObj, hasErr := top["error"]; hasErr && errObj != nil {
+		return "", fmt.Errorf("mcp initialize returned error: %v", errObj)
+	}
+	if resultObj, ok := top["result"].(map[string]any); ok {
+		if pv, ok := resultObj["protocolVersion"].(string); ok {
+			if trimmed := strings.TrimSpace(pv); trimmed != "" {
+				return trimmed, nil
+			}
+		}
+	}
+	return defaultMCPProtocolVersion, nil
 }
 
 func applyDiscoverAuthQueryAndPath(u *url.URL, secret CredentialSecret) string {
@@ -172,13 +212,21 @@ func applyDiscoverAuthQueryAndPath(u *url.URL, secret CredentialSecret) string {
 		}
 	case AuthPathToken:
 		if secret.Value != "" && strings.Contains(cloned.Path, PathTokenPlaceholder) {
-			cloned.Path = strings.ReplaceAll(cloned.Path, PathTokenPlaceholder, url.PathEscape(secret.Value))
+			escaped := JoinUpstreamURLWithPathToken(&cloned, "", cloned.RawQuery, secret.Value)
+			if !strings.HasSuffix(cloned.Path, "/") {
+				if idx := strings.IndexByte(escaped, '?'); idx >= 0 {
+					escaped = strings.TrimSuffix(escaped[:idx], "/") + escaped[idx:]
+				} else {
+					escaped = strings.TrimSuffix(escaped, "/")
+				}
+			}
+			return escaped
 		}
 	}
 	return cloned.String()
 }
 
-func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, secret CredentialSecret, sessionID string, body []byte) ([]byte, string, error) {
+func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, secret CredentialSecret, sessionID, protocolVersion, expectedID string, body []byte) ([]byte, string, error) {
 	secretsToScrub := []string{secret.Value}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
@@ -189,6 +237,9 @@ func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, sec
 	req.Header.Set(acceptEncodingHeader, acceptEncodingValue)
 	if sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
+	if protocolVersion != "" {
+		req.Header.Set(mcpHeaderProtocol, protocolVersion)
 	}
 	injectAuthHeader(req, secret)
 
@@ -201,14 +252,14 @@ func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, sec
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
-	if ce := strings.TrimSpace(strings.ToLower(resp.Header.Get("Content-Encoding"))); ce != "" && ce != acceptEncodingValue {
-		return nil, "", fmt.Errorf("unexpected content-encoding %q", ce)
+	if hasUnsupportedContentEncoding(resp.Header) {
+		return nil, "", fmt.Errorf("unexpected content-encoding %q", strings.Join(resp.Header.Values("Content-Encoding"), ", "))
 	}
 
 	returnedSessionID := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id"))
 	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "text/event-stream") {
-		payload, err := extractFirstSSEJSON(resp.Body)
+		payload, err := extractFirstSSEJSON(resp.Body, expectedID)
 		if err != nil {
 			return nil, returnedSessionID, err
 		}
@@ -225,7 +276,39 @@ func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, sec
 	return data, returnedSessionID, nil
 }
 
-func extractFirstSSEJSON(r io.Reader) ([]byte, error) {
+func doMCPNotification(ctx context.Context, client *http.Client, endpointURL string, secret CredentialSecret, sessionID, protocolVersion string, body []byte) error {
+	secretsToScrub := []string{secret.Value}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
+	if err != nil {
+		return errors.New(scrubError(err, secretsToScrub))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(acceptEncodingHeader, acceptEncodingValue)
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
+	if protocolVersion != "" {
+		req.Header.Set(mcpHeaderProtocol, protocolVersion)
+	}
+	injectAuthHeader(req, secret)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return errors.New(scrubError(err, secretsToScrub))
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("upstream returned status %d", resp.StatusCode)
+	}
+	if hasUnsupportedContentEncoding(resp.Header) {
+		return fmt.Errorf("unexpected content-encoding %q", strings.Join(resp.Header.Values("Content-Encoding"), ", "))
+	}
+	return nil
+}
+
+func extractFirstSSEJSON(r io.Reader, expectedID string) ([]byte, error) {
 	scanner := bufio.NewScanner(io.LimitReader(r, MaxMCPSSEEventBytes))
 	scanner.Buffer(make([]byte, 0, 64*1024), MaxMCPSSEEventBytes)
 	var dataLines []string
@@ -233,7 +316,11 @@ func extractFirstSSEJSON(r io.Reader) ([]byte, error) {
 		line := scanner.Text()
 		if line == "" {
 			if len(dataLines) > 0 {
-				return []byte(strings.Join(dataLines, "\n")), nil
+				payload := []byte(strings.Join(dataLines, "\n"))
+				dataLines = nil
+				if expectedID == "" || jsonMatchesID(payload, expectedID) {
+					return payload, nil
+				}
 			}
 			continue
 		}
@@ -242,7 +329,10 @@ func extractFirstSSEJSON(r io.Reader) ([]byte, error) {
 		}
 	}
 	if len(dataLines) > 0 {
-		return []byte(strings.Join(dataLines, "\n")), nil
+		payload := []byte(strings.Join(dataLines, "\n"))
+		if expectedID == "" || jsonMatchesID(payload, expectedID) {
+			return payload, nil
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
@@ -250,7 +340,17 @@ func extractFirstSSEJSON(r io.Reader) ([]byte, error) {
 	return nil, fmt.Errorf("no JSON payload found in SSE stream")
 }
 
-func deleteMCPSession(parentCtx context.Context, client *http.Client, endpointURL string, secret CredentialSecret, sessionID string) {
+func jsonMatchesID(payload []byte, expectedID string) bool {
+	var envelope struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil || len(envelope.ID) == 0 {
+		return false
+	}
+	return strings.TrimSpace(string(envelope.ID)) == expectedID
+}
+
+func deleteMCPSession(parentCtx context.Context, client *http.Client, endpointURL string, secret CredentialSecret, sessionID, protocolVersion string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), discoverCleanup)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpointURL, nil)
@@ -258,6 +358,9 @@ func deleteMCPSession(parentCtx context.Context, client *http.Client, endpointUR
 		return
 	}
 	req.Header.Set("Mcp-Session-Id", sessionID)
+	if protocolVersion != "" {
+		req.Header.Set(mcpHeaderProtocol, protocolVersion)
+	}
 	req.Header.Set(acceptEncodingHeader, acceptEncodingValue)
 	injectAuthHeader(req, secret)
 	resp, err := client.Do(req)

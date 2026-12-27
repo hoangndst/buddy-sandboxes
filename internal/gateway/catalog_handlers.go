@@ -578,7 +578,11 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	defer func() { _ = rc.Close() }()
 
 	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
-	if err != nil || int64(len(archiveBytes)) > plugins.MaxCompressedBytes {
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if int64(len(archiveBytes)) > plugins.MaxCompressedBytes {
 		writeJSONError(w, http.StatusBadRequest, plugins.ErrArchiveTooLarge.Error())
 		return
 	}

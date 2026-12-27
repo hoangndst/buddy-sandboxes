@@ -38,6 +38,7 @@ const (
 	reasonInvalidUpstreamRequest = "invalid_upstream_request"
 	reasonConnectorKindMismatch  = "connector_kind_mismatch"
 	reasonSessionNotOwned        = "session_not_owned"
+	mcpMethodInitialize          = "initialize"
 	mcpMethodToolsCall           = "tools/call"
 	mcpMethodToolsList           = "tools/list"
 )
