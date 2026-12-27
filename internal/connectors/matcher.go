@@ -10,6 +10,7 @@ import (
 const (
 	connectorPathPrefix = "/c/"
 	mcpPathPrefix       = "/mcp/"
+	gitPathPrefix       = "/git/"
 )
 
 // DefaultPolicyEvaluator evaluates connector and binding rules with AND semantics.
@@ -192,6 +193,122 @@ func ParseMCPRequestPath(r *http.Request) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrInvalidPath, err)
 	}
 	return slug, nil
+}
+
+const (
+	gitServiceUploadPack  = "git-upload-pack"
+	gitServiceReceivePack = "git-receive-pack"
+)
+
+// GitRequest holds the parsed and validated components of a /git/<slug>/<repo-path> request.
+type GitRequest struct {
+	Slug        string
+	RepoBase    string
+	RepoPath    string
+	Service     string
+	ServicePath string
+}
+
+// ParseGitRequestPath strictly validates a Git smart-HTTP request against /git/<slug>/<repo-path>.
+// Only the following endpoints are permitted:
+//   - GET  /<repo>/info/refs?service=git-upload-pack|git-receive-pack
+//   - POST /<repo>/git-upload-pack
+//   - POST /<repo>/git-receive-pack
+func ParseGitRequestPath(r *http.Request) (GitRequest, error) {
+	if r == nil || r.URL == nil {
+		return GitRequest{}, fmt.Errorf("%w: missing request URL", ErrInvalidPath)
+	}
+	if r.URL.RawPath != "" {
+		return GitRequest{}, fmt.Errorf("%w: encoded path is forbidden", ErrInvalidPath)
+	}
+	if r.URL.Fragment != "" || r.URL.RawFragment != "" {
+		return GitRequest{}, fmt.Errorf("%w: fragment is forbidden", ErrInvalidPath)
+	}
+	if r.RequestURI != "" {
+		rawURI := r.RequestURI
+		if strings.Contains(rawURI, "#") {
+			return GitRequest{}, fmt.Errorf("%w: fragment is forbidden", ErrInvalidPath)
+		}
+		rawPathPart := rawURI
+		if idx := strings.IndexByte(rawURI, '?'); idx >= 0 {
+			rawPathPart = rawURI[:idx]
+		}
+		if err := validateRawRequestPath(rawPathPart); err != nil {
+			return GitRequest{}, err
+		}
+	}
+	if err := validateCleanPathString(r.URL.Path); err != nil {
+		return GitRequest{}, err
+	}
+	if !strings.HasPrefix(r.URL.Path, gitPathPrefix) {
+		return GitRequest{}, fmt.Errorf("%w: path must start with %s", ErrInvalidPath, gitPathPrefix)
+	}
+	rest := strings.TrimPrefix(r.URL.Path, gitPathPrefix)
+	slashIdx := strings.IndexByte(rest, '/')
+	if slashIdx <= 0 {
+		return GitRequest{}, fmt.Errorf("%w: missing git repository path", ErrInvalidPath)
+	}
+	slug := rest[:slashIdx]
+	repoPath := rest[slashIdx:]
+	if err := ValidateSlug(slug); err != nil {
+		return GitRequest{}, fmt.Errorf("%w: %v", ErrInvalidPath, err)
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		const infoRefsSuffix = "/info/refs"
+		if !strings.HasSuffix(repoPath, infoRefsSuffix) {
+			return GitRequest{}, fmt.Errorf("%w: unsupported git GET endpoint", ErrInvalidPath)
+		}
+		repoBase := strings.TrimSuffix(repoPath, infoRefsSuffix)
+		if len(repoBase) <= 1 {
+			return GitRequest{}, fmt.Errorf("%w: missing repository name", ErrInvalidPath)
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return GitRequest{}, fmt.Errorf("%w: invalid query string", ErrInvalidPath)
+		}
+		services, ok := query["service"]
+		if !ok || len(query) != 1 || len(services) != 1 {
+			return GitRequest{}, fmt.Errorf("%w: exact service query parameter is required", ErrInvalidPath)
+		}
+		service := services[0]
+		if service != gitServiceUploadPack && service != gitServiceReceivePack {
+			return GitRequest{}, fmt.Errorf("%w: unsupported git service %q", ErrInvalidPath, service)
+		}
+		return GitRequest{
+			Slug:        slug,
+			RepoBase:    repoBase,
+			RepoPath:    repoPath,
+			Service:     service,
+			ServicePath: repoBase + "/" + service,
+		}, nil
+
+	case http.MethodPost:
+		if r.URL.RawQuery != "" {
+			return GitRequest{}, fmt.Errorf("%w: query string is forbidden on git POST endpoint", ErrInvalidPath)
+		}
+		for _, service := range []string{gitServiceUploadPack, gitServiceReceivePack} {
+			suffix := "/" + service
+			if strings.HasSuffix(repoPath, suffix) {
+				repoBase := strings.TrimSuffix(repoPath, suffix)
+				if len(repoBase) <= 1 {
+					return GitRequest{}, fmt.Errorf("%w: missing repository name", ErrInvalidPath)
+				}
+				return GitRequest{
+					Slug:        slug,
+					RepoBase:    repoBase,
+					RepoPath:    repoPath,
+					Service:     service,
+					ServicePath: repoPath,
+				}, nil
+			}
+		}
+		return GitRequest{}, fmt.Errorf("%w: unsupported git POST endpoint", ErrInvalidPath)
+
+	default:
+		return GitRequest{}, fmt.Errorf("%w: unsupported git HTTP method", ErrInvalidPath)
+	}
 }
 
 // EvaluateToolPolicy returns true only when both connector and binding tool rules permit toolName.

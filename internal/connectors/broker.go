@@ -31,16 +31,26 @@ const (
 	defaultLimiterIdleTTL = 10 * time.Minute
 	maxLimiterEntries     = 4096
 
-	accessDeniedMsg              = "connector access denied"
-	scrubbedMarker               = "[REDACTED]"
-	reasonUpstreamError          = "upstream_error"
-	reasonInvalidUpstreamURL     = "invalid_upstream_url"
-	reasonInvalidUpstreamRequest = "invalid_upstream_request"
-	reasonConnectorKindMismatch  = "connector_kind_mismatch"
-	reasonSessionNotOwned        = "session_not_owned"
-	mcpMethodInitialize          = "initialize"
-	mcpMethodToolsCall           = "tools/call"
-	mcpMethodToolsList           = "tools/list"
+	accessDeniedMsg                = "connector access denied"
+	scrubbedMarker                 = "[REDACTED]"
+	reasonUpstreamError            = "upstream_error"
+	reasonInvalidUpstreamURL       = "invalid_upstream_url"
+	reasonInvalidUpstreamRequest   = "invalid_upstream_request"
+	reasonConnectorKindMismatch    = "connector_kind_mismatch"
+	reasonSessionNotOwned          = "session_not_owned"
+	reasonSandboxNotAllowed        = "sandbox_not_allowed"
+	reasonResolverUnavailable      = "resolver_unavailable"
+	reasonUnboundOrDisabled        = "unbound_or_disabled"
+	reasonConnectorLookupFailed    = "connector_lookup_failed"
+	reasonConnectorBindingDisabled = "connector_or_binding_disabled"
+	reasonPolicyDenied             = "policy_denied"
+	reasonRateLimited              = "rate_limited"
+	reasonSecretProviderUnavail    = "secret_provider_unavailable"
+	reasonSecretResolutionFailed   = "secret_resolution_failed"
+	reasonRequestBodyTooLarge      = "request_body_too_large"
+	mcpMethodInitialize            = "initialize"
+	mcpMethodToolsCall             = "tools/call"
+	mcpMethodToolsList             = "tools/list"
 )
 
 var allowedOutboundHeaders = []string{
@@ -121,7 +131,8 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	}
 }
 
-// ServeHTTP routes /c/<slug>/<upstream-path> to the REST handler and /mcp/<slug> to the MCP handler.
+// ServeHTTP routes /c/<slug>/<upstream-path> to the REST handler, /mcp/<slug> to the MCP handler,
+// and /git/<slug>/<repo-path> to the Smart-HTTP Git handler.
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if hasDuplicateFramingHeaders(r) {
 		writeJSONError(w, http.StatusBadRequest, "duplicate framing headers are forbidden")
@@ -130,6 +141,8 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, mcpPathPrefix):
 		b.handleMCPConnector(w, r)
+	case strings.HasPrefix(r.URL.Path, gitPathPrefix):
+		b.handleGitConnector(w, r)
 	case strings.HasPrefix(r.URL.Path, connectorPathPrefix):
 		b.handleHTTPConnector(w, r)
 	default:
@@ -241,7 +254,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	if b.allowsSandbox != nil && !b.allowsSandbox(r.Context(), capRow) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "sandbox_not_allowed"
+		event.Reason = reasonSandboxNotAllowed
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, nil, false
@@ -250,7 +263,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	if b.resolver == nil {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "resolver_unavailable"
+		event.Reason = reasonResolverUnavailable
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, nil, false
@@ -261,7 +274,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 		if errors.Is(err, ErrAccessDenied) || errors.Is(err, ErrNotFound) {
 			event.Decision = DecisionDeny
 			event.StatusCode = http.StatusForbidden
-			event.Reason = "unbound_or_disabled"
+			event.Reason = reasonUnboundOrDisabled
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			b.writeDeniedOrUnavailable(r.Context(), w, *event)
 			return Connector{}, nil, false
@@ -269,7 +282,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 		b.logger.Error("connector lookup error", "slug", event.ConnectorSlug, "error", err)
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
-		event.Reason = "connector_lookup_failed"
+		event.Reason = reasonConnectorLookupFailed
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return Connector{}, nil, false
@@ -282,7 +295,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	if !conn.Enabled || !binding.Enabled {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "connector_or_binding_disabled"
+		event.Reason = reasonConnectorBindingDisabled
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, nil, false
@@ -304,7 +317,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	if !b.policy.Evaluate(conn.Rules, binding.Rules, r.Method, event.Path) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "policy_denied"
+		event.Reason = reasonPolicyDenied
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, nil, false
@@ -321,7 +334,7 @@ func (b *Broker) authorizeAndResolve(r *http.Request, w http.ResponseWriter, cap
 	if !b.allowRate(limiterKey+":"+conn.ID, limitRPS, time.Now()) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusTooManyRequests
-		event.Reason = "rate_limited"
+		event.Reason = reasonRateLimited
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return Connector{}, nil, false
@@ -354,7 +367,7 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 		if b.secrets == nil {
 			event.Decision = DecisionError
 			event.StatusCode = http.StatusBadGateway
-			event.Reason = "secret_provider_unavailable"
+			event.Reason = reasonSecretProviderUnavail
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
 				return nil, "", nil, false
@@ -367,7 +380,7 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 			b.logger.Error("connector secret resolution failed", "connector_id", conn.ID, "error", secErr)
 			event.Decision = DecisionError
 			event.StatusCode = http.StatusBadGateway
-			event.Reason = "secret_resolution_failed"
+			event.Reason = reasonSecretResolutionFailed
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
 				return nil, "", nil, false
@@ -418,7 +431,7 @@ func (b *Broker) buildOutboundRequest(r *http.Request, w http.ResponseWriter, co
 		if int64(len(data)) > MaxRequestBodyBytes {
 			event.Decision = DecisionDeny
 			event.StatusCode = http.StatusRequestEntityTooLarge
-			event.Reason = "request_body_too_large"
+			event.Reason = reasonRequestBodyTooLarge
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
 				return nil, "", nil, false

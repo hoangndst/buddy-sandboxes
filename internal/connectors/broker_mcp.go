@@ -98,7 +98,7 @@ func (b *Broker) authorizeAndResolveMCP(
 	if b.allowsSandbox != nil && !b.allowsSandbox(r.Context(), capRow) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "sandbox_not_allowed"
+		event.Reason = reasonSandboxNotAllowed
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -107,7 +107,7 @@ func (b *Broker) authorizeAndResolveMCP(
 	if b.resolver == nil {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "resolver_unavailable"
+		event.Reason = reasonResolverUnavailable
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -118,7 +118,7 @@ func (b *Broker) authorizeAndResolveMCP(
 		if errors.Is(err, ErrAccessDenied) || errors.Is(err, ErrNotFound) {
 			event.Decision = DecisionDeny
 			event.StatusCode = http.StatusForbidden
-			event.Reason = "unbound_or_disabled"
+			event.Reason = reasonUnboundOrDisabled
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			b.writeDeniedOrUnavailable(r.Context(), w, *event)
 			return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -126,7 +126,7 @@ func (b *Broker) authorizeAndResolveMCP(
 		b.logger.Error("connector lookup error", "slug", event.ConnectorSlug, "error", err)
 		event.Decision = DecisionError
 		event.StatusCode = http.StatusBadGateway
-		event.Reason = "connector_lookup_failed"
+		event.Reason = reasonConnectorLookupFailed
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -139,7 +139,7 @@ func (b *Broker) authorizeAndResolveMCP(
 	if !conn.Enabled || !binding.Enabled {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusForbidden
-		event.Reason = "connector_or_binding_disabled"
+		event.Reason = reasonConnectorBindingDisabled
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		b.writeDeniedOrUnavailable(r.Context(), w, *event)
 		return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -165,7 +165,7 @@ func (b *Broker) authorizeAndResolveMCP(
 	if !b.allowRate(mcpExecutionKey(capRow)+":"+conn.ID, limitRPS, time.Now()) {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusTooManyRequests
-		event.Reason = "rate_limited"
+		event.Reason = reasonRateLimited
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -181,7 +181,7 @@ func (b *Broker) authorizeAndResolveMCP(
 		if b.secrets == nil {
 			event.Decision = DecisionError
 			event.StatusCode = http.StatusBadGateway
-			event.Reason = "secret_provider_unavailable"
+			event.Reason = reasonSecretProviderUnavail
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
 				return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -194,7 +194,7 @@ func (b *Broker) authorizeAndResolveMCP(
 			b.logger.Error("connector secret resolution failed", "connector_id", conn.ID, "error", secErr)
 			event.Decision = DecisionError
 			event.StatusCode = http.StatusBadGateway
-			event.Reason = "secret_resolution_failed"
+			event.Reason = reasonSecretResolutionFailed
 			event.LatencyMS = int(time.Since(start).Milliseconds())
 			if !b.recordAuditFailClosed(r.Context(), w, *event) {
 				return Connector{}, Binding{}, nil, nil, "", nil, false
@@ -320,7 +320,7 @@ func (b *Broker) readAndParseMCPPost(w http.ResponseWriter, r *http.Request, eve
 	if int64(len(bodyBytes)) > MaxMCPRequestBodyBytes {
 		event.Decision = DecisionDeny
 		event.StatusCode = http.StatusRequestEntityTooLarge
-		event.Reason = "request_body_too_large"
+		event.Reason = reasonRequestBodyTooLarge
 		event.LatencyMS = int(time.Since(start).Milliseconds())
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return parsedMCPRequest{}, false

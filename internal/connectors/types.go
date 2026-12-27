@@ -43,6 +43,7 @@ const (
 
 	KindHTTP = "http"
 	KindMCP  = "mcp"
+	KindGit  = "git"
 )
 
 var (
@@ -287,7 +288,7 @@ func ValidateSlug(slug string) error {
 // ValidateKind checks that a connector kind is supported.
 func ValidateKind(kind string) error {
 	switch kind {
-	case KindHTTP, KindMCP:
+	case KindHTTP, KindMCP, KindGit:
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid connector kind %q", ErrInvalidInput, kind)

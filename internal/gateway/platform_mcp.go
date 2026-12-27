@@ -367,7 +367,7 @@ func (h *PlatformMCPHandler) authorizedTools(capRow *store.PlatformMCPCapability
 					"properties": map[string]any{
 						"kind": map[string]any{
 							"type": "string",
-							"enum": []string{connectors.KindHTTP, connectors.KindMCP},
+							"enum": []string{connectors.KindHTTP, connectors.KindMCP, connectors.KindGit},
 						},
 					},
 					"additionalProperties": false,
@@ -704,10 +704,14 @@ func (h *PlatformMCPHandler) resolveBoundConnectors(ctx context.Context, capRow 
 }
 
 func (h *PlatformMCPHandler) connectorProxyURL(kind, slug string) string {
-	if kind == connectors.KindMCP {
+	switch kind {
+	case connectors.KindMCP:
 		return h.brokerBaseURL + "/mcp/" + slug
+	case connectors.KindGit:
+		return h.brokerBaseURL + "/git/" + slug
+	default:
+		return h.brokerBaseURL + "/c/" + slug
 	}
-	return h.brokerBaseURL + "/c/" + slug
 }
 
 const platformMCPAuthTypeNone = "none"
@@ -721,10 +725,14 @@ func (h *PlatformMCPHandler) buildConnectorDetail(rc resolvedBoundConnector) pla
 	effectiveRules := []connectors.Rule{}
 	effectiveTools := []connectors.ToolRule{}
 	usageHint := fmt.Sprintf("Send HTTP requests to %s with header X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN.", proxyURL)
-	if rc.kind == connectors.KindMCP {
+	switch rc.kind {
+	case connectors.KindMCP:
 		effectiveTools = narrowToolRules(rc.connector.AllowedTools, rc.bindings)
 		usageHint = fmt.Sprintf("Send MCP JSON-RPC requests to %s with header X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN.", proxyURL)
-	} else {
+	case connectors.KindGit:
+		effectiveRules = narrowHTTPRules(rc.connector.Rules, rc.bindings)
+		usageHint = fmt.Sprintf("Run Git smart-HTTP operations against %s/<owner>/<repo>.git with header X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN.", proxyURL)
+	default:
 		effectiveRules = narrowHTTPRules(rc.connector.Rules, rc.bindings)
 	}
 	return platformMCPConnectorDetail{
@@ -893,10 +901,10 @@ func parseListConnectorsArgs(args map[string]any) (string, error) {
 		return "", fmt.Errorf("kind must be a string")
 	}
 	switch kind {
-	case connectors.KindHTTP, connectors.KindMCP:
+	case connectors.KindHTTP, connectors.KindMCP, connectors.KindGit:
 		return kind, nil
 	default:
-		return "", fmt.Errorf("kind must be \"http\" or \"mcp\"")
+		return "", fmt.Errorf("kind must be \"http\", \"mcp\", or \"git\"")
 	}
 }
 
@@ -1051,8 +1059,11 @@ func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 			label = sanitizeConnectorIndexText(e.DisplayName, maxConnectorIndexDescChars)
 		}
 		urlPart := "$BUDDY_BROKER_URL/c/" + e.Slug
-		if kind == connectors.KindMCP {
+		switch kind {
+		case connectors.KindMCP:
 			urlPart = "$BUDDY_BROKER_URL/mcp/" + e.Slug
+		case connectors.KindGit:
+			urlPart = "$BUDDY_BROKER_URL/git/" + e.Slug
 		}
 		var line string
 		if label != "" {
