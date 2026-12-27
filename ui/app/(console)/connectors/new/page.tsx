@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Separator } from "@/components/ui/separator";
 import { canManageNamespace } from "@/lib/console-access";
 import { getConsoleIdentity } from "@/lib/console-identity";
 import { getSession } from "@/lib/session";
@@ -33,11 +34,12 @@ export default async function NewConnectorPage({ searchParams }: { searchParams:
   );
   return (
     <ConsoleLayout breadcrumb={breadcrumb}>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
           <h1 className="text-3xl font-medium tracking-tight">{catalog ? "Connect app" : "Custom connector"}</h1>
           <p className="text-sm text-muted-foreground">Create the namespace connector, then bind the agents that should use it.</p>
         </header>
+        <Separator />
         <ConnectForm catalogSlug={catalog} namespace={namespace} />
       </div>
     </ConsoleLayout>
