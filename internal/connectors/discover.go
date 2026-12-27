@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -178,9 +179,10 @@ func applyDiscoverAuthQueryAndPath(u *url.URL, secret CredentialSecret) string {
 }
 
 func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, secret CredentialSecret, sessionID string, body []byte) ([]byte, string, error) {
+	secretsToScrub := []string{secret.Value}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New(scrubError(err, secretsToScrub))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -192,7 +194,7 @@ func doMCPPost(ctx context.Context, client *http.Client, endpointURL string, sec
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New(scrubError(err, secretsToScrub))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

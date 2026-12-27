@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -216,6 +218,31 @@ func TestDiscoverToolsRBACAndKindGuard(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("http connector discover-tools status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	// Unauthenticated (CredentialID == "") MCP connector must skip secretResolver check
+	// instead of returning 503/400 "credential resolver unavailable".
+	if _, err := ms.CreateConnector(context.Background(), CreateConnectorInput{
+		ID:          "conn-mcp-noauth",
+		Namespace:   "ns-a",
+		Slug:        "public-mcp",
+		DisplayName: "Public MCP",
+		UpstreamURL: "https://mcp.example.com/v1",
+		Kind:        connectors.KindMCP,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("CreateConnector public-mcp: %v", err)
+	}
+	h.SetDiscoverOptions(connectors.DiscoverOptions{
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			return nil, errors.New("dial failed")
+		},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/connectors/public-mcp/discover-tools", nil).WithContext(ownerCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("no-auth mcp discover-tools status = %d, want 502 (past credential check): %s", w.Code, w.Body.String())
 	}
 }
 

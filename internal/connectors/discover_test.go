@@ -98,3 +98,42 @@ func TestDiscoverToolsLifecycleAndDigest(t *testing.T) {
 	_ = net.Dial
 	_ = fmt.Sprintf
 }
+
+func TestDiscoverToolsScrubsSecretsOnTransportError(t *testing.T) {
+	rawSecret := "tok_super_secret_12345"
+	failDial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		return nil, errors.New("dial failed")
+	}
+
+	cases := []struct {
+		name   string
+		url    string
+		secret CredentialSecret
+	}{
+		{
+			name:   "path_token",
+			url:    "https://mcp.example.com/v1/{token}/endpoint",
+			secret: CredentialSecret{AuthType: AuthPathToken, Value: rawSecret},
+		},
+		{
+			name:   "query",
+			url:    "https://mcp.example.com/v1/endpoint",
+			secret: CredentialSecret{AuthType: AuthQuery, QueryParam: "api_key", Value: rawSecret},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DiscoverTools(context.Background(), Connector{
+				Kind:        KindMCP,
+				UpstreamURL: tc.url,
+			}, tc.secret, DiscoverOptions{DialContext: failDial})
+			if err == nil {
+				t.Fatal("expected error from failing dialer")
+			}
+			if strings.Contains(err.Error(), rawSecret) {
+				t.Fatalf("error leaked raw secret: %v", err)
+			}
+		})
+	}
+}

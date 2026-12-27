@@ -141,9 +141,11 @@ func (m *memConnectorStore) CreateConnector(_ context.Context, in CreateConnecto
 			return nil, store.ErrConflict
 		}
 	}
-	cred, ok := m.creds[in.CredentialID]
-	if !ok || cred.meta.Namespace != in.Namespace {
-		return nil, store.ErrNotFound
+	if in.CredentialID != "" {
+		cred, ok := m.creds[in.CredentialID]
+		if !ok || cred.meta.Namespace != in.Namespace {
+			return nil, store.ErrNotFound
+		}
 	}
 	now := time.Now().UTC()
 	rec := ConnectorRecord{

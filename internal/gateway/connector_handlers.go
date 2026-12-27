@@ -1276,14 +1276,18 @@ func (h *ConnectorHandlers) DiscoverConnectorToolsHandler(w http.ResponseWriter,
 		writeJSONError(w, http.StatusBadRequest, "Tool discovery is only supported for MCP connectors (kind=mcp)")
 		return
 	}
-	if h.secretResolver == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "Connector credential resolver unavailable")
-		return
-	}
-	secret, err := h.secretResolver.ResolveSecret(r.Context(), actor.namespace, conn.CredentialID)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Failed to resolve connector credential")
-		return
+	var secret connectors.CredentialSecret
+	if strings.TrimSpace(conn.CredentialID) != "" {
+		if h.secretResolver == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "Connector credential resolver unavailable")
+			return
+		}
+		var resolveErr error
+		secret, resolveErr = h.secretResolver.ResolveSecret(r.Context(), actor.namespace, conn.CredentialID)
+		if resolveErr != nil {
+			writeJSONError(w, http.StatusBadRequest, "Failed to resolve connector credential")
+			return
+		}
 	}
 	discovered, err := connectors.DiscoverTools(r.Context(), connectors.Connector{
 		ID:           conn.ID,
@@ -1294,7 +1298,7 @@ func (h *ConnectorHandlers) DiscoverConnectorToolsHandler(w http.ResponseWriter,
 		Kind:         conn.Kind,
 	}, secret, h.discoverOpts)
 	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeJSONError(w, http.StatusBadGateway, connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
 		return
 	}
 	tools := make([]apiv1.DiscoveredTool, 0, len(discovered))
