@@ -91,6 +91,10 @@ func (a *connectorStoreAdapter) DeleteConnectorCredential(ctx context.Context, n
 	return mapConnectorError(a.store.DeleteCredential(ctx, namespace, id))
 }
 
+func (a *connectorStoreAdapter) ResolveSecret(ctx context.Context, namespace, credentialID string) (connectors.CredentialSecret, error) {
+	return a.store.ResolveSecret(ctx, namespace, credentialID)
+}
+
 func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.CreateConnectorInput) (*gateway.ConnectorRecord, error) {
 	enabled := in.Enabled
 	rps := 0
@@ -104,6 +108,7 @@ func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.
 		Description:  in.Description,
 		UpstreamURL:  in.UpstreamURL,
 		CredentialID: in.CredentialID,
+		CatalogSlug:  in.CatalogSlug,
 		Enabled:      &enabled,
 		Kind:         in.Kind,
 		Rules:        in.Rules,
@@ -305,6 +310,7 @@ func toGatewayConnectorRecord(c *connectors.Connector) *gateway.ConnectorRecord 
 		Description:  c.Description,
 		UpstreamURL:  c.UpstreamURL,
 		CredentialID: c.CredentialID,
+		CatalogSlug:  c.CatalogSlug,
 		Kind:         c.Kind,
 		Rules:        c.Rules,
 		AllowedTools: c.AllowedTools,

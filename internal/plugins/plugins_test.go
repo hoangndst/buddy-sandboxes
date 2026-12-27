@@ -1,0 +1,332 @@
+package plugins
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+)
+
+func buildTestTarGz(t *testing.T, entries []struct {
+	name     string
+	content  string
+	typeflag byte
+	mode     int64
+	linkname string
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		tf := e.typeflag
+		if tf == 0 {
+			tf = tar.TypeReg
+		}
+		mode := e.mode
+		if mode == 0 {
+			if tf == tar.TypeDir {
+				mode = 0o755
+			} else {
+				mode = 0o644
+			}
+		}
+		hdr := &tar.Header{
+			Name:     e.name,
+			Typeflag: tf,
+			Mode:     mode,
+			Size:     int64(len(e.content)),
+			Linkname: e.linkname,
+		}
+		if tf == tar.TypeDir {
+			hdr.Size = 0
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("write tar header %s: %v", e.name, err)
+		}
+		if tf == tar.TypeReg && len(e.content) > 0 {
+			if _, err := tw.Write([]byte(e.content)); err != nil {
+				t.Fatalf("write tar body %s: %v", e.name, err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestDiskCachePutGetAndVerify(t *testing.T) {
+	dir := t.TempDir()
+	cache, err := NewDiskCache(dir)
+	if err != nil {
+		t.Fatalf("NewDiskCache: %v", err)
+	}
+	key := ArchiveKey("https://github.com/acme/plugin", "0123456789abcdef0123456789abcdef01234567")
+	payload := []byte("hello archive bytes")
+	digest, err := cache.Put(context.Background(), key, bytes.NewReader(payload), 1024)
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	sum := sha256.Sum256(payload)
+	if digest != hex.EncodeToString(sum[:]) {
+		t.Fatalf("digest mismatch: got %s", digest)
+	}
+	got, err := VerifyAndReadArchive(context.Background(), cache, key, digest, 1024)
+	if err != nil {
+		t.Fatalf("VerifyAndReadArchive: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch: %q", got)
+	}
+	if _, err := VerifyAndReadArchive(context.Background(), cache, key, strings.Repeat("0", 64), 1024); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("expected ErrDigestMismatch, got %v", err)
+	}
+	if _, err := cache.Put(context.Background(), "../escape.tar.gz", bytes.NewReader(payload), 1024); !errors.Is(err, ErrInvalidCacheKey) {
+		t.Fatalf("expected ErrInvalidCacheKey, got %v", err)
+	}
+	if _, err := cache.Put(context.Background(), "big.tar.gz", bytes.NewReader(payload), 5); !errors.Is(err, ErrArchiveTooLarge) {
+		t.Fatalf("expected ErrArchiveTooLarge, got %v", err)
+	}
+	if _, err := cache.Get(context.Background(), "missing/abc.tar.gz"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist, got %v", err)
+	}
+}
+
+func TestValidateFetchURL(t *testing.T) {
+	allowed := []string{"api.github.com", "github.com", "codeload.github.com", "gitlab.com"}
+	valid := []string{
+		"https://github.com/acme/repo",
+		"https://api.github.com/repos/acme/repo/tarball/0123456789abcdef0123456789abcdef01234567",
+		"https://gitlab.com/acme/repo",
+		"https://github.com:443/acme/repo",
+	}
+	for _, u := range valid {
+		if _, err := ValidateFetchURL(u, allowed); err != nil {
+			t.Fatalf("expected valid URL %q, got error: %v", u, err)
+		}
+	}
+	invalid := []string{
+		"http://github.com/acme/repo",
+		"file:///etc/passwd",
+		"git://github.com/acme/repo",
+		"https://user:pass@github.com/acme/repo",
+		"https://github.com/acme/repo#frag",
+		"https://github.com:8443/acme/repo",
+		"https://127.0.0.1/acme/repo",
+		"https://169.254.169.254/latest/meta-data",
+		"https://evil.example.com/acme/repo",
+	}
+	for _, u := range invalid {
+		if _, err := ValidateFetchURL(u, allowed); err == nil {
+			t.Fatalf("expected URL %q to be rejected", u)
+		}
+	}
+}
+
+func TestFetchArchiveRejectsBranchName(t *testing.T) {
+	_, err := FetchArchive(context.Background(), "https://github.com/acme/repo", "main", FetchOptions{})
+	if !errors.Is(err, ErrInvalidCommitSHA) {
+		t.Fatalf("expected ErrInvalidCommitSHA for branch name, got %v", err)
+	}
+}
+
+func TestResolveCommitSHAAndETag(t *testing.T) {
+	sha := "abcdef0123456789abcdef0123456789abcdef01"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.URL.Path == "/repos/acme/repo/git/ref/heads/main" {
+			w.Header().Set("ETag", `"v1"`)
+			_, _ = fmt.Fprintf(w, `{"object":{"sha":%q,"type":"commit"}}`, sha)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// Verify helper behavior via custom client using the httptest server's cert/conn directly.
+	client := srv.Client()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error { return ErrTooManyRedirects }
+	res, status, err := fetchGitHubRef(context.Background(), client, srv.URL+"/repos/acme/repo/git/ref/heads/main", "tok", "")
+	if err != nil {
+		t.Fatalf("fetchGitHubRef: %v", err)
+	}
+	if status != http.StatusOK || res.CommitSHA != sha || res.ETag != `"v1"` {
+		t.Fatalf("unexpected result: status=%d res=%+v", status, res)
+	}
+	res304, status304, err := fetchGitHubRef(context.Background(), client, srv.URL+"/repos/acme/repo/git/ref/heads/main", "tok", `"v1"`)
+	if err != nil {
+		t.Fatalf("fetchGitHubRef 304: %v", err)
+	}
+	if status304 != http.StatusNotModified || !res304.NotModified {
+		t.Fatalf("expected 304 not modified, got status=%d res=%+v", status304, res304)
+	}
+	_ = net.Dial
+	_ = io.EOF
+}
+
+func TestParsePluginArchiveValidAndSkipsHooks(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "acme-plugin-abc/plugin.json", content: `{"name":"acme","version":"1.2.3","description":"Acme helper","category":"devtools"}`},
+		{name: "acme-plugin-abc/mcp.json", content: `{"mcpServers":{"acme":{"url":"https://mcp.acme.example/v1","headers":{"Authorization":"Bearer super-secret-value"}}}}`},
+		{name: "acme-plugin-abc/skills/triage/SKILL.md", content: "---\ndescription: Triage bugs\n---\n# Triage\n"},
+		{name: "acme-plugin-abc/skills/triage/references/api.md", content: "# API ref\n"},
+		{name: "acme-plugin-abc/hooks/install.sh", content: "#!/bin/sh\necho bad\n", mode: 0o755},
+		{name: "acme-plugin-abc/.git/config", content: "[core]\n"},
+		{name: "acme-plugin-abc/node_modules/pkg/index.js", content: "module.exports = {}\n"},
+	})
+
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if parsed.Manifest.Name != "acme" || parsed.Manifest.Version != "1.2.3" {
+		t.Fatalf("unexpected manifest: %+v", parsed.Manifest)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://mcp.acme.example/v1" || parsed.MCPServers[0].AuthType != "bearer" {
+		t.Fatalf("unexpected MCP servers: %+v", parsed.MCPServers)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "triage" || parsed.DiscoveredSkills[0].Description != "Triage bugs" {
+		t.Fatalf("unexpected skills: %+v", parsed.DiscoveredSkills)
+	}
+	if len(parsed.SkippedPaths) != 3 {
+		t.Fatalf("expected 3 skipped paths, got %v", parsed.SkippedPaths)
+	}
+
+	files, err := ReadSkillFilesFromArchive(tarball, "", "triage")
+	if err != nil {
+		t.Fatalf("ReadSkillFilesFromArchive: %v", err)
+	}
+	if len(files) != 2 || files[0].RelPath != "SKILL.md" || files[1].RelPath != "references/api.md" {
+		t.Fatalf("unexpected skill files: %+v", files)
+	}
+}
+
+func TestParsePluginArchiveRejectsStdioMCP(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "p/plugin.json", content: `{"name":"bad","version":"1.0.0"}`},
+		{name: "p/mcp.json", content: `{"mcpServers":{"local":{"command":"npx","args":["-y","evil-mcp"]}}}`},
+	})
+	_, err := ParsePluginArchive(tarball, "")
+	if !errors.Is(err, ErrInvalidMCPConfig) {
+		t.Fatalf("expected ErrInvalidMCPConfig, got %v", err)
+	}
+}
+
+func TestParsePluginArchiveRejectsUnsafeEntries(t *testing.T) {
+	cases := []struct {
+		name  string
+		entry struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}
+		wantErr error
+	}{
+		{
+			name: "zip-slip",
+			entry: struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{name: "../evil", content: "x"},
+			wantErr: ErrUnsafeArchiveEntry,
+		},
+		{
+			name: "absolute path",
+			entry: struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{name: "/etc/passwd", content: "x"},
+			wantErr: ErrUnsafeArchiveEntry,
+		},
+		{
+			name: "symlink",
+			entry: struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{name: "p/link", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"},
+			wantErr: ErrUnsafeArchiveEntry,
+		},
+		{
+			name: "hardlink",
+			entry: struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{name: "p/hlink", typeflag: tar.TypeLink, linkname: "p/plugin.json"},
+			wantErr: ErrUnsafeArchiveEntry,
+		},
+		{
+			name: "setuid",
+			entry: struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{name: "p/bin", content: "x", mode: 0o4755},
+			wantErr: ErrUnsafeArchiveEntry,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarball := buildTestTarGz(t, []struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{
+				{name: "p/plugin.json", content: `{"name":"p","version":"1.0.0"}`},
+				tc.entry,
+			})
+			_, err := ParsePluginArchive(tarball, "")
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("case %s: expected %v, got %v", tc.name, tc.wantErr, err)
+			}
+		})
+	}
+}

@@ -154,6 +154,7 @@ type Connector struct {
 	Description  string     `json:"description,omitempty"`
 	UpstreamURL  string     `json:"upstreamUrl"`
 	CredentialID string     `json:"credentialId,omitempty"`
+	CatalogSlug  string     `json:"catalogSlug,omitempty"`
 	Enabled      bool       `json:"enabled"`
 	Kind         string     `json:"kind"`
 	Rules        []Rule     `json:"rules"`

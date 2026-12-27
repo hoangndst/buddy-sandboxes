@@ -156,6 +156,22 @@ type RunPlan struct {
 	TimeoutSeconds             int
 	VerificationTimeoutSeconds int
 	Env                        map[string]string
+	AgentID                    string
+	BoundConnectorSlugs        []string
+	SkillsTargetDir            string
+}
+
+// SkillsTargetDirForHarness returns the harness-native workspace directory where
+// buddy-runner syncs buddy-* staged skills before launch, or empty if unsupported.
+func SkillsTargetDirForHarness(harnessType string) string {
+	switch CanonicalHarnessID(harnessType) {
+	case "claude-code":
+		return "/workspace/.claude/skills"
+	case "codex", "opencode", "gemini", "grok", "cursor", "cline", "hermes":
+		return "/workspace/.agents/skills"
+	default:
+		return ""
+	}
 }
 
 // SetProviderEnv updates the control-plane ProviderEnv on TaskJSON without exposing it to user Env sanitization.

@@ -312,6 +312,28 @@ Register a remote Streamable HTTP MCP server by setting `kind: "mcp"` and declar
 - `DELETE /mcp/<slug>`: requires an owned `Mcp-Session-Id`, forwards termination upstream, and revokes the session row in PostgreSQL across all gateway replicas.
 - `Mcp-Session-Id` values are stored as SHA-256 hashes in `connector_mcp_sessions` scoped to `(execution_key, connector_id)` and swept periodically by `buddy-api`.
 
+## Connector Catalog, Plugin Bundles, and Tool Discovery
+
+Platform admins manage secret-free connector templates under `/api/v1/admin/connector-catalog`, and any authenticated user can browse enabled templates under `/api/v1/connector-catalog`:
+
+- `GET /api/v1/connector-catalog` (optional `?category=` filter) and `GET /api/v1/connector-catalog/{slug}`.
+- `POST /api/v1/admin/connector-catalog`, `PATCH /api/v1/admin/connector-catalog/{slug}`, and `DELETE /api/v1/admin/connector-catalog/{slug}`. Deleting a template leaves existing connectors running (`catalog_slug` is set to `NULL`).
+- `POST /api/v1/admin/connector-catalog/import` imports a declarative Git plugin bundle (`plugin.json`, optional `mcp.json`, and `skills/*/SKILL.md`). Pass either a full lowercase 40-character `commitSha` or a `ref` that `buddy-api` resolves to an immutable SHA before downloading the tarball. Executable hooks (`hooks/**`), `.git/**`, and `node_modules/**` are skipped; stdio MCP entries (`command`/`args`) are rejected; hardcoded secret header values are stripped.
+- `POST /api/v1/admin/connector-catalog/{slug}/sync` checks for a newer commit SHA using conditional `ETag` requests and refreshes the cached archive only when the SHA changes.
+- `POST /api/v1/connectors/{slug}/discover-tools` (namespace `owner` or `admin` only, `kind: "mcp"`) runs an ephemeral `initialize`, `tools/list`, and `DELETE` sequence using the connector's decrypted credential. It returns each tool's full `description`, `inputSchema`, untrusted annotations as UI labels only, and a SHA-256 `schemaDigest`. Discovery never modifies `allowedTools`.
+
+When fetching plugin archives, `buddy-api` enforces HTTPS on port 443, `BUDDY_PLUGIN_ALLOWED_HOSTS` (default `api.github.com,github.com,codeload.github.com,gitlab.com`), IP pinning on every redirect hop (max 3 redirects, 30s timeout), and strict tarball extraction limits (`16 MiB` compressed, `64 MiB` uncompressed, `1 MiB` per file, `512` files, depth `8`, no symlinks/hardlinks/devices/setuid). Verified archives are stored on disk under `BUDDY_PLUGIN_CACHE_DIR`.
+
+## Scoped Skills and Harness Sync
+
+Skills default to `defaultForNamespace: false` (no backfill for existing rows). On every task execution and warm-thread turn, `buddy-api` delivers the deduplicated union of enabled skills matching:
+
+1. Explicit bindings in `agent_skills` (`GET/PUT/DELETE /api/v1/agents/{id}/skills[/{skillId}]`).
+2. Skills whose `connectorSlug` matches a connector bound to the current run.
+3. Opt-in namespace defaults (`defaultForNamespace: true`).
+
+Precedence for name collisions is explicit `agent_skills` > `connectorSlug` > `defaultForNamespace`. Skills are staged into `/run/buddy/skills/buddy-<name>/SKILL.md` (with `manifest.json` keeping the unprefixed `name`), and `BUDDY_SKILLS_TARGET_DIR` is set to `/workspace/.claude/skills` for Claude Code and `/workspace/.agents/skills` for Codex, OpenCode, Gemini, Grok, Cursor, Cline, and Hermes so `buddy-runner` replaces only `buddy-*` entries on each turn.
+
 ## Current Limitations
 
 - **No GraphQL operation filtering**: HTTP policy rules match on HTTP method and path pattern only. For GraphQL connectors such as Linear (`/graphql`), the gateway cannot distinguish queries from mutations inside the request body.
