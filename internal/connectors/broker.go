@@ -195,7 +195,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	copyResponseHeaders(w.Header(), resp.Header)
+	copyResponseHeaders(w.Header(), resp.Header, secretsToScrub)
 	if shouldScrubErrorResponse(resp.StatusCode, authType, secretsToScrub) {
 		if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
 			w.Header().Del("Content-Encoding")
@@ -581,7 +581,7 @@ func copyAllowedHeaders(dst, src http.Header) {
 	}
 }
 
-func copyResponseHeaders(dst, src http.Header) {
+func copyResponseHeaders(dst, src http.Header, secretsToScrub []string) {
 	for k, vals := range src {
 		lower := strings.ToLower(k)
 		switch lower {
@@ -590,6 +590,9 @@ func copyResponseHeaders(dst, src http.Header) {
 			continue
 		}
 		for _, v := range vals {
+			if len(secretsToScrub) > 0 {
+				v = ScrubSecrets(v, secretsToScrub)
+			}
 			dst.Add(k, v)
 		}
 	}

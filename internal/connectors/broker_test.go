@@ -828,8 +828,8 @@ func TestBrokerCompressedErrorBodyFailClosed(t *testing.T) {
 				},
 			})
 
-			req := httptest.NewRequest(http.MethodGet, "/c/svc/check", nil)
-			req.RequestURI = "/c/svc/check"
+			req := httptest.NewRequest(http.MethodGet, "/c/svc/redirect", nil)
+			req.RequestURI = "/c/svc/redirect"
 			req.Header.Set("Accept-Encoding", "gzip, br")
 			rec := httptest.NewRecorder()
 			broker.ServeHTTP(rec, req)
@@ -865,5 +865,108 @@ func TestScrubSecretsEncodedVariants(t *testing.T) {
 		if strings.Contains(got, needle) {
 			t.Fatalf("secret form %q leaked in %q", needle, got)
 		}
+	}
+}
+
+func TestBrokerResponseHeaderSecretScrubbing(t *testing.T) {
+	const rawSecret = "123456:ABC/redirect-secret"
+	escapedPath := url.PathEscape(rawSecret)
+	escapedQuery := url.QueryEscape(rawSecret)
+
+	for _, tc := range []struct {
+		name       string
+		authType   string
+		upURL      string
+		queryParam string
+		statusCode int
+		headers    http.Header
+	}{
+		{
+			name:       "path_token_302_location",
+			authType:   AuthPathToken,
+			upURL:      "https://api.telegram.org/bot{token}",
+			statusCode: http.StatusFound,
+			headers: http.Header{
+				"Location":         []string{"https://api.telegram.org/bot" + rawSecret + "/getMe/", "https://api.telegram.org/bot" + escapedPath + "/getMe/"},
+				"Content-Location": []string{"/bot" + escapedPath + "/getMe/"},
+				"X-Upstream-Echo":  []string{"token=" + rawSecret},
+			},
+		},
+		{
+			name:       "query_302_location",
+			authType:   AuthQuery,
+			upURL:      "https://api.example.com",
+			queryParam: "api_key",
+			statusCode: http.StatusFound,
+			headers: http.Header{
+				"Location": []string{"https://api.example.com/v1/items/?api_key=" + escapedQuery},
+				"Link":     []string{"<https://api.example.com/v1/next?api_key=" + rawSecret + ">; rel=\"next\""},
+			},
+		},
+		{
+			name:       "path_token_400_header",
+			authType:   AuthPathToken,
+			upURL:      "https://api.telegram.org/bot{token}",
+			statusCode: http.StatusBadRequest,
+			headers: http.Header{
+				"Content-Location": []string{"https://api.telegram.org/bot" + escapedPath + "/bad"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := NewBroker(BrokerConfig{
+				Authenticator: fakeAuth{cap: Capability{ID: "cap1", Namespace: "ns1"}},
+				Resolver: fakeResolver{
+					conn: Connector{
+						ID:           "c1",
+						Namespace:    "ns1",
+						Slug:         "svc",
+						UpstreamURL:  tc.upURL,
+						CredentialID: "cred1",
+						Enabled:      true,
+						Rules:        []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+					},
+					binding: Binding{
+						ID:          "b1",
+						Namespace:   "ns1",
+						ConnectorID: "c1",
+						Enabled:     true,
+						Rules:       []Rule{{Methods: []string{"GET"}, PathPattern: "/**", Effect: EffectAllow}},
+					},
+				},
+				Secrets: fakeSecrets{secret: CredentialSecret{AuthType: tc.authType, QueryParam: tc.queryParam, Value: rawSecret}},
+				Audit:   &fakeAudit{},
+				TransportFactory: func(string) http.RoundTripper {
+					return roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: tc.statusCode,
+							Header:     tc.headers.Clone(),
+							Body:       io.NopCloser(strings.NewReader("ok")),
+						}, nil
+					})
+				},
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/c/svc/redirect", nil)
+			req.RequestURI = "/c/svc/redirect"
+			rec := httptest.NewRecorder()
+			broker.ServeHTTP(rec, req)
+
+			if rec.Code != tc.statusCode {
+				t.Fatalf("got status %d, want %d", rec.Code, tc.statusCode)
+			}
+			for headerName, vals := range rec.Header() {
+				for _, val := range vals {
+					for _, needle := range []string{rawSecret, escapedPath, escapedQuery} {
+						if strings.Contains(val, needle) {
+							t.Fatalf("header %s leaked secret form %q: %q", headerName, needle, val)
+						}
+					}
+					if !strings.Contains(val, scrubbedMarker) {
+						t.Fatalf("header %s missing redaction marker: %q", headerName, val)
+					}
+				}
+			}
+		})
 	}
 }
