@@ -30,6 +30,9 @@ const (
 // ConnectorRule aliases connectors.Rule so gateway and broker share one policy schema.
 type ConnectorRule = connectors.Rule
 
+// ConnectorToolRule aliases connectors.ToolRule so gateway and broker share one tool policy schema.
+type ConnectorToolRule = connectors.ToolRule
+
 // ConnectorCredentialRecord represents connector credential metadata returned by the store.
 // Raw secret values and ciphertext are intentionally excluded.
 type ConnectorCredentialRecord struct {
@@ -81,7 +84,9 @@ type ConnectorRecord struct {
 	Description  string
 	UpstreamURL  string
 	CredentialID string
+	Kind         string
 	Rules        []ConnectorRule
+	AllowedTools []ConnectorToolRule
 	Enabled      bool
 	RateLimitRPS *int
 	CreatedBy    string
@@ -99,7 +104,9 @@ type CreateConnectorInput struct {
 	Description  string
 	UpstreamURL  string
 	CredentialID string
+	Kind         string
 	Rules        []ConnectorRule
+	AllowedTools []ConnectorToolRule
 	Enabled      bool
 	RateLimitRPS *int
 	ActorUserID  string
@@ -111,7 +118,9 @@ type UpdateConnectorInput struct {
 	Description  *string
 	UpstreamURL  *string
 	CredentialID *string
+	Kind         *string
 	Rules        *[]ConnectorRule
+	AllowedTools *[]ConnectorToolRule
 	Enabled      *bool
 	RateLimitRPS *int
 	ActorUserID  string
@@ -126,6 +135,7 @@ type ConnectorBindingRecord struct {
 	TargetType    string
 	TargetID      string
 	Rules         []ConnectorRule
+	AllowedTools  []ConnectorToolRule
 	CreatedBy     string
 	CreatedAt     time.Time
 }
@@ -139,6 +149,7 @@ type CreateConnectorBindingInput struct {
 	TargetType    string
 	TargetID      string
 	Rules         []ConnectorRule
+	AllowedTools  []ConnectorToolRule
 	ActorUserID   string
 }
 
@@ -241,43 +252,49 @@ type ListConnectorCredentialsResponse struct {
 
 // ConnectorResponse is the public JSON view of a declarative connector.
 type ConnectorResponse struct {
-	ID           string          `json:"id"`
-	Namespace    string          `json:"namespace"`
-	Slug         string          `json:"slug"`
-	DisplayName  string          `json:"displayName,omitempty"`
-	Description  string          `json:"description,omitempty"`
-	UpstreamURL  string          `json:"upstreamUrl"`
-	CredentialID string          `json:"credentialId"`
-	Rules        []ConnectorRule `json:"rules"`
-	Enabled      bool            `json:"enabled"`
-	RateLimitRPS *int            `json:"rateLimitRps,omitempty"`
-	CreatedBy    string          `json:"createdBy,omitempty"`
-	UpdatedBy    string          `json:"updatedBy,omitempty"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
+	ID           string              `json:"id"`
+	Namespace    string              `json:"namespace"`
+	Slug         string              `json:"slug"`
+	DisplayName  string              `json:"displayName,omitempty"`
+	Description  string              `json:"description,omitempty"`
+	UpstreamURL  string              `json:"upstreamUrl"`
+	CredentialID string              `json:"credentialId"`
+	Kind         string              `json:"kind"`
+	Rules        []ConnectorRule     `json:"rules"`
+	AllowedTools []ConnectorToolRule `json:"allowedTools"`
+	Enabled      bool                `json:"enabled"`
+	RateLimitRPS *int                `json:"rateLimitRps,omitempty"`
+	CreatedBy    string              `json:"createdBy,omitempty"`
+	UpdatedBy    string              `json:"updatedBy,omitempty"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
 }
 
 // CreateConnectorRequest is the payload for POST /api/v1/connectors.
 type CreateConnectorRequest struct {
-	Slug         string          `json:"slug"`
-	DisplayName  string          `json:"displayName,omitempty"`
-	Description  string          `json:"description,omitempty"`
-	UpstreamURL  string          `json:"upstreamUrl"`
-	CredentialID string          `json:"credentialId"`
-	Rules        []ConnectorRule `json:"rules"`
-	Enabled      *bool           `json:"enabled,omitempty"`
-	RateLimitRPS *int            `json:"rateLimitRps,omitempty"`
+	Slug         string              `json:"slug"`
+	DisplayName  string              `json:"displayName,omitempty"`
+	Description  string              `json:"description,omitempty"`
+	UpstreamURL  string              `json:"upstreamUrl"`
+	CredentialID string              `json:"credentialId"`
+	Kind         string              `json:"kind,omitempty"`
+	Rules        []ConnectorRule     `json:"rules,omitempty"`
+	AllowedTools []ConnectorToolRule `json:"allowedTools,omitempty"`
+	Enabled      *bool               `json:"enabled,omitempty"`
+	RateLimitRPS *int                `json:"rateLimitRps,omitempty"`
 }
 
 // UpdateConnectorRequest is the payload for PATCH /api/v1/connectors/{slug}.
 type UpdateConnectorRequest struct {
-	DisplayName  *string          `json:"displayName,omitempty"`
-	Description  *string          `json:"description,omitempty"`
-	UpstreamURL  *string          `json:"upstreamUrl,omitempty"`
-	CredentialID *string          `json:"credentialId,omitempty"`
-	Rules        *[]ConnectorRule `json:"rules,omitempty"`
-	Enabled      *bool            `json:"enabled,omitempty"`
-	RateLimitRPS *int             `json:"rateLimitRps,omitempty"`
+	DisplayName  *string              `json:"displayName,omitempty"`
+	Description  *string              `json:"description,omitempty"`
+	UpstreamURL  *string              `json:"upstreamUrl,omitempty"`
+	CredentialID *string              `json:"credentialId,omitempty"`
+	Kind         *string              `json:"kind,omitempty"`
+	Rules        *[]ConnectorRule     `json:"rules,omitempty"`
+	AllowedTools *[]ConnectorToolRule `json:"allowedTools,omitempty"`
+	Enabled      *bool                `json:"enabled,omitempty"`
+	RateLimitRPS *int                 `json:"rateLimitRps,omitempty"`
 }
 
 // ListConnectorsResponse wraps connector list responses.
@@ -287,24 +304,26 @@ type ListConnectorsResponse struct {
 
 // ConnectorBindingResponse is the public JSON view of a connector binding.
 type ConnectorBindingResponse struct {
-	ID            string          `json:"id"`
-	Namespace     string          `json:"namespace"`
-	ConnectorID   string          `json:"connectorId"`
-	ConnectorSlug string          `json:"connectorSlug"`
-	TargetType    string          `json:"targetType"`
-	TargetID      string          `json:"targetId"`
-	Rules         []ConnectorRule `json:"rules"`
-	CreatedBy     string          `json:"createdBy,omitempty"`
-	CreatedAt     time.Time       `json:"createdAt"`
+	ID            string              `json:"id"`
+	Namespace     string              `json:"namespace"`
+	ConnectorID   string              `json:"connectorId"`
+	ConnectorSlug string              `json:"connectorSlug"`
+	TargetType    string              `json:"targetType"`
+	TargetID      string              `json:"targetId"`
+	Rules         []ConnectorRule     `json:"rules"`
+	AllowedTools  []ConnectorToolRule `json:"allowedTools"`
+	CreatedBy     string              `json:"createdBy,omitempty"`
+	CreatedAt     time.Time           `json:"createdAt"`
 }
 
 // CreateConnectorBindingRequest is the payload for POST /api/v1/connector-bindings.
 type CreateConnectorBindingRequest struct {
-	ConnectorID   string          `json:"connectorId,omitempty"`
-	ConnectorSlug string          `json:"connectorSlug,omitempty"`
-	TargetType    string          `json:"targetType"`
-	TargetID      string          `json:"targetId"`
-	Rules         []ConnectorRule `json:"rules,omitempty"`
+	ConnectorID   string              `json:"connectorId,omitempty"`
+	ConnectorSlug string              `json:"connectorSlug,omitempty"`
+	TargetType    string              `json:"targetType"`
+	TargetID      string              `json:"targetId"`
+	Rules         []ConnectorRule     `json:"rules,omitempty"`
+	AllowedTools  []ConnectorToolRule `json:"allowedTools,omitempty"`
 }
 
 // ListConnectorBindingsResponse wraps connector binding list responses.
@@ -595,6 +614,10 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 	req.Description = strings.TrimSpace(req.Description)
 	req.UpstreamURL = strings.TrimSpace(req.UpstreamURL)
 	req.CredentialID = strings.TrimSpace(req.CredentialID)
+	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
+	if req.Kind == "" {
+		req.Kind = connectors.KindHTTP
+	}
 
 	if err := validateConnectorCreate(req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -613,7 +636,9 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 		Description:  req.Description,
 		UpstreamURL:  req.UpstreamURL,
 		CredentialID: req.CredentialID,
+		Kind:         req.Kind,
 		Rules:        cloneConnectorRules(req.Rules),
+		AllowedTools: cloneConnectorToolRules(req.AllowedTools),
 		Enabled:      enabled,
 		RateLimitRPS: req.RateLimitRPS,
 		ActorUserID:  actor.principalID,
@@ -701,12 +726,19 @@ func (h *ConnectorHandlers) UpdateConnectorHandler(w http.ResponseWriter, r *htt
 		cp := cloneConnectorRules(*req.Rules)
 		rules = &cp
 	}
+	var allowedTools *[]ConnectorToolRule
+	if req.AllowedTools != nil {
+		cp := cloneConnectorToolRules(*req.AllowedTools)
+		allowedTools = &cp
+	}
 	updated, err := cs.UpdateConnector(r.Context(), actor.namespace, slug, UpdateConnectorInput{
 		DisplayName:  req.DisplayName,
 		Description:  req.Description,
 		UpstreamURL:  req.UpstreamURL,
 		CredentialID: req.CredentialID,
+		Kind:         req.Kind,
 		Rules:        rules,
+		AllowedTools: allowedTools,
 		Enabled:      req.Enabled,
 		RateLimitRPS: req.RateLimitRPS,
 		ActorUserID:  actor.principalID,
@@ -772,6 +804,7 @@ func (h *ConnectorHandlers) CreateBindingHandler(w http.ResponseWriter, r *http.
 		TargetType:    req.TargetType,
 		TargetID:      req.TargetID,
 		Rules:         cloneConnectorRules(req.Rules),
+		AllowedTools:  cloneConnectorToolRules(req.AllowedTools),
 		ActorUserID:   actor.principalID,
 	})
 	if err != nil {
@@ -965,10 +998,16 @@ func validateConnectorCreate(req CreateConnectorRequest) error {
 	if req.CredentialID == "" {
 		return errors.New("credentialId is required")
 	}
+	if err := connectors.ValidateKind(req.Kind); err != nil {
+		return err
+	}
 	if req.RateLimitRPS != nil && *req.RateLimitRPS < 0 {
 		return errors.New("rateLimitRps must be non-negative")
 	}
-	return connectors.ValidateRules(req.Rules)
+	if err := connectors.ValidateRules(req.Rules); err != nil {
+		return err
+	}
+	return connectors.ValidateToolRules(req.AllowedTools)
 }
 
 func validateConnectorUpdate(req *UpdateConnectorRequest) error {
@@ -994,11 +1033,25 @@ func validateConnectorUpdate(req *UpdateConnectorRequest) error {
 		}
 		req.CredentialID = &v
 	}
+	if req.Kind != nil {
+		v := strings.ToLower(strings.TrimSpace(*req.Kind))
+		if err := connectors.ValidateKind(v); err != nil {
+			return err
+		}
+		req.Kind = &v
+	}
 	if req.RateLimitRPS != nil && *req.RateLimitRPS < 0 {
 		return errors.New("rateLimitRps must be non-negative")
 	}
 	if req.Rules != nil {
-		return connectors.ValidateRules(*req.Rules)
+		if err := connectors.ValidateRules(*req.Rules); err != nil {
+			return err
+		}
+	}
+	if req.AllowedTools != nil {
+		if err := connectors.ValidateToolRules(*req.AllowedTools); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1018,7 +1071,10 @@ func validateConnectorBindingCreate(req CreateConnectorBindingRequest) error {
 	if req.TargetID == "" {
 		return errors.New("targetId is required")
 	}
-	return connectors.ValidateRules(req.Rules)
+	if err := connectors.ValidateRules(req.Rules); err != nil {
+		return err
+	}
+	return connectors.ValidateToolRules(req.AllowedTools)
 }
 
 func cloneConnectorRules(rules []ConnectorRule) []ConnectorRule {
@@ -1037,6 +1093,15 @@ func cloneConnectorRules(rules []ConnectorRule) []ConnectorRule {
 			Effect:      r.Effect,
 		}
 	}
+	return out
+}
+
+func cloneConnectorToolRules(rules []ConnectorToolRule) []ConnectorToolRule {
+	if rules == nil {
+		return []ConnectorToolRule{}
+	}
+	out := make([]ConnectorToolRule, len(rules))
+	copy(out, rules)
 	return out
 }
 
@@ -1059,6 +1124,10 @@ func connectorCredentialToResponse(c *ConnectorCredentialRecord) ConnectorCreden
 }
 
 func connectorToResponse(c *ConnectorRecord) ConnectorResponse {
+	kind := c.Kind
+	if kind == "" {
+		kind = connectors.KindHTTP
+	}
 	return ConnectorResponse{
 		ID:           c.ID,
 		Namespace:    c.Namespace,
@@ -1067,7 +1136,9 @@ func connectorToResponse(c *ConnectorRecord) ConnectorResponse {
 		Description:  c.Description,
 		UpstreamURL:  c.UpstreamURL,
 		CredentialID: c.CredentialID,
+		Kind:         kind,
 		Rules:        cloneConnectorRules(c.Rules),
+		AllowedTools: cloneConnectorToolRules(c.AllowedTools),
 		Enabled:      c.Enabled,
 		RateLimitRPS: c.RateLimitRPS,
 		CreatedBy:    c.CreatedBy,
@@ -1086,6 +1157,7 @@ func connectorBindingToResponse(b *ConnectorBindingRecord) ConnectorBindingRespo
 		TargetType:    b.TargetType,
 		TargetID:      b.TargetID,
 		Rules:         cloneConnectorRules(b.Rules),
+		AllowedTools:  cloneConnectorToolRules(b.AllowedTools),
 		CreatedBy:     b.CreatedBy,
 		CreatedAt:     b.CreatedAt,
 	}

@@ -193,6 +193,7 @@ type ConnectorCapabilityLifecycle interface {
 	RevokeCapability(ctx context.Context, tokenHash []byte) error
 	RevokeSandboxCapabilities(ctx context.Context, namespace, sandboxName, creationID string) error
 	SweepExpiredCapabilities(ctx context.Context) (int64, error)
+	SweepExpiredMCPSessions(ctx context.Context) (int64, error)
 }
 
 const (
@@ -774,6 +775,9 @@ func (d *TaskDispatcher) sweepConnectorCapabilities(ctx context.Context) {
 	}
 	if _, err := cs.SweepExpiredCapabilities(ctx); err != nil {
 		slog.Warn("failed to sweep expired connector capabilities", "error", err)
+	}
+	if _, err := cs.SweepExpiredMCPSessions(ctx); err != nil {
+		slog.Warn("failed to sweep expired mcp sessions", "error", err)
 	}
 }
 

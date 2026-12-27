@@ -105,7 +105,9 @@ func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.
 		UpstreamURL:  in.UpstreamURL,
 		CredentialID: in.CredentialID,
 		Enabled:      &enabled,
+		Kind:         in.Kind,
 		Rules:        in.Rules,
+		AllowedTools: in.AllowedTools,
 		RateLimitRPS: rps,
 		CreatedBy:    in.ActorUserID,
 	})
@@ -144,7 +146,9 @@ func (a *connectorStoreAdapter) UpdateConnector(ctx context.Context, namespace, 
 		UpstreamURL:  in.UpstreamURL,
 		CredentialID: in.CredentialID,
 		Enabled:      in.Enabled,
+		Kind:         in.Kind,
 		Rules:        in.Rules,
+		AllowedTools: in.AllowedTools,
 		RateLimitRPS: in.RateLimitRPS,
 		UpdatedBy:    in.ActorUserID,
 	})
@@ -174,12 +178,13 @@ func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in g
 		}
 	}
 	b, err := a.store.CreateBinding(ctx, connectors.CreateBindingInput{
-		Namespace:   in.Namespace,
-		ConnectorID: connectorID,
-		TargetType:  in.TargetType,
-		TargetID:    in.TargetID,
-		Rules:       in.Rules,
-		CreatedBy:   in.ActorUserID,
+		Namespace:    in.Namespace,
+		ConnectorID:  connectorID,
+		TargetType:   in.TargetType,
+		TargetID:     in.TargetID,
+		Rules:        in.Rules,
+		AllowedTools: in.AllowedTools,
+		CreatedBy:    in.ActorUserID,
 	})
 	if err != nil {
 		return nil, mapConnectorError(err)
@@ -192,6 +197,7 @@ func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in g
 		TargetType:    b.TargetType,
 		TargetID:      b.TargetID,
 		Rules:         b.Rules,
+		AllowedTools:  b.AllowedTools,
 		CreatedBy:     b.CreatedBy,
 		CreatedAt:     b.CreatedAt,
 	}, nil
@@ -218,6 +224,7 @@ func (a *connectorStoreAdapter) ListConnectorBindings(ctx context.Context, names
 			TargetType:    b.TargetType,
 			TargetID:      b.TargetID,
 			Rules:         b.Rules,
+			AllowedTools:  b.AllowedTools,
 			CreatedBy:     b.CreatedBy,
 			CreatedAt:     b.CreatedAt,
 		})
@@ -298,7 +305,9 @@ func toGatewayConnectorRecord(c *connectors.Connector) *gateway.ConnectorRecord 
 		Description:  c.Description,
 		UpstreamURL:  c.UpstreamURL,
 		CredentialID: c.CredentialID,
+		Kind:         c.Kind,
 		Rules:        c.Rules,
+		AllowedTools: c.AllowedTools,
 		Enabled:      c.Enabled,
 		RateLimitRPS: rateLimitRPS,
 		CreatedBy:    c.CreatedBy,

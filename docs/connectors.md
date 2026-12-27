@@ -9,7 +9,7 @@ Connector traffic is split across three components with distinct trust boundarie
 | Component | Role | Responsibilities |
 | --- | --- | --- |
 | `buddy-api` | Control plane | Manages connector credentials, connector definitions, bindings, and audit event queries. Encrypts secrets at rest with envelope keyset encryption (AAD bound to `namespace` and `credentialId`). Issues and revokes short-lived sandbox capability tokens tied to a sandbox creation ID and UID. |
-| `buddy-connector-gateway` | Data plane | Standalone HTTP proxy serving `/c/<slug>/<upstream-path>`. Validates capability tokens, resolves matching connector and binding records, enforces default-deny allow/deny path policies, injects outbound credentials, enforces per-connector rate limits, writes fail-closed audit events, and forwards requests to validated public HTTPS upstreams. |
+| `buddy-connector-gateway` | Data plane | Standalone HTTP proxy serving `/c/<slug>/<upstream-path>` for HTTP connectors and `/mcp/<slug>` for remote Streamable HTTP MCP connectors. Validates capability tokens, resolves matching connector and binding records, enforces default-deny policies (`rules` for HTTP, `allowedTools` for MCP), isolates `Mcp-Session-Id` per execution in PostgreSQL, injects outbound credentials, enforces per-connector rate limits, writes fail-closed audit events, and forwards requests to validated public HTTPS upstreams. |
 | `buddy-egress-gateway` | Network egress boundary | Controls general outbound HTTP/HTTPS egress from sandbox pods based on sandbox network policy and domain allowlists. Independent from authenticated connector proxying; connector requests route directly to `buddy-connector-gateway` over cluster-internal networking when `spec.network.allowAPIBroker` is enabled. |
 
 ```mermaid
@@ -25,11 +25,12 @@ flowchart LR
 ### Request Security Model
 
 - Upstream URLs must use `https` on port `443` with a public fully qualified DNS hostname. Raw IP literals, userinfo, query strings, fragments, and internal suffixes (`.local`, `.internal`, `.svc`, `.cluster.local`, `.localhost`, `.arpa`, `.home.arpa`) are rejected.
-- Request paths must start with `/c/<slug>/`. Encoded slashes (`%2f`, `%5c`), dot segments (`.` or `..`), backslashes, double slashes, control characters, and fragments are rejected.
+- Request paths must start with `/c/<slug>/` for HTTP connectors or match `/mcp/<slug>` exactly (no extra segments or trailing slash) for MCP connectors. Encoded slashes (`%2f`, `%5c`), dot segments (`.` or `..`), backslashes, double slashes, control characters, and fragments are rejected.
+- Calling `/mcp/<slug>` against an `http` connector or `/c/<slug>/*` against an `mcp` connector returns `403 Forbidden` and writes an audit event with `reason: "connector_kind_mismatch"`.
 - Outbound redirects are disabled (`http.ErrUseLastResponse`) so injected credentials are never forwarded to a redirect target.
-- Only an explicit allowlist of request headers is forwarded upstream: `Accept`, `Accept-Encoding`, `Content-Type`, `User-Agent`, `If-None-Match`, `If-Modified-Since`, and `X-Request-Id`.
+- Only an explicit allowlist of request headers is forwarded upstream: `Accept`, `Accept-Encoding` (forced to `identity` on `/mcp/`), `Content-Type`, `User-Agent`, `If-None-Match`, `If-Modified-Since`, and `X-Request-Id`. On `/mcp/`, `Mcp-Protocol-Version`, verified `Mcp-Session-Id`, and validated `Last-Event-ID` (on `GET`) are also forwarded.
 - Secrets are scrubbed from error logs before logging.
-- Policy rules are evaluated with AND semantics: both the connector's `rules` and the binding's `rules` must allow the request. Evaluation is default-deny, and any matching `deny` rule overrides all `allow` rules.
+- Policy rules are evaluated with AND semantics: both the connector's policy and the binding's policy must allow the request (`rules` for HTTP connectors, `allowedTools` for MCP connectors). Evaluation is default-deny, and any matching `deny` rule overrides all `allow` rules.
 
 ## Namespace RBAC
 
@@ -70,6 +71,8 @@ All endpoints are served by `buddy-api` under `/api/v1`:
   - `query`: appends `<queryParam>=<value>` to the upstream query string.
   - `basic`: injects HTTP Basic auth using `username` and `value`.
   - `path_token`: substitutes a single `{token}` placeholder in the connector `upstreamUrl` path with the URL-escaped secret value. The `{token}` placeholder is forbidden in scheme, host, port, query, fragment, and caller request paths.
+- Connector `kind`: `http` (default), `mcp`.
+- Tool rule `effect`: `allow`, `deny`. Each rule matches an exact tool name, `*`, or a single trailing `*` prefix wildcard (for example, `get_*`). Empty `allowedTools` denies all tools.
 - Binding `targetType`: `agent`, `task`, `sandbox`, `thread`.
 - Rule `effect`: `allow`, `deny`.
 - Rule `methods`: `*`, `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
@@ -300,9 +303,17 @@ curl -sS "$BUDDY_BROKER_URL/c/github/repos/acme/app/issues" \
 
 When the execution finishes, exceeds its budget, or is swept after expiration, `buddy-api` revokes the capability token so it cannot be reused.
 
-## Current v1 Limitations
+## Remote MCP Connectors (`/mcp/<slug>`)
 
-- **No `/mcp/` proxy route**: Only HTTP REST/API requests under `/c/<slug>/<upstream-path>` are supported in v1.
-- **No GraphQL operation filtering**: Policy rules match on HTTP method and path pattern only. For GraphQL connectors such as Linear (`/graphql`), v1 cannot distinguish queries from mutations inside the request body.
+Register a remote Streamable HTTP MCP server by setting `kind: "mcp"` and declaring `allowedTools` on both the connector and any binding:
+
+- `POST /mcp/<slug>`: accepts a single `application/json` JSON-RPC object (rejects `Content-Encoding`, batch arrays, and duplicate JSON keys). Filters `tools/list` responses (both `application/json` and `text/event-stream`) and gates `tools/call` against the logical AND of connector and binding `allowedTools`. Denied tool calls return HTTP `200` with JSON-RPC error `-32003` and record an audit row with `reason: "tool_denied"`.
+- `GET /mcp/<slug>`: proxies unbuffered server-initiated SSE streams (`http.Flusher`, `X-Accel-Buffering: no`) with a `5m` idle timeout and `30m` total timeout. Passes validated `Last-Event-ID` when session ownership passes.
+- `DELETE /mcp/<slug>`: requires an owned `Mcp-Session-Id`, forwards termination upstream, and revokes the session row in PostgreSQL across all gateway replicas.
+- `Mcp-Session-Id` values are stored as SHA-256 hashes in `connector_mcp_sessions` scoped to `(execution_key, connector_id)` and swept periodically by `buddy-api`.
+
+## Current Limitations
+
+- **No GraphQL operation filtering**: HTTP policy rules match on HTTP method and path pattern only. For GraphQL connectors such as Linear (`/graphql`), the gateway cannot distinguish queries from mutations inside the request body.
 - **Fail-closed audit writes (`503 Service Unavailable`)**: `buddy-connector-gateway` persists each audit event before returning the response. If the database audit write fails, the gateway fails closed with HTTP `503` instead of returning the upstream response or proceeding silently.
-- **`BytesOut` is always `0`**: Because the fail-closed audit record is written before the upstream response body is streamed to the caller, the `bytesOut` audit field is recorded as `0` in v1.
+- **`BytesOut` is always `0`**: Because the fail-closed audit record is written before the upstream response body is streamed to the caller, the `bytesOut` audit field is recorded as `0`.
