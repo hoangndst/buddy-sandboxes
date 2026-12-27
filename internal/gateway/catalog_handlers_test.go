@@ -83,6 +83,12 @@ func (m *memCatalogStore) UpdateConnectorCatalog(_ context.Context, slug string,
 	if patch.Description != nil {
 		e.Description = *patch.Description
 	}
+	if patch.IconKey != nil {
+		e.IconKey = *patch.IconKey
+	}
+	if patch.IconURL != nil {
+		e.IconURL = *patch.IconURL
+	}
 	if patch.Enabled != nil {
 		e.Enabled = *patch.Enabled
 	}
@@ -296,6 +302,127 @@ func TestSkillsTargetDirForHarness(t *testing.T) {
 	for h, want := range cases {
 		if got := agents.SkillsTargetDirForHarness(h); got != want {
 			t.Errorf("SkillsTargetDirForHarness(%q) = %q, want %q", h, got, want)
+		}
+	}
+}
+
+func TestCatalogIconKeyAndIconURLValidation(t *testing.T) {
+	cs := newMemCatalogStore()
+	h := NewCatalogHandlers(cs, nil)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-catalog", h.PublicRouter())
+	r.Mount("/api/v1/admin/connector-catalog", h.AdminRouter())
+
+	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-adm", Role: identity.RoleAdmin})
+
+	// Valid iconKey and https:// iconUrl persist and are returned on POST, GET, PATCH.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog", bytes.NewBufferString(`{
+		"slug":"vercel",
+		"displayName":"Vercel",
+		"kind":"mcp",
+		"iconKey":"vercel_logo-1",
+		"iconUrl":"https://assets.example.com/vercel.png",
+		"defaultUpstreamUrl":"https://mcp.vercel.com"
+	}`)).WithContext(adminCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST catalog with icons status = %d, want 201: %s", w.Code, w.Body.String())
+	}
+	var created apiv1.ConnectorCatalogItem
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.IconKey != "vercel_logo-1" || created.IconURL != "https://assets.example.com/vercel.png" {
+		t.Fatalf("unexpected created icons: key=%q url=%q", created.IconKey, created.IconURL)
+	}
+
+	// GET returns iconKey and iconUrl.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/connector-catalog/vercel", nil).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET catalog status = %d, want 200", w.Code)
+	}
+	var fetched apiv1.ConnectorCatalogItem
+	if err := json.Unmarshal(w.Body.Bytes(), &fetched); err != nil {
+		t.Fatalf("decode fetched: %v", err)
+	}
+	if fetched.IconKey != "vercel_logo-1" || fetched.IconURL != "https://assets.example.com/vercel.png" {
+		t.Fatalf("unexpected fetched icons: %+v", fetched)
+	}
+
+	// PATCH updates iconKey and iconUrl.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/admin/connector-catalog/vercel", bytes.NewBufferString(`{
+		"iconKey":"vercel-v2",
+		"iconUrl":"https://cdn.example.com/vercel-v2.svg"
+	}`)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PATCH catalog icons status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var patched apiv1.ConnectorCatalogItem
+	if err := json.Unmarshal(w.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("decode patched: %v", err)
+	}
+	if patched.IconKey != "vercel-v2" || patched.IconURL != "https://cdn.example.com/vercel-v2.svg" {
+		t.Fatalf("unexpected patched icons: %+v", patched)
+	}
+
+	// Reject invalid iconKey values.
+	badKeys := []string{
+		"UPPERCASE",
+		"has space",
+		"bad/slash",
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 65 chars
+	}
+	for _, k := range badKeys {
+		body, _ := json.Marshal(map[string]any{
+			"slug":        "bad-key",
+			"displayName": "Bad",
+			"kind":        "http",
+			"iconKey":     k,
+		})
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog", bytes.NewReader(body)).WithContext(adminCtx)
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST catalog iconKey=%q status = %d, want 400", k, w.Code)
+		}
+	}
+
+	// Reject invalid iconUrl values on POST and PATCH.
+	badURLs := []string{
+		"http://example.com/icon.png",
+		"data:image/svg+xml;base64,PHN2Zz4=",
+		"javascript:alert(1)",
+		"https://",
+		"https://user:pass@example.com/icon.png",
+		"https://example.com/<svg>",
+		"https://example.com/icon.png\nX-Injected: 1",
+		"https://example.com/a\\b.png",
+	}
+	for _, u := range badURLs {
+		body, _ := json.Marshal(map[string]any{
+			"slug":        "bad-url",
+			"displayName": "Bad",
+			"kind":        "http",
+			"iconUrl":     u,
+		})
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog", bytes.NewReader(body)).WithContext(adminCtx)
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST catalog iconUrl=%q status = %d, want 400", u, w.Code)
+		}
+
+		patchBody, _ := json.Marshal(map[string]any{"iconUrl": u})
+		req = httptest.NewRequest(http.MethodPatch, "/api/v1/admin/connector-catalog/vercel", bytes.NewReader(patchBody)).WithContext(adminCtx)
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("PATCH catalog iconUrl=%q status = %d, want 400", u, w.Code)
 		}
 	}
 }

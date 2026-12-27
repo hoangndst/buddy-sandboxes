@@ -134,49 +134,50 @@ type Server struct {
 
 // Config configures the Server.
 type Config struct {
-	ListenAddr              string
-	PlatformMCPListenAddr   string
-	PlatformMCPHandler      http.Handler
-	PlatformMCPCapabilities PlatformMCPCapabilityLifecycle
-	PlatformMCPURL          string
-	WSAllowedOrigins        []string
-	DrainTimeout            time.Duration
-	PropagationDelay        time.Duration
-	Auth                    Authenticator
-	Client                  client.Client
-	KubeClient              kubernetes.Interface
-	RemoteExecutor          RemoteStreamExecutor
-	PortForwardDialer       PortForwardDialer
-	CredentialStore         *CredentialSessionStore
-	ProviderHandler         http.Handler
-	AnthropicHandler        http.Handler
-	BrokerState             SandboxAuthorizer
-	IdentityStore           IdentityDataStore
-	UserProvisioner         provisioning.UserProvisioner
-	PersonalTenantAdmission provisioning.AdmissionConfig
-	TenantPolicyManager     TenantPolicyManager
-	CLIVerificationURI      string
-	GitHubOAuthHandlers     *GitHubOAuthHandlers
-	TrustedProxyCIDRs       []string
-	UserGetter              IdentityUserGetter
-	SessionStore            *sessions.Store
-	SessionHub              *SessionHub
-	Credentials             http.Handler
-	ProviderCredentials     *credentials.Store
-	GitCredentials          *credentials.GitStore
-	GitBrokerHandler        http.Handler
-	BrokerCapabilities      *credentials.Capabilities
-	StorageReady            func(context.Context) error
-	RateLimiter             *RateLimiter
-	TaskStore               TaskStore
-	TaskDispatcher          *TaskDispatcher
-	ConnectorStore          ConnectorStore
-	ConnectorCapabilities   ConnectorCapabilityLifecycle
-	ConnectorCatalogStore   ConnectorCatalogStore
-	PluginArchiveCache      plugins.ArchiveCache
-	HarnessStore            store.HarnessStore
-	CustomHarnesses         CustomHarnessConfig
-	ImagePrePull            ImagePrePullConfig
+	ListenAddr               string
+	PlatformMCPListenAddr    string
+	PlatformMCPHandler       http.Handler
+	PlatformMCPCapabilities  PlatformMCPCapabilityLifecycle
+	PlatformMCPURL           string
+	WSAllowedOrigins         []string
+	DrainTimeout             time.Duration
+	PropagationDelay         time.Duration
+	Auth                     Authenticator
+	Client                   client.Client
+	KubeClient               kubernetes.Interface
+	RemoteExecutor           RemoteStreamExecutor
+	PortForwardDialer        PortForwardDialer
+	CredentialStore          *CredentialSessionStore
+	ProviderHandler          http.Handler
+	AnthropicHandler         http.Handler
+	BrokerState              SandboxAuthorizer
+	IdentityStore            IdentityDataStore
+	UserProvisioner          provisioning.UserProvisioner
+	PersonalTenantAdmission  provisioning.AdmissionConfig
+	TenantPolicyManager      TenantPolicyManager
+	CLIVerificationURI       string
+	GitHubOAuthHandlers      *GitHubOAuthHandlers
+	TrustedProxyCIDRs        []string
+	UserGetter               IdentityUserGetter
+	SessionStore             *sessions.Store
+	SessionHub               *SessionHub
+	Credentials              http.Handler
+	ProviderCredentials      *credentials.Store
+	GitCredentials           *credentials.GitStore
+	GitBrokerHandler         http.Handler
+	BrokerCapabilities       *credentials.Capabilities
+	StorageReady             func(context.Context) error
+	RateLimiter              *RateLimiter
+	TaskStore                TaskStore
+	TaskDispatcher           *TaskDispatcher
+	ConnectorStore           ConnectorStore
+	ConnectorCapabilities    ConnectorCapabilityLifecycle
+	ConnectorCatalogStore    ConnectorCatalogStore
+	ConnectorsRequireCatalog bool
+	PluginArchiveCache       plugins.ArchiveCache
+	HarnessStore             store.HarnessStore
+	CustomHarnesses          CustomHarnessConfig
+	ImagePrePull             ImagePrePullConfig
 }
 
 // NewServer creates a new Server instance.
@@ -295,6 +296,7 @@ func NewServer(cfg Config) *Server {
 	}
 	if s.connectorStore != nil {
 		s.connectorHandlers = NewConnectorHandlers(s.connectorStore)
+		s.connectorHandlers.SetRequireCatalog(cfg.ConnectorsRequireCatalog)
 		if catalogStore != nil {
 			s.connectorHandlers.SetCatalogStore(catalogStore)
 		}

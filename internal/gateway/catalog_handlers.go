@@ -134,6 +134,7 @@ func catalogEntryToAPI(e *store.ConnectorCatalogEntry) apiv1.ConnectorCatalogIte
 		Slug:                  e.Slug,
 		DisplayName:           e.DisplayName,
 		Description:           e.Description,
+		IconKey:               e.IconKey,
 		IconURL:               e.IconURL,
 		Category:              e.Category,
 		Kind:                  e.Kind,
@@ -157,7 +158,7 @@ func validCatalogKind(kind string) bool {
 
 func validCatalogAuthType(authType string) bool {
 	switch authType {
-	case "none", providerAuthTypeBearer, "header", "query", "basic", "path_token":
+	case platformMCPAuthTypeNone, providerAuthTypeBearer, "header", "query", "basic", "path_token":
 		return true
 	default:
 		return false
@@ -229,6 +230,8 @@ func (h *CatalogHandlers) CreateCatalogHandler(w http.ResponseWriter, r *http.Re
 	}
 	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
 	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	req.IconKey = strings.TrimSpace(req.IconKey)
+	req.IconURL = strings.TrimSpace(req.IconURL)
 	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
 	if req.Kind == "" {
 		req.Kind = connectors.KindHTTP
@@ -239,6 +242,14 @@ func (h *CatalogHandlers) CreateCatalogHandler(w http.ResponseWriter, r *http.Re
 	}
 	if req.Slug == "" || req.DisplayName == "" {
 		writeJSONError(w, http.StatusBadRequest, "slug and displayName are required")
+		return
+	}
+	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if !validCatalogKind(req.Kind) {
@@ -259,7 +270,8 @@ func (h *CatalogHandlers) CreateCatalogHandler(w http.ResponseWriter, r *http.Re
 		Slug:                  req.Slug,
 		DisplayName:           req.DisplayName,
 		Description:           strings.TrimSpace(req.Description),
-		IconURL:               strings.TrimSpace(req.IconURL),
+		IconKey:               req.IconKey,
+		IconURL:               req.IconURL,
 		Category:              strings.TrimSpace(req.Category),
 		Kind:                  req.Kind,
 		DefaultUpstreamURL:    strings.TrimSpace(req.DefaultUpstreamURL),
@@ -318,10 +330,27 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		}
 		req.DefaultAuthType = &at
 	}
+	if req.IconKey != nil {
+		ik := strings.TrimSpace(*req.IconKey)
+		if err := connectors.ValidateIconKey(ik); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.IconKey = &ik
+	}
+	if req.IconURL != nil {
+		iu := strings.TrimSpace(*req.IconURL)
+		if err := connectors.ValidateIconURL(iu); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.IconURL = &iu
+	}
 	actorID := principal.ID
 	patch := store.ConnectorCatalogPatch{
 		DisplayName:        req.DisplayName,
 		Description:        req.Description,
+		IconKey:            req.IconKey,
 		IconURL:            req.IconURL,
 		Category:           req.Category,
 		Kind:               req.Kind,
@@ -477,6 +506,10 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		category = "general"
 	}
 
+	iconURL := strings.TrimSpace(parsed.Manifest.IconURL)
+	if connectors.ValidateIconURL(iconURL) != nil {
+		iconURL = ""
+	}
 	now := time.Now().UTC()
 	actorID := principal.ID
 	entry := store.ConnectorCatalogEntry{
@@ -484,7 +517,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		Slug:                req.Slug,
 		DisplayName:         parsed.Manifest.Name,
 		Description:         parsed.Manifest.Description,
-		IconURL:             parsed.Manifest.IconURL,
+		IconURL:             iconURL,
 		Category:            category,
 		Kind:                kind,
 		DefaultUpstreamURL:  defaultUpstreamURL,

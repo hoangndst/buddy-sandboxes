@@ -70,6 +70,8 @@ type CreateConnectorInput struct {
 	Slug         string
 	DisplayName  string
 	Description  string
+	IconKey      string
+	IconURL      string
 	UpstreamURL  string
 	CredentialID string
 	CatalogSlug  string
@@ -87,6 +89,8 @@ type UpdateConnectorInput struct {
 	Slug         string
 	DisplayName  *string
 	Description  *string
+	IconKey      *string
+	IconURL      *string
 	UpstreamURL  *string
 	CredentialID *string
 	Enabled      *bool
@@ -465,6 +469,12 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 	if err := ValidateSlug(slug); err != nil {
 		return nil, err
 	}
+	if err := ValidateIconKey(in.IconKey); err != nil {
+		return nil, err
+	}
+	if err := ValidateIconURL(in.IconURL); err != nil {
+		return nil, err
+	}
 	if _, err := ValidateUpstreamURL(in.UpstreamURL); err != nil {
 		return nil, err
 	}
@@ -522,14 +532,15 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 	var rawAllowedTools []byte
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO connectors (
-			id, namespace, slug, display_name, description, upstream_url, credential_id, catalog_slug,
+			id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, credential_id, catalog_slug,
 			enabled, kind, rules, allowed_tools, rate_limit_rps, created_by, updated_by
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)
-		RETURNING id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)
+		RETURNING id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
 			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-	`, id, ns, slug, displayName, strings.TrimSpace(in.Description), strings.TrimSpace(in.UpstreamURL),
+	`, id, ns, slug, displayName, strings.TrimSpace(in.Description), strings.TrimSpace(in.IconKey), strings.TrimSpace(in.IconURL), strings.TrimSpace(in.UpstreamURL),
 		nullableString(in.CredentialID), nullableString(in.CatalogSlug), enabled, kind, rulesJSON, allowedToolsJSON, in.RateLimitRPS, nullableString(in.CreatedBy)).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
+		&conn.IconKey, &conn.IconURL,
 		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
@@ -568,11 +579,12 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 	var rawRules []byte
 	var rawAllowedTools []byte
 	query := `
-		SELECT id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
+		SELECT id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
 			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 		FROM connectors ` + where
 	err := s.pool.QueryRow(ctx, query, namespace, key).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
+		&conn.IconKey, &conn.IconURL,
 		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
@@ -596,7 +608,7 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 // ListConnectors lists all connectors in a namespace.
 func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connector, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
+		SELECT id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
 			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 		FROM connectors
 		WHERE namespace=$1
@@ -614,6 +626,7 @@ func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connect
 		var rawAllowedTools []byte
 		if err := rows.Scan(
 			&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
+			&conn.IconKey, &conn.IconURL,
 			&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 			&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 		); err != nil {
@@ -651,6 +664,10 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	description := existing.Description
 	if in.Description != nil {
 		description = strings.TrimSpace(*in.Description)
+	}
+	iconKey, iconURL, err := resolveConnectorIcons(existing.IconKey, existing.IconURL, in.IconKey, in.IconURL)
+	if err != nil {
+		return nil, err
 	}
 	upstreamURL := existing.UpstreamURL
 	if in.UpstreamURL != nil {
@@ -724,14 +741,15 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	var rawAllowedTools []byte
 	err = s.pool.QueryRow(ctx, `
 		UPDATE connectors
-		SET display_name=$3, description=$4, upstream_url=$5, credential_id=$6,
-			enabled=$7, kind=$8, rules=$9, allowed_tools=$10, rate_limit_rps=$11, updated_by=$12, updated_at=now()
+		SET display_name=$3, description=$4, icon_key=$5, icon_url=$6, upstream_url=$7, credential_id=$8,
+			enabled=$9, kind=$10, rules=$11, allowed_tools=$12, rate_limit_rps=$13, updated_by=$14, updated_at=now()
 		WHERE namespace=$1 AND slug=$2
-		RETURNING id, namespace, slug, display_name, description, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
+		RETURNING id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
 			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-	`, in.Namespace, in.Slug, displayName, description, upstreamURL, nullableString(credID),
+	`, in.Namespace, in.Slug, displayName, description, iconKey, iconURL, upstreamURL, nullableString(credID),
 		enabled, kind, rulesJSON, allowedToolsJSON, rateLimit, nullableString(in.UpdatedBy)).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
+		&conn.IconKey, &conn.IconURL,
 		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
@@ -753,6 +771,24 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 		return nil, err
 	}
 	return &conn, nil
+}
+
+func resolveConnectorIcons(existingKey, existingURL string, patchKey, patchURL *string) (string, string, error) {
+	iconKey := existingKey
+	if patchKey != nil {
+		iconKey = strings.TrimSpace(*patchKey)
+		if err := ValidateIconKey(iconKey); err != nil {
+			return "", "", err
+		}
+	}
+	iconURL := existingURL
+	if patchURL != nil {
+		iconURL = strings.TrimSpace(*patchURL)
+		if err := ValidateIconURL(iconURL); err != nil {
+			return "", "", err
+		}
+	}
+	return iconKey, iconURL, nil
 }
 
 // DeleteConnector deletes a connector and cascades to bindings.

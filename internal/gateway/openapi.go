@@ -2539,7 +2539,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/connectors",
 		Summary:       "Create connector",
-		Description:   "Creates a declarative outbound HTTP or remote MCP connector with HTTPS upstream URL validation, default-deny allow/deny path policy rules, and MCP allowedTools rules. Requires namespace admin or owner role.",
+		Description:   "Creates a declarative outbound HTTP or remote MCP connector with HTTPS upstream URL validation, optional iconKey/https-only iconUrl metadata (inherited from catalogSlug when omitted), default-deny allow/deny path policy rules, and MCP allowedTools rules. When CONNECTORS_REQUIRE_CATALOG is enabled, catalogSlug is required and kind, upstreamUrl, and credential authType must match the enabled catalog template. Requires namespace admin or owner role.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *CreateConnectorOpenAPIInput) (*ConnectorOutput, error) {
@@ -2563,7 +2563,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPatch,
 		Path:          "/api/v1/connectors/{slug}",
 		Summary:       "Update connector",
-		Description:   "Partially updates a declarative connector definition, credential reference, enabled flag, rate limit, or allow/deny policy rules. Requires namespace admin or owner role.",
+		Description:   "Partially updates a declarative connector definition, optional iconKey/https-only iconUrl metadata, credential reference, enabled flag, rate limit, or allow/deny policy rules. When CONNECTORS_REQUIRE_CATALOG is enabled, changing upstreamUrl, kind, or catalogSlug is forbidden (403). Requires namespace admin or owner role.",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Connectors"},
 	}, func(_ context.Context, _ *UpdateConnectorOpenAPIInput) (*ConnectorOutput, error) {
@@ -2711,7 +2711,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/admin/connector-catalog/import",
 		Summary:       "Import declarative connector plugin",
-		Description:   "Imports plugin.json, optional mcp.json, and skills/*/SKILL.md metadata from a pinned Git commit archive. Skips hooks/, rejects stdio mcp.json entries, and strips secret header values. Accepts either commitSha or ref (resolved to an immutable 40-char SHA). Requires platform admin role.",
+		Description:   "Imports plugin.json (or standard fallback manifests under .plugin/, .claude-plugin/, .cursor-plugin/, .antigravity-plugin/, .codex-plugin/, .kimi-plugin/), optional mcp.json/.mcp.json/mcp_config.json, and skills/*/SKILL.md metadata from a pinned Git commit archive. Skips hooks/, rejects stdio MCP entries, and strips secret header values. Accepts either commitSha or ref (resolved to an immutable 40-char SHA). Requires platform admin role.",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Admin"},
 	}, func(_ context.Context, _ *ImportConnectorPluginOpenAPIInput) (*ImportConnectorPluginOutput, error) {

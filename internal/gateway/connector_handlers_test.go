@@ -154,8 +154,11 @@ func (m *memConnectorStore) CreateConnector(_ context.Context, in CreateConnecto
 		Slug:         in.Slug,
 		DisplayName:  in.DisplayName,
 		Description:  in.Description,
+		IconKey:      in.IconKey,
+		IconURL:      in.IconURL,
 		UpstreamURL:  in.UpstreamURL,
 		CredentialID: in.CredentialID,
+		CatalogSlug:  in.CatalogSlug,
 		Kind:         in.Kind,
 		Rules:        cloneConnectorRules(in.Rules),
 		AllowedTools: cloneConnectorToolRules(in.AllowedTools),
@@ -213,6 +216,12 @@ func (m *memConnectorStore) UpdateConnector(_ context.Context, namespace, slug s
 	}
 	if in.Description != nil {
 		target.Description = *in.Description
+	}
+	if in.IconKey != nil {
+		target.IconKey = *in.IconKey
+	}
+	if in.IconURL != nil {
+		target.IconURL = *in.IconURL
 	}
 	if in.UpstreamURL != nil {
 		target.UpstreamURL = *in.UpstreamURL
@@ -896,5 +905,278 @@ func TestConnectorHandlersMCPValidation(t *testing.T) {
 	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
 	if rrBadBind.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid binding tool rule, got %d", rrBadBind.Code)
+	}
+}
+
+func TestConnectorIconInheritanceAndValidation(t *testing.T) {
+	s := newMemConnectorStore()
+	catStore := newMemCatalogStore()
+	_, _ = catStore.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:                 "cat-github",
+		Slug:               "github-tpl",
+		DisplayName:        "GitHub Template",
+		Description:        "Template desc",
+		IconKey:            "github_mark",
+		IconURL:            "https://assets.example.com/github.svg",
+		Kind:               connectors.KindHTTP,
+		DefaultUpstreamURL: "https://api.github.com",
+		DefaultAuthType:    connectors.AuthBearer,
+		Enabled:            true,
+	})
+	h := NewConnectorHandlers(s)
+	h.SetCatalogStore(catStore)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-credentials", h.CredentialRouter())
+	r.Mount("/api/v1/connectors", h.ConnectorRouter())
+
+	rrCred := doConnectorReq(r, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "gh-tok",
+		"authType": "bearer",
+		"value":    "secret",
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	cred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rrCred)
+
+	// Inherit iconKey and iconUrl from catalog template when omitted.
+	rrInherit := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "gh-inherited",
+		"catalogSlug":  "github-tpl",
+		"credentialId": cred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrInherit.Code != http.StatusCreated {
+		t.Fatalf("create inherited connector status=%d body=%s", rrInherit.Code, rrInherit.Body.String())
+	}
+	inherited := mustDecodeConnectorJSON[ConnectorResponse](t, rrInherit)
+	if inherited.IconKey != "github_mark" || inherited.IconURL != "https://assets.example.com/github.svg" {
+		t.Fatalf("expected inherited icons, got key=%q url=%q", inherited.IconKey, inherited.IconURL)
+	}
+
+	// Custom connector can set iconKey and https:// iconUrl; owner/admin can update via PATCH.
+	rrCustom := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "custom-api",
+		"upstreamUrl":  "https://api.custom.example.com",
+		"credentialId": cred.ID,
+		"iconKey":      "custom-1",
+		"iconUrl":      "https://cdn.custom.example.com/logo.png",
+	}, "buddy-team", identity.NamespaceRoleAdmin, "user-admin")
+	if rrCustom.Code != http.StatusCreated {
+		t.Fatalf("create custom connector status=%d body=%s", rrCustom.Code, rrCustom.Body.String())
+	}
+	custom := mustDecodeConnectorJSON[ConnectorResponse](t, rrCustom)
+	if custom.IconKey != "custom-1" || custom.IconURL != "https://cdn.custom.example.com/logo.png" {
+		t.Fatalf("unexpected custom icons: %+v", custom)
+	}
+
+	rrPatch := doConnectorReq(r, http.MethodPatch, "/api/v1/connectors/custom-api", map[string]any{
+		"iconKey": "custom_v2",
+		"iconUrl": "https://cdn.custom.example.com/logo-v2.png",
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrPatch.Code != http.StatusOK {
+		t.Fatalf("patch custom connector icons status=%d body=%s", rrPatch.Code, rrPatch.Body.String())
+	}
+	patched := mustDecodeConnectorJSON[ConnectorResponse](t, rrPatch)
+	if patched.IconKey != "custom_v2" || patched.IconURL != "https://cdn.custom.example.com/logo-v2.png" {
+		t.Fatalf("unexpected patched icons: %+v", patched)
+	}
+
+	// Reject invalid iconUrl schemes and invalid iconKey on POST and PATCH.
+	for _, badURL := range []string{"http://example.com/a.png", "data:image/png;base64,abc", "javascript:alert(1)"} {
+		rrBad := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+			"slug":         "bad-icon-url",
+			"upstreamUrl":  "https://api.example.com",
+			"credentialId": cred.ID,
+			"iconUrl":      badURL,
+		}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+		if rrBad.Code != http.StatusBadRequest {
+			t.Errorf("POST iconUrl=%q status=%d, want 400", badURL, rrBad.Code)
+		}
+		rrBadPatch := doConnectorReq(r, http.MethodPatch, "/api/v1/connectors/custom-api", map[string]any{
+			"iconUrl": badURL,
+		}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+		if rrBadPatch.Code != http.StatusBadRequest {
+			t.Errorf("PATCH iconUrl=%q status=%d, want 400", badURL, rrBadPatch.Code)
+		}
+	}
+	rrBadKey := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "bad-icon-key",
+		"upstreamUrl":  "https://api.example.com",
+		"credentialId": cred.ID,
+		"iconKey":      "Bad Key!",
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrBadKey.Code != http.StatusBadRequest {
+		t.Fatalf("POST bad iconKey status=%d, want 400", rrBadKey.Code)
+	}
+}
+
+func TestConnectorsRequireCatalogPolicy(t *testing.T) {
+	t.Setenv("CONNECTORS_REQUIRE_CATALOG", "")
+	if LoadConnectorsRequireCatalogFromEnv() {
+		t.Fatalf("expected default CONNECTORS_REQUIRE_CATALOG=false")
+	}
+	t.Setenv("CONNECTORS_REQUIRE_CATALOG", "true")
+	if !LoadConnectorsRequireCatalogFromEnv() {
+		t.Fatalf("expected CONNECTORS_REQUIRE_CATALOG=true")
+	}
+	t.Setenv("CONNECTORS_REQUIRE_CATALOG", "invalid")
+	if LoadConnectorsRequireCatalogFromEnv() {
+		t.Fatalf("expected invalid CONNECTORS_REQUIRE_CATALOG to default to false")
+	}
+
+	s := newMemConnectorStore()
+	catStore := newMemCatalogStore()
+	_, _ = catStore.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:                 "cat-enabled",
+		Slug:               "linear-tpl",
+		DisplayName:        "Linear",
+		IconKey:            "linear",
+		IconURL:            "https://assets.example.com/linear.png",
+		Kind:               connectors.KindMCP,
+		DefaultUpstreamURL: "https://mcp.linear.app/sse",
+		DefaultAuthType:    connectors.AuthBearer,
+		Enabled:            true,
+	})
+	_, _ = catStore.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:                 "cat-disabled",
+		Slug:               "old-tpl",
+		DisplayName:        "Old",
+		Kind:               connectors.KindHTTP,
+		DefaultUpstreamURL: "https://old.example.com",
+		DefaultAuthType:    connectors.AuthBearer,
+		Enabled:            false,
+	})
+
+	h := NewConnectorHandlers(s)
+	h.SetCatalogStore(catStore)
+	h.SetRequireCatalog(true)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-credentials", h.CredentialRouter())
+	r.Mount("/api/v1/connectors", h.ConnectorRouter())
+
+	rrBearer := doConnectorReq(r, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":     "lin-bearer",
+		"authType": "bearer",
+		"value":    "secret-1",
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	bearerCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rrBearer)
+
+	rrHeader := doConnectorReq(r, http.MethodPost, "/api/v1/connector-credentials", map[string]any{
+		"name":       "lin-header",
+		"authType":   "header",
+		"headerName": "X-API-Key",
+		"value":      "secret-2",
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	headerCred := mustDecodeConnectorJSON[ConnectorCredentialResponse](t, rrHeader)
+
+	// Missing catalogSlug rejected.
+	rrNoCat := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "custom-blocked",
+		"upstreamUrl":  "https://api.example.com",
+		"credentialId": bearerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrNoCat.Code != http.StatusBadRequest {
+		t.Fatalf("missing catalogSlug status=%d, want 400: %s", rrNoCat.Code, rrNoCat.Body.String())
+	}
+
+	// Disabled catalogSlug rejected with 403.
+	rrDisabled := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "disabled-tpl",
+		"catalogSlug":  "old-tpl",
+		"credentialId": bearerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrDisabled.Code != http.StatusForbidden {
+		t.Fatalf("disabled catalogSlug status=%d, want 403: %s", rrDisabled.Code, rrDisabled.Body.String())
+	}
+
+	// Unknown catalogSlug rejected with 404.
+	rrMissing := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "missing-tpl",
+		"catalogSlug":  "does-not-exist",
+		"credentialId": bearerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrMissing.Code != http.StatusNotFound {
+		t.Fatalf("unknown catalogSlug status=%d, want 404: %s", rrMissing.Code, rrMissing.Body.String())
+	}
+
+	// Mismatched kind rejected with 400.
+	rrBadKind := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "bad-kind",
+		"catalogSlug":  "linear-tpl",
+		"kind":         "http",
+		"credentialId": bearerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrBadKind.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched kind status=%d, want 400: %s", rrBadKind.Code, rrBadKind.Body.String())
+	}
+
+	// Mismatched upstreamUrl rejected with 400.
+	rrBadURL := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "bad-url",
+		"catalogSlug":  "linear-tpl",
+		"upstreamUrl":  "https://evil.example.com/mcp",
+		"credentialId": bearerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrBadURL.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched upstreamUrl status=%d, want 400: %s", rrBadURL.Code, rrBadURL.Body.String())
+	}
+
+	// Mismatched authType rejected with 400.
+	rrBadAuth := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "bad-auth",
+		"catalogSlug":  "linear-tpl",
+		"credentialId": headerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrBadAuth.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched authType status=%d, want 400: %s", rrBadAuth.Code, rrBadAuth.Body.String())
+	}
+
+	// Valid catalog-backed connector derives kind, upstreamUrl, icons.
+	rrOK := doConnectorReq(r, http.MethodPost, "/api/v1/connectors", map[string]any{
+		"slug":         "linear-prod",
+		"catalogSlug":  "linear-tpl",
+		"credentialId": bearerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrOK.Code != http.StatusCreated {
+		t.Fatalf("valid catalog connector status=%d, want 201: %s", rrOK.Code, rrOK.Body.String())
+	}
+	created := mustDecodeConnectorJSON[ConnectorResponse](t, rrOK)
+	if created.Kind != connectors.KindMCP || created.UpstreamURL != "https://mcp.linear.app/sse" || created.IconKey != "linear" {
+		t.Fatalf("unexpected derived connector: %+v", created)
+	}
+
+	// PATCH forbids changing upstreamUrl, kind, or catalogSlug.
+	for _, payload := range []map[string]any{
+		{"upstreamUrl": "https://other.example.com"},
+		{"kind": "http"},
+		{"catalogSlug": "other-tpl"},
+	} {
+		rrForbid := doConnectorReq(r, http.MethodPatch, "/api/v1/connectors/linear-prod", payload, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+		if rrForbid.Code != http.StatusForbidden {
+			t.Errorf("PATCH %v status=%d, want 403: %s", payload, rrForbid.Code, rrForbid.Body.String())
+		}
+	}
+
+	// PATCH swapping credential to mismatched authType rejected.
+	rrBadPatchCred := doConnectorReq(r, http.MethodPatch, "/api/v1/connectors/linear-prod", map[string]any{
+		"credentialId": headerCred.ID,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrBadPatchCred.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH mismatched authType credential status=%d, want 400: %s", rrBadPatchCred.Code, rrBadPatchCred.Body.String())
+	}
+
+	// PATCH allows mutable fields including iconKey and iconUrl.
+	disabled := false
+	rrAllowPatch := doConnectorReq(r, http.MethodPatch, "/api/v1/connectors/linear-prod", map[string]any{
+		"enabled":      disabled,
+		"displayName":  "Linear Prod",
+		"description":  "Updated desc",
+		"iconKey":      "linear-alt",
+		"iconUrl":      "https://assets.example.com/linear-alt.png",
+		"rateLimitRps": 10,
+	}, "buddy-team", identity.NamespaceRoleOwner, "user-owner")
+	if rrAllowPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH allowed fields status=%d, want 200: %s", rrAllowPatch.Code, rrAllowPatch.Body.String())
+	}
+	updated := mustDecodeConnectorJSON[ConnectorResponse](t, rrAllowPatch)
+	if updated.Enabled || updated.DisplayName != "Linear Prod" || updated.IconKey != "linear-alt" {
+		t.Fatalf("unexpected patched connector: %+v", updated)
 	}
 }

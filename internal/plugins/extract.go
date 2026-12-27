@@ -38,6 +38,24 @@ var (
 	ErrMissingPluginManifest = errors.New("plugin.json is required")
 	// ErrInvalidMCPConfig is returned when mcp.json violates declarative security rules.
 	ErrInvalidMCPConfig = errors.New("invalid mcp.json configuration")
+
+	// pluginManifestPaths defines candidate manifest paths in deterministic priority order.
+	pluginManifestPaths = []string{
+		"plugin.json",
+		".plugin/plugin.json",
+		".claude-plugin/plugin.json",
+		".cursor-plugin/plugin.json",
+		".antigravity-plugin/plugin.json",
+		".codex-plugin/plugin.json",
+		".kimi-plugin/plugin.json",
+	}
+
+	// pluginMCPConfigPaths defines candidate MCP config paths in deterministic priority order.
+	pluginMCPConfigPaths = []string{
+		"mcp.json",
+		".mcp.json",
+		"mcp_config.json",
+	}
 )
 
 // PluginManifest represents the declarative metadata parsed from plugin.json.
@@ -150,17 +168,29 @@ func isSkippedPrefix(rel string) bool {
 }
 
 func isPluginFilePath(rel string) bool {
-	if rel == "plugin.json" || rel == "mcp.json" {
-		return true
+	for _, p := range pluginManifestPaths {
+		if rel == p || strings.HasSuffix(rel, "/"+p) {
+			return true
+		}
+	}
+	for _, p := range pluginMCPConfigPaths {
+		if rel == p || strings.HasSuffix(rel, "/"+p) {
+			return true
+		}
 	}
 	if strings.HasPrefix(rel, "skills/") {
 		return true
 	}
-	// Allow subpath-scoped plugin files (<subpath>/plugin.json, <subpath>/mcp.json, <subpath>/skills/**).
-	if strings.HasSuffix(rel, "/plugin.json") || strings.HasSuffix(rel, "/mcp.json") {
-		return true
-	}
 	return strings.Contains(rel, "/skills/")
+}
+
+func findFirstMatchingFile(files map[string][]byte, candidates []string) ([]byte, string, bool) {
+	for _, candidate := range candidates {
+		if data, ok := files[candidate]; ok {
+			return data, candidate, true
+		}
+	}
+	return nil, "", false
 }
 
 type rawArchiveEntry struct {
@@ -340,26 +370,26 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		}
 	}
 
-	manifestBytes, ok := scoped["plugin.json"]
+	manifestBytes, manifestPath, ok := findFirstMatchingFile(scoped, pluginManifestPaths)
 	if !ok {
 		return nil, ErrMissingPluginManifest
 	}
 	var manifest PluginManifest
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		return nil, fmt.Errorf("parse plugin.json: %w", err)
+		return nil, fmt.Errorf("parse %s: %w", manifestPath, err)
 	}
 	manifest.Name = strings.TrimSpace(manifest.Name)
 	manifest.Version = strings.TrimSpace(manifest.Version)
 	manifest.Description = strings.TrimSpace(manifest.Description)
 	if manifest.Name == "" {
-		return nil, fmt.Errorf("plugin.json: name is required")
+		return nil, fmt.Errorf("%s: name is required", manifestPath)
 	}
 	if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
 		manifest.IconURL = manifest.Icon
 	}
 
 	var mcpServers []MCPServerDefinition
-	if mcpBytes, ok := scoped["mcp.json"]; ok {
+	if mcpBytes, _, ok := findFirstMatchingFile(scoped, pluginMCPConfigPaths); ok {
 		servers, err := parseMCPJSON(mcpBytes)
 		if err != nil {
 			return nil, err
