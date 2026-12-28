@@ -534,3 +534,64 @@ func TestCatalogMetadataAndSkillsSummary(t *testing.T) {
 		t.Fatalf("unexpected discoveredSkills: %+v", got.DiscoveredSkills)
 	}
 }
+
+func TestFillEmptyCatalogMetadata(t *testing.T) {
+	t.Run("fills empty display name, description, and category", func(t *testing.T) {
+		existing := &store.ConnectorCatalogEntry{
+			Slug:        "google-drive",
+			DisplayName: "google-drive",
+		}
+		manifest := plugins.PluginManifest{
+			Name:        "gdrive",
+			DisplayName: "Google Drive",
+			Description: "Access Drive files",
+			Category:    "productivity",
+		}
+		var patch store.ConnectorCatalogPatch
+		fillEmptyCatalogMetadata(&patch, existing, manifest)
+		if patch.DisplayName == nil || *patch.DisplayName != "Google Drive" {
+			t.Fatalf("DisplayName = %v, want Google Drive", patch.DisplayName)
+		}
+		if patch.Description == nil || *patch.Description != "Access Drive files" {
+			t.Fatalf("Description = %v, want Access Drive files", patch.Description)
+		}
+		if patch.Category == nil || *patch.Category != "productivity" {
+			t.Fatalf("Category = %v, want productivity", patch.Category)
+		}
+	})
+
+	t.Run("preserves admin overrides", func(t *testing.T) {
+		existing := &store.ConnectorCatalogEntry{
+			Slug:        "google-drive",
+			DisplayName: "Custom Drive Name",
+			Description: "Custom description",
+			Category:    "storage",
+		}
+		manifest := plugins.PluginManifest{
+			Name:        "gdrive",
+			DisplayName: "Upstream Name",
+			Description: "Upstream description",
+			Category:    "productivity",
+		}
+		var patch store.ConnectorCatalogPatch
+		fillEmptyCatalogMetadata(&patch, existing, manifest)
+		if patch.DisplayName != nil || patch.Description != nil || patch.Category != nil {
+			t.Fatalf("expected admin overrides preserved, got patch=%+v", patch)
+		}
+	})
+
+	t.Run("skips display name when candidate equals slug", func(t *testing.T) {
+		existing := &store.ConnectorCatalogEntry{
+			Slug:        "acme",
+			DisplayName: "acme",
+		}
+		manifest := plugins.PluginManifest{
+			Name: "acme",
+		}
+		var patch store.ConnectorCatalogPatch
+		fillEmptyCatalogMetadata(&patch, existing, manifest)
+		if patch.DisplayName != nil {
+			t.Fatalf("expected nil DisplayName when candidate matches slug, got %q", *patch.DisplayName)
+		}
+	})
+}

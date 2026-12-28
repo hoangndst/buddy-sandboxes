@@ -925,6 +925,7 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		PluginImportedAt:    &now,
 		UpdatedBy:           &actorID,
 	}
+	fillEmptyCatalogMetadata(&patch, existing, parsed.Manifest)
 	resolvedIcon := plugins.ResolveManifestIconURL(parsed.Manifest, existing.PluginSourceRepo, res.CommitSHA, existing.PluginSubpath, h.fetchOpts.AllowedHosts)
 	if connectors.ValidateIconURL(resolvedIcon) == nil && resolvedIcon != "" {
 		oldResolved := plugins.ResolveManifestIconURL(parsed.Manifest, existing.PluginSourceRepo, prevSHA, existing.PluginSubpath, h.fetchOpts.AllowedHosts)
@@ -950,4 +951,30 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		DiscoveredSkills: skillNames,
 		SkippedPaths:     parsed.SkippedPaths,
 	})
+}
+
+func fillEmptyCatalogMetadata(patch *store.ConnectorCatalogPatch, existing *store.ConnectorCatalogEntry, manifest plugins.PluginManifest) {
+	if patch == nil || existing == nil {
+		return
+	}
+	curDisplay := strings.TrimSpace(existing.DisplayName)
+	if curDisplay == "" || curDisplay == existing.Slug {
+		candidate := strings.TrimSpace(manifest.DisplayName)
+		if candidate == "" {
+			candidate = strings.TrimSpace(manifest.Name)
+		}
+		if candidate != "" && candidate != existing.Slug {
+			patch.DisplayName = &candidate
+		}
+	}
+	if strings.TrimSpace(existing.Description) == "" {
+		if desc := strings.TrimSpace(manifest.Description); desc != "" {
+			patch.Description = &desc
+		}
+	}
+	if strings.TrimSpace(existing.Category) == "" {
+		if cat := strings.TrimSpace(manifest.Category); cat != "" {
+			patch.Category = &cat
+		}
+	}
 }
