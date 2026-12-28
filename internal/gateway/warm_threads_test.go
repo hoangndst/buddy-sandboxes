@@ -907,7 +907,7 @@ func TestSweepOrphanedThreadRetainPVCsSafety(t *testing.T) {
 				},
 			},
 		},
-		// Eligible: orphaned expired Retain PVC whose sandbox no longer exists -> delete.
+		// Eligible: orphaned expired Retain PVC with thread-id label whose sandbox no longer exists -> delete.
 		&corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:              "pvc-thr-orphan",
@@ -917,6 +917,52 @@ func TestSweepOrphanedThreadRetainPVCsSafety(t *testing.T) {
 					labelManagedBy:     managedByControllerValue,
 					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
 					labelSandbox:       "sbx-thr-deleted",
+					labelThreadID:      "thr-deleted",
+				},
+			},
+		},
+		// Keep: orphaned expired Retain PVC without thread-id label (regular non-thread sandbox).
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-nonthread-orphan",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-nonthread-deleted",
+				},
+			},
+		},
+		// Keep: old PVC for thread sandbox suspended recently (ConditionSuspensionReady within TTL).
+		&sandboxesv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "sbx-thr-recent-suspend",
+				Namespace: "team-a",
+				Labels:    map[string]string{labelThreadID: "thr-recent-suspend"},
+			},
+			Spec: sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1, Suspend: true},
+			Status: sandboxesv1alpha1.SandboxStatus{
+				SuspensionPhase: sandboxesv1alpha1.SuspensionPhaseSuspended,
+				Conditions: []metav1.Condition{
+					{
+						Type:               sandboxesv1alpha1.ConditionSuspensionReady,
+						Status:             metav1.ConditionTrue,
+						Reason:             "Suspended",
+						LastTransitionTime: newTime,
+					},
+				},
+			},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-recent-suspend",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-recent-suspend",
 				},
 			},
 		},
@@ -1007,7 +1053,7 @@ func TestSweepOrphanedThreadRetainPVCsSafety(t *testing.T) {
 			t.Fatalf("expected PVC %s to be deleted, got err=%v", name, err)
 		}
 	}
-	for _, name := range []string{"pvc-thr-young", "pvc-thr-running", "pvc-thr-named-ws", "pvc-user-ws"} {
+	for _, name := range []string{"pvc-thr-young", "pvc-thr-running", "pvc-thr-named-ws", "pvc-user-ws", "pvc-nonthread-orphan", "pvc-thr-recent-suspend"} {
 		err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: name}, &corev1.PersistentVolumeClaim{})
 		if err != nil {
 			t.Fatalf("expected PVC %s to be preserved, got err=%v", name, err)

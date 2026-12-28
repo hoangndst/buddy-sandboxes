@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -621,10 +622,11 @@ func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namesp
 	}
 	if !sbx.Spec.Suspend {
 		patchCtx, cancel := context.WithTimeout(ctx, warmThreadCleanupTimeout)
-		defer cancel()
 		patch := client.MergeFrom(sbx.DeepCopy())
 		sbx.Spec.Suspend = true
-		if err := d.client.Patch(patchCtx, sbx, patch); err != nil {
+		err := d.client.Patch(patchCtx, sbx, patch)
+		cancel()
+		if err != nil {
 			return true, fmt.Errorf("patch thread sandbox %s suspend: %w", sbxName, err)
 		}
 	}
@@ -730,6 +732,11 @@ func (d *TaskDispatcher) sweepOrphanedThreadRetainPVCs(ctx context.Context, now 
 			if !k8serrors.IsNotFound(err) {
 				continue
 			}
+			// On NotFound, only prune if the PVC itself carries the thread-id label
+			// so regular non-thread Retain sandboxes are never deleted.
+			if strings.TrimSpace(pvc.Labels[labelThreadID]) == "" {
+				continue
+			}
 		} else {
 			if sbx.Labels == nil || strings.TrimSpace(sbx.Labels[labelThreadID]) == "" {
 				continue
@@ -738,6 +745,14 @@ func (d *TaskDispatcher) sweepOrphanedThreadRetainPVCs(ctx context.Context, now 
 				continue
 			}
 			if !sbx.Spec.Suspend || sbx.Status.SuspensionPhase != sandboxesv1alpha1.SuspensionPhaseSuspended {
+				continue
+			}
+			// Prefer suspension transition time over PVC creation time when available
+			// so a recently suspended long-lived thread is not pruned immediately.
+			if cond := meta.FindStatusCondition(sbx.Status.Conditions, sandboxesv1alpha1.ConditionSuspensionReady); cond != nil &&
+				cond.Status == metav1.ConditionTrue &&
+				!cond.LastTransitionTime.IsZero() &&
+				now.Sub(cond.LastTransitionTime.Time) < retentionTTL {
 				continue
 			}
 		}
