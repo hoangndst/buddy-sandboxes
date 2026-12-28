@@ -27,8 +27,8 @@ const (
 	MaxFileBytes = 1 << 20
 	// MaxFiles is the maximum allowed file count inside an archive.
 	MaxFiles = 2048
-	// MaxDepth is the maximum allowed relative directory depth inside an archive.
-	MaxDepth = 8
+	// MaxDepth is the maximum allowed relative directory depth inside a plugin archive.
+	MaxDepth = 12
 	// MaxScannedEntries is the maximum number of tar headers scanned during stream filtering.
 	MaxScannedEntries = 100_000
 	// MaxScannedStreamBytes is the maximum raw decompressed tar bytes scanned during stream filtering.
@@ -516,7 +516,11 @@ func collectSafePluginFiles(entries []rawArchiveEntry, subpath string) (map[stri
 		if !isPluginFilePath(rel) {
 			continue
 		}
-		if depth := len(strings.Split(rel, "/")); depth > MaxDepth {
+		depthPath := rel
+		if subpath != "" {
+			depthPath = strings.TrimPrefix(rel, subpath+"/")
+		}
+		if depth := len(strings.Split(depthPath, "/")); depth > MaxDepth {
 			return nil, nil, fmt.Errorf("%w: entry %q exceeds max depth %d", ErrArchiveLimitExceeded, rel, MaxDepth)
 		}
 		files[rel] = e.data
