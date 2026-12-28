@@ -1,8 +1,12 @@
 package gateway
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2653,22 +2657,20 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 				"namespace", namespace, "catalogSlug", catSlug, "repo", entry.PluginSourceRepo, "sha", entry.PluginCommitSHA, "err", err)
 			continue
 		}
-		parsed, err := plugins.ParsePluginArchive(archiveBytes, entry.PluginSubpath)
+		skillsMeta, filesBySkill, err := plugins.ReadAllSkillFilesFromArchive(archiveBytes, entry.PluginSubpath)
 		if err != nil {
 			slog.Warn("skipping catalog plugin skills due to archive parse error",
 				"namespace", namespace, "catalogSlug", catSlug, "err", err)
 			continue
 		}
-		for _, sk := range parsed.DiscoveredSkills {
+		for _, sk := range skillsMeta {
 			rawName := rawSafeSkillName(sk.Name)
 			dirName := sanitizeSkillDirName(sk.Name)
 			if rawName == "" || dirName == "" || seenSkills[rawName] {
 				continue
 			}
-			extracted, err := plugins.ReadSkillFilesFromArchive(archiveBytes, entry.PluginSubpath, rawName)
-			if err != nil {
-				slog.Warn("skipping catalog plugin skill due to extraction error",
-					"namespace", namespace, "catalogSlug", catSlug, "skill", rawName, "err", err)
+			extracted := filesBySkill[sk.Name]
+			if len(extracted) == 0 {
 				continue
 			}
 			skillBase := "/run/buddy/skills/" + dirName
@@ -2883,7 +2885,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 			}, err
 		}
 	}
-	if err := d.writeStagedSkillFiles(writeCtx, runner, skillFiles); err != nil {
+	if err := d.deliverSkillFiles(writeCtx, runner, plan.SkillsTargetDir, skillFiles); err != nil {
 		exitCode := 1
 		return store.ExecutionResult{
 			Status:       statusFailed,
@@ -2892,6 +2894,79 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		}, err
 	}
 	return store.ExecutionResult{}, nil
+}
+
+func computeStagedSkillsDigest(files []stagedSkillFile) string {
+	sorted := make([]stagedSkillFile, len(files))
+	copy(sorted, files)
+	slices.SortFunc(sorted, func(a, b stagedSkillFile) int {
+		return strings.Compare(a.path, b.path)
+	})
+	h := sha256.New()
+	for _, sf := range sorted {
+		rel := strings.TrimPrefix(sf.path, "/run/buddy/skills/")
+		_, _ = fmt.Fprintf(h, "%d:%s\n%d:", len(rel), rel, len(sf.data))
+		_, _ = h.Write(sf.data)
+		_, _ = h.Write([]byte("\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func packStagedSkillsTarGz(files []stagedSkillFile) ([]byte, error) {
+	sorted := make([]stagedSkillFile, len(files))
+	copy(sorted, files)
+	slices.SortFunc(sorted, func(a, b stagedSkillFile) int {
+		return strings.Compare(a.path, b.path)
+	})
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, sf := range sorted {
+		rel := strings.TrimPrefix(sf.path, "/run/buddy/skills/")
+		hdr := &tar.Header{
+			Name:     rel,
+			Mode:     0o644,
+			Size:     int64(len(sf.data)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, fmt.Errorf("pack skill header %s: %w", rel, err)
+		}
+		if _, err := tw.Write(sf.data); err != nil {
+			return nil, fmt.Errorf("pack skill body %s: %w", rel, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerInstance, targetDir string, files []stagedSkillFile) error {
+	if strings.TrimSpace(targetDir) != "" {
+		digest := computeStagedSkillsDigest(files)
+		var outBuf bytes.Buffer
+		checkCmd := []string{"/opt/buddy/bin/buddy-runner", "unpack-skills", "--target", targetDir, "--digest", digest, "--check-digest"}
+		if _, err := d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(), checkCmd, false, nil, &outBuf, nil, nil); err == nil {
+			if strings.TrimSpace(outBuf.String()) == "HIT" {
+				return nil
+			}
+			bundle, packErr := packStagedSkillsTarGz(files)
+			if packErr != nil {
+				return packErr
+			}
+			unpackCmd := []string{"/opt/buddy/bin/buddy-runner", "unpack-skills", "--target", targetDir, "--digest", digest}
+			if _, unpackErr := d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(), unpackCmd, false, bytes.NewReader(bundle), nil, nil, nil); unpackErr == nil {
+				return nil
+			} else {
+				slog.Warn("unpack-skills failed, falling back to write-file staging", "err", unpackErr)
+			}
+		}
+	}
+	return d.writeStagedSkillFiles(ctx, runner, files)
 }
 
 func (d *TaskDispatcher) writeStagedSkillFiles(ctx context.Context, runner RunnerInstance, files []stagedSkillFile) error {

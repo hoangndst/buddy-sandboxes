@@ -632,6 +632,9 @@ func writeResultFile(path string, resultSpec agents.ResultSpec) {
 
 func syncConfiguredSkills() error {
 	if target := os.Getenv("BUDDY_SKILLS_TARGET_DIR"); target != "" {
+		if !hasStagedSkillDirs("/run/buddy/skills") {
+			return nil
+		}
 		if err := syncSkills("/run/buddy/skills", target); err != nil {
 			return fmt.Errorf("sync skills: %w", err)
 		}

@@ -1045,26 +1045,29 @@ type CatalogSkillSummary struct {
 
 // ConnectorCatalogItem represents a platform-wide connector template containing zero secrets.
 type ConnectorCatalogItem struct {
-	ID                    string                     `json:"id"`
-	Slug                  string                     `json:"slug"`
-	DisplayName           string                     `json:"displayName"`
-	Description           string                     `json:"description,omitempty"`
-	IconKey               string                     `json:"iconKey,omitempty"`
-	IconURL               string                     `json:"iconUrl,omitempty"`
-	Category              string                     `json:"category"`
-	Kind                  string                     `json:"kind"`
-	DefaultUpstreamURL    string                     `json:"defaultUpstreamUrl,omitempty"`
-	DefaultAuthType       string                     `json:"defaultAuthType"`
-	DefaultHeaderName     string                     `json:"defaultHeaderName,omitempty"`
-	DefaultQueryParam     string                     `json:"defaultQueryParam,omitempty"`
-	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
-	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
-	Plugin                *CatalogPluginPointer      `json:"plugin,omitempty"`
-	DiscoveredSkills      []CatalogSkillSummary      `json:"discoveredSkills,omitempty"`
-	Enabled               bool                       `json:"enabled"`
-	BuiltIn               bool                       `json:"builtIn"`
-	CreatedAt             time.Time                  `json:"createdAt"`
-	UpdatedAt             time.Time                  `json:"updatedAt"`
+	ID                          string                     `json:"id"`
+	Slug                        string                     `json:"slug"`
+	DisplayName                 string                     `json:"displayName"`
+	Description                 string                     `json:"description,omitempty"`
+	IconKey                     string                     `json:"iconKey,omitempty"`
+	IconURL                     string                     `json:"iconUrl,omitempty"`
+	Category                    string                     `json:"category"`
+	Kind                        string                     `json:"kind"`
+	DefaultUpstreamURL          string                     `json:"defaultUpstreamUrl,omitempty"`
+	DefaultAuthType             string                     `json:"defaultAuthType"`
+	DefaultHeaderName           string                     `json:"defaultHeaderName,omitempty"`
+	DefaultQueryParam           string                     `json:"defaultQueryParam,omitempty"`
+	DefaultOAuthClientID        string                     `json:"defaultOAuthClientId,omitempty"`
+	DefaultOAuthScope           string                     `json:"defaultOAuthScope,omitempty"`
+	HasDefaultOAuthClientSecret bool                       `json:"hasDefaultOAuthClientSecret,omitempty"`
+	SuggestedRules              []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
+	SuggestedAllowedTools       []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
+	Plugin                      *CatalogPluginPointer      `json:"plugin,omitempty"`
+	DiscoveredSkills            []CatalogSkillSummary      `json:"discoveredSkills,omitempty"`
+	Enabled                     bool                       `json:"enabled"`
+	BuiltIn                     bool                       `json:"builtIn"`
+	CreatedAt                   time.Time                  `json:"createdAt"`
+	UpdatedAt                   time.Time                  `json:"updatedAt"`
 }
 
 // ListConnectorCatalogResponse lists connector catalog templates.
@@ -1092,19 +1095,22 @@ type UpsertConnectorCatalogRequest struct {
 
 // UpdateConnectorCatalogRequest defines a partial update payload for a catalog template.
 type UpdateConnectorCatalogRequest struct {
-	DisplayName           *string                    `json:"displayName,omitempty"`
-	Description           *string                    `json:"description,omitempty"`
-	IconKey               *string                    `json:"iconKey,omitempty"`
-	IconURL               *string                    `json:"iconUrl,omitempty"`
-	Category              *string                    `json:"category,omitempty"`
-	Kind                  *string                    `json:"kind,omitempty"`
-	DefaultUpstreamURL    *string                    `json:"defaultUpstreamUrl,omitempty"`
-	DefaultAuthType       *string                    `json:"defaultAuthType,omitempty"`
-	DefaultHeaderName     *string                    `json:"defaultHeaderName,omitempty"`
-	DefaultQueryParam     *string                    `json:"defaultQueryParam,omitempty"`
-	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
-	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
-	Enabled               *bool                      `json:"enabled,omitempty"`
+	DisplayName              *string                    `json:"displayName,omitempty"`
+	Description              *string                    `json:"description,omitempty"`
+	IconKey                  *string                    `json:"iconKey,omitempty"`
+	IconURL                  *string                    `json:"iconUrl,omitempty"`
+	Category                 *string                    `json:"category,omitempty"`
+	Kind                     *string                    `json:"kind,omitempty"`
+	DefaultUpstreamURL       *string                    `json:"defaultUpstreamUrl,omitempty"`
+	DefaultAuthType          *string                    `json:"defaultAuthType,omitempty"`
+	DefaultHeaderName        *string                    `json:"defaultHeaderName,omitempty"`
+	DefaultQueryParam        *string                    `json:"defaultQueryParam,omitempty"`
+	DefaultOAuthClientID     *string                    `json:"defaultOAuthClientId,omitempty"`
+	DefaultOAuthClientSecret *string                    `json:"defaultOAuthClientSecret,omitempty"`
+	DefaultOAuthScope        *string                    `json:"defaultOAuthScope,omitempty"`
+	SuggestedRules           []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
+	SuggestedAllowedTools    []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
+	Enabled                  *bool                      `json:"enabled,omitempty"`
 }
 
 // ImportConnectorPluginRequest imports a declarative plugin bundle from a Git repository.

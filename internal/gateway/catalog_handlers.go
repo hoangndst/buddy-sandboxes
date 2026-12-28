@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -34,12 +33,26 @@ type ConnectorCatalogStore interface {
 	DeleteConnectorCatalog(ctx context.Context, slug string) error
 }
 
+// CatalogOAuthClientStore encrypts and reads platform-level default OAuth client secrets on connector_catalog.
+type CatalogOAuthClientStore interface {
+	SetCatalogOAuthClientSecret(ctx context.Context, slug, secret string) error
+	GetCatalogOAuthClient(ctx context.Context, slug string) (clientID, clientSecret, scope string, err error)
+}
+
 // CatalogHandlers serves public catalog read endpoints and admin catalog/plugin import endpoints.
 type CatalogHandlers struct {
-	store           ConnectorCatalogStore
-	cache           plugins.ArchiveCache
-	fetchOpts       plugins.FetchOptions
-	oauthClientOpts connectors.OAuthClientOptions
+	store            ConnectorCatalogStore
+	oauthClientStore CatalogOAuthClientStore
+	cache            plugins.ArchiveCache
+	fetchOpts        plugins.FetchOptions
+	oauthClientOpts  connectors.OAuthClientOptions
+}
+
+// SetOAuthClientStore configures encrypted persistence for catalog default OAuth client secrets.
+func (h *CatalogHandlers) SetOAuthClientStore(s CatalogOAuthClientStore) {
+	if h != nil {
+		h.oauthClientStore = s
+	}
 }
 
 // NewCatalogHandlers constructs CatalogHandlers with optional archive cache (defaults to DiskCache).
@@ -139,25 +152,28 @@ func catalogEntryToAPI(e *store.ConnectorCatalogEntry) apiv1.ConnectorCatalogIte
 		}
 	}
 	return apiv1.ConnectorCatalogItem{
-		ID:                    e.ID,
-		Slug:                  e.Slug,
-		DisplayName:           e.DisplayName,
-		Description:           e.Description,
-		IconKey:               e.IconKey,
-		IconURL:               e.IconURL,
-		Category:              e.Category,
-		Kind:                  e.Kind,
-		DefaultUpstreamURL:    e.DefaultUpstreamURL,
-		DefaultAuthType:       e.DefaultAuthType,
-		DefaultHeaderName:     e.DefaultHeaderName,
-		DefaultQueryParam:     e.DefaultQueryParam,
-		SuggestedRules:        rules,
-		SuggestedAllowedTools: toolRules,
-		Plugin:                pluginPtr,
-		Enabled:               e.Enabled,
-		BuiltIn:               e.BuiltIn,
-		CreatedAt:             e.CreatedAt,
-		UpdatedAt:             e.UpdatedAt,
+		ID:                          e.ID,
+		Slug:                        e.Slug,
+		DisplayName:                 e.DisplayName,
+		Description:                 e.Description,
+		IconKey:                     e.IconKey,
+		IconURL:                     e.IconURL,
+		Category:                    e.Category,
+		Kind:                        e.Kind,
+		DefaultUpstreamURL:          e.DefaultUpstreamURL,
+		DefaultAuthType:             e.DefaultAuthType,
+		DefaultHeaderName:           e.DefaultHeaderName,
+		DefaultQueryParam:           e.DefaultQueryParam,
+		DefaultOAuthClientID:        e.DefaultOAuthClientID,
+		DefaultOAuthScope:           e.DefaultOAuthScope,
+		HasDefaultOAuthClientSecret: e.HasDefaultOAuthClientSecret,
+		SuggestedRules:              rules,
+		SuggestedAllowedTools:       toolRules,
+		Plugin:                      pluginPtr,
+		Enabled:                     e.Enabled,
+		BuiltIn:                     e.BuiltIn,
+		CreatedAt:                   e.CreatedAt,
+		UpdatedAt:                   e.UpdatedAt,
 	}
 }
 
@@ -389,20 +405,30 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		}
 		req.IconURL = &iu
 	}
+	if req.DefaultOAuthClientID != nil {
+		cid := strings.TrimSpace(*req.DefaultOAuthClientID)
+		req.DefaultOAuthClientID = &cid
+	}
+	if req.DefaultOAuthScope != nil {
+		sc := strings.TrimSpace(*req.DefaultOAuthScope)
+		req.DefaultOAuthScope = &sc
+	}
 	actorID := principal.ID
 	patch := store.ConnectorCatalogPatch{
-		DisplayName:        req.DisplayName,
-		Description:        req.Description,
-		IconKey:            req.IconKey,
-		IconURL:            req.IconURL,
-		Category:           req.Category,
-		Kind:               req.Kind,
-		DefaultUpstreamURL: req.DefaultUpstreamURL,
-		DefaultAuthType:    req.DefaultAuthType,
-		DefaultHeaderName:  req.DefaultHeaderName,
-		DefaultQueryParam:  req.DefaultQueryParam,
-		Enabled:            req.Enabled,
-		UpdatedBy:          &actorID,
+		DisplayName:          req.DisplayName,
+		Description:          req.Description,
+		IconKey:              req.IconKey,
+		IconURL:              req.IconURL,
+		Category:             req.Category,
+		Kind:                 req.Kind,
+		DefaultUpstreamURL:   req.DefaultUpstreamURL,
+		DefaultAuthType:      req.DefaultAuthType,
+		DefaultHeaderName:    req.DefaultHeaderName,
+		DefaultQueryParam:    req.DefaultQueryParam,
+		DefaultOAuthClientID: req.DefaultOAuthClientID,
+		DefaultOAuthScope:    req.DefaultOAuthScope,
+		Enabled:              req.Enabled,
+		UpdatedBy:            &actorID,
 	}
 	if req.SuggestedRules != nil {
 		patch.SuggestedRules = marshalCatalogJSON(req.SuggestedRules)
@@ -410,7 +436,12 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 	if req.SuggestedAllowedTools != nil {
 		patch.SuggestedAllowedTools = marshalCatalogJSON(req.SuggestedAllowedTools)
 	}
-	updated, err := cs.UpdateConnectorCatalog(r.Context(), strings.TrimSpace(slug), patch)
+	if req.DefaultOAuthClientSecret != nil && h.oauthClientStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth client secret storage is not configured")
+		return
+	}
+	targetSlug := strings.TrimSpace(slug)
+	updated, err := cs.UpdateConnectorCatalog(r.Context(), targetSlug, patch)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -421,6 +452,20 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		}
 		return
+	}
+	secretToSet := req.DefaultOAuthClientSecret
+	if secretToSet == nil && req.DefaultOAuthClientID != nil && *req.DefaultOAuthClientID == "" && h.oauthClientStore != nil {
+		empty := ""
+		secretToSet = &empty
+	}
+	if secretToSet != nil {
+		if err := h.oauthClientStore.SetCatalogOAuthClientSecret(r.Context(), targetSlug, *secretToSet); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+			return
+		}
+		if refreshed, rErr := cs.GetConnectorCatalogBySlug(r.Context(), targetSlug, true); rErr == nil {
+			updated = refreshed
+		}
 	}
 	writeJSON(w, http.StatusOK, catalogEntryToAPI(updated))
 }
@@ -512,7 +557,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
+	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchive(rc)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -572,12 +617,16 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 			iconURL = candidate
 		}
 	}
+	displayName := parsed.Manifest.Name
+	if displayName == "" {
+		displayName = req.Slug
+	}
 	now := time.Now().UTC()
 	actorID := principal.ID
 	entry := store.ConnectorCatalogEntry{
 		ID:                  generateID("cat"),
 		Slug:                req.Slug,
-		DisplayName:         parsed.Manifest.Name,
+		DisplayName:         displayName,
 		Description:         parsed.Manifest.Description,
 		IconKey:             req.IconKey,
 		IconURL:             iconURL,
@@ -657,6 +706,18 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if res.NotModified || res.CommitSHA == existing.PluginCommitSHA {
+		// Ensure the pinned archive exists in cache even when upstream SHA is unchanged.
+		if h.cache != nil && existing.PluginCommitSHA != "" {
+			_, _ = plugins.ReadOrFetchVerifiedArchive(
+				r.Context(),
+				h.cache,
+				existing.PluginSourceRepo,
+				existing.PluginCommitSHA,
+				existing.PluginArchiveSHA256,
+				plugins.MaxCompressedBytes,
+				h.fetchOpts,
+			)
+		}
 		writeJSON(w, http.StatusOK, apiv1.SyncConnectorCatalogResponse{
 			Item:        catalogEntryToAPI(existing),
 			Updated:     false,
@@ -673,7 +734,7 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
+	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchive(rc)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

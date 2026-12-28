@@ -384,15 +384,16 @@ type ConnectorSecretResolver interface {
 
 // ConnectorHandlers serves control-plane HTTP CRUD endpoints for connectors.
 type ConnectorHandlers struct {
-	store              connectorStore
-	catalogStore       ConnectorCatalogStore
-	secretResolver     ConnectorSecretResolver
-	discoverOpts       connectors.DiscoverOptions
-	requireCatalog     bool
-	oauthStore         ConnectorOAuthStore
-	oauthCallbackURL   string
-	oauthUIRedirectURL string
-	oauthClientOpts    connectors.OAuthClientOptions
+	store                    connectorStore
+	catalogStore             ConnectorCatalogStore
+	secretResolver           ConnectorSecretResolver
+	discoverOpts             connectors.DiscoverOptions
+	requireCatalog           bool
+	oauthStore               ConnectorOAuthStore
+	oauthCallbackURL         string
+	oauthUIRedirectURL       string
+	oauthUIRedirectAllowlist []string
+	oauthClientOpts          connectors.OAuthClientOptions
 }
 
 // NewConnectorHandlers creates a new ConnectorHandlers backed by the given store.

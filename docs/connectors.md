@@ -425,7 +425,8 @@ Remote MCP connectors can authenticate with `authType: "oauth2"`. Secrets are ne
 ### Configuration
 
 - `OAUTH_CALLBACK_URL`: public callback URL pointing to `GET /api/v1/connectors/oauth/callback`.
-- `OAUTH_UI_REDIRECT_URL`: base UI URL used for post-callback `302` redirects.
+- `OAUTH_UI_REDIRECT_URL`: fallback base UI URL used for post-callback `302` redirects.
+- `OAUTH_UI_REDIRECT_ALLOWLIST`: optional comma-separated HTTP(S) origins (exact or single-wildcard host, defaults to `BUDDY_WS_ALLOWED_ORIGINS`) permitted to receive post-callback `302` redirects based on the `/oauth/start` request's `Origin` header.
 
 ### Multi-Replica Token Refresh
 

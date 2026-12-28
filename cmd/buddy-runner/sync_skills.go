@@ -1,13 +1,30 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
+
+const (
+	skillsDigestFileName     = ".buddy-skills-digest"
+	maxUnpackSkillFileBytes  = 1 << 20
+	maxUnpackSkillTotalBytes = 64 << 20
+)
+
+func dispatchSkillsCommand(cmd string, args []string) error {
+	if cmd == "unpack-skills" {
+		return runUnpackSkills(args)
+	}
+	return runSyncSkills(args)
+}
 
 func runSyncSkills(args []string) error {
 	flags := flag.NewFlagSet("sync-skills", flag.ContinueOnError)
@@ -145,4 +162,172 @@ func copySkillTree(source, target string) error {
 		}
 		return closeErr
 	})
+}
+
+func runUnpackSkills(args []string) error {
+	flags := flag.NewFlagSet("unpack-skills", flag.ContinueOnError)
+	target := flags.String("target", "", "native skills directory")
+	digest := flags.String("digest", "", "sha256 digest of staged skills bundle")
+	checkOnly := flags.Bool("check-digest", false, "print HIT/MISS without reading stdin")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	cleanTarget, err := validateSkillsTarget(*target)
+	if err != nil {
+		return err
+	}
+	expected := strings.TrimSpace(*digest)
+	if *checkOnly {
+		if expected != "" && readSkillsDigest(cleanTarget) == expected {
+			_, _ = fmt.Fprintln(os.Stdout, "HIT")
+			return nil
+		}
+		_, _ = fmt.Fprintln(os.Stdout, "MISS")
+		return nil
+	}
+	return unpackSkillsTarGz(os.Stdin, cleanTarget, expected)
+}
+
+func validateSkillsTarget(target string) (string, error) {
+	if !filepath.IsAbs(target) || filepath.Clean(target) == "/" {
+		return "", fmt.Errorf("skills target must be an absolute directory other than root")
+	}
+	target = filepath.Clean(target)
+	for current := target; current != "/"; current = filepath.Dir(current) {
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("skills target contains a symlink: %s", current)
+		}
+	}
+	return target, nil
+}
+
+func readSkillsDigest(target string) string {
+	raw, err := os.ReadFile(filepath.Join(target, skillsDigestFileName))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func ensureGitExcludeDigest(target string) {
+	gitInfoDir := filepath.Join(filepath.Dir(filepath.Dir(target)), ".git", "info")
+	info, err := os.Stat(gitInfoDir)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	excludePath := filepath.Join(gitInfoDir, "exclude")
+	existing, _ := os.ReadFile(excludePath)
+	line := skillsDigestFileName
+	for _, l := range strings.Split(string(existing), "\n") {
+		if strings.TrimSpace(l) == line {
+			return
+		}
+	}
+	var out string
+	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
+		out = "\n"
+	}
+	out += line + "\n"
+	f, err := os.OpenFile(excludePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(out)
+	_ = f.Close()
+}
+
+func unpackSkillsTarGz(r io.Reader, target, digest string) error {
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return err
+	}
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return fmt.Errorf("open skills gzip: %w", err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	stage, err := os.MkdirTemp(target, ".buddy-stage-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+
+	tr := tar.NewReader(io.LimitReader(gz, maxUnpackSkillTotalBytes+1))
+	var totalBytes int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read skills tar entry: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("skills tar rejects non-regular entry %q", hdr.Name)
+		}
+		if hdr.Mode&0o6000 != 0 {
+			return fmt.Errorf("skills tar rejects setuid/setgid entry %q", hdr.Name)
+		}
+		cleaned := path.Clean(strings.TrimSpace(hdr.Name))
+		if cleaned == "." || cleaned == ".." ||
+			strings.HasPrefix(cleaned, "/") ||
+			strings.HasPrefix(cleaned, "../") ||
+			strings.Contains(cleaned, "\\") ||
+			!strings.HasPrefix(cleaned, "buddy-") ||
+			!strings.Contains(cleaned, "/") {
+			return fmt.Errorf("skills tar rejects unsafe path %q", hdr.Name)
+		}
+		if hdr.Size > maxUnpackSkillFileBytes {
+			return fmt.Errorf("skill file %q exceeds %d bytes", cleaned, maxUnpackSkillFileBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, maxUnpackSkillFileBytes+1))
+		if err != nil {
+			return fmt.Errorf("read skill file %q: %w", cleaned, err)
+		}
+		if int64(len(data)) > maxUnpackSkillFileBytes {
+			return fmt.Errorf("skill file %q exceeds %d bytes", cleaned, maxUnpackSkillFileBytes)
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxUnpackSkillTotalBytes {
+			return fmt.Errorf("skills tar exceeds %d bytes", maxUnpackSkillTotalBytes)
+		}
+		dest := filepath.Join(stage, filepath.FromSlash(cleaned))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, data, 0o644); err != nil {
+			return err
+		}
+	}
+	if err := installStagedSkills(stage, target); err != nil {
+		return err
+	}
+	if digest != "" {
+		digestPath := filepath.Join(target, skillsDigestFileName)
+		if err := os.WriteFile(digestPath, []byte(digest+"\n"), 0o644); err != nil {
+			return err
+		}
+		ensureGitExcludeDigest(target)
+	}
+	return nil
+}
+
+func hasStagedSkillDirs(source string) bool {
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "buddy-") {
+			return true
+		}
+	}
+	return false
 }

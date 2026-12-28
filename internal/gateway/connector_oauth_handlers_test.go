@@ -14,6 +14,7 @@ import (
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
 func withConnectorPrincipal(r *http.Request, userID, nsRole string) *http.Request {
@@ -306,5 +307,133 @@ func TestConnectorOAuthCallback_NoRouteCollision(t *testing.T) {
 	srv.router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected unauthenticated callback to return 400 missing state, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type memCatalogOAuthClientStore struct {
+	*memConnectorOAuthStore
+	clientID     string
+	clientSecret string
+	scope        string
+	calls        int
+}
+
+func (m *memCatalogOAuthClientStore) SetCatalogOAuthClientSecret(_ context.Context, _, secret string) error {
+	m.clientSecret = secret
+	return nil
+}
+
+func (m *memCatalogOAuthClientStore) GetCatalogOAuthClient(_ context.Context, _ string) (string, string, string, error) {
+	m.calls++
+	return m.clientID, m.clientSecret, m.scope, nil
+}
+
+func TestResolveOAuthClientCredentials_BlocksSpoofedUpstreamURL(t *testing.T) {
+	catStore := newMemCatalogStore()
+	_, err := catStore.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:                 "cat_vercel",
+		Slug:               "vercel",
+		DisplayName:        "Vercel",
+		Kind:               connectors.KindMCP,
+		DefaultUpstreamURL: "https://mcp.vercel.com",
+		DefaultAuthType:    connectors.AuthOAuth2,
+		Enabled:            true,
+	})
+	if err != nil {
+		t.Fatalf("CreateConnectorCatalog: %v", err)
+	}
+	oauthStore := &memCatalogOAuthClientStore{
+		memConnectorOAuthStore: newMemConnectorOAuthStore(),
+		clientID:               "cl_platform",
+		clientSecret:           "sec_platform",
+		scope:                  "openid",
+	}
+	h := NewConnectorHandlers(newMemConnectorStore())
+	h.SetCatalogStore(catStore)
+	h.SetOAuthStore(oauthStore)
+	disc := &connectors.OAuthDiscoveryResult{}
+
+	// Spoofed upstream URL MUST NOT receive platform default client credentials.
+	_, _, _, code, _ := h.resolveOAuthClientCredentials(context.Background(), StartConnectorOAuthRequest{}, "vercel", "https://attacker.example/mcp", disc)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when spoofed upstreamUrl cannot use catalog defaults and DCR absent, got %d", code)
+	}
+	if oauthStore.calls != 0 {
+		t.Fatalf("expected catalog secret store never to be called for spoofed upstreamUrl, got %d calls", oauthStore.calls)
+	}
+
+	// Matching upstream URL receives catalog default client credentials.
+	cid, sec, sc, code, _ := h.resolveOAuthClientCredentials(context.Background(), StartConnectorOAuthRequest{}, "vercel", "https://mcp.vercel.com/", disc)
+	if code != 0 || cid != "cl_platform" || sec != "sec_platform" || sc != "openid" {
+		t.Fatalf("expected matching upstreamUrl to use catalog defaults, got cid=%q sec=%q sc=%q code=%d", cid, sec, sc, code)
+	}
+}
+
+func TestConnectorOAuthRedirectAllowlist(t *testing.T) {
+	allowlist := []string{
+		"https://bsbx.hoangndst.com",
+		"http://localhost:3000",
+		"https://buddy-sandboxes-*-hoangndsts-projects.vercel.app",
+		"https://*--buddy-sandboxes.amplify.app",
+	}
+
+	h := NewConnectorHandlers(newMemConnectorStore())
+	h.SetOAuthConfig("https://buddy-sbx.hoangndst.com/api/v1/connectors/oauth/callback", "https://bsbx.hoangndst.com")
+	h.SetOAuthUIRedirectAllowlist(allowlist)
+
+	cases := []struct {
+		name     string
+		origin   string
+		returnTo string
+		wantLoc  string
+	}{
+		{
+			name:     "exact localhost origin",
+			origin:   "http://localhost:3000",
+			returnTo: "/connectors/vercel",
+			wantLoc:  "http://localhost:3000/connectors/vercel?oauth=connected",
+		},
+		{
+			name:     "vercel preview wildcard",
+			origin:   "https://buddy-sandboxes-abc123-hoangndsts-projects.vercel.app",
+			returnTo: "/connectors/cloudflare",
+			wantLoc:  "https://buddy-sandboxes-abc123-hoangndsts-projects.vercel.app/connectors/cloudflare?oauth=connected",
+		},
+		{
+			name:     "amplify preview wildcard",
+			origin:   "https://pr-42--buddy-sandboxes.amplify.app",
+			returnTo: "/connectors",
+			wantLoc:  "https://pr-42--buddy-sandboxes.amplify.app/connectors?oauth=connected",
+		},
+		{
+			name:     "disallowed origin falls back to default",
+			origin:   "https://evil.com",
+			returnTo: "/connectors/vercel",
+			wantLoc:  "https://bsbx.hoangndst.com/connectors/vercel?oauth=connected",
+		},
+		{
+			name:     "disallowed stored absolute url falls back to default",
+			origin:   "",
+			returnTo: "https://evil.com/steal",
+			wantLoc:  "https://bsbx.hoangndst.com?oauth=connected",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := tc.returnTo
+			if tc.origin != "" && isAllowedOAuthUIOrigin(tc.origin, allowlist) {
+				stored = tc.origin + tc.returnTo
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback", nil)
+			h.redirectOAuthResult(rec, req, stored, "connected", "")
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302", rec.Code)
+			}
+			if got := rec.Header().Get("Location"); got != tc.wantLoc {
+				t.Fatalf("Location = %q, want %q", got, tc.wantLoc)
+			}
+		})
 	}
 }

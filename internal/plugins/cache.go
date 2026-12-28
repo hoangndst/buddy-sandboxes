@@ -216,9 +216,9 @@ func ReadOrFetchVerifiedArchive(
 	}
 	defer func() { _ = rc.Close() }()
 
-	fetched, readErr := io.ReadAll(io.LimitReader(rc, maxBytes+1))
-	if readErr != nil {
-		return nil, fmt.Errorf("read fetched archive: %w", readErr)
+	fetched, filterErr := StreamFilterAndRepackPluginArchive(rc)
+	if filterErr != nil {
+		return nil, filterErr
 	}
 	if int64(len(fetched)) > maxBytes {
 		return nil, ErrArchiveTooLarge

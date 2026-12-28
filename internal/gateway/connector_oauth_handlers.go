@@ -61,6 +61,67 @@ func (h *ConnectorHandlers) SetOAuthConfig(callbackURL, uiRedirectURL string) {
 	}
 }
 
+// SetOAuthUIRedirectAllowlist configures allowed UI origins (exact or single-wildcard host)
+// for post-OAuth redirects when starting a flow from multiple UI deployments.
+func (h *ConnectorHandlers) SetOAuthUIRedirectAllowlist(origins []string) {
+	if h == nil {
+		return
+	}
+	cleaned := make([]string, 0, len(origins))
+	for _, o := range origins {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o != "" {
+			cleaned = append(cleaned, o)
+		}
+	}
+	h.oauthUIRedirectAllowlist = cleaned
+}
+
+func isAllowedOAuthUIOrigin(origin string, allowlist []string) bool {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if origin == "" || len(allowlist) == 0 {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != httpScheme && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	originScheme := strings.ToLower(u.Scheme)
+	originHost := strings.ToLower(u.Hostname())
+	originPort := u.Port()
+	normalized := originScheme + "://" + strings.ToLower(u.Host)
+	for _, pattern := range allowlist {
+		pattern = strings.ToLower(strings.TrimRight(strings.TrimSpace(pattern), "/"))
+		if normalized == pattern {
+			return true
+		}
+		if strings.Contains(pattern, "*") {
+			pu, pErr := url.Parse(pattern)
+			if pErr != nil || pu.Scheme != originScheme || pu.Port() != originPort || pu.Path != "" || pu.RawQuery != "" || pu.Fragment != "" {
+				continue
+			}
+			if matchSingleLabelWildcard(strings.ToLower(pu.Hostname()), originHost) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// matchSingleLabelWildcard matches a host pattern containing a single '*' against host,
+// requiring the wildcard capture to be non-empty and contain no '.' (single DNS label).
+func matchSingleLabelWildcard(patternHost, host string) bool {
+	prefix, suffix, ok := strings.Cut(patternHost, "*")
+	if !ok || strings.Contains(suffix, "*") {
+		return false
+	}
+	if !strings.HasPrefix(host, prefix) || !strings.HasSuffix(host, suffix) || len(host) <= len(prefix)+len(suffix) {
+		return false
+	}
+	captured := host[len(prefix) : len(host)-len(suffix)]
+	return !strings.Contains(captured, ".")
+}
+
 // SetOAuthClientOptions overrides the outbound SSRF-pinned HTTP client options (primarily for tests).
 func (h *ConnectorHandlers) SetOAuthClientOptions(opts connectors.OAuthClientOptions) {
 	if h != nil {
@@ -155,25 +216,10 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		return
 	}
 
-	clientID := strings.TrimSpace(req.ClientID)
-	clientSecret := req.ClientSecret
-	if clientID == "" {
-		if discovery.RegistrationEndpoint == "" {
-			writeJSONError(w, http.StatusBadRequest, "clientId is required when authorization server does not support dynamic client registration")
-			return
-		}
-		reg, regErr := connectors.RegisterOAuthClient(r.Context(), discovery.RegistrationEndpoint, h.oauthCallbackURL, h.oauthClientOpts)
-		if regErr != nil {
-			writeJSONError(w, http.StatusBadGateway, "Dynamic client registration failed")
-			return
-		}
-		clientID = reg.ClientID
-		clientSecret = reg.ClientSecret
-	}
-
-	scope := strings.TrimSpace(req.Scope)
-	if scope == "" && len(discovery.ScopesSupported) > 0 {
-		scope = strings.Join(discovery.ScopesSupported, " ")
+	clientID, clientSecret, scope, statusCode, errMsg := h.resolveOAuthClientCredentials(r.Context(), req, conn.CatalogSlug, conn.UpstreamURL, discovery)
+	if statusCode != 0 {
+		writeJSONError(w, statusCode, errMsg)
+		return
 	}
 
 	rawState, stateHash, err := connectors.GenerateOAuthState()
@@ -186,6 +232,8 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
+
+	storedReturnTo := h.resolveOAuthReturnTo(r, returnTo)
 
 	expiresAt := time.Now().UTC().Add(connectors.OAuthStateTTL)
 	if err := h.oauthStore.CreateOAuthState(r.Context(), connectors.OAuthStateInput{
@@ -202,7 +250,7 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		ClientSecret:          clientSecret,
 		RedirectURI:           h.oauthCallbackURL,
 		Scope:                 scope,
-		ReturnTo:              returnTo,
+		ReturnTo:              storedReturnTo,
 		ExpiresAt:             expiresAt,
 	}); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
@@ -339,18 +387,87 @@ func (h *ConnectorHandlers) DisconnectConnectorOAuthHandler(w http.ResponseWrite
 	writeJSON(w, http.StatusOK, DisconnectConnectorOAuthResponse{Status: connectors.OAuthStatusDisconnected})
 }
 
+func (h *ConnectorHandlers) resolveOAuthClientCredentials(
+	ctx context.Context,
+	req StartConnectorOAuthRequest,
+	catalogSlug string,
+	upstreamURL string,
+	discovery *connectors.OAuthDiscoveryResult,
+) (string, string, string, int, string) {
+	clientID := strings.TrimSpace(req.ClientID)
+	clientSecret := req.ClientSecret
+	scope := strings.TrimSpace(req.Scope)
+	if clientID == "" && catalogSlug != "" && h.catalogStore != nil {
+		if tmpl, tmplErr := h.catalogStore.GetConnectorCatalogBySlug(ctx, catalogSlug, true); tmplErr == nil &&
+			tmpl != nil && tmpl.DefaultUpstreamURL != "" && sameCatalogUpstreamURL(upstreamURL, tmpl.DefaultUpstreamURL) {
+			if catOAuth, ok := h.oauthStore.(CatalogOAuthClientStore); ok {
+				defID, defSecret, defScope, defErr := catOAuth.GetCatalogOAuthClient(ctx, catalogSlug)
+				if defErr != nil {
+					return "", "", "", http.StatusInternalServerError, msgInternalServerError
+				}
+				if defID != "" {
+					clientID = defID
+					clientSecret = defSecret
+					if scope == "" && defScope != "" {
+						scope = defScope
+					}
+				}
+			}
+		}
+	}
+	if clientID == "" {
+		if discovery.RegistrationEndpoint == "" {
+			return "", "", "", http.StatusBadRequest, "clientId is required when authorization server does not support dynamic client registration"
+		}
+		reg, regErr := connectors.RegisterOAuthClient(ctx, discovery.RegistrationEndpoint, h.oauthCallbackURL, h.oauthClientOpts)
+		if regErr != nil {
+			return "", "", "", http.StatusBadGateway, "Dynamic client registration failed"
+		}
+		clientID = reg.ClientID
+		clientSecret = reg.ClientSecret
+	}
+	if scope == "" && len(discovery.ScopesSupported) > 0 {
+		scope = strings.Join(discovery.ScopesSupported, " ")
+	}
+	return clientID, clientSecret, scope, 0, ""
+}
+
+func (h *ConnectorHandlers) resolveOAuthReturnTo(r *http.Request, returnTo string) string {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); isAllowedOAuthUIOrigin(origin, h.oauthUIRedirectAllowlist) {
+		return strings.TrimRight(origin, "/") + returnTo
+	}
+	return returnTo
+}
+
 func (h *ConnectorHandlers) redirectOAuthResult(w http.ResponseWriter, r *http.Request, returnTo, status, reason string) {
-	if h.oauthUIRedirectURL == "" {
-		if status == "connected" {
-			writeJSON(w, http.StatusOK, map[string]string{"oauth": status})
+	target := ""
+	if strings.HasPrefix(returnTo, "http://") || strings.HasPrefix(returnTo, "https://") {
+		if u, err := url.Parse(returnTo); err == nil && u.User == nil && u.Fragment == "" {
+			origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+			if isAllowedOAuthUIOrigin(origin, h.oauthUIRedirectAllowlist) {
+				rel := u.Path
+				if u.RawQuery != "" {
+					rel += "?" + u.RawQuery
+				}
+				if safePath, pErr := connectors.ValidateOAuthReturnTo(rel); pErr == nil {
+					target = origin + safePath
+				}
+			}
+		}
+	}
+	if target == "" {
+		if h.oauthUIRedirectURL == "" {
+			if status == "connected" {
+				writeJSON(w, http.StatusOK, map[string]string{"oauth": status})
+				return
+			}
+			writeJSONError(w, http.StatusBadGateway, reason)
 			return
 		}
-		writeJSONError(w, http.StatusBadGateway, reason)
-		return
-	}
-	target := h.oauthUIRedirectURL
-	if safe, err := connectors.ValidateOAuthReturnTo(returnTo); err == nil && safe != "" {
-		target += safe
+		target = h.oauthUIRedirectURL
+		if safe, err := connectors.ValidateOAuthReturnTo(returnTo); err == nil && safe != "" {
+			target += safe
+		}
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {

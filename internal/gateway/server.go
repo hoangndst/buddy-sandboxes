@@ -174,6 +174,7 @@ type Config struct {
 	ConnectorOAuthStore      ConnectorOAuthStore
 	OAuthCallbackURL         string
 	OAuthUIRedirectURL       string
+	OAuthUIRedirectAllowlist []string
 	ConnectorCapabilities    ConnectorCapabilityLifecycle
 	ConnectorCatalogStore    ConnectorCatalogStore
 	ConnectorsRequireCatalog bool
@@ -311,7 +312,15 @@ func NewServer(cfg Config) *Server {
 		} else if os, ok := s.connectorStore.(ConnectorOAuthStore); ok {
 			s.connectorHandlers.SetOAuthStore(os)
 		}
+		if s.catalogHandlers != nil {
+			if cos, ok := cfg.ConnectorOAuthStore.(CatalogOAuthClientStore); ok {
+				s.catalogHandlers.SetOAuthClientStore(cos)
+			} else if cos, ok := s.connectorStore.(CatalogOAuthClientStore); ok {
+				s.catalogHandlers.SetOAuthClientStore(cos)
+			}
+		}
 		s.connectorHandlers.SetOAuthConfig(cfg.OAuthCallbackURL, cfg.OAuthUIRedirectURL)
+		s.connectorHandlers.SetOAuthUIRedirectAllowlist(cfg.OAuthUIRedirectAllowlist)
 	}
 	if s.taskStore != nil {
 		if cfg.TaskDispatcher != nil {

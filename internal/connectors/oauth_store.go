@@ -378,3 +378,87 @@ func (s *Store) SweepExpiredOAuthStates(ctx context.Context) (int64, error) {
 	}
 	return tag.RowsAffected(), nil
 }
+
+const (
+	oauthAADPurposeCatalogClientSecret = "catalog_client_secret"
+	oauthAADCatalogNamespace           = "platform"
+)
+
+// SetCatalogOAuthClientSecret encrypts and stores (or clears when empty) the platform-wide
+// default OAuth client secret for a connector_catalog template.
+func (s *Store) SetCatalogOAuthClientSecret(ctx context.Context, slug, secret string) error {
+	if secret == "" {
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE connector_catalog
+			SET default_oauth_client_secret_ciphertext = NULL,
+			    default_oauth_client_secret_key_version = NULL,
+			    updated_at = NOW()
+			WHERE slug = $1
+		`, slug)
+		if err != nil {
+			return fmt.Errorf("clear catalog oauth client secret: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}
+	if s.keys == nil {
+		return fmt.Errorf("credential encryption keys are not configured")
+	}
+	aad := BuildOAuthAAD(oauthAADPurposeCatalogClientSecret, oauthAADCatalogNamespace, slug)
+	ct, kv, err := s.keys.EncryptWithAAD([]byte(secret), aad)
+	if err != nil {
+		return fmt.Errorf("encrypt catalog oauth client secret: %w", err)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE connector_catalog
+		SET default_oauth_client_secret_ciphertext = $2,
+		    default_oauth_client_secret_key_version = $3,
+		    updated_at = NOW()
+		WHERE slug = $1
+	`, slug, ct, kv)
+	if err != nil {
+		return fmt.Errorf("save catalog oauth client secret: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetCatalogOAuthClient returns the platform-wide default OAuth client credentials and scope
+// configured on a connector_catalog template. Returns empty strings when unconfigured.
+func (s *Store) GetCatalogOAuthClient(ctx context.Context, slug string) (string, string, string, error) {
+	var clientID, scope string
+	var ct []byte
+	var kv *int
+	err := s.pool.QueryRow(ctx, `
+		SELECT default_oauth_client_id, default_oauth_scope,
+		       default_oauth_client_secret_ciphertext, default_oauth_client_secret_key_version
+		FROM connector_catalog
+		WHERE slug = $1 AND enabled = true
+	`, slug).Scan(&clientID, &scope, &ct, &kv)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", "", nil
+		}
+		return "", "", "", fmt.Errorf("get catalog oauth client %q: %w", slug, err)
+	}
+	if clientID == "" {
+		return "", "", "", nil
+	}
+	var secret string
+	if len(ct) > 0 && kv != nil {
+		if s.keys == nil {
+			return "", "", "", fmt.Errorf("credential encryption keys are not configured")
+		}
+		aad := BuildOAuthAAD(oauthAADPurposeCatalogClientSecret, oauthAADCatalogNamespace, slug)
+		plain, decErr := s.keys.DecryptWithAAD(*kv, ct, aad)
+		if decErr != nil {
+			return "", "", "", fmt.Errorf("decrypt catalog oauth client secret: %w", decErr)
+		}
+		secret = string(plain)
+	}
+	return clientID, secret, scope, nil
+}
