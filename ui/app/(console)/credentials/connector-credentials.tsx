@@ -20,7 +20,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, connectorSend, disconnectOAuth, errorMessage, errorStatus, needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
+import { connectorGet, connectorSend, disconnectOAuth, errorMessage, errorStatus, oauthErrorMessage } from "@/lib/connector-client";
 import { authTypeLabel, connectorHref, connectorLabel, credentialAuthTypes, credentialDetail, staticAuthTypes, type Connector, type ConnectorCredential } from "@/lib/connector-types";
 
 type Draft = { name: string; authType: string; headerName: string; queryParam: string; username: string; value: string };
@@ -40,7 +40,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   const [target, setTarget] = useState<ConnectorCredential>();
   const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState<ConnectorCredential>();
-  const [authorizing, setAuthorizing] = useState<{ slug: string; title: string; required: boolean }>();
+  const [authorizing, setAuthorizing] = useState<{ slug: string; title: string }>();
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const [body, connectorBody] = await Promise.all([
@@ -119,17 +119,6 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       setDeleteError(errorStatus(cause) === 409 ? "A connector still uses this credential." : errorMessage(cause));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function connect(connector: Connector, title: string) {
-    setBusy(true);
-    try {
-      await startOAuth(connector.slug);
-    } catch (cause) {
-      setBusy(false);
-      if (needsOAuthClient(cause)) setAuthorizing({ slug: connector.slug, title, required: true });
-      else toast.add({ title: "Could not start OAuth", description: oauthErrorMessage(cause), type: "error" });
     }
   }
 
@@ -212,7 +201,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                       )}
                       {canManageNamespace && isOAuth && (oauthTarget || linked) && (
                         <span className="mt-2 flex flex-wrap gap-2">
-                          {oauthTarget && <Button variant="outline" size="xs" disabled={busy} onClick={() => void connect(oauthTarget, connectLabel)}>{connectLabel}</Button>}
+                          {oauthTarget && <Button variant="outline" size="xs" disabled={busy} onClick={() => setAuthorizing({ slug: oauthTarget.slug, title: connectLabel })}>{connectLabel}</Button>}
                           {linked && <Button variant="outline" size="xs" disabled={busy} onClick={() => setDisconnecting(item)}>Disconnect</Button>}
                         </span>
                       )}
@@ -239,9 +228,6 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                           <DropdownMenuContent align="end">
                             <DropdownMenuGroup>
                               <DropdownMenuItem onClick={() => startEdit(item)}>{isOAuth ? "Rename" : "Edit"}</DropdownMenuItem>
-                              {isOAuth && oauthTarget && (
-                                <DropdownMenuItem onClick={() => setAuthorizing({ slug: oauthTarget.slug, title: connectLabel, required: false })}>Advanced OAuth</DropdownMenuItem>
-                              )}
                             </DropdownMenuGroup>
                             <DropdownMenuSeparator />
                             <DropdownMenuGroup>
@@ -312,7 +298,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
         </DialogContent>
       </Dialog>
 
-      {authorizing && <OAuthDialog slug={authorizing.slug} title={authorizing.title} requireClient={authorizing.required} onClose={() => setAuthorizing(undefined)} />}
+      {authorizing && <OAuthDialog slug={authorizing.slug} title={authorizing.title} onClose={() => setAuthorizing(undefined)} />}
 
       <AlertDialog open={Boolean(disconnecting)} onOpenChange={(next) => { if (!next && !busy) setDisconnecting(undefined); }}>
         <AlertDialogContent>

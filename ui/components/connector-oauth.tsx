@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -92,10 +92,10 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
   );
 }
 
-export function OAuthDialog({ slug, title, requireClient: initialRequired = false, onClose }: { slug: string; title: string; requireClient?: boolean; onClose: () => void }) {
+export function OAuthDialog({ slug, title, onClose }: { slug: string; title: string; onClose: () => void }) {
   const [client, setClient] = useState<OAuthClientDraft>(blankOAuthClient);
-  const [advanced, setAdvanced] = useState(true);
-  const [requireClient, setRequireClient] = useState(initialRequired);
+  const [advanced, setAdvanced] = useState(false);
+  const [requireClient, setRequireClient] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -122,6 +122,7 @@ export function OAuthDialog({ slug, title, requireClient: initialRequired = fals
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>Continue to the provider to authorize <span className="font-mono">{slug}</span>.</DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-4" noValidate onSubmit={(event) => void start(event)}>
           <OAuthAdvanced value={client} onChange={setClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={requireClient} />
@@ -149,23 +150,12 @@ export function OAuthActions({
   onChanged: () => void | Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<"required" | "advanced" | null>(null);
+  const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const status = credential.oauthStatus;
   const linked = status === "connected" || status === "expired";
   const label = linked ? "Reconnect" : "Connect OAuth";
   const canStart = connector.kind === "mcp" && connector.enabled;
-
-  async function start() {
-    setBusy(true);
-    try {
-      await startOAuth(connector.slug);
-    } catch (cause) {
-      setBusy(false);
-      if (needsOAuthClient(cause)) return setDialog("required");
-      toast.add({ title: "Could not start OAuth", description: oauthErrorMessage(cause), type: "error" });
-    }
-  }
 
   async function disconnect() {
     setBusy(true);
@@ -183,15 +173,7 @@ export function OAuthActions({
 
   return (
     <div className="flex flex-wrap gap-2">
-      <div className="flex">
-        <Button type="button" variant="outline" disabled={busy || !canStart} onClick={() => void start()}>
-          {busy && <Spinner data-icon="inline-start" />}
-          {label}
-        </Button>
-        <Button type="button" variant="outline" size="icon" className="-ml-px" disabled={busy || !canStart} aria-label="Advanced OAuth options" title="Advanced OAuth options" onClick={() => setDialog("advanced")}>
-          <CaretDownIcon />
-        </Button>
-      </div>
+      <Button type="button" variant="outline" disabled={busy || !canStart} onClick={() => setOpen(true)}>{label}</Button>
       {linked && (
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
           <AlertDialogTrigger render={<Button type="button" variant="outline" disabled={busy} />}>Disconnect</AlertDialogTrigger>
@@ -207,7 +189,7 @@ export function OAuthActions({
           </AlertDialogContent>
         </AlertDialog>
       )}
-      {dialog && <OAuthDialog slug={connector.slug} title={label} requireClient={dialog === "required"} onClose={() => setDialog(null)} />}
+      {open && <OAuthDialog slug={connector.slug} title={label} onClose={() => setOpen(false)} />}
     </div>
   );
 }
