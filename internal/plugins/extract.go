@@ -12,6 +12,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -778,22 +780,32 @@ func isLikelyAuthHeaderName(name string) bool {
 }
 
 // extractSkillDescription extracts a short description from YAML frontmatter if present.
+// It uses yaml.v3 so multi-line block scalars (>, >-, |, |-) and quoted values decode cleanly,
+// falling back to a single-line scan if unrelated frontmatter fields contain invalid YAML.
 func extractSkillDescription(data []byte) string {
 	text := string(data)
 	if !strings.HasPrefix(text, "---\n") && !strings.HasPrefix(text, "---\r\n") {
 		return ""
 	}
-	rest := text[3:]
-	rest = strings.TrimLeft(rest, "\r\n")
+	rest := strings.TrimLeft(text[3:], "\r\n")
 	end := strings.Index(rest, "\n---")
 	if end < 0 {
 		return ""
 	}
 	frontmatter := rest[:end]
+	var meta struct {
+		Description string `yaml:"description"`
+	}
+	if err := yaml.Unmarshal([]byte(frontmatter), &meta); err == nil {
+		return strings.TrimSpace(meta.Description)
+	}
 	for _, line := range strings.Split(frontmatter, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "description:") {
 			val := strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+			if val == ">" || val == ">-" || val == ">+" || val == "|" || val == "|-" || val == "|+" {
+				return ""
+			}
 			return strings.Trim(val, `"'`)
 		}
 	}
