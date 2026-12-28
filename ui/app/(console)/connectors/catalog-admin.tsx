@@ -1,37 +1,51 @@
 "use client";
 
 import { useState } from "react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon, connectorIconKeys } from "@/components/connector-icon";
 import { RulesEditor, ToolRulesEditor } from "@/components/connector-policy";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { SlashWrap } from "@/components/slash-wrap";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/utils";
 import { connectorSend, errorMessage } from "@/lib/connector-client";
 import {
   authTypeLabel,
+  bulkImportMaxItems,
+  bulkImportPin,
   catalogAuthTypes,
   catalogKinds,
   catalogOAuthDefaultsPatch,
+  discoveredPluginStatus,
   iconError,
   kindLabel,
   ruleError,
   shortSha,
   slugPattern,
   toolNameError,
+  type BulkImportConnectorPluginItem,
+  type BulkImportConnectorPluginResult,
+  type BulkImportConnectorPluginsResult,
   type CatalogOAuthDefaults,
   type ConnectorCatalogItem,
   type ConnectorRule,
+  type DiscoverConnectorPluginsResult,
+  type DiscoveredConnectorPlugin,
   type PluginImportResult,
   type PluginSyncResult,
   type ToolRule,
@@ -86,7 +100,7 @@ export function CatalogEditorSheet({
 }) {
   const [draft, setDraft] = useState<CatalogDraft>(() => draftFrom(item));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const [oauthDefaults, setOAuthDefaults] = useState<CatalogOAuthDefaults>(() => ({
     clientId: item?.defaultOAuthClientId ?? "",
     clientSecret: "",
@@ -97,22 +111,18 @@ export function CatalogEditorSheet({
   const setOAuth = (patch: Partial<CatalogOAuthDefaults>) => setOAuthDefaults((current) => ({ ...current, ...patch }));
   const showOAuthDefaults = Boolean(item) && draft.defaultAuthType === "oauth2";
   const hasSecret = Boolean(item?.hasDefaultOAuthClientSecret);
+  const slugError = !item && !slugPattern.test(draft.slug.trim()) ? "Use a lowercase slug with letters, numbers, and hyphens." : "";
+  const iconKey = draft.iconKey.trim();
+  const iconUrl = draft.iconUrl.trim();
+  const iconMessage = iconError(iconKey, iconUrl);
+  const iconKeyError = iconMessage.startsWith("Icon key") ? iconMessage : "";
+  const iconUrlError = iconMessage.startsWith("Icon URL") ? iconMessage : "";
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const iconKey = draft.iconKey.trim();
-    const iconUrl = draft.iconUrl.trim();
-    const invalid =
-      (!item && !slugPattern.test(draft.slug.trim()) && "Use a lowercase slug with letters, numbers, and hyphens.") ||
-      iconError(iconKey, iconUrl) ||
-      draft.suggestedRules.map(ruleError).find(Boolean) ||
-      draft.suggestedAllowedTools.map((rule) => toolNameError(rule.name)).find(Boolean);
-    if (invalid) {
-      setError(invalid);
-      return;
-    }
+    setSubmitted(true);
+    if (slugError || iconMessage || draft.suggestedRules.some(ruleError) || draft.suggestedAllowedTools.some((rule) => toolNameError(rule.name))) return;
     setBusy(true);
-    setError("");
     const body = {
       displayName: draft.displayName.trim(),
       description: draft.description.trim(),
@@ -139,7 +149,7 @@ export function CatalogEditorSheet({
       onSaved();
       onOpenChange(false);
     } catch (cause) {
-      setError(errorMessage(cause));
+      toast.add({ title: item ? "Could not update template" : "Could not create template", description: errorMessage(cause), type: "error" });
     } finally {
       setBusy(false);
     }
@@ -147,7 +157,7 @@ export function CatalogEditorSheet({
 
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-      <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
+      <SheetContent className="min-h-0 overflow-hidden data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
         <SheetHeader className="border-b pr-12">
           <SheetTitle className="wrap-anywhere">{item ? `Edit ${item.displayName}` : "Create template"}</SheetTitle>
         </SheetHeader>
@@ -161,9 +171,10 @@ export function CatalogEditorSheet({
                     <FieldLabel htmlFor="catalog-name">Display name</FieldLabel>
                     <Input id="catalog-name" value={draft.displayName} disabled={busy} required onChange={(event) => set({ displayName: event.target.value })} />
                   </Field>
-                  <Field data-disabled={item ? true : undefined}>
+                  <Field data-disabled={item ? true : undefined} data-invalid={submitted && slugError ? true : undefined}>
                     <FieldLabel htmlFor="catalog-slug">Slug</FieldLabel>
-                    <Input id="catalog-slug" className="font-mono" value={draft.slug} disabled={busy || Boolean(item)} required onChange={(event) => set({ slug: event.target.value })} />
+                    <Input id="catalog-slug" className="font-mono" value={draft.slug} disabled={busy || Boolean(item)} required aria-invalid={submitted && slugError ? true : undefined} onChange={(event) => set({ slug: event.target.value })} />
+                    {submitted && slugError && <FieldError>{slugError}</FieldError>}
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="catalog-kind">Kind</FieldLabel>
@@ -183,17 +194,19 @@ export function CatalogEditorSheet({
               <FieldSet>
                 <FieldLegend>Icon</FieldLegend>
                 <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-                  <Field>
+                  <Field data-invalid={submitted && iconKeyError ? true : undefined}>
                     <FieldLabel htmlFor="catalog-icon-key">Icon key</FieldLabel>
                     <div className="flex min-w-0 items-center gap-2">
                       <ConnectorIcon iconKey={draft.iconKey} iconUrl={draft.iconUrl.trim()} />
-                      <Input id="catalog-icon-key" className="min-w-0 flex-1 font-mono" list="catalog-icon-keys" autoComplete="off" value={draft.iconKey} disabled={busy} placeholder="notion" onChange={(event) => set({ iconKey: event.target.value })} />
+                      <Input id="catalog-icon-key" className="min-w-0 flex-1 font-mono" list="catalog-icon-keys" autoComplete="off" value={draft.iconKey} disabled={busy} placeholder="notion" aria-invalid={submitted && iconKeyError ? true : undefined} onChange={(event) => set({ iconKey: event.target.value })} />
                     </div>
                     <datalist id="catalog-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
+                    {submitted && iconKeyError && <FieldError>{iconKeyError}</FieldError>}
                   </Field>
-                  <Field>
+                  <Field data-invalid={submitted && iconUrlError ? true : undefined}>
                     <FieldLabel htmlFor="catalog-icon-url">Icon URL</FieldLabel>
-                    <Input id="catalog-icon-url" className="font-mono" autoComplete="off" value={draft.iconUrl} disabled={busy} placeholder="https://linear.app/favicon.ico" onChange={(event) => set({ iconUrl: event.target.value })} />
+                    <Input id="catalog-icon-url" className="font-mono" autoComplete="off" value={draft.iconUrl} disabled={busy} placeholder="https://linear.app/favicon.ico" aria-invalid={submitted && iconUrlError ? true : undefined} onChange={(event) => set({ iconUrl: event.target.value })} />
+                    {submitted && iconUrlError && <FieldError>{iconUrlError}</FieldError>}
                   </Field>
                 </div>
               </FieldSet>
@@ -225,7 +238,7 @@ export function CatalogEditorSheet({
                 <>
                   <Separator />
                   <FieldSet className="min-w-0">
-                    <FieldLegend>OAuth App Defaults</FieldLegend>
+                    <FieldLegend>OAuth app defaults</FieldLegend>
                     <Field>
                       <FieldLabel htmlFor="catalog-oauth-client-id">Client ID</FieldLabel>
                       <Input id="catalog-oauth-client-id" className="font-mono" autoComplete="off" spellCheck={false} value={oauthDefaults.clientId} disabled={busy} onChange={(event) => setOAuth({ clientId: event.target.value })} />
@@ -275,7 +288,6 @@ export function CatalogEditorSheet({
             </FieldGroup>
           </div>
           <SheetFooter className="border-t">
-            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
               <Button type="submit" disabled={busy || !draft.displayName.trim() || !draft.slug.trim()}>
@@ -311,6 +323,41 @@ function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped
   );
 }
 
+function pinPayload(pin: "ref" | "sha", gitRef: string, commitSha: string) {
+  const sha = commitSha.trim().toLowerCase();
+  if (pin === "sha") return { commitSha: sha };
+  return { ref: gitRef.trim() };
+}
+
+function discoverStatusVariant(item: DiscoveredConnectorPlugin) {
+  if (item.updateAvailable) return "warning" as const;
+  if (item.alreadyImported) return "muted" as const;
+  return "success" as const;
+}
+
+function bulkStatusLabel(status: string) {
+  if (status === "imported") return "Imported";
+  if (status === "updated") return "Updated";
+  if (status === "skipped") return "Skipped";
+  if (status === "failed") return "Failed";
+  return status;
+}
+
+function bulkStatusVariant(status: string) {
+  if (status === "failed") return "destructive" as const;
+  if (status === "skipped") return "muted" as const;
+  if (status === "imported" || status === "updated") return "success" as const;
+  return "outline" as const;
+}
+
+function pluginLabel(item: Pick<DiscoveredConnectorPlugin, "displayName" | "slug">) {
+  return item.displayName?.trim() || item.slug;
+}
+
+function pluginKey(item: Pick<DiscoveredConnectorPlugin, "slug" | "subpath" | "sourceRepo">) {
+  return `${item.slug}|${item.subpath ?? ""}|${item.sourceRepo}`;
+}
+
 export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boolean; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
   const [slug, setSlug] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
@@ -321,27 +368,48 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
   const [subpath, setSubpath] = useState("");
   const [iconKey, setIconKey] = useState("");
   const [iconUrl, setIconUrl] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"import" | "discover" | "bulk" | "">("");
+  const [submitted, setSubmitted] = useState(false);
   const [result, setResult] = useState<PluginImportResult>();
+  const [discovered, setDiscovered] = useState<DiscoverConnectorPluginsResult>();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [bulkResults, setBulkResults] = useState<BulkImportConnectorPluginResult[]>();
+  const [overridesOpen, setOverridesOpen] = useState(false);
+
+  const plugins = discovered?.items ?? [];
+  const selectedCount = selected.length;
+  const allSelected = plugins.length > 0 && selectedCount === plugins.length;
+  const locked = Boolean(busy);
+  const slugError = !slugPattern.test(slug.trim()) ? "Use a lowercase slug with letters, numbers, and hyphens." : "";
+  const repoError = !repoUrl.trim() ? "Enter a repository URL." : "";
+  const pinError = pin === "sha" && !/^[0-9a-f]{40}$/.test(commitSha.trim().toLowerCase()) ? "Commit SHA must be 40 hex characters." : pin === "ref" && !gitRef.trim() ? "Enter a branch or tag." : "";
+  const iconMessage = iconError(iconKey.trim(), iconUrl.trim());
+  const iconKeyError = iconMessage.startsWith("Icon key") ? iconMessage : "";
+  const iconUrlError = iconMessage.startsWith("Icon URL") ? iconMessage : "";
+
+  function overrideFields() {
+    const key = iconKey.trim();
+    const url = iconUrl.trim();
+    return {
+      ...(category.trim() ? { category: category.trim() } : {}),
+      ...(key ? { iconKey: key } : {}),
+      ...(url ? { iconUrl: url } : {}),
+    };
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const sha = commitSha.trim().toLowerCase();
-    if (!slugPattern.test(slug.trim())) return setError("Use a lowercase slug with letters, numbers, and hyphens.");
-    if (pin === "sha" && !/^[0-9a-f]{40}$/.test(sha)) return setError("Commit SHA must be 40 hex characters.");
+    setSubmitted(true);
+    if (slugError || repoError || pinError || iconMessage) return;
     const key = iconKey.trim();
     const url = iconUrl.trim();
-    const invalidIcon = iconError(key, url);
-    if (invalidIcon) return setError(invalidIcon);
     const icon = { ...(key ? { iconKey: key } : {}), ...(url ? { iconUrl: url } : {}) };
-    setBusy(true);
-    setError("");
+    setBusy("import");
     try {
       const body = await connectorSend<PluginImportResult>("admin/connector-catalog/import", "POST", {
         slug: slug.trim(),
         repoUrl: repoUrl.trim(),
-        ...(pin === "sha" ? { commitSha: sha } : { ref: gitRef.trim() }),
+        ...pinPayload(pin, gitRef, commitSha),
         ...(category.trim() ? { category: category.trim() } : {}),
         ...(subpath.trim() ? { subpath: subpath.trim() } : {}),
         ...icon,
@@ -360,21 +428,85 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
       if (result) setResult(result);
       else onOpenChange(false);
     } catch (cause) {
-      setError(errorMessage(cause));
+      toast.add({ title: "Could not import plugin", description: errorMessage(cause), type: "error" });
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
 
+  async function discover() {
+    setSubmitted(true);
+    if (repoError || pinError) return;
+    setBusy("discover");
+    try {
+      const body = await connectorSend<DiscoverConnectorPluginsResult>("admin/connector-catalog/discover", "POST", {
+        repoUrl: repoUrl.trim(),
+        ...pinPayload(pin, gitRef, commitSha),
+      });
+      const items = body?.items ?? [];
+      setDiscovered({ repoUrl: body?.repoUrl || repoUrl.trim(), commitSha: body?.commitSha || "", items });
+      setSelected(items.filter((item) => !item.alreadyImported || item.updateAvailable).map(pluginKey));
+      setBulkResults(undefined);
+      setOverridesOpen(Boolean(category.trim() || iconKey.trim() || iconUrl.trim()));
+    } catch (cause) {
+      toast.add({ title: "Could not discover plugins", description: errorMessage(cause), type: "error" });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function importSelected() {
+    if (!discovered) return;
+    const chosen = plugins.filter((item) => selected.includes(pluginKey(item)));
+    if (!chosen.length || chosen.length > bulkImportMaxItems) return;
+    setSubmitted(true);
+    if (iconMessage) {
+      setOverridesOpen(true);
+      return;
+    }
+    const overrides = overrideFields();
+    const items: BulkImportConnectorPluginItem[] = chosen.map((item) => ({
+      slug: item.slug,
+      repoUrl: item.sourceRepo.trim() || discovered.repoUrl,
+      ...bulkImportPin(item, discovered),
+      ...(item.subpath?.trim() ? { subpath: item.subpath.trim() } : {}),
+      ...(item.category?.trim() && !overrides.category ? { category: item.category.trim() } : {}),
+      ...(item.iconUrl?.trim() && !overrides.iconUrl ? { iconUrl: item.iconUrl.trim() } : {}),
+      ...overrides,
+    }));
+    setBusy("bulk");
+    try {
+      const body = await connectorSend<BulkImportConnectorPluginsResult>("admin/connector-catalog/bulk-import", "POST", { items });
+      const results = body?.results ?? [];
+      setBulkResults(results);
+      onSaved();
+      const failed = results.filter((item) => item.status === "failed").length;
+      if (failed) toast.add({ title: "Some plugins failed", description: `${failed} of ${results.length} failed.`, type: "error" });
+      else toast.add({ title: "Plugins imported", type: "success" });
+    } catch (cause) {
+      toast.add({ title: "Could not import plugins", description: errorMessage(cause), type: "error" });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const wide = Boolean(discovered || bulkResults);
+
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
+    <Dialog open={open} onOpenChange={(next) => { if (!locked) onOpenChange(next); }}>
+      <DialogContent className={cn("grid max-h-[90dvh] min-h-0 grid-cols-[minmax(0,1fr)] gap-4", wide ? "grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-3xl" : "overflow-y-auto sm:max-w-lg")}>
         <DialogHeader>
           <DialogTitle className="flex min-w-0 items-center gap-2 pr-8 wrap-anywhere">
             {result && <ConnectorIcon iconKey={result.item.iconKey} iconUrl={result.item.iconUrl} size="sm" />}
-            {result ? `Imported ${result.item.displayName}` : "Import from Git"}
+            {result ? `Imported ${result.item.displayName}` : bulkResults ? "Import results" : discovered ? "Discovered plugins" : "Import from Git"}
           </DialogTitle>
           {result?.item.plugin?.commitSha && <DialogDescription className="font-mono">{shortSha(result.item.plugin.commitSha)}</DialogDescription>}
+          {discovered && !result && !bulkResults && (
+            <DialogDescription>
+              <span className="font-mono">{shortSha(discovered.commitSha)}</span>
+              {plugins.length > 0 ? `, ${plugins.length} ${plugins.length === 1 ? "plugin" : "plugins"}` : ""}
+            </DialogDescription>
+          )}
         </DialogHeader>
         {result ? (
           <>
@@ -386,7 +518,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
               {result.item.defaultUpstreamUrl && (
                 <div className="flex items-start justify-between gap-3">
                   <dt className="shrink-0 text-muted-foreground">Upstream</dt>
-                  <dd className="min-w-0 wrap-anywhere text-right font-mono">{result.item.defaultUpstreamUrl}</dd>
+                  <dd className="min-w-0 break-words text-right font-mono"><SlashWrap value={result.item.defaultUpstreamUrl} /></dd>
                 </div>
               )}
             </dl>
@@ -394,54 +526,203 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
             <PluginFindings skills={result.discoveredSkills} skipped={result.skippedPaths} />
             <DialogFooter><Button onClick={() => onOpenChange(false)}>Done</Button></DialogFooter>
           </>
+        ) : bulkResults ? (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto border">
+              <Table aria-label="Import results">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Plugin</TableHead>
+                    <TableHead className="w-28">Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {bulkResults.map((item) => (
+                    <TableRow key={`${item.slug}:${item.subpath ?? ""}`}>
+                      <TableCell className="min-w-0 whitespace-normal">
+                        <div className="flex min-w-0 items-start gap-2">
+                          {item.item && <ConnectorIcon iconKey={item.item.iconKey} iconUrl={item.item.iconUrl} size="sm" />}
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <span className="truncate font-medium">{item.item?.displayName || item.slug}</span>
+                            <span className="truncate font-mono text-muted-foreground">{item.slug}</span>
+                            {item.item && (
+                              <span className="text-muted-foreground">
+                                {kindLabel(item.item.kind)}, {authTypeLabel(item.item.defaultAuthType)}
+                                {item.item.category ? `, ${item.item.category}` : ""}
+                              </span>
+                            )}
+                            {item.status === "failed" && item.error && <span className="wrap-anywhere text-destructive">{item.error}</span>}
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell><Badge variant={bulkStatusVariant(item.status)}>{bulkStatusLabel(item.status)}</Badge></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            <DialogFooter><Button onClick={() => onOpenChange(false)}>Done</Button></DialogFooter>
+          </>
+        ) : discovered ? (
+          <>
+            <div className="flex min-h-0 flex-col gap-4 overflow-hidden">
+              {plugins.length === 0 ? (
+                <Empty className="border">
+                  <EmptyHeader>
+                    <EmptyTitle>No plugins found</EmptyTitle>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <>
+                  <div className="min-h-0 flex-1 overflow-y-auto border">
+                    <Table aria-label="Discovered plugins">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-10">
+                            <Checkbox
+                              aria-label="Select all plugins"
+                              checked={allSelected}
+                              indeterminate={selectedCount > 0 && !allSelected}
+                              disabled={locked}
+                              onCheckedChange={(checked) => setSelected(checked === true ? plugins.map(pluginKey) : [])}
+                            />
+                          </TableHead>
+                          <TableHead>Plugin</TableHead>
+                          <TableHead className="hidden w-36 sm:table-cell">Status</TableHead>
+                          <TableHead className="hidden w-44 md:table-cell">Path</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {plugins.map((item, index) => {
+                          const key = pluginKey(item);
+                          const id = `discover-${index}`;
+                          const checked = selected.includes(key);
+                          const foreignRepo = item.sourceRepo.trim() && discovered.repoUrl.trim() && item.sourceRepo.trim().toLowerCase() !== discovered.repoUrl.trim().toLowerCase();
+                          return (
+                            <TableRow key={key} data-state={checked ? "selected" : undefined}>
+                              <TableCell className="align-top">
+                                <Checkbox
+                                  id={id}
+                                  checked={checked}
+                                  disabled={locked}
+                                  aria-label={`Select ${pluginLabel(item)}`}
+                                  onCheckedChange={(next) => setSelected((current) => next === true ? [...current, key] : current.filter((value) => value !== key))}
+                                />
+                              </TableCell>
+                              <TableCell className="min-w-0 whitespace-normal">
+                                <label htmlFor={id} className="flex min-w-0 items-start gap-2">
+                                  <ConnectorIcon iconUrl={item.iconUrl} size="sm" />
+                                  <span className="flex min-w-0 flex-col gap-0.5">
+                                    <span className="truncate font-medium">{pluginLabel(item)}</span>
+                                    <span className="truncate font-mono text-muted-foreground">{item.slug}{item.category ? `, ${item.category}` : ""}</span>
+                                    <span className="sm:hidden"><Badge variant={discoverStatusVariant(item)}>{discoveredPluginStatus(item)}</Badge></span>
+                                    {item.description && <span className="line-clamp-1 wrap-anywhere text-muted-foreground" title={item.description}>{item.description}</span>}
+                                    {item.updateAvailable && item.existingSha && <span className="font-mono text-muted-foreground">{shortSha(item.existingSha)}</span>}
+                                    {foreignRepo && <span className="truncate font-mono text-muted-foreground" title={item.sourceRepo}>{item.sourceRepo}</span>}
+                                  </span>
+                                </label>
+                              </TableCell>
+                              <TableCell className="hidden align-top sm:table-cell"><Badge variant={discoverStatusVariant(item)}>{discoveredPluginStatus(item)}</Badge></TableCell>
+                              <TableCell className="hidden min-w-0 truncate align-top font-mono text-muted-foreground md:table-cell" title={item.subpath || undefined}>{item.subpath || "-"}</TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                  <Collapsible open={overridesOpen} onOpenChange={setOverridesOpen}>
+                    <CollapsibleTrigger render={<Button type="button" variant="ghost" className="w-full justify-between px-0" disabled={locked} />}>
+                      Overrides
+                      <CaretDownIcon data-icon="inline-end" aria-hidden="true" />
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                      <div className="grid gap-4 pt-2 sm:grid-cols-3">
+                        <Field>
+                          <FieldLabel htmlFor="discover-category">Category (optional)</FieldLabel>
+                          <Input id="discover-category" value={category} disabled={locked} placeholder="cloud" onChange={(event) => setCategory(event.target.value)} />
+                        </Field>
+                        <Field data-invalid={submitted && iconKeyError ? true : undefined}>
+                          <FieldLabel htmlFor="discover-icon-key">Icon key (optional)</FieldLabel>
+                          <Input id="discover-icon-key" className="font-mono" list="discover-icon-keys" autoComplete="off" value={iconKey} disabled={locked} placeholder="Auto" aria-invalid={submitted && iconKeyError ? true : undefined} onChange={(event) => setIconKey(event.target.value)} />
+                          <datalist id="discover-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
+                          {submitted && iconKeyError && <FieldError>{iconKeyError}</FieldError>}
+                        </Field>
+                        <Field data-invalid={submitted && iconUrlError ? true : undefined}>
+                          <FieldLabel htmlFor="discover-icon-url">Icon URL (optional)</FieldLabel>
+                          <Input id="discover-icon-url" className="font-mono" autoComplete="off" value={iconUrl} disabled={locked} placeholder="https://example.com/icon.png" aria-invalid={submitted && iconUrlError ? true : undefined} onChange={(event) => setIconUrl(event.target.value)} />
+                          {submitted && iconUrlError && <FieldError>{iconUrlError}</FieldError>}
+                        </Field>
+                      </div>
+                    </CollapsibleContent>
+                  </Collapsible>
+                </>
+              )}
+              {selectedCount > bulkImportMaxItems && <p className="text-destructive" role="alert">Select at most {bulkImportMaxItems} plugins.</p>}
+            </div>
+            <DialogFooter className="sm:flex-wrap">
+              <Button type="button" variant="outline" disabled={locked} onClick={() => { setDiscovered(undefined); setSelected([]); setSubmitted(false); }}>Back</Button>
+              <Button type="button" disabled={locked || selectedCount === 0 || selectedCount > bulkImportMaxItems} onClick={() => void importSelected()}>
+                {busy === "bulk" && <Spinner data-icon="inline-start" />}
+                {selectedCount > 0 ? `Import ${selectedCount} selected` : "Import selected"}
+              </Button>
+            </DialogFooter>
+          </>
         ) : (
-          <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
+          <form onSubmit={(event) => void save(event)} className="flex min-h-0 flex-col gap-4">
             <FieldGroup>
-              <Field>
+              <Field data-invalid={submitted && slugError ? true : undefined}>
                 <FieldLabel htmlFor="import-slug">Slug</FieldLabel>
-                <Input id="import-slug" className="font-mono" value={slug} disabled={busy} required placeholder="vercel" onChange={(event) => setSlug(event.target.value)} />
+                <Input id="import-slug" className="font-mono" value={slug} disabled={locked} required placeholder="vercel" aria-invalid={submitted && slugError ? true : undefined} onChange={(event) => setSlug(event.target.value)} />
+                {submitted && slugError && <FieldError>{slugError}</FieldError>}
               </Field>
-              <Field>
+              <Field data-invalid={submitted && repoError ? true : undefined}>
                 <FieldLabel htmlFor="import-repo">Repository URL</FieldLabel>
-                <Input id="import-repo" className="font-mono" value={repoUrl} disabled={busy} required placeholder="https://github.com/vercel/vercel-plugin" onChange={(event) => setRepoUrl(event.target.value)} />
+                <Input id="import-repo" className="font-mono" value={repoUrl} disabled={locked} required placeholder="https://github.com/vercel/vercel-plugin" aria-invalid={submitted && repoError ? true : undefined} onChange={(event) => setRepoUrl(event.target.value)} />
+                {submitted && repoError && <FieldError>{repoError}</FieldError>}
               </Field>
-              <Field>
+              <Field data-invalid={submitted && pinError ? true : undefined}>
                 <FieldLabel htmlFor="import-pin">Version</FieldLabel>
-                <ToggleGroup aria-label="Version source" variant="outline" size="sm" spacing={0} value={[pin]} onValueChange={(values) => { const next = values[0]; if (next === "ref" || next === "sha") setPin(next); }}>
+                <ToggleGroup aria-label="Version source" variant="outline" size="sm" spacing={0} className="max-w-full" value={[pin]} onValueChange={(values) => { const next = values[0]; if (next === "ref" || next === "sha") setPin(next); }}>
                   <ToggleGroupItem value="ref">Branch or tag</ToggleGroupItem>
                   <ToggleGroupItem value="sha">Commit SHA</ToggleGroupItem>
                 </ToggleGroup>
                 {pin === "ref" ? (
-                  <Input id="import-pin" className="font-mono" value={gitRef} disabled={busy} required placeholder="main" onChange={(event) => setGitRef(event.target.value)} />
+                  <Input id="import-pin" className="font-mono" value={gitRef} disabled={locked} required placeholder="main" aria-invalid={submitted && pinError ? true : undefined} onChange={(event) => setGitRef(event.target.value)} />
                 ) : (
-                  <Input id="import-pin" className="font-mono" value={commitSha} disabled={busy} required placeholder="40-character SHA" onChange={(event) => setCommitSha(event.target.value)} />
+                  <Input id="import-pin" className="font-mono" value={commitSha} disabled={locked} required placeholder="40-character SHA" aria-invalid={submitted && pinError ? true : undefined} onChange={(event) => setCommitSha(event.target.value)} />
                 )}
+                {submitted && pinError && <FieldError>{pinError}</FieldError>}
               </Field>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field>
                   <FieldLabel htmlFor="import-subpath">Subpath (optional)</FieldLabel>
-                  <Input id="import-subpath" className="font-mono" value={subpath} disabled={busy} placeholder="plugins/app" onChange={(event) => setSubpath(event.target.value)} />
+                  <Input id="import-subpath" className="font-mono" value={subpath} disabled={locked} placeholder="plugins/app" onChange={(event) => setSubpath(event.target.value)} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="import-category">Category (optional)</FieldLabel>
-                  <Input id="import-category" value={category} disabled={busy} placeholder="cloud" onChange={(event) => setCategory(event.target.value)} />
+                  <Input id="import-category" value={category} disabled={locked} placeholder="cloud" onChange={(event) => setCategory(event.target.value)} />
                 </Field>
-                <Field>
+                <Field data-invalid={submitted && iconKeyError ? true : undefined}>
                   <FieldLabel htmlFor="import-icon-key">Icon key (optional)</FieldLabel>
-                  <Input id="import-icon-key" className="font-mono" list="import-icon-keys" autoComplete="off" value={iconKey} disabled={busy} placeholder="Auto" onChange={(event) => { setIconKey(event.target.value); setError(""); }} />
+                  <Input id="import-icon-key" className="font-mono" list="import-icon-keys" autoComplete="off" value={iconKey} disabled={locked} placeholder="Auto" aria-invalid={submitted && iconKeyError ? true : undefined} onChange={(event) => setIconKey(event.target.value)} />
                   <datalist id="import-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
+                  {submitted && iconKeyError && <FieldError>{iconKeyError}</FieldError>}
                 </Field>
-                <Field>
+                <Field data-invalid={submitted && iconUrlError ? true : undefined}>
                   <FieldLabel htmlFor="import-icon-url">Icon URL (optional)</FieldLabel>
-                  <Input id="import-icon-url" className="font-mono" autoComplete="off" value={iconUrl} disabled={busy} placeholder="https://vercel.com/icon.png" onChange={(event) => { setIconUrl(event.target.value); setError(""); }} />
+                  <Input id="import-icon-url" className="font-mono" autoComplete="off" value={iconUrl} disabled={locked} placeholder="https://vercel.com/icon.png" aria-invalid={submitted && iconUrlError ? true : undefined} onChange={(event) => setIconUrl(event.target.value)} />
+                  {submitted && iconUrlError && <FieldError>{iconUrlError}</FieldError>}
                 </Field>
               </div>
-              {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             </FieldGroup>
-            <DialogFooter>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" disabled={busy || !slug.trim() || !repoUrl.trim()}>
-                {busy && <Spinner data-icon="inline-start" />}
+            <DialogFooter className="sm:flex-wrap">
+              <Button type="button" variant="outline" disabled={locked} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="button" variant="outline" disabled={locked || !repoUrl.trim()} onClick={() => void discover()}>
+                {busy === "discover" && <Spinner data-icon="inline-start" />}
+                Discover plugins
+              </Button>
+              <Button type="submit" disabled={locked || !slug.trim() || !repoUrl.trim()}>
+                {busy === "import" && <Spinner data-icon="inline-start" />}
                 Import
               </Button>
             </DialogFooter>
@@ -452,22 +733,23 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
   );
 }
 
-export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: ConnectorCatalogItem; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
+export function CatalogSyncDialog({ item, force, onOpenChange, onSaved }: { item: ConnectorCatalogItem; force?: boolean; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
   const [gitRef, setGitRef] = useState("main");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [result, setResult] = useState<PluginSyncResult>();
 
   async function sync(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
-    setError("");
     try {
-      const body = await connectorSend<PluginSyncResult>(`admin/connector-catalog/${encodeURIComponent(item.slug)}/sync`, "POST", gitRef.trim() ? { ref: gitRef.trim() } : {});
+      const body = await connectorSend<PluginSyncResult>(`admin/connector-catalog/${encodeURIComponent(item.slug)}/sync`, "POST", {
+        ...(gitRef.trim() ? { ref: gitRef.trim() } : {}),
+        ...(force ? { force: true } : {}),
+      });
       if (body) setResult(body);
       onSaved();
     } catch (cause) {
-      setError(errorMessage(cause));
+      toast.add({ title: force ? "Could not force re-sync plugin" : "Could not sync plugin", description: errorMessage(cause), type: "error" });
     } finally {
       setBusy(false);
     }
@@ -477,10 +759,12 @@ export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: Conne
     <Dialog open onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="pr-8 wrap-anywhere">{result ? (result.updated ? "Plugin synced" : "Up to date") : `Sync ${item.displayName}`}</DialogTitle>
+          <DialogTitle className="pr-8 wrap-anywhere">{result ? (result.updated ? "Plugin synced" : "Up to date") : force ? `Force re-sync ${item.displayName}` : `Sync ${item.displayName}`}</DialogTitle>
           <DialogDescription className="wrap-anywhere font-mono">
             {result
-              ? result.updated ? `${shortSha(result.previousSha)} to ${shortSha(result.currentSha)}` : shortSha(result.currentSha)
+              ? result.updated && result.previousSha && result.previousSha !== result.currentSha
+                ? `${shortSha(result.previousSha)} to ${shortSha(result.currentSha)}`
+                : shortSha(result.currentSha)
               : item.plugin?.sourceRepo}
           </DialogDescription>
         </DialogHeader>
@@ -495,10 +779,9 @@ export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: Conne
               <FieldLabel htmlFor="sync-ref">Branch or tag</FieldLabel>
               <Input id="sync-ref" className="font-mono" value={gitRef} disabled={busy} onChange={(event) => setGitRef(event.target.value)} />
             </Field>
-            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}Sync</Button>
+              <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}{force ? "Force re-sync" : "Sync"}</Button>
             </DialogFooter>
           </form>
         )}

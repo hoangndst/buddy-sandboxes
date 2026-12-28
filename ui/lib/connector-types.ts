@@ -38,6 +38,10 @@ export type ConnectorCatalogItem = {
   description?: string;
   iconKey?: string;
   iconUrl?: string;
+  authorName?: string;
+  authorUrl?: string;
+  homepageUrl?: string;
+  license?: string;
   category: string;
   kind: CatalogKind | string;
   defaultUpstreamUrl?: string;
@@ -71,6 +75,72 @@ export type PluginSyncResult = {
   discoveredSkills?: string[] | null;
   skippedPaths?: string[] | null;
 };
+
+export type DiscoveredConnectorPlugin = {
+  slug: string;
+  displayName?: string;
+  description?: string;
+  category?: string;
+  sourceRepo: string;
+  ref?: string;
+  subpath?: string;
+  iconUrl?: string;
+  alreadyImported: boolean;
+  updateAvailable: boolean;
+  existingSha?: string;
+};
+
+export type DiscoverConnectorPluginsResult = {
+  repoUrl: string;
+  commitSha: string;
+  items: DiscoveredConnectorPlugin[] | null;
+};
+
+export type BulkImportConnectorPluginItem = {
+  slug: string;
+  category?: string;
+  iconKey?: string;
+  iconUrl?: string;
+  repoUrl: string;
+  commitSha?: string;
+  ref?: string;
+  subpath?: string;
+};
+
+export type BulkImportConnectorPluginResult = {
+  slug: string;
+  repoUrl?: string;
+  subpath?: string;
+  status: "imported" | "updated" | "skipped" | "failed" | string;
+  error?: string;
+  item?: ConnectorCatalogItem;
+  discoveredSkills?: string[] | null;
+  skippedPaths?: string[] | null;
+};
+
+export type BulkImportConnectorPluginsResult = {
+  results: BulkImportConnectorPluginResult[] | null;
+};
+
+export const bulkImportMaxItems = 50;
+
+export function discoveredPluginStatus(item: Pick<DiscoveredConnectorPlugin, "alreadyImported" | "updateAvailable">) {
+  if (item.updateAvailable) return "Update available";
+  if (item.alreadyImported) return "Up to date";
+  return "New";
+}
+
+export function bulkImportPin(item: Pick<DiscoveredConnectorPlugin, "sourceRepo" | "ref">, discovered: Pick<DiscoverConnectorPluginsResult, "repoUrl" | "commitSha">) {
+  const sourceRepo = item.sourceRepo.trim();
+  const scannedRepo = discovered.repoUrl.trim();
+  if (!sourceRepo || sourceRepo.toLowerCase() === scannedRepo.toLowerCase()) {
+    return { commitSha: discovered.commitSha };
+  }
+  const ref = item.ref?.trim() ?? "";
+  if (/^[0-9a-f]{40}$/i.test(ref)) return { commitSha: ref.toLowerCase() };
+  if (ref) return { ref };
+  return { commitSha: discovered.commitSha };
+}
 
 export type ConnectorCredential = {
   id: string;

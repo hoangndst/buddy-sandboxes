@@ -108,7 +108,6 @@ export function BindingDialog({
   const [picked, setPicked] = useState<number[]>([]);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
 
   const available = connectors.filter((item) => !fixedTarget || !existing.some((binding) => binding.connectorId === item.id));
   const connector = fixedConnector ?? available.find((item) => item.slug === slug);
@@ -132,14 +131,13 @@ export function BindingDialog({
     event.preventDefault();
     if (!connector || !ready) return;
     setBusy(true);
-    setError("");
     try {
       await connectorSend("connector-bindings", "POST", body);
       toast.add({ title: "Binding added", type: "success" });
       await onCreated();
       onOpenChange(false);
     } catch (cause) {
-      setError(errorMessage(cause));
+      toast.add({ title: "Could not add binding", description: errorMessage(cause), type: "error" });
     } finally {
       setBusy(false);
     }
@@ -261,7 +259,6 @@ export function BindingDialog({
               </Field>
             )}
             {tooLarge && <Alert variant="destructive"><AlertDescription>Policy is over 256 KB. Select fewer {kind === "mcp" ? "tools" : "rules"}.</AlertDescription></Alert>}
-            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           </FieldGroup>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>

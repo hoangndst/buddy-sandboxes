@@ -3,23 +3,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FolderSimpleIcon, GlobeIcon, HashIcon, PencilSimpleIcon, PlusIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { FolderSimpleIcon, GlobeIcon, HashIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { BindingDialog, targetHref, targetLabel, useBindingTargets } from "@/components/connector-bindings";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon } from "@/components/connector-icon";
+import { SlashWrap } from "@/components/slash-wrap";
 import { OAuthActions, OAuthScopes } from "@/components/connector-oauth";
 import { DetailMeta } from "@/components/detail-meta";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
 import { RelativeTime } from "@/components/local-time";
 import { StatusBadge } from "@/components/status-badge";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -54,7 +54,7 @@ function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
       {rows.map(([label, value]) => (
         <div key={label} className="flex items-start justify-between gap-3">
           <dt className="shrink-0 text-muted-foreground">{label}</dt>
-          <dd className="min-w-0 wrap-anywhere text-right">{value}</dd>
+          <dd className="min-w-0 break-words text-right">{value}</dd>
         </div>
       ))}
     </dl>
@@ -68,18 +68,18 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
   const [credentialId, setCredentialId] = useState(connector.credentialId);
   const [rate, setRate] = useState(connector.rateLimitRps ? String(connector.rateLimitRps) : "");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const options = credentials.filter((item) => connector.kind === "mcp" || item.authType !== "oauth2" || item.id === connector.credentialId);
   const credential = credentials.find((item) => item.id === credentialId);
+  const urlError = upstreamError(upstreamUrl, credential?.authType);
+  const rateLimitRps = rate.trim() ? Number(rate) : 0;
+  const rateError = Number.isInteger(rateLimitRps) && rateLimitRps >= 0 ? "" : "Enter a whole number of 0 or more for the rate limit.";
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const urlError = upstreamError(upstreamUrl, credential?.authType);
-    const rateLimitRps = rate.trim() ? Number(rate) : 0;
-    if (urlError) return setError(urlError);
-    if (!Number.isInteger(rateLimitRps) || rateLimitRps < 0) return setError("Enter a whole number of 0 or more for the rate limit.");
+    setSubmitted(true);
+    if (urlError || rateError) return;
     setBusy(true);
-    setError("");
     try {
       const body: Record<string, unknown> = { displayName: displayName.trim(), description: description.trim(), rateLimitRps };
       if (upstreamUrl.trim() !== connector.upstreamUrl) body.upstreamUrl = upstreamUrl.trim();
@@ -89,7 +89,7 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
       toast.add({ title: "Connector updated", type: "success" });
       onClose();
     } catch (cause) {
-      setError(errorMessage(cause));
+      toast.add({ title: "Could not update connector", description: errorMessage(cause), type: "error" });
     } finally {
       setBusy(false);
     }
@@ -111,21 +111,22 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
               <FieldLabel htmlFor="edit-description">Description</FieldLabel>
               <Textarea id="edit-description" value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
             </Field>
-            <Field>
+            <Field data-invalid={submitted && urlError ? true : undefined}>
               <FieldLabel htmlFor="edit-url">Upstream URL</FieldLabel>
-              <Input id="edit-url" className="font-mono" required value={upstreamUrl} disabled={busy} onChange={(event) => setUpstreamUrl(event.target.value)} />
+              <Input id="edit-url" className="font-mono" required value={upstreamUrl} disabled={busy} aria-invalid={submitted && urlError ? true : undefined} onChange={(event) => setUpstreamUrl(event.target.value)} />
+              {submitted && urlError && <FieldError>{urlError}</FieldError>}
             </Field>
             <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_9rem]">
               <Field className="min-w-0">
                 <FieldLabel htmlFor="edit-credential">Credential</FieldLabel>
                 <OptionSelect id="edit-credential" value={credentialId} disabled={busy} options={options.map((item) => ({ value: item.id, label: `${item.name} (${authTypeLabel(item.authType)})` }))} onChange={setCredentialId} />
               </Field>
-              <Field>
+              <Field data-invalid={submitted && rateError ? true : undefined}>
                 <FieldLabel htmlFor="edit-rate">Rate limit (req/s)</FieldLabel>
-                <Input id="edit-rate" type="number" min="0" step="1" inputMode="numeric" value={rate} disabled={busy} placeholder="Default" onChange={(event) => setRate(event.target.value)} />
+                <Input id="edit-rate" type="number" min="0" step="1" inputMode="numeric" value={rate} disabled={busy} placeholder="Default" aria-invalid={submitted && rateError ? true : undefined} onChange={(event) => setRate(event.target.value)} />
+                {submitted && rateError && <FieldError>{rateError}</FieldError>}
               </Field>
             </div>
-            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           </FieldGroup>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -147,7 +148,6 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const skills = useConnectorSkills(slug);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("policy");
-  const [oauthError, setOAuthError] = useState("");
   const [setup, setSetup] = useState(false);
   const [editing, setEditing] = useState(false);
   const [binding, setBinding] = useState(false);
@@ -181,7 +181,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             setSetup(true);
             toast.add({ title: "OAuth connected", type: "success" });
           } else if (oauth === "error") {
-            setOAuthError(oauthReasonMessage(params.get("reason")));
+            toast.add({ title: "OAuth connection failed", description: oauthReasonMessage(params.get("reason")), type: "error" });
           } else if (params.get("setup")) {
             setSetup(true);
           }
@@ -298,7 +298,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             items={[
               { icon: HashIcon, label: "Slug", value: connector.slug, valueClassName: "wrap-anywhere" },
               { icon: FolderSimpleIcon, label: "Namespace", value: connector.namespace },
-              { icon: GlobeIcon, label: "Upstream", value: connector.upstreamUrl, valueClassName: "wrap-anywhere" },
+              { icon: GlobeIcon, label: "Upstream", value: <SlashWrap value={connector.upstreamUrl} />, valueClassName: "break-words" },
             ]}
           />
         </div>
@@ -310,16 +310,6 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
         )}
       </header>
       <Separator />
-
-      {oauthError && (
-        <Alert variant="destructive">
-          <AlertTitle>OAuth connection failed</AlertTitle>
-          <AlertDescription>{oauthError}</AlertDescription>
-          <AlertAction>
-            <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setOAuthError("")}><XIcon aria-hidden="true" /></Button>
-          </AlertAction>
-        </Alert>
-      )}
 
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
         <section className="flex min-w-0 flex-col gap-6" aria-label="Connector configuration">

@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MarkdownContent } from "@/components/markdown-content";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { OptionSelect } from "@/components/connector-controls";
+import { SlashWrap } from "@/components/slash-wrap";
 import { connectorGet } from "@/lib/connector-client";
 import { connectorOptionLabel, type Connector } from "@/lib/connector-types";
 import { ImportSkillButton, skillRequest } from "./skill-client";
@@ -39,7 +39,6 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
   );
   const [mode, setMode] = useState<"write" | "preview">("write");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [connectors, setConnectors] = useState<Connector[]>([]);
 
   useEffect(() => {
@@ -72,7 +71,6 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
     event.preventDefault();
     if (busy || tooLarge) return;
     setBusy(true);
-    setError("");
     const name = draft.name.trim();
     const body = {
       description: draft.description.trim(),
@@ -90,12 +88,11 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
         setDraft(initial ?? blankSkill);
         setMode("write");
       }
-      setError("");
       setBusy(false);
       router.push(`/skills/${encodeURIComponent(skill?.name ?? name)}`);
       router.refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      toast.add({ title: skill ? "Could not update skill" : "Could not create skill", description: cause instanceof Error ? cause.message : String(cause), type: "error" });
       setBusy(false);
     }
   }
@@ -110,7 +107,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
   ];
 
   return (
-    <form onSubmit={save} className="grid min-w-0 gap-8 pb-20 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
+    <form onSubmit={save} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
         <FieldSet className="min-w-0">
           <SectionLegend step={1} title="Details" />
@@ -208,7 +205,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
       </FieldGroup>
 
       <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
-        <Card>
+        <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>
             <CardAction className="max-w-32 truncate font-mono text-xs text-muted-foreground">{draft.name.trim() || "unnamed"}</CardAction>
@@ -218,7 +215,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
               {summaryRows.map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere font-mono sm:text-right" title={value}>{value}</dd>
+                  <dd className="min-w-0 break-words font-mono sm:text-right" title={value}><SlashWrap value={value} /></dd>
                 </div>
               ))}
             </dl>
@@ -227,11 +224,6 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
               <FieldLabel htmlFor="skill-enabled">Enabled</FieldLabel>
               <Switch id="skill-enabled" checked={draft.enabled} disabled={busy} onCheckedChange={(enabled) => setDraft({ ...draft, enabled })} />
             </Field>
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
           </CardContent>
           <CardFooter className="hidden flex-col gap-2 xl:flex">
             <Button type="submit" className="w-full" disabled={busy || tooLarge || !draft.name.trim()}>
@@ -242,7 +234,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
           </CardFooter>
         </Card>
       </div>
-      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 py-3 backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
+      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
         <div className="flex gap-2">
           <Button type="submit" className="flex-1" disabled={busy || tooLarge || !draft.name.trim()}>
             {busy && <Spinner data-icon="inline-start" />}

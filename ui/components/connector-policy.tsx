@@ -29,7 +29,7 @@ export function SelectAllTools({ selected, total, filtered, disabled, onChange, 
   const id = useId();
   const all = total > 0 && selected === total;
   return (
-    <div className="flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2">
       <Field orientation="horizontal" className="w-auto min-w-0">
         <Checkbox id={id} checked={all} indeterminate={selected > 0 && !all} disabled={disabled || total === 0} onCheckedChange={() => onChange(!all)} />
         <FieldLabel htmlFor={id}>{filtered ? "Select all matching" : "Select all"}</FieldLabel>

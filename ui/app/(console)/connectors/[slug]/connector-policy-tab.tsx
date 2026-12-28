@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwiseIcon, CaretDownIcon, CodeIcon, MagnifyingGlassIcon, TrashIcon } from "@phosphor-icons/react";
 import { AddToolRule, EffectBadge, RuleList, RulesEditor, SelectAllTools, ToolRuleList } from "@/components/connector-policy";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -62,7 +61,6 @@ export function ConnectorPolicyTab({
   const [discovered, setDiscovered] = useState<DiscoveredTool[]>();
   const [previous, setPrevious] = useState<Record<string, string>>({});
   const [discovering, setDiscovering] = useState(false);
-  const [discoverError, setDiscoverError] = useState("");
   const [saving, setSaving] = useState(false);
   const [query, setQuery] = useState("");
   const started = useRef(false);
@@ -74,13 +72,12 @@ export function ConnectorPolicyTab({
 
   async function discover() {
     setDiscovering(true);
-    setDiscoverError("");
     try {
       const body = await connectorSend<{ tools: DiscoveredTool[] | null }>(`${path}/discover-tools`, "POST");
       if (discovered) setPrevious(Object.fromEntries(discovered.map((tool) => [tool.name, tool.schemaDigest])));
       setDiscovered(body?.tools ?? []);
     } catch (cause) {
-      setDiscoverError(errorMessage(cause));
+      toast.add({ title: "Could not discover tools", description: errorMessage(cause), type: "error" });
     } finally {
       setDiscovering(false);
     }
@@ -126,7 +123,7 @@ export function ConnectorPolicyTab({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="self-center">{mcp ? "Allowed tools" : "Request rules"}</CardTitle>
+        <CardTitle className="min-w-0 self-center wrap-anywhere">{mcp ? "Allowed tools" : "Request rules"}</CardTitle>
         {mcp && canManage && (
           <CardAction>
             <Button type="button" variant="outline" size="sm" disabled={discovering || discoveryBlocked} onClick={() => void discover()}>
@@ -139,9 +136,9 @@ export function ConnectorPolicyTab({
       <CardContent className="flex min-w-0 flex-col gap-4">
         {hasSuggestions && (
           <Collapsible className="min-w-0 border">
-            <CollapsibleTrigger className="group flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:outline-none">
-              <span className="flex items-center gap-2">Suggested by template <span className="font-mono font-normal tabular-nums text-muted-foreground">{mcp ? suggestedTools.length : suggestedRules.length}</span></span>
-              <CaretDownIcon className="size-3.5 shrink-0 transition-transform group-data-panel-open:rotate-180" aria-hidden="true" />
+            <CollapsibleTrigger render={<Button type="button" variant="ghost" className="group h-auto w-full justify-between px-3 py-2" />}>
+              <span className="flex min-w-0 items-center gap-2">Suggested by template <span className="font-mono font-normal tabular-nums text-muted-foreground">{mcp ? suggestedTools.length : suggestedRules.length}</span></span>
+              <CaretDownIcon data-icon="inline-end" className="transition-transform group-data-panel-open:rotate-180" aria-hidden="true" />
             </CollapsibleTrigger>
             <CollapsibleContent className="flex flex-col gap-3 border-t p-3">
               <div className="max-h-48 overflow-y-auto">{mcp ? <ToolRuleList rules={suggestedTools} /> : <RuleList rules={suggestedRules} />}</div>
@@ -171,12 +168,6 @@ export function ConnectorPolicyTab({
         ) : (
           <>
             {discoveryBlocked && <FieldDescription>Connect OAuth to discover tools.</FieldDescription>}
-            {discoverError && (
-              <Alert variant="destructive">
-                <AlertTitle>Could not discover tools</AlertTitle>
-                <AlertDescription className="wrap-anywhere">{discoverError}</AlertDescription>
-              </Alert>
-            )}
             {discovered === undefined && tools.length === 0 && !discovering && !discoveryBlocked && (
               <Empty><EmptyHeader><EmptyTitle>No tools allowed</EmptyTitle></EmptyHeader></Empty>
             )}

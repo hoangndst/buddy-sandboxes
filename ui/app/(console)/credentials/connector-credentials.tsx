@@ -8,7 +8,6 @@ import { OAuthDialog, OAuthScopes } from "@/components/connector-oauth";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { RelativeTime } from "@/components/local-time";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -36,9 +35,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   const [editing, setEditing] = useState<ConnectorCredential>();
   const [draft, setDraft] = useState<Draft>(blank);
   const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState("");
   const [target, setTarget] = useState<ConnectorCredential>();
-  const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState<ConnectorCredential>();
   const [authorizing, setAuthorizing] = useState<{ slug: string; title: string; catalogSlug?: string }>();
 
@@ -64,14 +61,12 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   function startCreate() {
     setEditing(undefined);
     setDraft(blank);
-    setFormError("");
     setOpen(true);
   }
 
   function startEdit(item: ConnectorCredential) {
     setEditing(item);
     setDraft({ name: item.name, authType: item.authType, headerName: item.headerName ?? "", queryParam: item.queryParam ?? "", username: item.username ?? "", value: "" });
-    setFormError("");
     setOpen(true);
   }
 
@@ -80,7 +75,6 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   async function save(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
-    setFormError("");
     try {
       const fields = {
         name: draft.name.trim(),
@@ -100,7 +94,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       setOpen(false);
       await refresh();
     } catch (cause) {
-      setFormError(oauth ? oauthErrorMessage(cause) : errorMessage(cause));
+      toast.add({ title: editing ? "Could not update credential" : "Could not create credential", description: oauth ? oauthErrorMessage(cause) : errorMessage(cause), type: "error" });
     } finally {
       setBusy(false);
     }
@@ -109,14 +103,13 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   async function remove() {
     if (!target) return;
     setBusy(true);
-    setDeleteError("");
     try {
       await connectorSend(`connector-credentials/${encodeURIComponent(target.id)}`, "DELETE");
       toast.add({ title: "Credential deleted", type: "success" });
       setTarget(undefined);
       await refresh();
     } catch (cause) {
-      setDeleteError(errorStatus(cause) === 409 ? "A connector still uses this credential." : errorMessage(cause));
+      toast.add({ title: "Could not delete credential", description: errorStatus(cause) === 409 ? "A connector still uses this credential." : errorMessage(cause), type: "error" });
     } finally {
       setBusy(false);
     }
@@ -195,10 +188,10 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                   : <span className="block truncate font-mono" title={detail}>{detail}</span>;
                 return (
                   <TableRow key={item.id}>
-                    <TableCell className="min-w-0">
+                    <TableCell className="min-w-0 whitespace-normal">
                       <span className="block truncate" title={item.name}>{item.name}</span>
                       {(hasDetail || expiresAt) && (
-                        <span className={`flex min-w-0 items-center gap-2 text-muted-foreground ${hasDetail ? "@[44rem]:hidden" : "@xl:hidden"}`}>
+                        <span className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground ${hasDetail ? "@[44rem]:hidden" : "@xl:hidden"}`}>
                           {hasDetail && <span className="min-w-0 truncate">{detailNode}</span>}
                           {expiresAt && (
                             <span className="shrink-0 @xl:hidden">
@@ -208,7 +201,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                         </span>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-normal">
                       {isOAuth ? (
                         <span className="flex min-w-0 items-center gap-2" title={authTypeLabel(item.authType)}>
                           <span className="sr-only whitespace-nowrap @md:not-sr-only">{authTypeLabel(item.authType)}</span>
@@ -254,7 +247,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                             </DropdownMenuGroup>
                             <DropdownMenuSeparator />
                             <DropdownMenuGroup>
-                              <DropdownMenuItem variant="destructive" onClick={() => { setDeleteError(""); setTarget(item); }}>Delete</DropdownMenuItem>
+                              <DropdownMenuItem variant="destructive" onClick={() => setTarget(item)}>Delete</DropdownMenuItem>
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
                         </DropdownMenu>
@@ -311,7 +304,6 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                   <Input id="cc-value" type="password" autoComplete="new-password" placeholder={editing ? "Leave blank to keep" : undefined} value={draft.value} disabled={busy} onChange={(event) => setDraft({ ...draft, value: event.target.value })} required={!editing} />
                 </Field>
               )}
-              {formError && <Alert variant="destructive"><AlertDescription>{formError}</AlertDescription></Alert>}
             </FieldGroup>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
@@ -342,7 +334,6 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
             <AlertDialogTitle className="max-w-full wrap-anywhere">Delete {target?.name}?</AlertDialogTitle>
             <AlertDialogDescription>This can&apos;t be undone.</AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && <Alert variant="destructive"><AlertDescription>{deleteError}</AlertDescription></Alert>}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>Delete credential</AlertDialogAction>

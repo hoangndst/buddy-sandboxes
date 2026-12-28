@@ -207,7 +207,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
   ];
 
   return (
-    <form onSubmit={submit} className="grid min-w-0 gap-8 pb-20 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
+    <form onSubmit={submit} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
         <FieldSet>
           <SectionLegend step={1} title="Image" />
@@ -370,7 +370,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         </Card>
         {namespace && <p className="truncate text-center font-mono text-xs text-muted-foreground">Creates in {namespace}</p>}
       </div>
-      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 py-3 backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
+      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
         <div className="flex gap-2">
           <Button type="submit" className="flex-1" disabled={busy || !image || (provider !== "none" && !credentialId)}>
             {busy && <Spinner data-icon="inline-start" />}

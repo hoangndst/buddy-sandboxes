@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { CaretDownIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -102,7 +101,6 @@ export function OAuthDialog({ slug, title, catalogSlug, template, onClose }: { s
   const [advanced, setAdvanced] = useState(false);
   const [requireClient, setRequireClient] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
 
   useEffect(() => {
     if (!advanced || !catalogSlug || template || loaded) return;
@@ -117,7 +115,6 @@ export function OAuthDialog({ slug, title, catalogSlug, template, onClose }: { s
     event.preventDefault();
     if (requireClient && !client.clientId.trim()) return setAdvanced(true);
     setBusy(true);
-    setError("");
     try {
       await startOAuth(slug, client);
     } catch (cause) {
@@ -127,7 +124,7 @@ export function OAuthDialog({ slug, title, catalogSlug, template, onClose }: { s
         setAdvanced(true);
         return;
       }
-      setError(oauthErrorMessage(cause));
+      toast.add({ title: "Could not start OAuth", description: oauthErrorMessage(cause), type: "error" });
     }
   }
 
@@ -140,7 +137,6 @@ export function OAuthDialog({ slug, title, catalogSlug, template, onClose }: { s
         </DialogHeader>
         <form className="flex min-w-0 flex-col gap-4" noValidate onSubmit={(event) => void start(event)}>
           <OAuthAdvanced value={client} onChange={setClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={requireClient} template={template ?? loaded} />
-          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={busy}>

@@ -5,10 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon } from "@/components/connector-icon";
+import { SlashWrap } from "@/components/slash-wrap";
 import { blankOAuthClient, OAuthAdvanced, type OAuthClientDraft } from "@/components/connector-oauth";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -108,7 +108,6 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
   const [advanced, setAdvanced] = useState(false);
   const [pendingSlug, setPendingSlug] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState(false);
 
   const reusable = credentials.filter((item) => kind === "mcp" || item.authType !== "oauth2");
@@ -144,18 +143,16 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
     if (pendingSlug) {
       if (!oauthClient.clientId.trim()) return setAdvanced(true);
       setBusy(true);
-      setError("");
       try {
         await startOAuth(pendingSlug, oauthClient);
       } catch (cause) {
-        setError(oauthErrorMessage(cause));
+        toast.add({ title: "Could not start OAuth", description: oauthErrorMessage(cause), type: "error" });
         setBusy(false);
       }
       return;
     }
-    if (slugError || urlError || rateError) return setError("");
+    if (slugError || urlError || rateError) return;
     setBusy(true);
-    setError("");
     let createdCredential: string | undefined;
     try {
       let nextCredentialId = existing?.id ?? "";
@@ -218,7 +215,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
       onDone();
     } catch (cause) {
       if (createdCredential) await connectorSend(`connector-credentials/${encodeURIComponent(createdCredential)}`, "DELETE").catch(() => undefined);
-      setError(oauth ? oauthErrorMessage(cause) : errorMessage(cause));
+      toast.add({ title: "Could not create connector", description: oauth ? oauthErrorMessage(cause) : errorMessage(cause), type: "error" });
       setBusy(false);
     }
   }
@@ -233,7 +230,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
   ];
 
   return (
-    <form onSubmit={(event) => void submit(event)} className="grid min-w-0 gap-8 pb-20 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
+    <form onSubmit={(event) => void submit(event)} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
         <FieldSet className="min-w-0">
           <SectionLegend step={1} title="Connector" />
@@ -339,7 +336,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
       </FieldGroup>
 
       <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
-        <Card>
+        <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle className="flex min-w-0 items-center gap-2">
               {template ? <><ConnectorIcon iconKey={template.iconKey} iconUrl={template.iconUrl} size="sm" /><span className="truncate">{template.displayName}</span></> : "Summary"}
@@ -351,7 +348,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
               {summaryRows.map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere font-mono sm:text-right" title={value}>{value}</dd>
+                  <dd className="min-w-0 break-words font-mono sm:text-right" title={value}><SlashWrap value={value} /></dd>
                 </div>
               ))}
             </dl>
@@ -364,7 +361,6 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
                 </Field>
               </>
             )}
-            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           </CardContent>
           <CardFooter className="hidden flex-col gap-2 xl:flex">
             <Button type="submit" className="w-full" disabled={busy || !slug.trim()}>
@@ -375,7 +371,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           </CardFooter>
         </Card>
       </div>
-      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 py-3 backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
+      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
         <div className="flex gap-2">
           <Button type="submit" className="flex-1" disabled={busy || !slug.trim()}>
             {busy && <Spinner data-icon="inline-start" />}

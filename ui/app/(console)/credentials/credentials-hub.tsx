@@ -10,7 +10,7 @@ export function CredentialsHub({ canManageNamespace, initialTab = "keys" }: { ca
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>
-        <TabsList>
+        <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="keys">API keys</TabsTrigger>
           <TabsTrigger value="connectors">Connector credentials</TabsTrigger>
         </TabsList>

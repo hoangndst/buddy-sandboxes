@@ -77,6 +77,7 @@ test("catalog OAuth defaults only send a secret when it changes", () => {
   assert.equal(catalogOAuthDefaultsPatch({ ...draft, clientSecret: "next" }).defaultOAuthClientSecret, "next");
   assert.equal(catalogOAuthDefaultsPatch({ ...draft, clearSecret: true }).defaultOAuthClientSecret, "");
   assert.deepEqual(catalogOAuthDefaultsPatch({ clientId: "", clientSecret: "", scope: " ", clearSecret: false }), { defaultOAuthClientId: "", defaultOAuthScope: "" });
+  assert.deepEqual(catalogOAuthDefaultsPatch({ clientId: "", clientSecret: "", scope: "openid  offline_access", clearSecret: false }), { defaultOAuthClientId: "", defaultOAuthScope: "openid offline_access" });
 });
 
 test("OAuth start omits blank client credentials", () => {
