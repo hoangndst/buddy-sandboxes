@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -892,9 +893,9 @@ func TestBrokerMCPGet405CacheHitAndAudit(t *testing.T) {
 	// Expire entry and confirm upstream is called again.
 	broker.mcpGet405Mu.Lock()
 	for k, entry := range broker.mcpGet405Cache {
-		if strings.Contains(k, "://") {
+		if !strings.Contains(k, "\x00") {
 			broker.mcpGet405Mu.Unlock()
-			t.Fatalf("expected connector ID cache key, got URL %q", k)
+			t.Fatalf("expected connector ID and normalized URL cache key, got %q", k)
 		}
 		entry.expiresAt = time.Now().Add(-time.Second)
 	}
@@ -1044,5 +1045,47 @@ func TestBrokerMCPGet405CacheConcurrent(t *testing.T) {
 	b.mcpGet405Mu.Unlock()
 	if size > maxCachedMCPGet405 {
 		t.Fatalf("cache exceeded cap: got %d > %d", size, maxCachedMCPGet405)
+	}
+}
+
+func TestBrokerMCPGet405CacheKeyURLChange(t *testing.T) {
+	u1, err := url.Parse("https://user:secret@mcp.example.com/v1/mcp?token=abc#frag")
+	if err != nil {
+		t.Fatalf("parse u1: %v", err)
+	}
+	u1Clean, err := url.Parse("https://mcp.example.com/v1/mcp")
+	if err != nil {
+		t.Fatalf("parse u1Clean: %v", err)
+	}
+	u2, err := url.Parse("https://mcp.example.com/v2/mcp")
+	if err != nil {
+		t.Fatalf("parse u2: %v", err)
+	}
+
+	k1 := mcpGet405CacheKey("conn-1", u1)
+	k1Clean := mcpGet405CacheKey("conn-1", u1Clean)
+	k2 := mcpGet405CacheKey("conn-1", u2)
+
+	want1 := "conn-1\x00https://mcp.example.com/v1/mcp"
+	if k1 != want1 {
+		t.Fatalf("k1 = %q, want %q", k1, want1)
+	}
+	if k1 != k1Clean {
+		t.Fatalf("expected userinfo/query/fragment to be stripped: %q != %q", k1, k1Clean)
+	}
+	if strings.Contains(k1, "secret") || strings.Contains(k1, "token") || strings.Contains(k1, "frag") {
+		t.Fatalf("cache key must not retain credentials/query/fragment: %q", k1)
+	}
+	if k1 == k2 {
+		t.Fatalf("expected distinct cache keys for changed URL, both %q", k1)
+	}
+	if got := mcpGet405CacheKey("", u1); got != "https://mcp.example.com/v1/mcp" {
+		t.Fatalf("empty connector ID key = %q, want normalized URL", got)
+	}
+	if got := mcpGet405CacheKey("conn-1", nil); got != "conn-1" {
+		t.Fatalf("nil URL key = %q, want %q", got, "conn-1")
+	}
+	if got := mcpGet405CacheKey(" ", nil); got != "" {
+		t.Fatalf("empty ID and nil URL key = %q, want empty", got)
 	}
 }
