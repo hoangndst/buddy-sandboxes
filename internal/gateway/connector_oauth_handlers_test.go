@@ -467,7 +467,7 @@ func TestConnectorOAuthRedirectAllowlist(t *testing.T) {
 }
 
 func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
-	seedState := func(t *testing.T, launchConsumed bool) (*ConnectorHandlers, *memConnectorOAuthStore, string, string, *http.Cookie) {
+	seedState := func(t *testing.T, launchConsumed bool) (*ConnectorHandlers, string, string, *http.Cookie) {
 		t.Helper()
 		ms := newMemConnectorOAuthStore()
 		h := NewConnectorHandlers(newMemConnectorStore())
@@ -522,11 +522,11 @@ func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
 				t.Fatalf("unexpected binding cookie: %+v", cookie)
 			}
 		}
-		return h, ms, rawState, rawTicket, cookie
+		return h, rawState, rawTicket, cookie
 	}
 
 	t.Run("launch ticket is single-use", func(t *testing.T) {
-		h, _, _, rawTicket, _ := seedState(t, true)
+		h, _, rawTicket, _ := seedState(t, true)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/launch?ticket="+rawTicket, nil)
 		h.OAuthLaunchHandler(rec, req)
@@ -536,7 +536,7 @@ func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
 	})
 
 	t.Run("callback rejects state that skipped launch", func(t *testing.T) {
-		h, _, rawState, _, _ := seedState(t, false)
+		h, rawState, _, _ := seedState(t, false)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
 		h.OAuthCallbackHandler(rec, req)
@@ -546,7 +546,7 @@ func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
 	})
 
 	t.Run("callback rejects missing binding cookie", func(t *testing.T) {
-		h, _, rawState, _, _ := seedState(t, true)
+		h, rawState, _, _ := seedState(t, true)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
 		h.OAuthCallbackHandler(rec, req)
@@ -556,7 +556,7 @@ func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
 	})
 
 	t.Run("callback rejects mismatched binding cookie", func(t *testing.T) {
-		h, _, rawState, _, _ := seedState(t, true)
+		h, rawState, _, _ := seedState(t, true)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
 		req.AddCookie(&http.Cookie{Name: oauthBindingCookie, Value: "wrong-value"})
@@ -567,7 +567,7 @@ func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
 	})
 
 	t.Run("callback accepts valid binding cookie and clears it", func(t *testing.T) {
-		h, _, rawState, _, cookie := seedState(t, true)
+		h, rawState, _, cookie := seedState(t, true)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
 		req.AddCookie(cookie)

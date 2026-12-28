@@ -94,7 +94,7 @@ func isAllowedOAuthUIOrigin(origin string, allowlist []string) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != httpScheme && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != httpScheme && u.Scheme != httpsScheme) || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	originScheme := strings.ToLower(u.Scheme)
@@ -364,7 +364,7 @@ func (h *ConnectorHandlers) OAuthLaunchHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	parsedAuthURL, parseErr := url.Parse(authURL)
-	if parseErr != nil || parsedAuthURL.Scheme != "https" || parsedAuthURL.Host == "" {
+	if parseErr != nil || parsedAuthURL.Scheme != httpsScheme || parsedAuthURL.Host == "" {
 		writeJSONError(w, http.StatusBadGateway, "Invalid authorization URL")
 		return
 	}

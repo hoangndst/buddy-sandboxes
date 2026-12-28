@@ -445,13 +445,61 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		empty := ""
 		secretToSet = &empty
 	}
-	atomicUpdater, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater)
-	if hasAtomic {
+	targetSlug := strings.TrimSpace(slug)
+	if handled, err := h.applyAtomicCatalogOAuthUpdate(r.Context(), cs, targetSlug, req, patch, secretToSet); handled {
+		if err != nil {
+			h.writeCatalogUpdateError(w, err)
+			return
+		}
+		h.respondCatalogBySlug(w, r.Context(), cs, targetSlug)
+		return
+	}
+	if _, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater); hasAtomic {
 		patch.DefaultOAuthClientID = nil
 		patch.DefaultOAuthScope = nil
 	}
-	targetSlug := strings.TrimSpace(slug)
-	hasNonOAuthPatch := patch.DisplayName != nil ||
+	updated, err := cs.UpdateConnectorCatalog(r.Context(), targetSlug, patch)
+	if err != nil {
+		h.writeCatalogUpdateError(w, err)
+		return
+	}
+	if _, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater); !hasAtomic && secretToSet != nil {
+		if err := h.oauthClientStore.SetCatalogOAuthClientSecret(r.Context(), targetSlug, *secretToSet); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+			return
+		}
+		if refreshed, rErr := cs.GetConnectorCatalogBySlug(r.Context(), targetSlug, true); rErr == nil {
+			updated = refreshed
+		}
+	}
+	writeJSON(w, http.StatusOK, catalogEntryToAPI(updated))
+}
+
+func (h *CatalogHandlers) applyAtomicCatalogOAuthUpdate(
+	ctx context.Context,
+	_ ConnectorCatalogStore,
+	targetSlug string,
+	req apiv1.UpdateConnectorCatalogRequest,
+	patch store.ConnectorCatalogPatch,
+	secretToSet *string,
+) (bool, error) {
+	atomicUpdater, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater)
+	if !hasAtomic || (req.DefaultOAuthClientID == nil && req.DefaultOAuthScope == nil && secretToSet == nil) {
+		return false, nil
+	}
+	if err := atomicUpdater.UpdateCatalogOAuthClient(ctx, targetSlug, req.DefaultOAuthClientID, req.DefaultOAuthScope, secretToSet); err != nil {
+		return true, err
+	}
+	patch.DefaultOAuthClientID = nil
+	patch.DefaultOAuthScope = nil
+	if !hasCatalogPatchFields(patch) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func hasCatalogPatchFields(patch store.ConnectorCatalogPatch) bool {
+	return patch.DisplayName != nil ||
 		patch.Description != nil ||
 		patch.Category != nil ||
 		patch.IconKey != nil ||
@@ -466,54 +514,26 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		patch.Enabled != nil ||
 		patch.DefaultOAuthClientID != nil ||
 		patch.DefaultOAuthScope != nil
+}
 
-	var updated *store.ConnectorCatalogEntry
-	if hasAtomic && (req.DefaultOAuthClientID != nil || req.DefaultOAuthScope != nil || secretToSet != nil) {
-		if err := atomicUpdater.UpdateCatalogOAuthClient(r.Context(), targetSlug, req.DefaultOAuthClientID, req.DefaultOAuthScope, secretToSet); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				writeJSONError(w, http.StatusNotFound, "Catalog template not found")
-				return
-			}
-			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-			return
-		}
-		if !hasNonOAuthPatch {
-			refreshed, err := cs.GetConnectorCatalogBySlug(r.Context(), targetSlug, true)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					writeJSONError(w, http.StatusNotFound, "Catalog template not found")
-					return
-				}
-				writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-				return
-			}
-			writeJSON(w, http.StatusOK, catalogEntryToAPI(refreshed))
-			return
-		}
+func (h *CatalogHandlers) writeCatalogUpdateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSONError(w, http.StatusNotFound, "Catalog template not found")
+	case errors.Is(err, store.ErrInvalidInput):
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 	}
-	var err error
-	updated, err = cs.UpdateConnectorCatalog(r.Context(), targetSlug, patch)
+}
+
+func (h *CatalogHandlers) respondCatalogBySlug(w http.ResponseWriter, ctx context.Context, cs ConnectorCatalogStore, slug string) {
+	refreshed, err := cs.GetConnectorCatalogBySlug(ctx, slug, true)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeJSONError(w, http.StatusNotFound, "Catalog template not found")
-		case errors.Is(err, store.ErrInvalidInput):
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-		default:
-			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-		}
+		h.writeCatalogUpdateError(w, err)
 		return
 	}
-	if !hasAtomic && secretToSet != nil {
-		if err := h.oauthClientStore.SetCatalogOAuthClientSecret(r.Context(), targetSlug, *secretToSet); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-			return
-		}
-		if refreshed, rErr := cs.GetConnectorCatalogBySlug(r.Context(), targetSlug, true); rErr == nil {
-			updated = refreshed
-		}
-	}
-	writeJSON(w, http.StatusOK, catalogEntryToAPI(updated))
+	writeJSON(w, http.StatusOK, catalogEntryToAPI(refreshed))
 }
 
 type atomicCatalogOAuthUpdater interface {
