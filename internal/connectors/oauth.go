@@ -223,6 +223,7 @@ func NewOAuthHTTPClient(opts OAuthClientOptions) *http.Client {
 			TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

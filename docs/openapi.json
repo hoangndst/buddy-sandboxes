@@ -8336,6 +8336,42 @@
         ]
       }
     },
+    "/api/v1/connectors/oauth/launch": {
+      "get": {
+        "description": "Unauthenticated endpoint that atomically consumes a single-use launch ticket, sets a first-party HttpOnly browser-binding cookie scoped to the callback endpoint, and redirects to the upstream authorization URL.",
+        "operationId": "connectorOAuthLaunch",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "ticket",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Found"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Launch OAuth 2.1 authorization flow",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
     "/api/v1/connectors/{slug}": {
       "delete": {
         "description": "Deletes a declarative connector by slug in the active namespace. Requires namespace admin or owner role.",

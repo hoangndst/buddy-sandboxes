@@ -412,6 +412,9 @@ func dereferenceGitHubTag(ctx context.Context, client *http.Client, tagURL, toke
 	if err != nil {
 		return "", fmt.Errorf("read tag response: %w", err)
 	}
+	if int64(len(body)) > MaxRefResponseBytes {
+		return "", fmt.Errorf("tag response exceeds %d bytes", MaxRefResponseBytes)
+	}
 	var payload struct {
 		Object struct {
 			SHA string `json:"sha"`

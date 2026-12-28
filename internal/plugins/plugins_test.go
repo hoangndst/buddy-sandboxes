@@ -1022,3 +1022,45 @@ func TestParsePluginArchiveMissingVendorMCPPointerWarnsAndFallsBack(t *testing.T
 		t.Fatalf("expected missing pointer warning, got %+v", parsed.SkippedPaths)
 	}
 }
+
+func TestExtractSkillDescription_BlockScalars(t *testing.T) {
+	cases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "inline plain",
+			md:   "---\nname: s\ndescription: Simple description\n---\n# Body\n",
+			want: "Simple description",
+		},
+		{
+			name: "folded strip block scalar",
+			md:   "---\nname: microvm-manage\ndescription: >-\n  Create, list, resize, and delete\n  DigitalOcean microVMs.\n---\n# Body\n",
+			want: "Create, list, resize, and delete DigitalOcean microVMs.",
+		},
+		{
+			name: "literal block scalar",
+			md:   "---\nname: s\ndescription: |\n  Line one.\n  Line two.\n---\n# Body\n",
+			want: "Line one.\nLine two.",
+		},
+		{
+			name: "quoted string with colon",
+			md:   "---\nname: s\ndescription: \"Manage apps: deploy and inspect\"\n---\n# Body\n",
+			want: "Manage apps: deploy and inspect",
+		},
+		{
+			name: "invalid unrelated yaml falls back to inline description",
+			md:   "---\nlicense: MIT: see LICENSE\ndescription: Fallback desc\n---\n# Body\n",
+			want: "Fallback desc",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractSkillDescription([]byte(tc.md)); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

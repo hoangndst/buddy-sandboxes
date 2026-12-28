@@ -129,7 +129,9 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='057_connector_icon_key')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='058_connector_oauth2')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='059_connector_catalog_oauth2')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='060_connector_catalog_oauth_client')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='060_connector_catalog_oauth_client')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='061_oauth_refresh_lease_and_binding')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='062_oauth_launch_ticket')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}

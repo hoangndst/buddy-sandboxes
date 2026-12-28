@@ -416,6 +416,26 @@ func TestSessionFingerprintInvariantWhenConnectorsChange(t *testing.T) {
 	if spec.SessionFingerprint != plan1.SessionFingerprint {
 		t.Fatal("TaskJSON SessionFingerprint mutated")
 	}
+
+	// Changing ConnectorsDigest (bind/unbind/enable/oauth_status transition) invalidates SessionFingerprint.
+	agentWithVercelExpired := *agent
+	agentWithVercelExpired.ConnectorsDigest = computeConnectorsDigest([]string{"vercel|mcp|oauth2|expired"})
+	planExpired, err := agents.PlanWithExecution(task, exec, &agentWithVercelExpired, nil)
+	if err != nil {
+		t.Fatalf("PlanWithExecution expired: %v", err)
+	}
+	agentWithVercelConnected := *agent
+	agentWithVercelConnected.ConnectorsDigest = computeConnectorsDigest([]string{"vercel|mcp|oauth2|connected"})
+	planConnected, err := agents.PlanWithExecution(task, exec, &agentWithVercelConnected, nil)
+	if err != nil {
+		t.Fatalf("PlanWithExecution connected: %v", err)
+	}
+	if planExpired.SessionFingerprint == planConnected.SessionFingerprint {
+		t.Fatal("expected SessionFingerprint to change when oauth_status transitions expired -> connected")
+	}
+	if planConnected.SessionFingerprint == plan1.SessionFingerprint {
+		t.Fatal("expected SessionFingerprint to change when connector is bound")
+	}
 }
 
 func TestPlatformMCPProtocolVersionNegotiation(t *testing.T) {

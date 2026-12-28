@@ -440,25 +440,30 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusServiceUnavailable, "OAuth client secret storage is not configured")
 		return
 	}
-	targetSlug := strings.TrimSpace(slug)
-	updated, err := cs.UpdateConnectorCatalog(r.Context(), targetSlug, patch)
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeJSONError(w, http.StatusNotFound, "Catalog template not found")
-		case errors.Is(err, store.ErrInvalidInput):
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-		default:
-			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-		}
-		return
-	}
 	secretToSet := req.DefaultOAuthClientSecret
 	if secretToSet == nil && req.DefaultOAuthClientID != nil && *req.DefaultOAuthClientID == "" && h.oauthClientStore != nil {
 		empty := ""
 		secretToSet = &empty
 	}
-	if secretToSet != nil {
+	targetSlug := strings.TrimSpace(slug)
+	if handled, err := h.applyAtomicCatalogOAuthUpdate(r.Context(), cs, targetSlug, req, patch, secretToSet); handled {
+		if err != nil {
+			h.writeCatalogUpdateError(w, err)
+			return
+		}
+		h.respondCatalogBySlug(w, r.Context(), cs, targetSlug)
+		return
+	}
+	if _, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater); hasAtomic {
+		patch.DefaultOAuthClientID = nil
+		patch.DefaultOAuthScope = nil
+	}
+	updated, err := cs.UpdateConnectorCatalog(r.Context(), targetSlug, patch)
+	if err != nil {
+		h.writeCatalogUpdateError(w, err)
+		return
+	}
+	if _, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater); !hasAtomic && secretToSet != nil {
 		if err := h.oauthClientStore.SetCatalogOAuthClientSecret(r.Context(), targetSlug, *secretToSet); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 			return
@@ -468,6 +473,71 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		}
 	}
 	writeJSON(w, http.StatusOK, catalogEntryToAPI(updated))
+}
+
+func (h *CatalogHandlers) applyAtomicCatalogOAuthUpdate(
+	ctx context.Context,
+	_ ConnectorCatalogStore,
+	targetSlug string,
+	req apiv1.UpdateConnectorCatalogRequest,
+	patch store.ConnectorCatalogPatch,
+	secretToSet *string,
+) (bool, error) {
+	atomicUpdater, hasAtomic := h.oauthClientStore.(atomicCatalogOAuthUpdater)
+	if !hasAtomic || (req.DefaultOAuthClientID == nil && req.DefaultOAuthScope == nil && secretToSet == nil) {
+		return false, nil
+	}
+	if err := atomicUpdater.UpdateCatalogOAuthClient(ctx, targetSlug, req.DefaultOAuthClientID, req.DefaultOAuthScope, secretToSet); err != nil {
+		return true, err
+	}
+	patch.DefaultOAuthClientID = nil
+	patch.DefaultOAuthScope = nil
+	if !hasCatalogPatchFields(patch) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func hasCatalogPatchFields(patch store.ConnectorCatalogPatch) bool {
+	return patch.DisplayName != nil ||
+		patch.Description != nil ||
+		patch.Category != nil ||
+		patch.IconKey != nil ||
+		patch.IconURL != nil ||
+		patch.Kind != nil ||
+		patch.DefaultUpstreamURL != nil ||
+		patch.DefaultAuthType != nil ||
+		patch.DefaultHeaderName != nil ||
+		patch.DefaultQueryParam != nil ||
+		patch.SuggestedRules != nil ||
+		patch.SuggestedAllowedTools != nil ||
+		patch.Enabled != nil ||
+		patch.DefaultOAuthClientID != nil ||
+		patch.DefaultOAuthScope != nil
+}
+
+func (h *CatalogHandlers) writeCatalogUpdateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSONError(w, http.StatusNotFound, "Catalog template not found")
+	case errors.Is(err, store.ErrInvalidInput):
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+	}
+}
+
+func (h *CatalogHandlers) respondCatalogBySlug(w http.ResponseWriter, ctx context.Context, cs ConnectorCatalogStore, slug string) {
+	refreshed, err := cs.GetConnectorCatalogBySlug(ctx, slug, true)
+	if err != nil {
+		h.writeCatalogUpdateError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, catalogEntryToAPI(refreshed))
+}
+
+type atomicCatalogOAuthUpdater interface {
+	UpdateCatalogOAuthClient(ctx context.Context, slug string, clientID, scope, secret *string) error
 }
 
 // DeleteCatalogHandler handles DELETE /api/v1/admin/connector-catalog/{slug}.

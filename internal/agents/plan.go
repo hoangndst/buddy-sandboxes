@@ -100,6 +100,7 @@ type ThreadTurn struct {
 // Agent represents the agent execution profile.
 type Agent struct {
 	HarnessSessionID, SessionFingerprint string            `json:"-"`
+	ConnectorsDigest                     string            `json:"-"`
 	ID                                   string            `json:"id"`
 	Name                                 string            `json:"name"`
 	HarnessType                          string            `json:"harnessType"`
@@ -572,7 +573,7 @@ func PlanWithExecution(task *store.Task, exec *store.Execution, agent *Agent, ha
 		effectiveSystemPrompt = appendPromptSection(effectiveSystemPrompt, string(memoryBytes))
 	}
 	taskSpec.ResponseFile = DefaultResponseFile
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{effectiveSystemPrompt, agent.Model, image, taskSpec.HarnessID, taskSpec.SkillsManifestHash}, "\x00"))))
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{effectiveSystemPrompt, agent.Model, image, taskSpec.HarnessID, taskSpec.SkillsManifestHash, agent.ConnectorsDigest}, "\x00"))))
 	taskSpec.SessionFingerprint = fingerprint
 	if taskSpec.ThreadID != "" && agent.SessionFingerprint == fingerprint {
 		taskSpec.HarnessSessionID = agent.HarnessSessionID

@@ -2659,6 +2659,20 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "connectorOAuthLaunch",
+		Method:        http.MethodGet,
+		Path:          "/api/v1/connectors/oauth/launch",
+		Summary:       "Launch OAuth 2.1 authorization flow",
+		Description:   "Unauthenticated endpoint that atomically consumes a single-use launch ticket, sets a first-party HttpOnly browser-binding cookie scoped to the callback endpoint, and redirects to the upstream authorization URL.",
+		DefaultStatus: http.StatusFound,
+		Tags:          []string{"Connectors"},
+	}, func(_ context.Context, _ *struct {
+		Ticket string `query:"ticket"`
+	}) (*struct{}, error) {
+		return &struct{}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "connectorOAuthCallback",
 		Method:        http.MethodGet,
 		Path:          "/api/v1/connectors/oauth/callback",

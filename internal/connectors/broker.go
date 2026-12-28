@@ -94,11 +94,18 @@ type Broker struct {
 	logger           *slog.Logger
 
 	transportsMu sync.Mutex
-	transports   map[string]http.RoundTripper
+	transports   map[string]*brokerTransportEntry
 
 	limiterMu sync.Mutex
 	limiters  map[string]*tokenBucket
 }
+
+type brokerTransportEntry struct {
+	rt       http.RoundTripper
+	lastUsed time.Time
+}
+
+const maxCachedTransports = 256
 
 // NewBroker constructs a Broker handler.
 func NewBroker(cfg BrokerConfig) *Broker {
@@ -126,7 +133,7 @@ func NewBroker(cfg BrokerConfig) *Broker {
 		dnsResolver:      cfg.ResolverDNS,
 		defaultRateLimit: rateLimit,
 		logger:           logger,
-		transports:       make(map[string]http.RoundTripper),
+		transports:       make(map[string]*brokerTransportEntry),
 		limiters:         make(map[string]*tokenBucket),
 	}
 }
@@ -190,6 +197,7 @@ func (b *Broker) handleHTTPConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(RequestTimeout))
 	outReq, authType, secretsToScrub, ok := b.buildOutboundRequest(r, w, conn, &event, start)
 	if !ok {
 		return
@@ -499,10 +507,30 @@ func (b *Broker) recordAuditFailClosed(ctx context.Context, w http.ResponseWrite
 }
 
 func (b *Broker) transportForHost(host string) http.RoundTripper {
+	now := time.Now()
 	b.transportsMu.Lock()
 	defer b.transportsMu.Unlock()
-	if tr, ok := b.transports[host]; ok {
-		return tr
+	if entry, ok := b.transports[host]; ok {
+		entry.lastUsed = now
+		return entry.rt
+	}
+	if len(b.transports) >= maxCachedTransports {
+		var oldestHost string
+		var oldestTime time.Time
+		first := true
+		for h, e := range b.transports {
+			if first || e.lastUsed.Before(oldestTime) {
+				oldestHost = h
+				oldestTime = e.lastUsed
+				first = false
+			}
+		}
+		if oldestHost != "" {
+			if ht, ok := b.transports[oldestHost].rt.(*http.Transport); ok {
+				ht.CloseIdleConnections()
+			}
+			delete(b.transports, oldestHost)
+		}
 	}
 	var tr http.RoundTripper
 	if b.transportFactory != nil {
@@ -527,7 +555,7 @@ func (b *Broker) transportForHost(host string) http.RoundTripper {
 			TLSNextProto: make(map[string]func(string, *tls.Conn) http.RoundTripper),
 		}
 	}
-	b.transports[host] = tr
+	b.transports[host] = &brokerTransportEntry{rt: tr, lastUsed: now}
 	return tr
 }
 

@@ -2,6 +2,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -16,6 +19,7 @@ const (
 	headerReferrerPolicy = "Referrer-Policy"
 	cacheControlNoStore  = "no-store"
 	referrerNoReferrer   = "no-referrer"
+	oauthBindingCookie   = "buddy_oauth_binding"
 )
 
 // ConnectorOAuthStore defines the persistence operations required for OAuth 2.1 + PKCE flows.
@@ -24,6 +28,13 @@ type ConnectorOAuthStore interface {
 	ConsumeOAuthState(ctx context.Context, stateHash []byte) (*connectors.OAuthStateRecord, error)
 	SaveConnectedOAuthToken(ctx context.Context, in connectors.OAuthConnectedTokenInput) error
 	DisconnectOAuthToken(ctx context.Context, namespace, credentialID string) error
+}
+
+// OAuthLaunchTicketStore is implemented by OAuth stores that support single-use
+// first-party launch tickets so browser-binding cookies are set on top-level
+// gateway navigations.
+type OAuthLaunchTicketStore interface {
+	ConsumeOAuthLaunchTicket(ctx context.Context, ticketHash, bindingCookieHash []byte) (string, error)
 }
 
 // StartConnectorOAuthRequest is the optional payload for POST /api/v1/connectors/{slug}/oauth/start.
@@ -83,7 +94,7 @@ func isAllowedOAuthUIOrigin(origin string, allowlist []string) bool {
 		return false
 	}
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != httpScheme && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != httpScheme && u.Scheme != httpsScheme) || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	originScheme := strings.ToLower(u.Scheme)
@@ -233,10 +244,24 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		return
 	}
 
+	authURL, err := connectors.BuildOAuthAuthorizationURL(
+		discovery.AuthorizationEndpoint,
+		clientID,
+		h.oauthCallbackURL,
+		rawState,
+		codeChallenge,
+		scope,
+		discovery.Resource,
+	)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Failed to build authorization URL")
+		return
+	}
+
 	storedReturnTo := h.resolveOAuthReturnTo(r, returnTo)
 
 	expiresAt := time.Now().UTC().Add(connectors.OAuthStateTTL)
-	if err := h.oauthStore.CreateOAuthState(r.Context(), connectors.OAuthStateInput{
+	stateIn := connectors.OAuthStateInput{
 		StateHash:             stateHash,
 		Namespace:             actor.namespace,
 		UserID:                actor.principalID,
@@ -252,31 +277,115 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		Scope:                 scope,
 		ReturnTo:              storedReturnTo,
 		ExpiresAt:             expiresAt,
-	}); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-		return
 	}
 
-	authURL, err := connectors.BuildOAuthAuthorizationURL(
-		discovery.AuthorizationEndpoint,
-		clientID,
-		h.oauthCallbackURL,
-		rawState,
-		codeChallenge,
-		scope,
-		discovery.Resource,
-	)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "Failed to build authorization URL")
+	clientAuthURL := authURL
+	if _, supportsLaunch := h.oauthStore.(OAuthLaunchTicketStore); supportsLaunch {
+		launchTicketBytes := make([]byte, 32)
+		if _, err := rand.Read(launchTicketBytes); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+			return
+		}
+		rawTicket := hex.EncodeToString(launchTicketBytes)
+		launchURL, err := h.buildOAuthLaunchURL(rawTicket)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+			return
+		}
+		stateIn.LaunchTicketHash = connectors.HashOAuthState(rawTicket)
+		stateIn.AuthorizationURL = authURL
+		clientAuthURL = launchURL
+	}
+
+	if err := h.oauthStore.CreateOAuthState(r.Context(), stateIn); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
 
 	SetAuditResource(r.Context(), conn.ID, conn.Slug)
 	writeJSON(w, http.StatusOK, StartConnectorOAuthResponse{
-		AuthorizationURL: authURL,
+		AuthorizationURL: clientAuthURL,
 		State:            rawState,
 		ExpiresAt:        expiresAt,
 	})
+}
+
+func (h *ConnectorHandlers) buildOAuthLaunchURL(rawTicket string) (string, error) {
+	parsed, err := url.Parse(h.oauthCallbackURL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", errors.New("invalid oauth callback url")
+	}
+	parsed.Path = "/api/v1/connectors/oauth/launch"
+	q := url.Values{}
+	q.Set("ticket", rawTicket)
+	parsed.RawQuery = q.Encode()
+	parsed.Fragment = ""
+	return parsed.String(), nil
+}
+
+// OAuthLaunchHandler handles GET /api/v1/connectors/oauth/launch?ticket=<opaque> (unauthenticated).
+// On a top-level browser navigation it atomically consumes the single-use launch ticket,
+// sets a first-party HttpOnly/SameSite=Lax binding cookie scoped to /oauth/callback,
+// and redirects to the upstream authorization URL.
+func (h *ConnectorHandlers) OAuthLaunchHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(headerCacheControl, cacheControlNoStore)
+	w.Header().Set(headerReferrerPolicy, referrerNoReferrer)
+
+	if h == nil || h.oauthStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth store unavailable")
+		return
+	}
+	launchStore, ok := h.oauthStore.(OAuthLaunchTicketStore)
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth launch tickets unavailable")
+		return
+	}
+	rawTicket := strings.TrimSpace(r.URL.Query().Get("ticket"))
+	if rawTicket == "" {
+		writeJSONError(w, http.StatusBadRequest, "Missing oauth launch ticket")
+		return
+	}
+
+	bindingNonceBytes := make([]byte, 32)
+	if _, err := rand.Read(bindingNonceBytes); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	bindingNonce := hex.EncodeToString(bindingNonceBytes)
+	bindingCookieHash := connectors.HashOAuthState(bindingNonce)
+
+	authURL, err := launchStore.ConsumeOAuthLaunchTicket(r.Context(), connectors.HashOAuthState(rawTicket), bindingCookieHash)
+	if err != nil {
+		if errors.Is(err, connectors.ErrOAuthStateInvalid) {
+			writeJSONError(w, http.StatusBadRequest, "Invalid or expired oauth launch ticket")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	parsedAuthURL, parseErr := url.Parse(authURL)
+	if parseErr != nil || parsedAuthURL.Scheme != httpsScheme || parsedAuthURL.Host == "" {
+		writeJSONError(w, http.StatusBadGateway, "Invalid authorization URL")
+		return
+	}
+	baseAuthURL := *parsedAuthURL
+	baseAuthURL.RawQuery = ""
+	baseAuthURL.Fragment = ""
+	if _, err := connectors.ValidateUpstreamURL(baseAuthURL.String()); err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Invalid authorization URL")
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthBindingCookie,
+		Value:    bindingNonce,
+		Path:     "/api/v1/connectors/oauth/callback",
+		MaxAge:   int(connectors.OAuthStateTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(strings.ToLower(h.oauthCallbackURL), "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 // OAuthCallbackHandler handles GET /api/v1/connectors/oauth/callback (unauthenticated).
@@ -308,6 +417,35 @@ func (h *ConnectorHandlers) OAuthCallbackHandler(w http.ResponseWriter, r *http.
 		}
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
+	}
+
+	// Clear binding cookie on every callback attempt.
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthBindingCookie,
+		Value:    "",
+		Path:     "/api/v1/connectors/oauth/callback",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(strings.ToLower(h.oauthCallbackURL), "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	if len(stateRec.LaunchTicketHash) > 0 && stateRec.LaunchConsumedAt == nil {
+		writeJSONError(w, http.StatusBadRequest, "OAuth flow must be started via launch URL")
+		return
+	}
+
+	if len(stateRec.BindingCookieHash) > 0 {
+		cookie, cErr := r.Cookie(oauthBindingCookie)
+		if cErr != nil || strings.TrimSpace(cookie.Value) == "" {
+			writeJSONError(w, http.StatusBadRequest, "Missing oauth browser binding cookie")
+			return
+		}
+		gotHash := connectors.HashOAuthState(strings.TrimSpace(cookie.Value))
+		if subtle.ConstantTimeCompare(gotHash, stateRec.BindingCookieHash) != 1 {
+			writeJSONError(w, http.StatusBadRequest, "Invalid oauth browser binding cookie")
+			return
+		}
 	}
 
 	if providerErr := strings.TrimSpace(q.Get("error")); providerErr != "" {

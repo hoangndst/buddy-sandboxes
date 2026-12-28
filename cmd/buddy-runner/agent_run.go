@@ -199,6 +199,13 @@ func executeDriverRun(
 	if promptPath == "" {
 		promptPath = agents.DefaultPromptFile
 	}
+	if cfg.SessionID == "" && strings.TrimSpace(taskSpec.ThreadID) != "" {
+		if hp := strings.TrimSpace(taskSpec.HistoryPromptFile); hp != "" {
+			if info, statErr := os.Stat(hp); statErr == nil && info.Size() > 0 {
+				promptPath = hp
+			}
+		}
+	}
 	data, err := os.ReadFile(promptPath)
 	if err != nil {
 		_ = drv.Close()

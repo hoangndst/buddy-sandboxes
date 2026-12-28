@@ -30,19 +30,21 @@ func withConnectorPrincipal(r *http.Request, userID, nsRole string) *http.Reques
 }
 
 type memConnectorOAuthStore struct {
-	mu           sync.Mutex
-	states       map[string]connectors.OAuthStateInput
-	consumed     map[string]bool
-	tokens       map[string]connectors.OAuthConnectedTokenInput
-	disconnected map[string]bool
+	mu             sync.Mutex
+	states         map[string]connectors.OAuthStateInput
+	launchConsumed map[string]bool
+	consumed       map[string]bool
+	tokens         map[string]connectors.OAuthConnectedTokenInput
+	disconnected   map[string]bool
 }
 
 func newMemConnectorOAuthStore() *memConnectorOAuthStore {
 	return &memConnectorOAuthStore{
-		states:       make(map[string]connectors.OAuthStateInput),
-		consumed:     make(map[string]bool),
-		tokens:       make(map[string]connectors.OAuthConnectedTokenInput),
-		disconnected: make(map[string]bool),
+		states:         make(map[string]connectors.OAuthStateInput),
+		launchConsumed: make(map[string]bool),
+		consumed:       make(map[string]bool),
+		tokens:         make(map[string]connectors.OAuthConnectedTokenInput),
+		disconnected:   make(map[string]bool),
 	}
 }
 
@@ -51,6 +53,24 @@ func (m *memConnectorOAuthStore) CreateOAuthState(_ context.Context, in connecto
 	defer m.mu.Unlock()
 	m.states[string(in.StateHash)] = in
 	return nil
+}
+
+func (m *memConnectorOAuthStore) ConsumeOAuthLaunchTicket(_ context.Context, ticketHash, bindingCookieHash []byte) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, in := range m.states {
+		if string(in.LaunchTicketHash) != string(ticketHash) {
+			continue
+		}
+		if m.launchConsumed[k] || m.consumed[k] || !in.ExpiresAt.After(time.Now()) {
+			return "", connectors.ErrOAuthStateInvalid
+		}
+		m.launchConsumed[k] = true
+		in.BindingCookieHash = append([]byte(nil), bindingCookieHash...)
+		m.states[k] = in
+		return in.AuthorizationURL, nil
+	}
+	return "", connectors.ErrOAuthStateInvalid
 }
 
 func (m *memConnectorOAuthStore) ConsumeOAuthState(_ context.Context, stateHash []byte) (*connectors.OAuthStateRecord, error) {
@@ -62,6 +82,11 @@ func (m *memConnectorOAuthStore) ConsumeOAuthState(_ context.Context, stateHash 
 		return nil, connectors.ErrOAuthStateInvalid
 	}
 	m.consumed[key] = true
+	var launchConsumedAt *time.Time
+	if m.launchConsumed[key] {
+		now := time.Now().UTC()
+		launchConsumedAt = &now
+	}
 	return &connectors.OAuthStateRecord{
 		StateHash:             in.StateHash,
 		Namespace:             in.Namespace,
@@ -77,6 +102,9 @@ func (m *memConnectorOAuthStore) ConsumeOAuthState(_ context.Context, stateHash 
 		RedirectURI:           in.RedirectURI,
 		Scope:                 in.Scope,
 		ReturnTo:              in.ReturnTo,
+		BindingCookieHash:     in.BindingCookieHash,
+		LaunchTicketHash:      in.LaunchTicketHash,
+		LaunchConsumedAt:      launchConsumedAt,
 		ExpiresAt:             in.ExpiresAt,
 	}, nil
 }
@@ -436,4 +464,125 @@ func TestConnectorOAuthRedirectAllowlist(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
+	seedState := func(t *testing.T, launchConsumed bool) (*ConnectorHandlers, string, string, *http.Cookie) {
+		t.Helper()
+		ms := newMemConnectorOAuthStore()
+		h := NewConnectorHandlers(newMemConnectorStore())
+		h.SetOAuthStore(ms)
+		h.SetOAuthConfig("https://buddy-sbx.hoangndst.com/api/v1/connectors/oauth/callback", "https://bsbx.hoangndst.com")
+
+		rawState, stateHash, err := connectors.GenerateOAuthState()
+		if err != nil {
+			t.Fatalf("GenerateOAuthState: %v", err)
+		}
+		rawTicket, ticketHash, err := connectors.GenerateOAuthState()
+		if err != nil {
+			t.Fatalf("GenerateOAuthState ticket: %v", err)
+		}
+		authURL := "https://auth.example.com/authorize?state=" + rawState
+		if err := ms.CreateOAuthState(context.Background(), connectors.OAuthStateInput{
+			StateHash:             stateHash,
+			Namespace:             "ns-alpha",
+			UserID:                "user-1",
+			ConnectorID:           "conn-1",
+			CredentialID:          "cred-1",
+			CodeVerifier:          "verifier",
+			AuthorizationEndpoint: "https://auth.example.com/authorize",
+			TokenEndpoint:         "https://auth.example.com/token",
+			ClientID:              "client-1",
+			RedirectURI:           "https://buddy-sbx.hoangndst.com/api/v1/connectors/oauth/callback",
+			ReturnTo:              "https://bsbx.hoangndst.com/connectors/vercel",
+			LaunchTicketHash:      ticketHash,
+			AuthorizationURL:      authURL,
+			ExpiresAt:             time.Now().UTC().Add(5 * time.Minute),
+		}); err != nil {
+			t.Fatalf("CreateOAuthState: %v", err)
+		}
+
+		var cookie *http.Cookie
+		if launchConsumed {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/launch?ticket="+rawTicket, nil)
+			h.OAuthLaunchHandler(rec, req)
+			if rec.Code != http.StatusFound {
+				t.Fatalf("launch status = %d, want 302 (body=%s)", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Location"); got != authURL {
+				t.Fatalf("launch Location = %q, want %q", got, authURL)
+			}
+			for _, c := range rec.Result().Cookies() {
+				if c.Name == oauthBindingCookie {
+					cookie = c
+				}
+			}
+			if cookie == nil || cookie.Value == "" || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("unexpected binding cookie: %+v", cookie)
+			}
+		}
+		return h, rawState, rawTicket, cookie
+	}
+
+	t.Run("launch ticket is single-use", func(t *testing.T) {
+		h, _, rawTicket, _ := seedState(t, true)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/launch?ticket="+rawTicket, nil)
+		h.OAuthLaunchHandler(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("replay launch status = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("callback rejects state that skipped launch", func(t *testing.T) {
+		h, rawState, _, _ := seedState(t, false)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
+		h.OAuthCallbackHandler(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("callback rejects missing binding cookie", func(t *testing.T) {
+		h, rawState, _, _ := seedState(t, true)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
+		h.OAuthCallbackHandler(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("callback rejects mismatched binding cookie", func(t *testing.T) {
+		h, rawState, _, _ := seedState(t, true)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
+		req.AddCookie(&http.Cookie{Name: oauthBindingCookie, Value: "wrong-value"})
+		h.OAuthCallbackHandler(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("callback accepts valid binding cookie and clears it", func(t *testing.T) {
+		h, rawState, _, cookie := seedState(t, true)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback?state="+rawState+"&error=access_denied", nil)
+		req.AddCookie(cookie)
+		h.OAuthCallbackHandler(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var cleared bool
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == oauthBindingCookie && c.MaxAge == -1 {
+				cleared = true
+			}
+		}
+		if !cleared {
+			t.Fatalf("expected binding cookie to be cleared on callback")
+		}
+	})
 }

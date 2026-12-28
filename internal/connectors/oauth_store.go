@@ -26,6 +26,9 @@ type OAuthStateInput struct {
 	RedirectURI           string
 	Scope                 string
 	ReturnTo              string
+	BindingCookieHash     []byte
+	LaunchTicketHash      []byte
+	AuthorizationURL      string
 	ExpiresAt             time.Time
 }
 
@@ -46,6 +49,9 @@ type OAuthStateRecord struct {
 	RedirectURI           string
 	Scope                 string
 	ReturnTo              string
+	BindingCookieHash     []byte
+	LaunchTicketHash      []byte
+	LaunchConsumedAt      *time.Time
 	ExpiresAt             time.Time
 }
 
@@ -159,6 +165,16 @@ func (s *Store) CreateOAuthState(ctx context.Context, in OAuthStateInput) error 
 		}
 	}
 
+	var authURLCT []byte
+	var authURLKV int
+	if in.AuthorizationURL != "" {
+		authURLAAD := BuildOAuthAAD(OAuthAADPurposeLaunchURL, in.Namespace, stateID)
+		authURLCT, authURLKV, err = s.keys.EncryptWithAAD([]byte(in.AuthorizationURL), authURLAAD)
+		if err != nil {
+			return fmt.Errorf("encrypt oauth authorization url: %w", err)
+		}
+	}
+
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin oauth state tx: %w", err)
@@ -171,13 +187,17 @@ func (s *Store) CreateOAuthState(ctx context.Context, in OAuthStateInput) error 
 			code_verifier_ciphertext, code_verifier_key_version,
 			authorization_endpoint, token_endpoint, resource,
 			client_id, client_secret_ciphertext, client_secret_key_version,
-			redirect_uri, scope, return_to, expires_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+			redirect_uri, scope, return_to, binding_cookie_hash,
+			launch_ticket_hash, authorization_url_ciphertext, authorization_url_key_version,
+			expires_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 	`, in.StateHash, in.Namespace, in.UserID, in.ConnectorID, in.CredentialID,
 		verifierCT, verifierKV,
 		in.AuthorizationEndpoint, in.TokenEndpoint, in.Resource,
 		in.ClientID, clientSecretCT, clientSecretKV,
-		in.RedirectURI, in.Scope, in.ReturnTo, in.ExpiresAt,
+		in.RedirectURI, in.Scope, in.ReturnTo, in.BindingCookieHash,
+		in.LaunchTicketHash, authURLCT, authURLKV,
+		in.ExpiresAt,
 	); err != nil {
 		return fmt.Errorf("insert oauth state: %w", err)
 	}
@@ -191,6 +211,42 @@ func (s *Store) CreateOAuthState(ctx context.Context, in OAuthStateInput) error 
 	}
 
 	return tx.Commit(ctx)
+}
+
+// ConsumeOAuthLaunchTicket atomically consumes a single-use launch ticket, records the
+// first-party browser-binding cookie hash on the state row, and returns the decrypted
+// upstream authorization URL to redirect the browser to.
+func (s *Store) ConsumeOAuthLaunchTicket(ctx context.Context, ticketHash, bindingCookieHash []byte) (string, error) {
+	if s.keys == nil {
+		return "", fmt.Errorf("credential encryption keys are not configured")
+	}
+	var stateHash, authURLCT []byte
+	var namespace string
+	var authURLKV int
+	err := s.pool.QueryRow(ctx, `
+		UPDATE connector_oauth_states
+		SET launch_consumed_at = now(),
+		    binding_cookie_hash = $2
+		WHERE launch_ticket_hash = $1
+			AND launch_consumed_at IS NULL
+			AND consumed_at IS NULL
+			AND expires_at > now()
+			AND authorization_url_ciphertext IS NOT NULL
+		RETURNING state_hash, namespace, authorization_url_ciphertext, authorization_url_key_version
+	`, ticketHash, bindingCookieHash).Scan(&stateHash, &namespace, &authURLCT, &authURLKV)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrOAuthStateInvalid
+		}
+		return "", fmt.Errorf("consume oauth launch ticket: %w", err)
+	}
+	stateID := hex.EncodeToString(stateHash)
+	authURLAAD := BuildOAuthAAD(OAuthAADPurposeLaunchURL, namespace, stateID)
+	plain, err := s.keys.DecryptWithAAD(authURLKV, authURLCT, authURLAAD)
+	if err != nil {
+		return "", fmt.Errorf("decrypt oauth authorization url: %w", err)
+	}
+	return string(plain), nil
 }
 
 // ConsumeOAuthState atomically marks a valid, unconsumed, unexpired state as consumed
@@ -212,13 +268,15 @@ func (s *Store) ConsumeOAuthState(ctx context.Context, stateHash []byte) (*OAuth
 			code_verifier_ciphertext, code_verifier_key_version,
 			authorization_endpoint, token_endpoint, resource,
 			client_id, client_secret_ciphertext, client_secret_key_version,
-			redirect_uri, scope, return_to, expires_at
+			redirect_uri, scope, return_to, binding_cookie_hash,
+			launch_ticket_hash, launch_consumed_at, expires_at
 	`, stateHash).Scan(
 		&rec.StateHash, &rec.Namespace, &rec.UserID, &rec.ConnectorID, &rec.CredentialID,
 		&verifierCT, &verifierKV,
 		&rec.AuthorizationEndpoint, &rec.TokenEndpoint, &rec.Resource,
 		&rec.ClientID, &clientSecretCT, &clientSecretKV,
-		&rec.RedirectURI, &rec.Scope, &rec.ReturnTo, &rec.ExpiresAt,
+		&rec.RedirectURI, &rec.Scope, &rec.ReturnTo, &rec.BindingCookieHash,
+		&rec.LaunchTicketHash, &rec.LaunchConsumedAt, &rec.ExpiresAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -282,14 +340,18 @@ func (s *Store) SaveConnectedOAuthToken(ctx context.Context, in OAuthConnectedTo
 		tokenType = "Bearer"
 	}
 
-	_, err = s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO connector_oauth_tokens (
 			credential_id, namespace, status, token_endpoint, client_id,
 			client_secret_ciphertext, client_secret_key_version,
 			access_token_ciphertext, access_token_key_version,
 			refresh_token_ciphertext, refresh_token_key_version,
-			token_type, scope, expires_at, last_refreshed_at, refresh_error, updated_at
-		) VALUES ($1,$2,'connected',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now(),'',now())
+			token_type, scope, expires_at, last_refreshed_at, refresh_error,
+			refresh_in_progress_until, refresh_lease_owner, updated_at
+		)
+		SELECT c.id, c.namespace, 'connected', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), '', NULL, '', now()
+		FROM connector_credentials c
+		WHERE c.id = $1 AND c.namespace = $2 AND c.auth_type = 'oauth2'
 		ON CONFLICT (credential_id) DO UPDATE SET
 			status = 'connected',
 			token_endpoint = EXCLUDED.token_endpoint,
@@ -305,6 +367,8 @@ func (s *Store) SaveConnectedOAuthToken(ctx context.Context, in OAuthConnectedTo
 			expires_at = EXCLUDED.expires_at,
 			last_refreshed_at = now(),
 			refresh_error = '',
+			refresh_in_progress_until = NULL,
+			refresh_lease_owner = '',
 			updated_at = now()
 		WHERE connector_oauth_tokens.namespace = EXCLUDED.namespace
 	`, in.CredentialID, in.Namespace, in.TokenEndpoint, in.ClientID,
@@ -313,6 +377,9 @@ func (s *Store) SaveConnectedOAuthToken(ctx context.Context, in OAuthConnectedTo
 		refreshCT, refreshKV,
 		tokenType, in.Scope, in.ExpiresAt,
 	)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("save connected oauth token: %w", err)
 	}
@@ -355,6 +422,8 @@ func (s *Store) DisconnectOAuthToken(ctx context.Context, namespace, credentialI
 			refresh_token_key_version = 0,
 			expires_at = NULL,
 			refresh_error = '',
+			refresh_in_progress_until = NULL,
+			refresh_lease_owner = '',
 			updated_at = now()
 		WHERE connector_oauth_tokens.namespace = EXCLUDED.namespace
 	`, credentialID, namespace)
@@ -425,6 +494,170 @@ func (s *Store) SetCatalogOAuthClientSecret(ctx context.Context, slug, secret st
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ClaimRefreshLease atomically claims an optimistic refresh lease on connector_oauth_tokens
+// so outbound HTTPS refresh calls never hold a Postgres FOR UPDATE lock.
+// Returns (rec, true, nil) when this caller acquired the lease, or (rec, false, nil) when
+// another replica currently holds an active lease.
+func (s *Store) ClaimRefreshLease(ctx context.Context, namespace, credentialID, leaseOwner string, leaseTTL time.Duration) (*OAuthTokenRecord, bool, error) {
+	leaseMS := leaseTTL.Milliseconds()
+	if leaseMS <= 0 {
+		leaseMS = 1000
+	}
+	var rec OAuthTokenRecord
+	err := s.pool.QueryRow(ctx, `
+		UPDATE connector_oauth_tokens
+		SET refresh_in_progress_until = now() + ($4::bigint * interval '1 millisecond'),
+		    refresh_lease_owner = $3,
+		    updated_at = now()
+		WHERE namespace = $1
+		  AND credential_id = $2
+		  AND (refresh_in_progress_until IS NULL OR refresh_in_progress_until <= now())
+		RETURNING credential_id, namespace, status, token_endpoint, client_id,
+			client_secret_ciphertext, client_secret_key_version,
+			access_token_ciphertext, access_token_key_version,
+			refresh_token_ciphertext, refresh_token_key_version,
+			token_type, scope, expires_at, last_refreshed_at, refresh_error, updated_at
+	`, namespace, credentialID, leaseOwner, leaseMS).Scan(
+		&rec.CredentialID, &rec.Namespace, &rec.Status, &rec.TokenEndpoint, &rec.ClientID,
+		&rec.ClientSecretCiphertext, &rec.ClientSecretKeyVersion,
+		&rec.AccessTokenCiphertext, &rec.AccessTokenKeyVersion,
+		&rec.RefreshTokenCiphertext, &rec.RefreshTokenKeyVersion,
+		&rec.TokenType, &rec.Scope, &rec.ExpiresAt, &rec.LastRefreshedAt, &rec.RefreshError, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("claim oauth refresh lease: %w", err)
+	}
+	return &rec, true, nil
+}
+
+// SaveRefreshedWithLease persists refreshed tokens and clears the lease only if leaseOwner still owns it.
+func (s *Store) SaveRefreshedWithLease(ctx context.Context, namespace, credentialID, leaseOwner string, accessCT []byte, accessKV int, refreshCT []byte, refreshKV int, tokenType, scope string, expiresAt *time.Time) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE connector_oauth_tokens
+		SET status = 'connected',
+			access_token_ciphertext = $4,
+			access_token_key_version = $5,
+			refresh_token_ciphertext = $6,
+			refresh_token_key_version = $7,
+			token_type = $8,
+			scope = $9,
+			expires_at = $10,
+			last_refreshed_at = now(),
+			refresh_error = '',
+			refresh_in_progress_until = NULL,
+			refresh_lease_owner = '',
+			updated_at = now()
+		WHERE namespace = $1 AND credential_id = $2 AND refresh_lease_owner = $3 AND status = 'connected'
+	`, namespace, credentialID, leaseOwner, accessCT, accessKV, refreshCT, refreshKV, tokenType, scope, expiresAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+// MarkExpiredWithLease wipes ciphertexts, marks the token expired, and clears the lease if leaseOwner still owns it.
+func (s *Store) MarkExpiredWithLease(ctx context.Context, namespace, credentialID, leaseOwner, refreshErr string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE connector_oauth_tokens
+		SET status = 'expired',
+			access_token_ciphertext = NULL,
+			access_token_key_version = 0,
+			refresh_token_ciphertext = NULL,
+			refresh_token_key_version = 0,
+			expires_at = NULL,
+			refresh_error = $4,
+			refresh_in_progress_until = NULL,
+			refresh_lease_owner = '',
+			updated_at = now()
+		WHERE namespace = $1 AND credential_id = $2 AND refresh_lease_owner = $3 AND status = 'connected'
+	`, namespace, credentialID, leaseOwner, refreshErr)
+	return err
+}
+
+// ReleaseRefreshLease clears an active refresh lease after a transient upstream failure.
+func (s *Store) ReleaseRefreshLease(ctx context.Context, namespace, credentialID, leaseOwner string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE connector_oauth_tokens
+		SET refresh_in_progress_until = NULL,
+		    refresh_lease_owner = '',
+		    updated_at = now()
+		WHERE namespace = $1 AND credential_id = $2 AND refresh_lease_owner = $3
+	`, namespace, credentialID, leaseOwner)
+	return err
+}
+
+// UpdateCatalogOAuthClient updates default_oauth_client_id, default_oauth_scope, and the
+// encrypted default_oauth_client_secret atomically in a single transaction.
+func (s *Store) UpdateCatalogOAuthClient(ctx context.Context, slug string, clientID, scope, secret *string) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin catalog oauth client tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if clientID != nil || scope != nil {
+		tag, err := tx.Exec(ctx, `
+			UPDATE connector_catalog
+			SET default_oauth_client_id = COALESCE($2, default_oauth_client_id),
+			    default_oauth_scope     = COALESCE($3, default_oauth_scope),
+			    updated_at              = NOW()
+			WHERE slug = $1
+		`, slug, clientID, scope)
+		if err != nil {
+			return fmt.Errorf("update catalog oauth client fields: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+	}
+	if secret != nil {
+		if *secret == "" {
+			tag, err := tx.Exec(ctx, `
+				UPDATE connector_catalog
+				SET default_oauth_client_secret_ciphertext = NULL,
+				    default_oauth_client_secret_key_version = NULL,
+				    updated_at = NOW()
+				WHERE slug = $1
+			`, slug)
+			if err != nil {
+				return fmt.Errorf("clear catalog oauth client secret: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return ErrNotFound
+			}
+		} else {
+			if s.keys == nil {
+				return fmt.Errorf("credential encryption keys are not configured")
+			}
+			aad := BuildOAuthAAD(oauthAADPurposeCatalogClientSecret, oauthAADCatalogNamespace, slug)
+			ct, kv, encErr := s.keys.EncryptWithAAD([]byte(*secret), aad)
+			if encErr != nil {
+				return fmt.Errorf("encrypt catalog oauth client secret: %w", encErr)
+			}
+			tag, err := tx.Exec(ctx, `
+				UPDATE connector_catalog
+				SET default_oauth_client_secret_ciphertext = $2,
+				    default_oauth_client_secret_key_version = $3,
+				    updated_at = NOW()
+				WHERE slug = $1
+			`, slug, ct, kv)
+			if err != nil {
+				return fmt.Errorf("save catalog oauth client secret: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return ErrNotFound
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // GetCatalogOAuthClient returns the platform-wide default OAuth client credentials and scope
