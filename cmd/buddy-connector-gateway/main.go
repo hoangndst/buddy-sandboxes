@@ -145,6 +145,7 @@ func main() {
 		Addr:              cfg.listenAddr,
 		Handler:           newHandler(broker, database.Ready),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)

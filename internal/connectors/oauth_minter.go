@@ -2,6 +2,8 @@ package connectors
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -12,6 +14,9 @@ import (
 
 const (
 	oauthRefreshTxTimeout          = 15 * time.Second
+	oauthRefreshLeaseTTL           = 20 * time.Second
+	oauthRefreshLeaseWaitTimeout   = 3 * time.Second
+	oauthRefreshLeasePollInterval  = 150 * time.Millisecond
 	oauthAccessExpiredNoRefreshMsg = "oauth access token expired without refresh token"
 )
 
@@ -41,6 +46,15 @@ type OAuthTokenRecord struct {
 type OAuthTokenLockTx interface {
 	SaveRefreshed(ctx context.Context, accessCT []byte, accessKV int, refreshCT []byte, refreshKV int, tokenType, scope string, expiresAt *time.Time) error
 	MarkExpired(ctx context.Context, refreshErr string) error
+}
+
+// OAuthRefreshLeaseBackend abstracts optimistic refresh leasing so outbound HTTPS
+// refresh calls never hold a Postgres FOR UPDATE transaction lock.
+type OAuthRefreshLeaseBackend interface {
+	ClaimRefreshLease(ctx context.Context, namespace, credentialID, leaseOwner string, leaseTTL time.Duration) (*OAuthTokenRecord, bool, error)
+	SaveRefreshedWithLease(ctx context.Context, namespace, credentialID, leaseOwner string, accessCT []byte, accessKV int, refreshCT []byte, refreshKV int, tokenType, scope string, expiresAt *time.Time) error
+	MarkExpiredWithLease(ctx context.Context, namespace, credentialID, leaseOwner, refreshErr string) error
+	ReleaseRefreshLease(ctx context.Context, namespace, credentialID, leaseOwner string) error
 }
 
 // OAuthTokenLockBackend abstracts the locking and storage layer used by OAuthTokenMinter.
@@ -90,6 +104,10 @@ func (m *OAuthTokenMinter) ResolveAccessToken(ctx context.Context, namespace, cr
 	}
 	if rec.Status != OAuthStatusConnected {
 		return "", ErrUnauthorized
+	}
+
+	if leaseBackend, ok := m.backend.(OAuthRefreshLeaseBackend); ok {
+		return m.resolveWithLease(ctx, leaseBackend, namespace, credentialID)
 	}
 
 	// Refresh path: acquire exclusive row lock within a 15s transaction context.
@@ -201,6 +219,153 @@ func (m *OAuthTokenMinter) ResolveAccessToken(ctx context.Context, namespace, cr
 		return "", ErrUnauthorized
 	}
 	return resolvedToken, nil
+}
+
+func newRefreshLeaseOwner() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func (m *OAuthTokenMinter) resolveWithLease(ctx context.Context, leaseBackend OAuthRefreshLeaseBackend, namespace, credentialID string) (string, error) {
+	owner, err := newRefreshLeaseOwner()
+	if err != nil {
+		return "", fmt.Errorf("generate oauth refresh lease owner: %w", err)
+	}
+	locked, claimed, err := leaseBackend.ClaimRefreshLease(ctx, namespace, credentialID, owner, oauthRefreshLeaseTTL)
+	if err != nil {
+		return "", err
+	}
+	if !claimed {
+		return m.waitForLeasedRefresh(ctx, namespace, credentialID)
+	}
+
+	release := func() {
+		relCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = leaseBackend.ReleaseRefreshLease(relCtx, namespace, credentialID, owner)
+	}
+
+	checkNow := m.now()
+	if m.isTokenFresh(locked, checkNow) {
+		release()
+		return m.decryptAccessToken(locked)
+	}
+	if locked.Status != OAuthStatusConnected {
+		release()
+		return "", ErrUnauthorized
+	}
+	if len(locked.RefreshTokenCiphertext) == 0 {
+		if len(locked.AccessTokenCiphertext) > 0 && (locked.ExpiresAt == nil || locked.ExpiresAt.After(checkNow)) {
+			release()
+			return m.decryptAccessToken(locked)
+		}
+		_ = leaseBackend.MarkExpiredWithLease(ctx, namespace, credentialID, owner, oauthAccessExpiredNoRefreshMsg)
+		return "", ErrUnauthorized
+	}
+	if _, urlErr := ValidateUpstreamURL(locked.TokenEndpoint); urlErr != nil {
+		release()
+		return "", urlErr
+	}
+
+	refreshAAD := BuildOAuthAAD(OAuthAADPurposeRefreshToken, locked.Namespace, locked.CredentialID)
+	refreshPlain, decErr := m.keys.DecryptWithAAD(locked.RefreshTokenKeyVersion, locked.RefreshTokenCiphertext, refreshAAD)
+	if decErr != nil {
+		release()
+		return "", fmt.Errorf("decrypt oauth refresh token: %w", decErr)
+	}
+	var clientSecret string
+	if len(locked.ClientSecretCiphertext) > 0 {
+		secretAAD := BuildOAuthAAD(OAuthAADPurposeClientSecret, locked.Namespace, locked.CredentialID)
+		secretPlain, secErr := m.keys.DecryptWithAAD(locked.ClientSecretKeyVersion, locked.ClientSecretCiphertext, secretAAD)
+		if secErr != nil {
+			release()
+			return "", fmt.Errorf("decrypt oauth client secret: %w", secErr)
+		}
+		clientSecret = string(secretPlain)
+	}
+
+	// Perform outbound HTTPS refresh with NO database transaction open.
+	refreshCtx, cancel := context.WithTimeout(ctx, oauthRefreshTxTimeout)
+	defer cancel()
+	tokResp, refErr := RefreshOAuthToken(refreshCtx, RefreshOAuthTokenInput{
+		TokenEndpoint: locked.TokenEndpoint,
+		RefreshToken:  string(refreshPlain),
+		ClientID:      locked.ClientID,
+		ClientSecret:  clientSecret,
+	}, m.clientOpts)
+	if refErr != nil {
+		var oauthErr *OAuthTokenError
+		if errors.As(refErr, &oauthErr) && oauthErr.Permanent {
+			if markErr := leaseBackend.MarkExpiredWithLease(ctx, namespace, credentialID, owner, oauthRefreshRejectedMsg); markErr != nil {
+				return "", fmt.Errorf("mark oauth token expired: %w", markErr)
+			}
+			return "", ErrUnauthorized
+		}
+		release()
+		return "", refErr
+	}
+
+	accessAAD := BuildOAuthAAD(OAuthAADPurposeAccessToken, locked.Namespace, locked.CredentialID)
+	accessCT, accessKV, encErr := m.keys.EncryptWithAAD([]byte(tokResp.AccessToken), accessAAD)
+	if encErr != nil {
+		release()
+		return "", fmt.Errorf("encrypt refreshed oauth access token: %w", encErr)
+	}
+	refreshCT := locked.RefreshTokenCiphertext
+	refreshKV := locked.RefreshTokenKeyVersion
+	if tokResp.RefreshToken != "" {
+		newRefreshCT, newRefreshKV, rEncErr := m.keys.EncryptWithAAD([]byte(tokResp.RefreshToken), refreshAAD)
+		if rEncErr != nil {
+			release()
+			return "", fmt.Errorf("encrypt refreshed oauth refresh token: %w", rEncErr)
+		}
+		refreshCT = newRefreshCT
+		refreshKV = newRefreshKV
+	}
+	var expiresAt *time.Time
+	if tokResp.ExpiresIn > 0 {
+		exp := m.now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+		expiresAt = &exp
+	}
+	scope := tokResp.Scope
+	if scope == "" {
+		scope = locked.Scope
+	}
+	if saveErr := leaseBackend.SaveRefreshedWithLease(ctx, namespace, credentialID, owner, accessCT, accessKV, refreshCT, refreshKV, tokResp.TokenType, scope, expiresAt); saveErr != nil {
+		release()
+		return "", fmt.Errorf("save refreshed oauth token: %w", saveErr)
+	}
+	return tokResp.AccessToken, nil
+}
+
+func (m *OAuthTokenMinter) waitForLeasedRefresh(ctx context.Context, namespace, credentialID string) (string, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, oauthRefreshLeaseWaitTimeout)
+	defer cancel()
+	ticker := time.NewTicker(oauthRefreshLeasePollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return "", waitCtx.Err()
+		case <-ticker.C:
+			rec, err := m.backend.LoadOAuthToken(waitCtx, namespace, credentialID)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return "", ErrUnauthorized
+				}
+				return "", err
+			}
+			if m.isTokenFresh(rec, m.now()) {
+				return m.decryptAccessToken(rec)
+			}
+			if rec.Status != OAuthStatusConnected {
+				return "", ErrUnauthorized
+			}
+		}
+	}
 }
 
 func (m *OAuthTokenMinter) resolveNoRefreshToken(ctx context.Context, locked *OAuthTokenRecord, tx OAuthTokenLockTx, now time.Time) (string, bool, error) {

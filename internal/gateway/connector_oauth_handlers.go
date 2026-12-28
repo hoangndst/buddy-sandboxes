@@ -2,6 +2,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -16,6 +19,7 @@ const (
 	headerReferrerPolicy = "Referrer-Policy"
 	cacheControlNoStore  = "no-store"
 	referrerNoReferrer   = "no-referrer"
+	oauthBindingCookie   = "buddy_oauth_binding"
 )
 
 // ConnectorOAuthStore defines the persistence operations required for OAuth 2.1 + PKCE flows.
@@ -233,6 +237,14 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		return
 	}
 
+	bindingNonceBytes := make([]byte, 32)
+	if _, err := rand.Read(bindingNonceBytes); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	bindingNonce := hex.EncodeToString(bindingNonceBytes)
+	bindingCookieHash := connectors.HashOAuthState(bindingNonce)
+
 	storedReturnTo := h.resolveOAuthReturnTo(r, returnTo)
 
 	expiresAt := time.Now().UTC().Add(connectors.OAuthStateTTL)
@@ -251,11 +263,22 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		RedirectURI:           h.oauthCallbackURL,
 		Scope:                 scope,
 		ReturnTo:              storedReturnTo,
+		BindingCookieHash:     bindingCookieHash,
 		ExpiresAt:             expiresAt,
 	}); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthBindingCookie,
+		Value:    bindingNonce,
+		Path:     "/api/v1/connectors/oauth/callback",
+		MaxAge:   int(connectors.OAuthStateTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(strings.ToLower(h.oauthCallbackURL), "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	authURL, err := connectors.BuildOAuthAuthorizationURL(
 		discovery.AuthorizationEndpoint,
@@ -308,6 +331,30 @@ func (h *ConnectorHandlers) OAuthCallbackHandler(w http.ResponseWriter, r *http.
 		}
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
+	}
+
+	// Clear binding cookie on every callback attempt.
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthBindingCookie,
+		Value:    "",
+		Path:     "/api/v1/connectors/oauth/callback",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(strings.ToLower(h.oauthCallbackURL), "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	if len(stateRec.BindingCookieHash) > 0 {
+		cookie, cErr := r.Cookie(oauthBindingCookie)
+		if cErr != nil || strings.TrimSpace(cookie.Value) == "" {
+			writeJSONError(w, http.StatusBadRequest, "Missing oauth browser binding cookie")
+			return
+		}
+		gotHash := connectors.HashOAuthState(strings.TrimSpace(cookie.Value))
+		if subtle.ConstantTimeCompare(gotHash, stateRec.BindingCookieHash) != 1 {
+			writeJSONError(w, http.StatusBadRequest, "Invalid oauth browser binding cookie")
+			return
+		}
 	}
 
 	if providerErr := strings.TrimSpace(q.Get("error")); providerErr != "" {
