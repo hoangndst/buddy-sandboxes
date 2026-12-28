@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -158,6 +159,10 @@ func catalogEntryToAPI(e *store.ConnectorCatalogEntry) apiv1.ConnectorCatalogIte
 		Description:                 e.Description,
 		IconKey:                     e.IconKey,
 		IconURL:                     e.IconURL,
+		AuthorName:                  e.AuthorName,
+		AuthorURL:                   e.AuthorURL,
+		HomepageURL:                 e.HomepageURL,
+		License:                     e.License,
 		Category:                    e.Category,
 		Kind:                        e.Kind,
 		DefaultUpstreamURL:          e.DefaultUpstreamURL,
@@ -201,6 +206,61 @@ func marshalCatalogJSON(v any) json.RawMessage {
 	return b
 }
 
+func sanitizeCatalogHTTPSURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 2048 {
+		return ""
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	if strings.ContainsAny(trimmed, `\<>"'`) {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || strings.TrimSpace(u.Hostname()) == "" {
+		return ""
+	}
+	return trimmed
+}
+
+func extractManifestMetadata(m plugins.PluginManifest) (authorName, authorURL, homepageURL, license string) {
+	if m.Author != nil {
+		authorName = strings.TrimSpace(m.Author.Name)
+		authorURL = sanitizeCatalogHTTPSURL(m.Author.URL)
+	}
+	homepageURL = sanitizeCatalogHTTPSURL(m.Homepage)
+	license = strings.TrimSpace(m.License)
+	return authorName, authorURL, homepageURL, license
+}
+
+func marshalSkillsSummary(skills []plugins.SkillMetadata) json.RawMessage {
+	if len(skills) == 0 {
+		return json.RawMessage("[]")
+	}
+	out := make([]apiv1.CatalogSkillSummary, 0, len(skills))
+	for _, sk := range skills {
+		out = append(out, apiv1.CatalogSkillSummary{
+			Name:        sk.Name,
+			Description: sk.Description,
+		})
+	}
+	return marshalCatalogJSON(out)
+}
+
+func unmarshalCatalogSkills(raw json.RawMessage) []apiv1.CatalogSkillSummary {
+	if len(raw) == 0 {
+		return nil
+	}
+	var skills []apiv1.CatalogSkillSummary
+	if err := json.Unmarshal(raw, &skills); err != nil || len(skills) == 0 {
+		return nil
+	}
+	return skills
+}
+
 // ListCatalogHandler handles GET /api/v1/connector-catalog.
 func (h *CatalogHandlers) ListCatalogHandler(w http.ResponseWriter, r *http.Request) {
 	cs, ok := h.storeOrError(w)
@@ -236,7 +296,11 @@ func (h *CatalogHandlers) GetCatalogHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	item := catalogEntryToAPI(entry)
-	item.DiscoveredSkills = h.loadCachedPluginSkills(r.Context(), entry)
+	if skills := unmarshalCatalogSkills(entry.SkillsSummary); len(skills) > 0 {
+		item.DiscoveredSkills = skills
+	} else {
+		item.DiscoveredSkills = h.loadCachedPluginSkills(r.Context(), entry)
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -682,15 +746,20 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 
 	iconURL := req.IconURL
 	if iconURL == "" {
-		candidate := strings.TrimSpace(parsed.Manifest.IconURL)
+		candidate := plugins.ResolveManifestIconURL(parsed.Manifest, req.RepoURL, resolvedSHA, subpath, h.fetchOpts.AllowedHosts)
 		if connectors.ValidateIconURL(candidate) == nil {
 			iconURL = candidate
 		}
 	}
-	displayName := parsed.Manifest.Name
+	displayName := strings.TrimSpace(parsed.Manifest.DisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(parsed.Manifest.Name)
+	}
 	if displayName == "" {
 		displayName = req.Slug
 	}
+	authorName, authorURL, homepageURL, license := extractManifestMetadata(parsed.Manifest)
+	skillsSummary := marshalSkillsSummary(parsed.DiscoveredSkills)
 	now := time.Now().UTC()
 	actorID := principal.ID
 	entry := store.ConnectorCatalogEntry{
@@ -700,6 +769,11 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		Description:         parsed.Manifest.Description,
 		IconKey:             req.IconKey,
 		IconURL:             iconURL,
+		AuthorName:          authorName,
+		AuthorURL:           authorURL,
+		HomepageURL:         homepageURL,
+		License:             license,
+		SkillsSummary:       skillsSummary,
 		Category:            category,
 		Kind:                kind,
 		DefaultUpstreamURL:  defaultUpstreamURL,
@@ -833,13 +907,27 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	now := time.Now().UTC()
 	actorID := principal.ID
 	prevSHA := existing.PluginCommitSHA
+	authorName, authorURL, homepageURL, license := extractManifestMetadata(parsed.Manifest)
+	skillsSummary := marshalSkillsSummary(parsed.DiscoveredSkills)
 	patch := store.ConnectorCatalogPatch{
+		AuthorName:          &authorName,
+		AuthorURL:           &authorURL,
+		HomepageURL:         &homepageURL,
+		License:             &license,
+		SkillsSummary:       skillsSummary,
 		PluginCommitSHA:     &res.CommitSHA,
 		PluginVersion:       &parsed.Manifest.Version,
 		PluginETag:          &res.ETag,
 		PluginArchiveSHA256: &archiveSHA,
 		PluginImportedAt:    &now,
 		UpdatedBy:           &actorID,
+	}
+	resolvedIcon := plugins.ResolveManifestIconURL(parsed.Manifest, existing.PluginSourceRepo, res.CommitSHA, existing.PluginSubpath, h.fetchOpts.AllowedHosts)
+	if connectors.ValidateIconURL(resolvedIcon) == nil && resolvedIcon != "" {
+		oldResolved := plugins.ResolveManifestIconURL(parsed.Manifest, existing.PluginSourceRepo, prevSHA, existing.PluginSubpath, h.fetchOpts.AllowedHosts)
+		if existing.IconURL == "" || existing.IconURL == oldResolved {
+			patch.IconURL = &resolvedIcon
+		}
 	}
 	updated, err := cs.UpdateConnectorCatalog(r.Context(), existing.Slug, patch)
 	if err != nil {

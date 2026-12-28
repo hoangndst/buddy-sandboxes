@@ -14,6 +14,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
+	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
@@ -88,6 +89,21 @@ func (m *memCatalogStore) UpdateConnectorCatalog(_ context.Context, slug string,
 	}
 	if patch.IconURL != nil {
 		e.IconURL = *patch.IconURL
+	}
+	if patch.AuthorName != nil {
+		e.AuthorName = *patch.AuthorName
+	}
+	if patch.AuthorURL != nil {
+		e.AuthorURL = *patch.AuthorURL
+	}
+	if patch.HomepageURL != nil {
+		e.HomepageURL = *patch.HomepageURL
+	}
+	if patch.License != nil {
+		e.License = *patch.License
+	}
+	if len(patch.SkillsSummary) > 0 {
+		e.SkillsSummary = patch.SkillsSummary
 	}
 	if patch.Enabled != nil {
 		e.Enabled = *patch.Enabled
@@ -430,5 +446,91 @@ func TestCatalogIconKeyAndIconURLValidation(t *testing.T) {
 func TestValidCatalogAuthTypeAllowsOAuth2(t *testing.T) {
 	if !validCatalogAuthType("oauth2") {
 		t.Fatal("expected validCatalogAuthType(\"oauth2\") to return true")
+	}
+}
+
+func TestCatalogMetadataAndSkillsSummary(t *testing.T) {
+	cs := newMemCatalogStore()
+	// Nil cache ensures GET serves persisted skills_summary without touching any archive.
+	h := NewCatalogHandlers(cs, nil)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-catalog", h.PublicRouter())
+
+	authorName, authorURL, homepageURL, license := extractManifestMetadata(plugins.PluginManifest{
+		Name:     "acme-tool",
+		Homepage: "https://acme.example/docs",
+		License:  "MIT",
+		Author: &plugins.PluginAuthor{
+			Name:  "Acme",
+			Email: "private@acme.example",
+			URL:   "https://acme.example",
+		},
+	})
+	if authorName != "Acme" || authorURL != "https://acme.example" || homepageURL != "https://acme.example/docs" || license != "MIT" {
+		t.Fatalf("unexpected metadata: name=%q url=%q home=%q lic=%q", authorName, authorURL, homepageURL, license)
+	}
+
+	// Invalid URLs are dropped and never persisted.
+	_, badAuthorURL, badHomeURL, _ := extractManifestMetadata(plugins.PluginManifest{
+		Homepage: "javascript:alert(1)",
+		Author: &plugins.PluginAuthor{
+			Name: "Acme",
+			URL:  "https://user:pass@acme.example",
+		},
+	})
+	if badAuthorURL != "" || badHomeURL != "" {
+		t.Fatalf("expected invalid URLs to be cleared, got authorURL=%q homepageURL=%q", badAuthorURL, badHomeURL)
+	}
+	for _, bad := range []string{
+		"http://example.com",
+		"https://user:pass@example.com",
+		"https://example.com/\nfoo",
+		"https://example.com/<x>",
+		"data:text/html,hi",
+	} {
+		if got := sanitizeCatalogHTTPSURL(bad); got != "" {
+			t.Errorf("sanitizeCatalogHTTPSURL(%q) = %q, want empty", bad, got)
+		}
+	}
+
+	skillsJSON := marshalSkillsSummary([]plugins.SkillMetadata{
+		{Name: "deploy", Description: "Deploy services"},
+		{Name: "inspect", Description: "Inspect logs"},
+	})
+	_, err := cs.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:            "cat-acme",
+		Slug:          "acme",
+		DisplayName:   "Acme Tool",
+		AuthorName:    authorName,
+		AuthorURL:     authorURL,
+		HomepageURL:   homepageURL,
+		License:       license,
+		SkillsSummary: skillsJSON,
+		Kind:          connectors.KindMCP,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("CreateConnectorCatalog: %v", err)
+	}
+
+	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-mem", Role: identity.RoleUser})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/connector-catalog/acme", nil).WithContext(memberCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET catalog status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte("private@acme.example")) || bytes.Contains(w.Body.Bytes(), []byte("authorEmail")) {
+		t.Fatalf("response leaked author email: %s", w.Body.String())
+	}
+	var got apiv1.ConnectorCatalogItem
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode catalog item: %v", err)
+	}
+	if got.AuthorName != "Acme" || got.AuthorURL != "https://acme.example" || got.HomepageURL != "https://acme.example/docs" || got.License != "MIT" {
+		t.Fatalf("unexpected catalog metadata: %+v", got)
+	}
+	if len(got.DiscoveredSkills) != 2 || got.DiscoveredSkills[0].Name != "deploy" || got.DiscoveredSkills[1].Description != "Inspect logs" {
+		t.Fatalf("unexpected discoveredSkills: %+v", got.DiscoveredSkills)
 	}
 }

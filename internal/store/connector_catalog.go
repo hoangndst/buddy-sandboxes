@@ -20,6 +20,11 @@ type ConnectorCatalogEntry struct {
 	Description                 string
 	IconKey                     string
 	IconURL                     string
+	AuthorName                  string
+	AuthorURL                   string
+	HomepageURL                 string
+	License                     string
+	SkillsSummary               json.RawMessage
 	Category                    string
 	Kind                        string
 	DefaultUpstreamURL          string
@@ -52,6 +57,11 @@ type ConnectorCatalogPatch struct {
 	Description           *string
 	IconKey               *string
 	IconURL               *string
+	AuthorName            *string
+	AuthorURL             *string
+	HomepageURL           *string
+	License               *string
+	SkillsSummary         json.RawMessage
 	Category              *string
 	Kind                  *string
 	DefaultUpstreamURL    *string
@@ -78,7 +88,9 @@ const (
 	pgCodeInvalidTextRepr   = "22P02"
 	pgCodeUniqueViolation   = "23505"
 	connectorCatalogColumns = `
-	id, slug, display_name, description, icon_key, icon_url, category, kind,
+	id, slug, display_name, description, icon_key, icon_url,
+	author_name, author_url, homepage_url, license, skills_summary,
+	category, kind,
 	default_upstream_url, default_auth_type, default_header_name, default_query_param,
 	default_oauth_client_id, default_oauth_scope, (default_oauth_client_secret_ciphertext IS NOT NULL),
 	suggested_rules, suggested_allowed_tools,
@@ -90,7 +102,9 @@ const (
 func scanConnectorCatalog(row pgx.Row) (ConnectorCatalogEntry, error) {
 	var e ConnectorCatalogEntry
 	err := row.Scan(
-		&e.ID, &e.Slug, &e.DisplayName, &e.Description, &e.IconKey, &e.IconURL, &e.Category, &e.Kind,
+		&e.ID, &e.Slug, &e.DisplayName, &e.Description, &e.IconKey, &e.IconURL,
+		&e.AuthorName, &e.AuthorURL, &e.HomepageURL, &e.License, &e.SkillsSummary,
+		&e.Category, &e.Kind,
 		&e.DefaultUpstreamURL, &e.DefaultAuthType, &e.DefaultHeaderName, &e.DefaultQueryParam,
 		&e.DefaultOAuthClientID, &e.DefaultOAuthScope, &e.HasDefaultOAuthClientSecret,
 		&e.SuggestedRules, &e.SuggestedAllowedTools,
@@ -98,6 +112,9 @@ func scanConnectorCatalog(row pgx.Row) (ConnectorCatalogEntry, error) {
 		&e.PluginETag, &e.PluginArchiveSHA256, &e.PluginImportedAt,
 		&e.Enabled, &e.BuiltIn, &e.CreatedBy, &e.UpdatedBy, &e.CreatedAt, &e.UpdatedAt,
 	)
+	if len(e.SkillsSummary) == 0 {
+		e.SkillsSummary = json.RawMessage("[]")
+	}
 	if len(e.SuggestedRules) == 0 {
 		e.SuggestedRules = json.RawMessage("[]")
 	}
@@ -185,14 +202,18 @@ func (p *Postgres) CreateConnectorCatalog(ctx context.Context, e ConnectorCatalo
 	}
 	row := p.Pool.QueryRow(ctx, `
 		INSERT INTO connector_catalog (
-			id, slug, display_name, description, icon_key, icon_url, category, kind,
+			id, slug, display_name, description, icon_key, icon_url,
+			author_name, author_url, homepage_url, license, skills_summary,
+			category, kind,
 			default_upstream_url, default_auth_type, default_header_name, default_query_param,
 			suggested_rules, suggested_allowed_tools,
 			plugin_source_repo, plugin_commit_sha, plugin_subpath, plugin_version,
 			plugin_etag, plugin_archive_sha256, plugin_imported_at,
 			enabled, built_in, created_by, updated_by, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8,
+			$1, $2, $3, $4, $5, $6,
+			$26, $27, $28, $29, $30::jsonb,
+			$7, $8,
 			$9, $10, $11, $12,
 			$13::jsonb, $14::jsonb,
 			$15, $16, $17, $18,
@@ -208,6 +229,9 @@ func (p *Postgres) CreateConnectorCatalog(ctx context.Context, e ConnectorCatalo
 		e.PluginSubpath, e.PluginVersion,
 		e.PluginETag, strings.ToLower(strings.TrimSpace(e.PluginArchiveSHA256)), e.PluginImportedAt,
 		e.Enabled, e.BuiltIn, nullableUserID(e.CreatedBy), nullableUserID(e.UpdatedBy),
+		strings.TrimSpace(e.AuthorName), strings.TrimSpace(e.AuthorURL),
+		strings.TrimSpace(e.HomepageURL), strings.TrimSpace(e.License),
+		string(normalizeJSONArray(e.SkillsSummary)),
 	)
 	created, err := scanConnectorCatalog(row)
 	if err != nil {
@@ -239,14 +263,18 @@ func (p *Postgres) UpsertConnectorCatalog(ctx context.Context, e ConnectorCatalo
 	}
 	row := p.Pool.QueryRow(ctx, `
 		INSERT INTO connector_catalog (
-			id, slug, display_name, description, icon_key, icon_url, category, kind,
+			id, slug, display_name, description, icon_key, icon_url,
+			author_name, author_url, homepage_url, license, skills_summary,
+			category, kind,
 			default_upstream_url, default_auth_type, default_header_name, default_query_param,
 			suggested_rules, suggested_allowed_tools,
 			plugin_source_repo, plugin_commit_sha, plugin_subpath, plugin_version,
 			plugin_etag, plugin_archive_sha256, plugin_imported_at,
 			enabled, built_in, created_by, updated_by, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8,
+			$1, $2, $3, $4, $5, $6,
+			$26, $27, $28, $29, $30::jsonb,
+			$7, $8,
 			$9, $10, $11, $12,
 			$13::jsonb, $14::jsonb,
 			$15, $16, $17, $18,
@@ -258,6 +286,11 @@ func (p *Postgres) UpsertConnectorCatalog(ctx context.Context, e ConnectorCatalo
 			description             = EXCLUDED.description,
 			icon_key                = EXCLUDED.icon_key,
 			icon_url                = EXCLUDED.icon_url,
+			author_name             = EXCLUDED.author_name,
+			author_url              = EXCLUDED.author_url,
+			homepage_url            = EXCLUDED.homepage_url,
+			license                 = EXCLUDED.license,
+			skills_summary          = EXCLUDED.skills_summary,
 			category                = EXCLUDED.category,
 			kind                    = EXCLUDED.kind,
 			default_upstream_url    = EXCLUDED.default_upstream_url,
@@ -285,6 +318,9 @@ func (p *Postgres) UpsertConnectorCatalog(ctx context.Context, e ConnectorCatalo
 		e.PluginSubpath, e.PluginVersion,
 		e.PluginETag, strings.ToLower(strings.TrimSpace(e.PluginArchiveSHA256)), e.PluginImportedAt,
 		e.Enabled, e.BuiltIn, nullableUserID(e.CreatedBy), nullableUserID(e.UpdatedBy),
+		strings.TrimSpace(e.AuthorName), strings.TrimSpace(e.AuthorURL),
+		strings.TrimSpace(e.HomepageURL), strings.TrimSpace(e.License),
+		string(normalizeJSONArray(e.SkillsSummary)),
 	)
 	saved, err := scanConnectorCatalog(row)
 	if err != nil {
@@ -308,6 +344,11 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 		s := string(normalizeJSONArray(patch.SuggestedAllowedTools))
 		toolsParam = &s
 	}
+	var skillsParam *string
+	if len(patch.SkillsSummary) > 0 {
+		s := string(normalizeJSONArray(patch.SkillsSummary))
+		skillsParam = &s
+	}
 	var commitSHA *string
 	if patch.PluginCommitSHA != nil {
 		s := strings.ToLower(strings.TrimSpace(*patch.PluginCommitSHA))
@@ -324,6 +365,11 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 		    description             = COALESCE($3, description),
 		    icon_key                = COALESCE($4, icon_key),
 		    icon_url                = COALESCE($5, icon_url),
+		    author_name             = COALESCE($25, author_name),
+		    author_url              = COALESCE($26, author_url),
+		    homepage_url            = COALESCE($27, homepage_url),
+		    license                 = COALESCE($28, license),
+		    skills_summary          = COALESCE($29::jsonb, skills_summary),
 		    category                = COALESCE($6, category),
 		    kind                    = COALESCE($7, kind),
 		    default_upstream_url    = COALESCE($8, default_upstream_url),
@@ -354,6 +400,7 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 		patch.PluginETag, archiveSHA, patch.PluginImportedAt,
 		patch.Enabled, nullableUserID(patch.UpdatedBy),
 		patch.DefaultOAuthClientID, patch.DefaultOAuthScope,
+		patch.AuthorName, patch.AuthorURL, patch.HomepageURL, patch.License, skillsParam,
 	)
 	updated, err := scanConnectorCatalog(row)
 	if err != nil {

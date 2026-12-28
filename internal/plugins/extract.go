@@ -65,20 +65,64 @@ var (
 	}
 )
 
+// PluginAuthor holds optional author metadata parsed from plugin.json.
+// It accepts either a plain string ("Acme") or an object ({name, email, url}).
+type PluginAuthor struct {
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+	URL   string `json:"url,omitempty"`
+}
+
+// UnmarshalJSON parses author metadata from either a JSON string or an object.
+func (a *PluginAuthor) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*a = PluginAuthor{}
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var name string
+		if err := json.Unmarshal(trimmed, &name); err != nil {
+			return err
+		}
+		*a = PluginAuthor{Name: strings.TrimSpace(name)}
+		return nil
+	}
+	if trimmed[0] == '{' {
+		var obj struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+			URL   string `json:"url"`
+		}
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return err
+		}
+		*a = PluginAuthor{
+			Name:  strings.TrimSpace(obj.Name),
+			Email: strings.TrimSpace(obj.Email),
+			URL:   strings.TrimSpace(obj.URL),
+		}
+		return nil
+	}
+	return fmt.Errorf("author must be a string or object")
+}
+
 // PluginManifest represents the declarative metadata parsed from plugin.json.
 type PluginManifest struct {
-	Schema      string   `json:"$schema,omitempty"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Category    string   `json:"category,omitempty"`
-	Homepage    string   `json:"homepage,omitempty"`
-	License     string   `json:"license,omitempty"`
-	Keywords    []string `json:"keywords,omitempty"`
-	Icon        string   `json:"icon,omitempty"`
-	Logo        string   `json:"logo,omitempty"`
-	IconURL     string   `json:"iconUrl,omitempty"`
-	MCPServers  any      `json:"mcpServers,omitempty"`
+	Schema      string        `json:"$schema,omitempty"`
+	Name        string        `json:"name"`
+	DisplayName string        `json:"displayName,omitempty"`
+	Version     string        `json:"version"`
+	Description string        `json:"description"`
+	Author      *PluginAuthor `json:"author,omitempty"`
+	Category    string        `json:"category,omitempty"`
+	Homepage    string        `json:"homepage,omitempty"`
+	License     string        `json:"license,omitempty"`
+	Keywords    []string      `json:"keywords,omitempty"`
+	Icon        string        `json:"icon,omitempty"`
+	Logo        string        `json:"logo,omitempty"`
+	IconURL     string        `json:"iconUrl,omitempty"`
+	MCPServers  any           `json:"mcpServers,omitempty"`
 }
 
 // MCPServerDefinition holds sanitized declarative MCP endpoint settings extracted from mcp.json.
@@ -583,18 +627,116 @@ func parseManifestFromScoped(scoped map[string][]byte) (PluginManifest, string, 
 		return PluginManifest{}, "", false, fmt.Errorf("parse %s: %w", manifestPath, err)
 	}
 	manifest.Name = strings.TrimSpace(manifest.Name)
+	manifest.DisplayName = strings.TrimSpace(manifest.DisplayName)
 	manifest.Version = strings.TrimSpace(manifest.Version)
 	manifest.Description = strings.TrimSpace(manifest.Description)
+	manifest.Homepage = strings.TrimSpace(manifest.Homepage)
+	manifest.License = strings.TrimSpace(manifest.License)
+	manifest.Icon = strings.TrimSpace(manifest.Icon)
+	manifest.Logo = strings.TrimSpace(manifest.Logo)
+	manifest.IconURL = strings.TrimSpace(manifest.IconURL)
 	if manifest.Name == "" {
 		return PluginManifest{}, "", false, fmt.Errorf("%s: name is required", manifestPath)
 	}
-	if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
+	if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(strings.ToLower(manifest.Icon), "https://") {
 		manifest.IconURL = manifest.Icon
 	}
-	if manifest.IconURL == "" && manifest.Logo != "" && strings.HasPrefix(manifest.Logo, "https://") {
+	if manifest.IconURL == "" && manifest.Logo != "" && strings.HasPrefix(strings.ToLower(manifest.Logo), "https://") {
 		manifest.IconURL = manifest.Logo
 	}
 	return manifest, manifestPath, true, nil
+}
+
+// ResolveManifestIconURL resolves the first usable icon URL from iconUrl, icon, or logo.
+// Absolute https:// URLs are returned as-is for caller validation. Relative paths inside
+// GitHub or GitLab repositories are pinned strictly to the 40-char commit SHA with
+// path-traversal and host allowlist checks.
+func ResolveManifestIconURL(manifest PluginManifest, repoURL, commitSHA, subpath string, allowedHosts []string) string {
+	candidates := []string{manifest.IconURL, manifest.Icon, manifest.Logo}
+	for _, raw := range candidates {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		lower := strings.ToLower(c)
+		if strings.HasPrefix(lower, "https://") {
+			return c
+		}
+		// Reject other schemes and protocol-relative URLs.
+		if strings.Contains(c, "://") || strings.HasPrefix(c, "//") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "javascript:") {
+			continue
+		}
+		if resolved := resolveRelativeRepoAssetURL(repoURL, commitSHA, subpath, c, allowedHosts); resolved != "" {
+			return resolved
+		}
+	}
+	return ""
+}
+
+func resolveRelativeRepoAssetURL(repoURL, commitSHA, subpath, relAsset string, allowedHosts []string) string {
+	sha := strings.ToLower(strings.TrimSpace(commitSHA))
+	if !CommitSHAPattern.MatchString(sha) {
+		return ""
+	}
+	if len(allowedHosts) == 0 {
+		allowedHosts = AllowedHostsFromEnv()
+	}
+	u, err := ValidateRepoURL(repoURL, allowedHosts)
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(relAsset)
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.ContainsAny(raw, `\?#`) {
+		return ""
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return ""
+		}
+	}
+	sub, err := ValidateSubpath(subpath)
+	if err != nil {
+		return ""
+	}
+	joined := raw
+	if sub != "" {
+		joined = sub + "/" + raw
+	}
+	cleaned := path.Clean(joined)
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return ""
+	}
+	parts := strings.Split(cleaned, "/")
+	for i, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." {
+			return ""
+		}
+		parts[i] = url.PathEscape(seg)
+	}
+	escapedPath := strings.Join(parts, "/")
+
+	if owner, repo, ok := parseGitHubOwnerRepo(u); ok {
+		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
+			url.PathEscape(owner), url.PathEscape(repo), sha, escapedPath)
+	}
+	if strings.EqualFold(u.Hostname(), "gitlab.com") {
+		repoPath := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+		repoParts := strings.Split(repoPath, "/")
+		if len(repoParts) < 2 {
+			return ""
+		}
+		for i, seg := range repoParts {
+			repoParts[i] = url.PathEscape(seg)
+		}
+		return fmt.Sprintf("https://gitlab.com/%s/-/raw/%s/%s",
+			strings.Join(repoParts, "/"), sha, escapedPath)
+	}
+	return ""
 }
 
 func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest, manifestPath string) ([]byte, []string, bool) {
