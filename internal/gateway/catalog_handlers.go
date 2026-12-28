@@ -229,13 +229,8 @@ func (h *CatalogHandlers) loadCachedPluginSkills(ctx context.Context, entry *sto
 		return nil
 	}
 	key := plugins.ArchiveKey(entry.PluginSourceRepo, entry.PluginCommitSHA)
-	rc, err := h.cache.Get(ctx, key)
+	archiveBytes, err := plugins.VerifyAndReadArchive(ctx, h.cache, key, entry.PluginArchiveSHA256, plugins.MaxCompressedBytes)
 	if err != nil {
-		return nil
-	}
-	defer func() { _ = rc.Close() }()
-	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
-	if err != nil || int64(len(archiveBytes)) > plugins.MaxCompressedBytes {
 		return nil
 	}
 	parsed, err := plugins.ParsePluginArchive(archiveBytes, entry.PluginSubpath)

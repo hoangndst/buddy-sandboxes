@@ -587,11 +587,36 @@ func probeResourceMetadataHeader(ctx context.Context, client *http.Client, upstr
 	if err != nil {
 		return ""
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusUnauthorized {
+	status := resp.StatusCode
+	hint := ExtractResourceMetadataURL(resp.Header)
+	_ = resp.Body.Close()
+	if status == http.StatusUnauthorized {
+		return hint
+	}
+	if status != http.StatusMethodNotAllowed {
 		return ""
 	}
-	return ExtractResourceMetadataURL(resp.Header)
+	// Some Streamable HTTP MCP servers return 405 on GET and emit the OAuth challenge on POST.
+	postReq, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		upstreamURL,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`),
+	)
+	if err != nil {
+		return ""
+	}
+	postReq.Header.Set("Content-Type", "application/json")
+	postReq.Header.Set("Accept", "application/json, text/event-stream")
+	postResp, err := client.Do(postReq)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = postResp.Body.Close() }()
+	if postResp.StatusCode != http.StatusUnauthorized {
+		return ""
+	}
+	return ExtractResourceMetadataURL(postResp.Header)
 }
 
 func normalizeOAuthIssuer(raw string) (string, error) {
