@@ -321,11 +321,27 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{result ? `Imported ${result.item.displayName}` : "Import from Git"}</DialogTitle>
+          <DialogTitle className="flex min-w-0 items-center gap-2 pr-8 wrap-anywhere">
+            {result && <ConnectorIcon iconKey={result.item.iconKey} iconUrl={result.item.iconUrl} size="sm" />}
+            {result ? `Imported ${result.item.displayName}` : "Import from Git"}
+          </DialogTitle>
           {result?.item.plugin?.commitSha && <DialogDescription className="font-mono">{shortSha(result.item.plugin.commitSha)}</DialogDescription>}
         </DialogHeader>
         {result ? (
           <>
+            <dl className="flex flex-col gap-3 text-xs">
+              <div className="flex items-start justify-between gap-3">
+                <dt className="shrink-0 text-muted-foreground">Auth</dt>
+                <dd>{authTypeLabel(result.item.defaultAuthType)}</dd>
+              </div>
+              {result.item.defaultUpstreamUrl && (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="shrink-0 text-muted-foreground">Upstream</dt>
+                  <dd className="min-w-0 wrap-anywhere text-right font-mono">{result.item.defaultUpstreamUrl}</dd>
+                </div>
+              )}
+            </dl>
+            <Separator />
             <PluginFindings skills={result.discoveredSkills} skipped={result.skippedPaths} />
             <DialogFooter><Button onClick={() => onOpenChange(false)}>Done</Button></DialogFooter>
           </>

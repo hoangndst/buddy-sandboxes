@@ -183,6 +183,10 @@ export const catalogAuthTypes: ConnectorAuthType[] = ["none", "bearer", "header"
 
 export const bindingTargetTypes: BindingTargetType[] = ["agent", "thread", "task", "sandbox"];
 
+export function catalogSkills(item?: Pick<ConnectorCatalogItem, "discoveredSkills">) {
+  return (Array.isArray(item?.discoveredSkills) ? item.discoveredSkills : []).filter((skill) => skill?.name);
+}
+
 export function iconError(iconKey: string, iconUrl: string) {
   if (iconKey && !iconKeyPattern.test(iconKey)) return "Icon key can use lowercase letters, numbers, hyphens, and underscores.";
   if (iconUrl && !iconUrl.startsWith("https://")) return "Icon URL must use https://.";

@@ -24,7 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { connectorGet, connectorSend, errorMessage } from "@/lib/connector-client";
-import { authTypeLabel, catalogKinds, connectorHref, connectorLabel, kindLabel, policySummary, shortSha, type Connector, type ConnectorCatalogItem, type ConnectorCredential } from "@/lib/connector-types";
+import { authTypeLabel, catalogKinds, catalogSkills, connectorHref, connectorLabel, kindLabel, policySummary, shortSha, type Connector, type ConnectorCatalogItem, type ConnectorCredential } from "@/lib/connector-types";
 import { CatalogEditorSheet, CatalogImportDialog, CatalogSyncDialog } from "./catalog-admin";
 import { ConnectorAudit } from "./connector-audit";
 
@@ -48,7 +48,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
     return () => controller.abort();
   }, [listed.slug]);
   const item = detail?.slug === listed.slug ? detail : listed;
-  const skills = (Array.isArray(item.discoveredSkills) ? item.discoveredSkills : []).filter((skill) => skill?.name);
+  const skills = catalogSkills(item);
   const rows: [string, React.ReactNode][] = [
     ["Slug", <span key="slug" className="font-mono">{item.slug}</span>],
     ["Kind", kindLabel(item.kind)],
@@ -103,7 +103,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
               {skills.map((skill) => (
                 <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
                   <span className="wrap-anywhere font-mono">{skill.name}</span>
-                  {skill.description && <span className="wrap-anywhere text-muted-foreground">{skill.description}</span>}
+                  {skill.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={skill.description}>{skill.description}</span>}
                 </li>
               ))}
             </ul>

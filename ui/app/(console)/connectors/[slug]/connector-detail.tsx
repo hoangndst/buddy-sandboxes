@@ -28,9 +28,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, connectorSend, errorMessage } from "@/lib/connector-client";
+import { connectorGet, connectorSend, errorMessage, errorStatus } from "@/lib/connector-client";
 import {
   authTypeLabel,
+  catalogSkills,
   connectorLabel,
   credentialDetail,
   kindLabel,
@@ -45,6 +46,7 @@ import {
 } from "@/lib/connector-types";
 import { ConnectorAudit } from "../connector-audit";
 import { ConnectorPolicyTab } from "./connector-policy-tab";
+import { ConnectorSkillsTab, useConnectorSkills, type TemplateState } from "./connector-skills-tab";
 
 function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
   return (
@@ -138,7 +140,9 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const [connector, setConnector] = useState<Connector>();
   const [credentials, setCredentials] = useState<ConnectorCredential[]>([]);
   const [bindings, setBindings] = useState<ConnectorBinding[]>([]);
-  const [template, setTemplate] = useState<ConnectorCatalogItem>();
+  const [templateState, setTemplateState] = useState<TemplateState>();
+  const template = templateState?.item;
+  const skills = useConnectorSkills(slug);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("policy");
   const [oauthError, setOAuthError] = useState("");
@@ -198,8 +202,11 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
     if (!catalogSlug) return;
     const controller = new AbortController();
     void connectorGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(catalogSlug)}`, controller.signal)
-      .then((item) => { if (!controller.signal.aborted) setTemplate(item); })
-      .catch(() => undefined);
+      .then((item) => { if (!controller.signal.aborted) setTemplateState({ item }); })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        setTemplateState(errorStatus(cause) === 404 ? { missing: true } : { error: errorMessage(cause) });
+      });
     return () => controller.abort();
   }, [catalogSlug]);
 
@@ -216,6 +223,8 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const credential = credentials.find((item) => item.id === connector.credentialId);
   const oauth = credential?.authType === "oauth2";
   const discoveryBlocked = oauth && credential?.oauthStatus !== "connected";
+  const skillsLoaded = skills.skills !== undefined && (!connector.catalogSlug || templateState !== undefined);
+  const skillCount = (skills.skills?.length ?? 0) + catalogSkills(template).length;
 
   async function toggleEnabled(enabled: boolean) {
     setBusy(true);
@@ -318,6 +327,9 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
               <TabsTrigger className="flex-none shrink-0" value="bindings">
                 Bindings <span className="font-mono tabular-nums text-muted-foreground">{bindings.length}</span>
               </TabsTrigger>
+              <TabsTrigger className="flex-none shrink-0" value="skills">
+                Skills {skillsLoaded && <span className="font-mono tabular-nums text-muted-foreground">{skillCount}</span>}
+              </TabsTrigger>
               <TabsTrigger className="flex-none shrink-0" value="audit">Audit log</TabsTrigger>
             </TabsList>
             <TabsContent value="policy" className="pt-5" keepMounted>
@@ -374,6 +386,9 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   </div>
                 </>
               )}
+            </TabsContent>
+            <TabsContent value="skills" className="pt-5">
+              <ConnectorSkillsTab connector={connector} template={templateState} skills={skills.skills} error={skills.error} onRetry={skills.retry} />
             </TabsContent>
             <TabsContent value="audit" className="pt-5">
               <ConnectorAudit fixedSlug={connector.slug} />
