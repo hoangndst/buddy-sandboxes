@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
@@ -28,7 +28,18 @@ test("validation matches gateway rules", () => {
 test("binding policy only carries the connector kind's rules", () => {
   const policy = { rules: denyAllRules, allowedTools: [{ name: "get", effect: "allow" }] };
   assert.deepEqual(bindingPolicyBody("mcp", policy), { rules: [], allowedTools: policy.allowedTools });
-  assert.equal(policySummary("http", policy), "No requests allowed");
-  assert.equal(policySummary("mcp", policy), "1 allow tool rule");
+  assert.equal(policySummary("http", policy), "Deny all");
+  assert.equal(policySummary("mcp", policy), "1 allow rule");
   assert.deepEqual(gitReadOnlyRules("/acme/app.git/").map((rule) => rule.pathPattern), ["/acme/app.git/info/refs", "/acme/app.git/git-upload-pack"]);
+});
+
+test("suggests unused connector slugs and credential names", () => {
+  assert.equal(uniqueName("cloudflare", []), "cloudflare");
+  assert.equal(uniqueName("cloudflare", ["cloudflare", "cloudflare-2"]), "cloudflare-3");
+  const long = "a".repeat(63);
+  assert.equal(uniqueName(long, [long], 63).length, 63);
+  assert.equal(defaultCredentialName("cloudflare", false, [], "cloudflare"), "cloudflare-key");
+  assert.equal(defaultCredentialName("cloudflare-2", false, ["cloudflare-key"], "cloudflare"), "cloudflare-key-2");
+  assert.equal(defaultCredentialName("cloudflare-2", true, ["cloudflare-oauth"], "cloudflare"), "cloudflare-oauth-2");
+  assert.equal(defaultCredentialName("staging", false, ["staging-key"], "cloudflare"), "staging-key-2");
 });

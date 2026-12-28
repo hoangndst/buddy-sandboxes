@@ -8,12 +8,12 @@ import { LoadError } from "@/components/load-error";
 import { RelativeTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { connectorGet, errorMessage } from "@/lib/connector-client";
-import { connectorHref, connectorLabel, type Connector, type ConnectorAuditEvent } from "@/lib/connector-types";
+import { connectorHref, connectorOptionLabel, type Connector, type ConnectorAuditEvent } from "@/lib/connector-types";
 
 const ALL = "__all__";
 const decisions = [
@@ -85,19 +85,19 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
   const filtered = Boolean(taskId) || decision !== ALL || (!fixedSlug && slug !== ALL);
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="@container flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap gap-2">
+        <Input aria-label="Filter by task ID" className="w-full font-mono @2xl:w-64" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder="Task ID" />
         {!fixedSlug && (
           <OptionSelect
             label="Filter by connector"
-            className="w-full sm:w-48"
+            className="min-w-0 flex-1 @2xl:w-48 @2xl:flex-none"
             value={slug}
-            options={[{ value: ALL, label: "All connectors" }, ...connectors.map((item) => ({ value: item.slug, label: connectorLabel(item) }))]}
+            options={[{ value: ALL, label: "All connectors" }, ...connectors.map((item) => ({ value: item.slug, label: connectorOptionLabel(item) }))]}
             onChange={setSlug}
           />
         )}
-        <OptionSelect label="Filter by decision" className="w-full sm:w-40" value={decision} options={decisions} onChange={setDecision} />
-        <Input aria-label="Filter by task ID" className="w-full font-mono sm:w-64" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder="Filter by task ID" />
+        <OptionSelect label="Filter by decision" className="min-w-0 flex-1 @2xl:w-40 @2xl:flex-none" value={decision} options={decisions} onChange={setDecision} />
       </div>
 
       {error ? (
@@ -107,8 +107,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
       ) : events.length === 0 ? (
         <Empty className="border">
           <EmptyHeader>
-            <EmptyTitle>{filtered ? "No matching events" : "No audit events yet"}</EmptyTitle>
-            <EmptyDescription>{filtered ? "Try a different filter." : "Gateway decisions appear here after a bound connector is used."}</EmptyDescription>
+            <EmptyTitle>{filtered ? "No matching events" : "No audit events"}</EmptyTitle>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -118,10 +117,11 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-full min-w-0">Request</TableHead>
-                  {!fixedSlug && <TableHead className="hidden w-36 md:table-cell">Connector</TableHead>}
+                  {!fixedSlug && <TableHead className="hidden w-36 @xl:table-cell">Connector</TableHead>}
+                  <TableHead className="hidden w-40 @4xl:table-cell">Task</TableHead>
                   <TableHead className="w-20">Decision</TableHead>
-                  <TableHead className="hidden w-16 sm:table-cell">Status</TableHead>
-                  <TableHead className="hidden w-24 sm:table-cell">Time</TableHead>
+                  <TableHead className="hidden w-16 @lg:table-cell">Status</TableHead>
+                  <TableHead className="hidden w-24 @lg:table-cell">Time</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -129,23 +129,28 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
                   <TableRow key={event.id}>
                     <TableCell className="min-w-0 whitespace-normal">
                       <span className="block wrap-anywhere font-mono text-xs"><span className="text-muted-foreground">{event.method}</span> {event.path}</span>
-                      {event.reason && <span className="block wrap-anywhere text-xs text-muted-foreground">{event.reason}</span>}
-                      <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                        {!fixedSlug && <Link className="font-mono hover:underline md:hidden" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>}
-                        <span className="font-mono sm:hidden">{event.statusCode}</span>
-                        <RelativeTime className="sm:hidden" value={event.createdAt} />
+                      {event.reason && <span className="block wrap-anywhere font-mono text-xs text-muted-foreground">{event.reason}</span>}
+                      <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground @4xl:hidden">
+                        {!fixedSlug && <Link className="font-mono hover:underline @xl:hidden" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>}
+                        <span className="font-mono @lg:hidden">{event.statusCode}</span>
+                        <RelativeTime className="@lg:hidden" value={event.createdAt} />
                         {event.taskId && <Link className="max-w-full truncate font-mono hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`}>{event.taskId}</Link>}
                         {event.executionId && <Link className="max-w-full truncate font-mono hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`}>{event.executionId}</Link>}
                       </span>
                     </TableCell>
                     {!fixedSlug && (
-                      <TableCell className="hidden truncate font-mono md:table-cell" title={event.connectorSlug}>
+                      <TableCell className="hidden truncate font-mono @xl:table-cell" title={event.connectorSlug}>
                         <Link className="hover:underline" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>
                       </TableCell>
                     )}
+                    <TableCell className="hidden font-mono text-xs text-muted-foreground @4xl:table-cell">
+                      {event.taskId && <Link className="block truncate hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`} title={event.taskId}>{event.taskId}</Link>}
+                      {event.executionId && <Link className="block truncate hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`} title={event.executionId}>{event.executionId}</Link>}
+                      {!event.taskId && !event.executionId && "-"}
+                    </TableCell>
                     <TableCell><DecisionBadge decision={event.decision} /></TableCell>
-                    <TableCell className="hidden font-mono tabular-nums sm:table-cell">{event.statusCode}</TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell"><RelativeTime value={event.createdAt} /></TableCell>
+                    <TableCell className="hidden font-mono tabular-nums @lg:table-cell">{event.statusCode}</TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground @lg:table-cell"><RelativeTime value={event.createdAt} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>

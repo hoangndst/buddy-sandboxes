@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -122,8 +122,8 @@ export function CatalogEditorSheet({
       if (item) await connectorSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", body);
       else await connectorSend("admin/connector-catalog", "POST", { slug: draft.slug.trim(), ...body });
       toast.add({
-        title: item ? "Catalog template updated" : "Catalog template created",
-        description: draft.enabled ? undefined : "Disabled templates are hidden from the catalog.",
+        title: item ? "Template updated" : "Template created",
+        description: draft.enabled ? undefined : "Disabled templates are hidden.",
         type: "success",
       });
       onSaved();
@@ -139,14 +139,13 @@ export function CatalogEditorSheet({
     <Sheet open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
         <SheetHeader className="border-b pr-12">
-          <SheetTitle>{item ? `Edit ${item.displayName}` : "Create catalog template"}</SheetTitle>
-          <SheetDescription>Catalog templates are visible to every namespace.</SheetDescription>
+          <SheetTitle className="wrap-anywhere">{item ? `Edit ${item.displayName}` : "Create template"}</SheetTitle>
         </SheetHeader>
         <form onSubmit={(event) => void save(event)} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
             <FieldGroup>
               <FieldSet>
-                <FieldLegend>Template</FieldLegend>
+                <FieldLegend>Details</FieldLegend>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field>
                     <FieldLabel htmlFor="catalog-name">Display name</FieldLabel>
@@ -174,41 +173,40 @@ export function CatalogEditorSheet({
               <FieldSet>
                 <FieldLegend>Icon</FieldLegend>
                 <div className="flex items-start gap-3">
-                  <ConnectorIcon iconKey={draft.iconKey} iconUrl={draft.iconUrl.trim()} size="lg" />
+                  <ConnectorIcon className="mt-6" iconKey={draft.iconKey} iconUrl={draft.iconUrl.trim()} />
                   <div className="flex min-w-0 flex-1 flex-col gap-4">
                     <Field>
                       <FieldLabel htmlFor="catalog-icon-key">Icon key</FieldLabel>
                       <Input id="catalog-icon-key" className="font-mono" list="catalog-icon-keys" value={draft.iconKey} disabled={busy} placeholder="github" onChange={(event) => set({ iconKey: event.target.value })} />
                       <datalist id="catalog-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
-                      <FieldDescription>A bundled icon key is used before the icon URL.</FieldDescription>
                     </Field>
                     <Field>
                       <FieldLabel htmlFor="catalog-icon-url">Icon URL</FieldLabel>
-                      <Input id="catalog-icon-url" value={draft.iconUrl} disabled={busy} placeholder="https://example.com/icon.png" onChange={(event) => set({ iconUrl: event.target.value })} />
+                      <Input id="catalog-icon-url" className="font-mono" value={draft.iconUrl} disabled={busy} placeholder="https://example.com/icon.png" onChange={(event) => set({ iconUrl: event.target.value })} />
                     </Field>
                   </div>
                 </div>
               </FieldSet>
               <Separator />
               <FieldSet>
-                <FieldLegend>Connection defaults</FieldLegend>
+                <FieldLegend>Defaults</FieldLegend>
                 <Field>
-                  <FieldLabel htmlFor="catalog-url">Default upstream URL</FieldLabel>
+                  <FieldLabel htmlFor="catalog-url">Upstream URL</FieldLabel>
                   <Input id="catalog-url" className="font-mono" value={draft.defaultUpstreamUrl} disabled={busy} placeholder="https://mcp.example.com" onChange={(event) => set({ defaultUpstreamUrl: event.target.value })} />
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="catalog-auth">Default auth</FieldLabel>
+                  <FieldLabel htmlFor="catalog-auth">Auth type</FieldLabel>
                   <OptionSelect id="catalog-auth" value={draft.defaultAuthType} disabled={busy} options={catalogAuthTypes.map((value) => ({ value, label: authTypeLabel(value) }))} onChange={(defaultAuthType) => set({ defaultAuthType })} />
                 </Field>
                 {draft.defaultAuthType === "header" && (
                   <Field>
-                    <FieldLabel htmlFor="catalog-header">Default header name</FieldLabel>
+                    <FieldLabel htmlFor="catalog-header">Header name</FieldLabel>
                     <Input id="catalog-header" className="font-mono" value={draft.defaultHeaderName} disabled={busy} onChange={(event) => set({ defaultHeaderName: event.target.value })} />
                   </Field>
                 )}
                 {draft.defaultAuthType === "query" && (
                   <Field>
-                    <FieldLabel htmlFor="catalog-query">Default query parameter</FieldLabel>
+                    <FieldLabel htmlFor="catalog-query">Query parameter</FieldLabel>
                     <Input id="catalog-query" className="font-mono" value={draft.defaultQueryParam} disabled={busy} onChange={(event) => set({ defaultQueryParam: event.target.value })} />
                   </Field>
                 )}
@@ -216,7 +214,6 @@ export function CatalogEditorSheet({
               <Separator />
               <FieldSet>
                 <FieldLegend>{draft.kind === "mcp" ? "Suggested tools" : "Suggested rules"}</FieldLegend>
-                <FieldDescription>Shown as suggestions. Admins choose whether to apply them.</FieldDescription>
                 {draft.kind === "mcp"
                   ? <ToolRulesEditor rules={draft.suggestedAllowedTools} disabled={busy} onChange={(suggestedAllowedTools) => set({ suggestedAllowedTools })} />
                   : <RulesEditor rules={draft.suggestedRules} disabled={busy} onChange={(suggestedRules) => set({ suggestedRules })} />}
@@ -226,7 +223,7 @@ export function CatalogEditorSheet({
                 <FieldLabel htmlFor="catalog-enabled">Enabled</FieldLabel>
                 <Switch id="catalog-enabled" checked={draft.enabled} disabled={busy} onCheckedChange={(enabled) => set({ enabled })} />
               </Field>
-              {!draft.enabled && <FieldDescription>Disabled templates are hidden from the catalog and cannot be reopened here.</FieldDescription>}
+              {!draft.enabled && <FieldDescription>Disabled templates can&apos;t be reopened from the catalog.</FieldDescription>}
             </FieldGroup>
           </div>
           <SheetFooter className="border-t">
@@ -235,7 +232,7 @@ export function CatalogEditorSheet({
               <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
               <Button type="submit" disabled={busy || !draft.displayName.trim() || !draft.slug.trim()}>
                 {busy && <Spinner data-icon="inline-start" />}
-                {item ? "Save template" : "Create template"}
+                {item ? "Save changes" : "Create template"}
               </Button>
             </div>
           </SheetFooter>
@@ -249,10 +246,10 @@ function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <p className="font-medium">Discovered skills ({skills?.length ?? 0})</p>
+        <p className="font-medium">Skills ({skills?.length ?? 0})</p>
         {skills?.length ? (
-          <div className="flex flex-wrap gap-1">{skills.map((skill) => <Badge key={skill} variant="outline" className="font-mono">{skill}</Badge>)}</div>
-        ) : <p className="text-muted-foreground">No skills were found in this plugin.</p>}
+          <div className="flex flex-wrap gap-1">{skills.map((skill) => <Badge key={skill} variant="outline" className="max-w-full truncate font-mono">{skill}</Badge>)}</div>
+        ) : null}
       </div>
       {skipped?.length ? (
         <div className="flex flex-col gap-2">
@@ -309,9 +306,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{result ? `Imported ${result.item.displayName}` : "Import from Git"}</DialogTitle>
-          <DialogDescription>
-            {result ? `Pinned at ${shortSha(result.item.plugin?.commitSha) || "the resolved commit"}.` : "Create a catalog template from a plugin repository pinned to one commit."}
-          </DialogDescription>
+          {result?.item.plugin?.commitSha && <DialogDescription className="font-mono">{shortSha(result.item.plugin.commitSha)}</DialogDescription>}
         </DialogHeader>
         {result ? (
           <>
@@ -327,7 +322,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
               </Field>
               <Field>
                 <FieldLabel htmlFor="import-repo">Repository URL</FieldLabel>
-                <Input id="import-repo" value={repoUrl} disabled={busy} required placeholder="https://github.com/owner/plugin" onChange={(event) => setRepoUrl(event.target.value)} />
+                <Input id="import-repo" className="font-mono" value={repoUrl} disabled={busy} required placeholder="https://github.com/owner/plugin" onChange={(event) => setRepoUrl(event.target.value)} />
               </Field>
               <Field>
                 <FieldLabel htmlFor="import-pin">Version</FieldLabel>
@@ -340,7 +335,6 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
                 ) : (
                   <Input id="import-pin" className="font-mono" value={commitSha} disabled={busy} required placeholder="40-character SHA" onChange={(event) => setCommitSha(event.target.value)} />
                 )}
-                {pin === "ref" && <FieldDescription>Resolved to an exact commit during import.</FieldDescription>}
               </Field>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field>
@@ -358,7 +352,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
               <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
               <Button type="submit" disabled={busy || !slug.trim() || !repoUrl.trim()}>
                 {busy && <Spinner data-icon="inline-start" />}
-                Import plugin
+                Import
               </Button>
             </DialogFooter>
           </form>
@@ -393,10 +387,10 @@ export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: Conne
     <Dialog open onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{result ? (result.updated ? "Plugin synced" : "Plugin is up to date") : `Sync ${item.displayName}`}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
+          <DialogTitle>{result ? (result.updated ? "Plugin synced" : "Up to date") : `Sync ${item.displayName}`}</DialogTitle>
+          <DialogDescription className="wrap-anywhere font-mono">
             {result
-              ? result.updated ? `Moved from ${shortSha(result.previousSha)} to ${shortSha(result.currentSha)}.` : `Still pinned at ${shortSha(result.currentSha)}.`
+              ? result.updated ? `${shortSha(result.previousSha)} to ${shortSha(result.currentSha)}` : shortSha(result.currentSha)
               : item.plugin?.sourceRepo}
           </DialogDescription>
         </DialogHeader>
@@ -414,7 +408,7 @@ export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: Conne
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}Sync plugin</Button>
+              <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}Sync</Button>
             </DialogFooter>
           </form>
         )}

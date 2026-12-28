@@ -15,12 +15,11 @@ import { RelativeTime } from "@/components/local-time";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -31,7 +30,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { connectorGet, connectorSend, errorMessage } from "@/lib/connector-client";
 import {
-  allowCount,
   authTypeLabel,
   connectorLabel,
   credentialDetail,
@@ -47,8 +45,6 @@ import {
 } from "@/lib/connector-types";
 import { ConnectorAudit } from "../connector-audit";
 import { ConnectorPolicyTab } from "./connector-policy-tab";
-
-type Banner = { tone: "default" | "destructive"; title: string; description: string };
 
 function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
   return (
@@ -102,7 +98,6 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Edit connector</DialogTitle>
-          <DialogDescription>Changes apply to new requests through this connector.</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
           <FieldGroup>
@@ -123,9 +118,8 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
               <OptionSelect id="edit-credential" value={credentialId} disabled={busy} options={options.map((item) => ({ value: item.id, label: `${item.name} (${authTypeLabel(item.authType)})` }))} onChange={setCredentialId} />
             </Field>
             <Field>
-              <FieldLabel htmlFor="edit-rate">Rate limit</FieldLabel>
+              <FieldLabel htmlFor="edit-rate">Rate limit (req/s)</FieldLabel>
               <Input id="edit-rate" type="number" min="0" step="1" value={rate} disabled={busy} placeholder="Default" onChange={(event) => setRate(event.target.value)} />
-              <FieldDescription>Requests per second. Leave blank for the gateway default.</FieldDescription>
             </Field>
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           </FieldGroup>
@@ -147,7 +141,8 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const [template, setTemplate] = useState<ConnectorCatalogItem>();
   const [error, setError] = useState("");
   const [tab, setTab] = useState("policy");
-  const [banner, setBanner] = useState<Banner>();
+  const [oauthError, setOAuthError] = useState("");
+  const [promptClient, setPromptClient] = useState(false);
   const [setup, setSetup] = useState(false);
   const [editing, setEditing] = useState(false);
   const [binding, setBinding] = useState(false);
@@ -178,13 +173,12 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
           const params = new URLSearchParams(window.location.search);
           const oauth = params.get("oauth");
           if (oauth === "connected") {
-            setBanner({ tone: "default", title: "OAuth connected", description: "Choose the tools this connector may call, then bind the agents that should use it." });
             setSetup(true);
             toast.add({ title: "OAuth connected", type: "success" });
           } else if (oauth === "error") {
-            const description = oauthReasonMessage(params.get("reason"));
-            setBanner({ tone: "destructive", title: "OAuth connection failed", description });
-            toast.add({ title: "OAuth connection failed", description, type: "error" });
+            setOAuthError(oauthReasonMessage(params.get("reason")));
+          } else if (oauth === "client") {
+            setPromptClient(true);
           } else if (params.get("setup")) {
             setSetup(true);
           }
@@ -224,8 +218,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
 
   const credential = credentials.find((item) => item.id === connector.credentialId);
   const oauth = credential?.authType === "oauth2";
-  const hasPolicy = allowCount(connector.kind, connector) > 0;
-  const discoveryBlocked = oauth && credential?.oauthStatus !== "connected" ? "Connect OAuth before discovering tools." : undefined;
+  const discoveryBlocked = oauth && credential?.oauthStatus !== "connected";
 
   async function toggleEnabled(enabled: boolean) {
     setBusy(true);
@@ -267,22 +260,18 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   }
 
   const connectionRows: [string, React.ReactNode][] = credential ? [
-    ["Credential", credential.name],
-    ["Auth type", authTypeLabel(credential.authType)],
+    ["Credential", <Link key="c" className="hover:underline" href="/credentials?tab=connectors">{credential.name}</Link>],
+    ["Auth", authTypeLabel(credential.authType)],
     ...(credentialDetail(credential) ? [[credential.authType === "header" ? "Header" : credential.authType === "query" ? "Query parameter" : "Username", <span key="d" className="font-mono">{credentialDetail(credential)}</span>] as [string, React.ReactNode]] : []),
-    ...(oauth ? [
-      ["Token expires", credential.oauthExpiresAt ? <RelativeTime key="e" value={credential.oauthExpiresAt} /> : "-"] as [string, React.ReactNode],
-      ["Scope", <span key="s" className="font-mono">{credential.oauthScope || "-"}</span>] as [string, React.ReactNode],
-    ] : []),
+    ...(oauth && credential.oauthExpiresAt ? [["Expires", <RelativeTime key="e" value={credential.oauthExpiresAt} />] as [string, React.ReactNode]] : []),
+    ...(oauth && credential.oauthScope ? [["Scope", <span key="s" className="font-mono">{credential.oauthScope}</span>] as [string, React.ReactNode]] : []),
     ["Last used", credential.lastUsedAt ? <RelativeTime key="u" value={credential.lastUsedAt} /> : "Never"],
   ] : [["Credential", <span key="c" className="font-mono">{connector.credentialId || "-"}</span>]];
 
   const detailRows: [string, React.ReactNode][] = [
-    ["Kind", kindLabel(connector.kind)],
-    ["Catalog", connector.catalogSlug ? <span key="cat" className="font-mono">{connector.catalogSlug}</span> : "Custom"],
+    ["Template", connector.catalogSlug ? <span key="cat" className="font-mono">{connector.catalogSlug}</span> : "Custom"],
     ["Policy", policySummary(connector.kind, connector)],
-    ["Bindings", <span key="b" className="font-mono tabular-nums">{bindings.length}</span>],
-    ["Rate limit", connector.rateLimitRps ? <span key="r" className="font-mono">{connector.rateLimitRps} rps</span> : "Default"],
+    ["Rate limit", connector.rateLimitRps ? <span key="r" className="font-mono">{connector.rateLimitRps} req/s</span> : "Default"],
   ];
 
   return (
@@ -291,11 +280,12 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <ConnectorIcon iconKey={connector.iconKey} iconUrl={connector.iconUrl} size="sm" />
-            <Badge variant="outline">{kindLabel(connector.kind)}</Badge>
+            <span className="text-sm text-muted-foreground">{kindLabel(connector.kind)}</span>
             <StatusBadge status={connector.enabled ? "enabled" : "disabled"} />
+            {oauth && credential && <OAuthStatusBadge status={credential.oauthStatus} prefix />}
           </div>
           <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{connectorLabel(connector)}</h1>
-          {connector.description && <p className="max-w-2xl text-sm text-muted-foreground">{connector.description}</p>}
+          {connector.description && <p className="max-w-2xl wrap-anywhere text-sm text-muted-foreground">{connector.description}</p>}
           <DetailMeta
             items={[
               { icon: HashIcon, label: "Slug", value: connector.slug, valueClassName: "wrap-anywhere" },
@@ -306,64 +296,25 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
         </div>
         {canManageNamespace && (
           <div className="flex flex-wrap gap-2">
+            {oauth && credential && <OAuthActions connector={connector} credential={credential} promptClient={promptClient} onChanged={() => refresh()} />}
             <Button onClick={() => setEditing(true)}><PencilSimpleIcon data-icon="inline-start" aria-hidden="true" />Edit</Button>
           </div>
         )}
       </header>
       <Separator />
 
-      {banner && (
-        <Alert variant={banner.tone}>
-          <AlertTitle>{banner.title}</AlertTitle>
-          <AlertDescription>{banner.description}</AlertDescription>
+      {oauthError && (
+        <Alert variant="destructive">
+          <AlertTitle>OAuth connection failed</AlertTitle>
+          <AlertDescription>{oauthError}</AlertDescription>
           <AlertAction>
-            <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setBanner(undefined)}><XIcon aria-hidden="true" /></Button>
+            <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setOAuthError("")}><XIcon aria-hidden="true" /></Button>
           </AlertAction>
         </Alert>
-      )}
-      {!canManageNamespace && (
-        <Alert><AlertDescription>You have read-only access. A namespace owner or admin can change this connector.</AlertDescription></Alert>
       )}
 
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
         <section className="flex min-w-0 flex-col gap-6" aria-label="Connector configuration">
-          <Card>
-            <CardHeader>
-              <CardTitle>Connection</CardTitle>
-              {oauth && credential && <CardAction><OAuthStatusBadge status={credential.oauthStatus} /></CardAction>}
-            </CardHeader>
-            <CardContent className="flex flex-col gap-4">
-              <dl className="grid gap-3 text-xs sm:grid-cols-2">
-                {connectionRows.map(([label, value]) => (
-                  <div key={label} className="flex min-w-0 flex-col gap-0.5">
-                    <dt className="text-muted-foreground">{label}</dt>
-                    <dd className="min-w-0 wrap-anywhere">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-              {oauth && canManageNamespace && !connector.enabled && <p className="text-muted-foreground">Enable this connector to start OAuth.</p>}
-            </CardContent>
-            {canManageNamespace && (
-              <CardFooter className="flex-wrap gap-2">
-                {oauth && credential && <OAuthActions connector={connector} credential={credential} onChanged={() => refresh()} size="sm" />}
-                <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/credentials?tab=connectors" />}>Manage credentials</Button>
-              </CardFooter>
-            )}
-          </Card>
-
-          {setup && canManageNamespace && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border bg-muted/40 p-3 text-xs">
-              <div className="flex flex-col gap-0.5">
-                <span className="font-medium">{hasPolicy ? "Next: bind this connector" : "Next: set up the policy"}</span>
-                <span className="text-muted-foreground">{hasPolicy ? "Choose which agents, threads, tasks, or sandboxes can use it." : "Save at least one allow rule before binding."}</span>
-              </div>
-              <div className="flex gap-2">
-                {hasPolicy && <Button size="sm" onClick={() => { setTab("bindings"); setBinding(true); }}>Add binding</Button>}
-                <Button size="sm" variant="ghost" onClick={() => setSetup(false)}>Dismiss</Button>
-              </div>
-            </div>
-          )}
-
           <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>
             <TabsList variant="line" className="no-scrollbar w-full max-w-full justify-start overflow-x-auto">
               <TabsTrigger className="flex-none shrink-0" value="policy">Policy</TabsTrigger>
@@ -375,69 +326,57 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             <TabsContent value="policy" className="pt-5" keepMounted>
               <ConnectorPolicyTab connector={connector} template={template} canManage={canManageNamespace} autoDiscover={setup} discoveryBlocked={discoveryBlocked} onSaved={setConnector} />
             </TabsContent>
-            <TabsContent value="bindings" className="pt-5">
-              <Card>
-                <CardHeader className="max-sm:grid-cols-1">
-                  <CardTitle>Bindings</CardTitle>
-                  <CardDescription>Agents, threads, tasks, and sandboxes that can use this connector.</CardDescription>
-                  {canManageNamespace && bindings.length > 0 && (
-                    <CardAction className="max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:justify-self-start">
-                      <Button variant="outline" size="sm" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button>
-                    </CardAction>
+            <TabsContent value="bindings" className="flex flex-col gap-4 pt-5">
+              {bindings.length === 0 ? (
+                <Empty className="border">
+                  <EmptyHeader><EmptyTitle>No bindings</EmptyTitle></EmptyHeader>
+                  {canManageNamespace && (
+                    <EmptyContent><Button variant="outline" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button></EmptyContent>
                   )}
-                </CardHeader>
-                <CardContent>
-                  {bindings.length === 0 ? (
-                    <Empty className="border">
-                      <EmptyHeader>
-                        <EmptyTitle>No bindings</EmptyTitle>
-                        <EmptyDescription>Nothing can use this connector until you add a binding.</EmptyDescription>
-                      </EmptyHeader>
-                      {canManageNamespace && (
-                        <EmptyContent><Button variant="outline" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button></EmptyContent>
-                      )}
-                    </Empty>
-                  ) : (
-                    <div className="min-w-0 overflow-x-auto border">
-                      <Table className="table-fixed" aria-label="Connector bindings">
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="w-full min-w-0">Target</TableHead>
-                            <TableHead className="hidden w-40 sm:table-cell">Access</TableHead>
-                            {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {bindings.map((entry) => {
-                            const href = targetHref(entry.targetType, entry.targetId);
-                            const label = targetLabel(targets, entry);
-                            const access = policySummary(connector.kind, entry);
-                            return (
-                              <TableRow key={entry.id}>
-                                <TableCell className="min-w-0 whitespace-normal">
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <Badge variant="outline">{targetTypeLabel(entry.targetType)}</Badge>
-                                    {href ? <Link className="min-w-0 truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="truncate">{label}</span>}
-                                  </div>
-                                  <span className="mt-1 block text-muted-foreground sm:hidden">{access}</span>
+                </Empty>
+              ) : (
+                <>
+                  {canManageNamespace && (
+                    <Button variant="outline" size="sm" className="self-end" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button>
+                  )}
+                  <div className="@container min-w-0 overflow-x-auto border">
+                    <Table className="table-fixed" aria-label="Connector bindings">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-full min-w-0">Target</TableHead>
+                          <TableHead className="hidden w-24 @md:table-cell">Type</TableHead>
+                          <TableHead className="hidden w-32 @md:table-cell">Access</TableHead>
+                          {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {bindings.map((entry) => {
+                          const href = targetHref(entry.targetType, entry.targetId);
+                          const label = targetLabel(targets, entry);
+                          const access = policySummary(connector.kind, entry);
+                          return (
+                            <TableRow key={entry.id}>
+                              <TableCell className="min-w-0 whitespace-normal">
+                                {href ? <Link className="block truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="block truncate">{label}</span>}
+                                <span className="block text-muted-foreground @md:hidden">{targetTypeLabel(entry.targetType)}, {access}</span>
+                              </TableCell>
+                              <TableCell className="hidden @md:table-cell">{targetTypeLabel(entry.targetType)}</TableCell>
+                              <TableCell className="hidden truncate text-muted-foreground @md:table-cell">{access}</TableCell>
+                              {canManageNamespace && (
+                                <TableCell className="text-right">
+                                  <Button variant="ghost" size="icon-sm" aria-label={`Remove binding for ${label}`} disabled={busy} onClick={() => void removeBinding(entry.id)}>
+                                    <TrashIcon aria-hidden="true" />
+                                  </Button>
                                 </TableCell>
-                                <TableCell className="hidden truncate text-muted-foreground sm:table-cell">{access}</TableCell>
-                                {canManageNamespace && (
-                                  <TableCell className="text-right">
-                                    <Button variant="ghost" size="icon-sm" aria-label={`Remove binding for ${label}`} disabled={busy} onClick={() => void removeBinding(entry.id)}>
-                                      <TrashIcon aria-hidden="true" />
-                                    </Button>
-                                  </TableCell>
-                                )}
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+                              )}
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </>
+              )}
             </TabsContent>
             <TabsContent value="audit" className="pt-5">
               <ConnectorAudit fixedSlug={connector.slug} />
@@ -458,6 +397,8 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   <Separator />
                 </>
               )}
+              <Rows rows={connectionRows} />
+              <Separator />
               <Rows rows={detailRows} />
               <Separator />
               <Rows rows={[
@@ -475,10 +416,10 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   <AlertDialogContent>
                     <AlertDialogHeader>
                       <AlertDialogTitle>Delete {connectorLabel(connector)}?</AlertDialogTitle>
-                      <AlertDialogDescription>Bound agents lose access to this connector. Its credential is kept.</AlertDialogDescription>
+                      <AlertDialogDescription>Its bindings are removed. The credential is kept.</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
-                      <AlertDialogCancel>Keep connector</AlertDialogCancel>
+                      <AlertDialogCancel>Cancel</AlertDialogCancel>
                       <AlertDialogAction variant="destructive" onClick={() => void removeConnector()}>Delete connector</AlertDialogAction>
                     </AlertDialogFooter>
                   </AlertDialogContent>

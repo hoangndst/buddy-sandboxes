@@ -45,7 +45,7 @@ export function oauthUnavailable(cause: unknown) {
 }
 
 export function oauthErrorMessage(cause: unknown) {
-  if (oauthUnavailable(cause)) return "OAuth 2.1 is not available on this gateway yet. Use a static credential for now.";
+  if (oauthUnavailable(cause)) return "OAuth 2.1 is not available on this gateway.";
   return errorMessage(cause);
 }
 

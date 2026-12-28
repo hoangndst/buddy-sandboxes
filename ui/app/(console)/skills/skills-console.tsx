@@ -205,8 +205,8 @@ export function SkillsConsole() {
                           {(skill.defaultForNamespace || skill.connectorSlug || skill.sourceType === "git_pointer") && (
                             <span className="mt-1 flex flex-wrap gap-1">
                               {skill.defaultForNamespace && <Badge variant="secondary">Namespace default</Badge>}
-                              {skill.connectorSlug && <Badge variant="outline">Connector: {skill.connectorSlug}</Badge>}
-                              {skill.sourceType === "git_pointer" && <Badge variant="muted">Git pointer</Badge>}
+                              {skill.connectorSlug && <Badge variant="outline" className="max-w-full truncate font-mono" title="Connector">{skill.connectorSlug}</Badge>}
+                              {skill.sourceType === "git_pointer" && <Badge variant="muted">Git</Badge>}
                             </span>
                           )}
                         </TableCell>

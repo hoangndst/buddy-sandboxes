@@ -10,7 +10,7 @@ import { getSession } from "@/lib/session";
 import { ConnectForm } from "./connect-form";
 
 export const instant = false;
-export const metadata = { title: "Connect app" };
+export const metadata = { title: "Create connector" };
 
 function single(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
@@ -28,7 +28,7 @@ export default async function NewConnectorPage({ searchParams }: { searchParams:
       <BreadcrumbList>
         <BreadcrumbItem><BreadcrumbLink render={<Link href="/connectors" />}>Connectors</BreadcrumbLink></BreadcrumbItem>
         <BreadcrumbSeparator />
-        <BreadcrumbItem><BreadcrumbPage>{catalog ? "Connect app" : "Custom connector"}</BreadcrumbPage></BreadcrumbItem>
+        <BreadcrumbItem><BreadcrumbPage>{catalog ? "Connect" : "Create connector"}</BreadcrumbPage></BreadcrumbItem>
       </BreadcrumbList>
     </Breadcrumb>
   );
@@ -36,8 +36,7 @@ export default async function NewConnectorPage({ searchParams }: { searchParams:
     <ConsoleLayout breadcrumb={breadcrumb}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
-          <h1 className="text-3xl font-medium tracking-tight">{catalog ? "Connect app" : "Custom connector"}</h1>
-          <p className="text-sm text-muted-foreground">{catalog ? "Set up this catalog app for your namespace." : "Connect an MCP server, HTTP API, or Git host."}</p>
+          <h1 className="text-3xl font-medium tracking-tight">{catalog ? "Connect app" : "Create connector"}</h1>
         </header>
         <Separator />
         <ConnectForm key={`${namespace}:${catalog ?? ""}`} catalogSlug={catalog} />

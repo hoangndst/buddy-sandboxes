@@ -7,7 +7,7 @@ import { RuleList, ToolRuleList } from "@/components/connector-policy";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
@@ -17,7 +17,7 @@ import {
   allowCount,
   bindingPolicyBody,
   bindingTargetTypes,
-  connectorLabel,
+  connectorOptionLabel,
   policyOf,
   targetTypeLabel,
   type BindingTargetType,
@@ -93,7 +93,7 @@ export function BindingDialog({
   onOpenChange: (open: boolean) => void;
   connectors: Connector[];
   fixedConnector?: Connector;
-  fixedTarget?: { type: BindingTargetType; id: string; label: string };
+  fixedTarget?: { type: BindingTargetType; id: string };
   targets?: TargetMap;
   existing: ConnectorBinding[];
   onCreated: () => void | Promise<void>;
@@ -144,8 +144,7 @@ export function BindingDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{fixedTarget ? `Add connector to ${fixedTarget.label}` : "Add binding"}</DialogTitle>
-          <DialogDescription>A binding can only grant access the connector policy already allows.</DialogDescription>
+          <DialogTitle>{fixedTarget ? "Add connector" : "Add binding"}</DialogTitle>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="flex min-w-0 flex-col gap-4">
           <FieldGroup>
@@ -157,7 +156,7 @@ export function BindingDialog({
                   value={slug}
                   placeholder={available.length ? "Choose a connector" : "No connectors available"}
                   disabled={busy || available.length === 0}
-                  options={available.map((item) => ({ value: item.slug, label: connectorLabel(item) }))}
+                  options={available.map((item) => ({ value: item.slug, label: connectorOptionLabel(item) }))}
                   onChange={(next) => { setSlug(next); setPicked([]); }}
                 />
               </Field>
@@ -190,7 +189,7 @@ export function BindingDialog({
             {connector && !hasAllow && (
               <Alert variant="warning">
                 <AlertDescription>
-                  {connectorLabel(connector)} allows no {kind === "mcp" ? "tools" : "requests"} yet. Save an allow rule in its policy before adding a binding.
+                  Save an allow rule in this connector&apos;s policy first.
                 </AlertDescription>
               </Alert>
             )}
@@ -206,8 +205,8 @@ export function BindingDialog({
                   value={[mode]}
                   onValueChange={(values) => { const next = values[0]; if (next === "copy" || next === "subset") setMode(next); }}
                 >
-                  <ToggleGroupItem value="copy">Current connector policy</ToggleGroupItem>
-                  <ToggleGroupItem value="subset">Choose a subset</ToggleGroupItem>
+                  <ToggleGroupItem value="copy">Full policy</ToggleGroupItem>
+                  <ToggleGroupItem value="subset">Subset</ToggleGroupItem>
                 </ToggleGroup>
                 {mode === "copy" ? (
                   kind === "mcp" ? <ToolRuleList rules={policy.allowedTools} /> : <RuleList rules={policy.rules} />
@@ -228,7 +227,7 @@ export function BindingDialog({
                     ))}
                   </div>
                 )}
-                <FieldDescription>This access is saved with the binding. Later additions to the connector policy need a new binding.</FieldDescription>
+                <FieldDescription>Later policy additions aren&apos;t included.</FieldDescription>
               </Field>
             )}
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
@@ -237,7 +236,7 @@ export function BindingDialog({
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={busy || !ready}>
               {busy && <Spinner data-icon="inline-start" />}
-              Add binding
+              {fixedTarget ? "Add connector" : "Add binding"}
             </Button>
           </DialogFooter>
         </form>

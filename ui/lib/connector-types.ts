@@ -181,6 +181,28 @@ export function connectorLabel(connector: Pick<Connector, "displayName" | "slug"
   return connector.displayName?.trim() || connector.slug;
 }
 
+export function connectorOptionLabel(connector: Pick<Connector, "displayName" | "slug">) {
+  const label = connectorLabel(connector);
+  return label === connector.slug ? label : `${label} (${connector.slug})`;
+}
+
+export function uniqueName(base: string, taken: Iterable<string>, maxLength = Infinity) {
+  const used = new Set(taken);
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const candidate = `${base.slice(0, maxLength - suffix.length).replace(/-+$/, "")}${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+export function defaultCredentialName(slug: string, oauth: boolean, taken: Iterable<string>, catalogSlug?: string) {
+  const value = slug.trim();
+  if (!value) return "";
+  const base = catalogSlug && (value === catalogSlug || (value.startsWith(`${catalogSlug}-`) && /^\d+$/.test(value.slice(catalogSlug.length + 1)))) ? catalogSlug : value;
+  return uniqueName(`${base}-${oauth ? "oauth" : "key"}`, taken);
+}
+
 export function connectorHref(slug: string) {
   return `/connectors/${encodeURIComponent(slug)}`;
 }
@@ -308,9 +330,8 @@ export function allowCount(kind: string, policy: { rules?: ConnectorRule[] | nul
 
 export function policySummary(kind: string, policy: { rules?: ConnectorRule[] | null; allowedTools?: ToolRule[] | null }) {
   const count = allowCount(kind, policy);
-  if (count === 0) return kind === "mcp" ? "No tools allowed" : "No requests allowed";
-  const noun = kind === "mcp" ? (count === 1 ? "tool rule" : "tool rules") : count === 1 ? "rule" : "rules";
-  return `${count} allow ${noun}`;
+  if (count === 0) return "Deny all";
+  return `${count} allow ${count === 1 ? "rule" : "rules"}`;
 }
 
 export function bindingPolicyBody(kind: string, policy: ConnectorPolicy) {

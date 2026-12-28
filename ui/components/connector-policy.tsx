@@ -5,8 +5,8 @@ import { PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { OptionSelect } from "@/components/connector-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { gitReadOnlyRules, httpMethods, ruleError, toolNameError, type ConnectorRule, type ToolRule } from "@/lib/connector-types";
@@ -50,37 +50,51 @@ export function RulesEditor({
   disabled,
   readOnly,
   git,
+  empty,
 }: {
   rules: ConnectorRule[];
   onChange: (rules: ConnectorRule[]) => void;
   disabled?: boolean;
   readOnly?: boolean;
   git?: boolean;
+  empty?: boolean;
 }) {
   const id = useId();
   const [repo, setRepo] = useState("");
   const update = (index: number, patch: Partial<ConnectorRule>) => onChange(rules.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)));
+  function addRepo() {
+    if (!repo.trim()) return;
+    onChange([...rules, ...gitReadOnlyRules(repo.trim())]);
+    setRepo("");
+  }
 
   if (readOnly) {
     return rules.length ? <RuleList rules={rules} /> : (
-      <Empty className="border">
-        <EmptyHeader>
-          <EmptyTitle>No rules</EmptyTitle>
-          <EmptyDescription>Every request is denied.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <Empty><EmptyHeader><EmptyTitle>No rules</EmptyTitle></EmptyHeader></Empty>
     );
   }
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {rules.length === 0 && (
-        <Empty className="border">
-          <EmptyHeader>
-            <EmptyTitle>No rules yet</EmptyTitle>
-            <EmptyDescription>Every request is denied until you add an allow rule.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+      {git && (
+        <Field>
+          <FieldLabel htmlFor={`${id}-repo`}>Read-only repository</FieldLabel>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              id={`${id}-repo`}
+              className="min-w-0 flex-1 font-mono"
+              value={repo}
+              disabled={disabled}
+              placeholder="owner/repo.git"
+              onChange={(event) => setRepo(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addRepo(); } }}
+            />
+            <Button type="button" variant="outline" disabled={disabled || !repo.trim()} onClick={addRepo}>Add repository</Button>
+          </div>
+        </Field>
+      )}
+      {rules.length === 0 && empty && (
+        <Empty><EmptyHeader><EmptyTitle>No rules</EmptyTitle></EmptyHeader></Empty>
       )}
       {rules.map((rule, index) => {
         const error = ruleError(rule);
@@ -120,35 +134,17 @@ export function RulesEditor({
               }}
             >
               {httpMethods.map((method) => (
-                <ToggleGroupItem key={method} value={method} className="font-mono aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">{method === "*" ? "Any" : method}</ToggleGroupItem>
+                <ToggleGroupItem key={method} value={method} className="px-2 font-mono aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">{method === "*" ? "Any" : method}</ToggleGroupItem>
               ))}
             </ToggleGroup>
             {error && <FieldError>{error}</FieldError>}
           </div>
         );
       })}
-      <FieldDescription>Use * for one path segment and ** for any number of segments. A matching deny rule wins over allow.</FieldDescription>
       <Button type="button" variant="outline" size="sm" className="self-start" disabled={disabled} onClick={() => onChange([...rules, { methods: ["GET"], pathPattern: "/", effect: "allow" }])}>
         <PlusIcon data-icon="inline-start" aria-hidden="true" />
         Add rule
       </Button>
-      {git && (
-        <Field className="border p-3">
-          <FieldLabel htmlFor={`${id}-repo`}>Read-only repository</FieldLabel>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input id={`${id}-repo`} className="font-mono" value={repo} disabled={disabled} placeholder="owner/repo.git" onChange={(event) => setRepo(event.target.value)} />
-            <Button
-              type="button"
-              variant="outline"
-              disabled={disabled || !repo.trim()}
-              onClick={() => { onChange([...rules, ...gitReadOnlyRules(repo.trim())]); setRepo(""); }}
-            >
-              Add read-only access
-            </Button>
-          </div>
-          <FieldDescription>Allows clone and fetch for this repository. Pushes stay blocked.</FieldDescription>
-        </Field>
-      )}
     </div>
   );
 }
@@ -193,11 +189,11 @@ export function AddToolRule({ onAdd, disabled }: { onAdd: (rule: ToolRule) => vo
   }
   return (
     <Field data-invalid={error ? true : undefined}>
-      <FieldLabel htmlFor={`${id}-tool`}>Add a tool rule by name</FieldLabel>
-      <div className="flex flex-wrap gap-2">
+      <FieldLabel htmlFor={`${id}-tool`}>Tool rule</FieldLabel>
+      <div className="flex flex-wrap gap-2 sm:flex-nowrap">
         <Input
           id={`${id}-tool`}
-          className="min-w-40 flex-1 font-mono"
+          className="w-full min-w-0 font-mono sm:flex-1"
           value={name}
           disabled={disabled}
           placeholder="list_*"
@@ -205,10 +201,10 @@ export function AddToolRule({ onAdd, disabled }: { onAdd: (rule: ToolRule) => vo
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(); } }}
         />
-        <OptionSelect className="w-24" label="New tool rule effect" value={effect} options={effectOptions} disabled={disabled} onChange={setEffect} />
+        <OptionSelect className="min-w-0 flex-1 sm:w-24 sm:flex-none" label="New tool rule effect" value={effect} options={effectOptions} disabled={disabled} onChange={setEffect} />
         <Button type="button" variant="outline" disabled={disabled || !value || Boolean(error)} onClick={add}>Add</Button>
       </div>
-      {error ? <FieldError>{error}</FieldError> : <FieldDescription>A trailing * matches every tool with that prefix.</FieldDescription>}
+      {error && <FieldError>{error}</FieldError>}
     </Field>
   );
 }

@@ -7,7 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -15,9 +15,9 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { OptionSelect } from "@/components/connector-controls";
 import { connectorGet } from "@/lib/connector-client";
-import type { Connector } from "@/lib/connector-types";
+import { connectorOptionLabel, type Connector } from "@/lib/connector-types";
 import { ImportSkillButton, skillRequest } from "./skill-client";
 import { blankSkill, formatBytes, skillContentLimit, skillImportStorageKey, skillNamePattern, skillPath, skillStats, type Skill, type SkillDraft } from "./skill-types";
 
@@ -105,8 +105,8 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
     ["Lines", lines.toLocaleString()],
     ["Size", formatBytes(bytes)],
     ["Status", draft.enabled ? "Enabled" : "Disabled"],
-    ["Connector", draft.connectorSlug || "None"],
-    ["Namespace default", draft.defaultForNamespace ? "Yes" : "No"],
+    ...(draft.connectorSlug ? [["Connector", draft.connectorSlug] as [string, string]] : []),
+    ...(draft.defaultForNamespace ? [["Namespace default", "Yes"] as [string, string]] : []),
   ];
 
   return (
@@ -140,6 +140,24 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
                 onChange={(event) => setDraft({ ...draft, description: event.target.value })}
                 placeholder="Review diffs for correctness and style"
               />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="skill-connector">Connector</FieldLabel>
+              <OptionSelect
+                id="skill-connector"
+                value={draft.connectorSlug || "__none__"}
+                disabled={busy}
+                options={[
+                  { value: "__none__", label: "None" },
+                  ...(draft.connectorSlug && !connectors.some((item) => item.slug === draft.connectorSlug) ? [{ value: draft.connectorSlug, label: draft.connectorSlug }] : []),
+                  ...connectors.map((item) => ({ value: item.slug, label: connectorOptionLabel(item) })),
+                ]}
+                onChange={(next) => setDraft({ ...draft, connectorSlug: next === "__none__" ? "" : next })}
+              />
+            </Field>
+            <Field orientation="horizontal" className="sm:self-end sm:pb-2">
+              <Switch id="skill-default" checked={draft.defaultForNamespace} disabled={busy} onCheckedChange={(defaultForNamespace) => setDraft({ ...draft, defaultForNamespace })} />
+              <FieldLabel htmlFor="skill-default">Namespace default</FieldLabel>
             </Field>
           </div>
         </FieldSet>
@@ -188,40 +206,6 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
           </Field>
         </FieldSet>
 
-        <Separator />
-
-        <FieldSet className="min-w-0">
-          <SectionLegend step={3} title="Delivery" />
-          <FieldDescription>Bind a skill on an agent page, or deliver it automatically with the options below.</FieldDescription>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="skill-connector">Connector</FieldLabel>
-              <Select
-                items={{ __none__: "None", ...(draft.connectorSlug ? { [draft.connectorSlug]: draft.connectorSlug } : {}), ...Object.fromEntries(connectors.map((item) => [item.slug, item.displayName || item.slug])) }}
-                value={draft.connectorSlug || "__none__"}
-                disabled={busy}
-                onValueChange={(next) => { if (next) setDraft({ ...draft, connectorSlug: next === "__none__" ? "" : next }); }}
-              >
-                <SelectTrigger id="skill-connector" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="__none__">None</SelectItem>
-                    {draft.connectorSlug && !connectors.some((item) => item.slug === draft.connectorSlug) && <SelectItem value={draft.connectorSlug}>{draft.connectorSlug}</SelectItem>}
-                    {connectors.map((item) => <SelectItem key={item.slug} value={item.slug}>{item.displayName || item.slug}</SelectItem>)}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <FieldDescription>Delivered whenever this connector is bound to a run.</FieldDescription>
-            </Field>
-            <Field orientation="horizontal" className="sm:pt-6">
-              <FieldContent>
-                <FieldLabel htmlFor="skill-default">Namespace default</FieldLabel>
-                <FieldDescription>Delivered to every agent run in this namespace.</FieldDescription>
-              </FieldContent>
-              <Switch id="skill-default" checked={draft.defaultForNamespace} disabled={busy} onCheckedChange={(defaultForNamespace) => setDraft({ ...draft, defaultForNamespace })} />
-            </Field>
-          </div>
-        </FieldSet>
       </FieldGroup>
 
       <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">

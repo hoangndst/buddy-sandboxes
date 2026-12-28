@@ -92,7 +92,7 @@ export function ConnectorIcon({
 }: {
   iconKey?: string;
   iconUrl?: string;
-  size?: "sm" | "default" | "lg";
+  size?: "sm" | "default";
   className?: string;
 }) {
   const [failedUrl, setFailedUrl] = useState<string>();
@@ -100,11 +100,11 @@ export function ConnectorIcon({
   const Glyph = Object.hasOwn(glyphs, key) ? glyphs[key] : undefined;
   const asset = Object.hasOwn(assets, key) ? assets[key] : undefined;
   const remote = iconUrl?.startsWith("https://") && iconUrl !== failedUrl ? iconUrl : undefined;
-  const box = size === "lg" ? "size-12" : size === "sm" ? "size-7" : "size-9";
-  const glyph = size === "lg" ? "size-6" : size === "sm" ? "size-4" : "size-5";
+  const box = size === "sm" ? "size-[18px]" : "size-8 border bg-muted/40";
+  const glyph = size === "sm" ? "size-[18px]" : "size-4";
 
   return (
-    <span aria-hidden="true" className={cn("flex shrink-0 items-center justify-center overflow-hidden border bg-muted/40 text-foreground", box, className)}>
+    <span aria-hidden="true" className={cn("flex shrink-0 items-center justify-center overflow-hidden text-foreground", box, className)}>
       {Glyph ? (
         <Glyph className={glyph} aria-hidden="true" />
       ) : asset ? (
@@ -112,7 +112,7 @@ export function ConnectorIcon({
       ) : remote ? (
         // Catalog icons are remote HTTPS URLs from the API.
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={remote} alt="" referrerPolicy="no-referrer" loading="lazy" className="size-full object-contain p-1" onError={() => setFailedUrl(remote)} />
+        <img src={remote} alt="" referrerPolicy="no-referrer" loading="lazy" className={cn("size-full object-contain", size !== "sm" && "p-1")} onError={() => setFailedUrl(remote)} />
       ) : (
         <PlugsIcon className={cn(glyph, "text-muted-foreground")} aria-hidden="true" />
       )}

@@ -1,6 +1,7 @@
 "use client";
 
 import { StatusBadge } from "@/components/status-badge";
+import { statusPresentation } from "@/lib/status";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
@@ -44,7 +45,8 @@ export function OptionSelect({
   );
 }
 
-export function OAuthStatusBadge({ status }: { status?: string }) {
-  if (status === "expired") return <StatusBadge status="pending" label="Expired" />;
-  return <StatusBadge status={status || "unknown"} />;
+export function OAuthStatusBadge({ status, prefix }: { status?: string; prefix?: boolean }) {
+  const shown = status === "expired" ? "pending" : status || "unknown";
+  const label = status === "expired" ? "Expired" : statusPresentation(shown).label;
+  return <StatusBadge status={shown} label={prefix ? `OAuth ${label.toLowerCase()}` : label} />;
 }

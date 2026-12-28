@@ -112,8 +112,8 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
   }
 
   const rows: [string, string, string?][] = [
-    ["Source", skill.sourceType === "git_pointer" ? "Git pointer" : "Inline"],
-    ["Namespace default", skill.defaultForNamespace ? "Yes" : "No"],
+    ...(skill.sourceType === "git_pointer" ? [["Source", "Git"] as [string, string]] : []),
+    ...(skill.defaultForNamespace ? [["Namespace default", "Yes"] as [string, string]] : []),
     ...(skill.connectorSlug ? [["Connector", skill.connectorSlug] as [string, string]] : []),
     ...(skill.sourceRepo ? [["Repository", skill.sourceRepo] as [string, string]] : []),
     ...(skill.pinnedCommitSha ? [["Commit", skill.pinnedCommitSha] as [string, string]] : []),
