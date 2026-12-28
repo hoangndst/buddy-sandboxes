@@ -1509,3 +1509,38 @@ func TestParseGitmodulesAndResolveSubmodules(t *testing.T) {
 		t.Fatalf("expected untouched archiveFiles on soft failure, got %d files and %d resolved", len(untouched), len(res2))
 	}
 }
+
+func TestSubpathRoundTripDoesNotStripArbitraryTopDir(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "stripe-ai-abc/providers/cursor/plugin/.cursor-plugin/plugin.json", content: `{"name":"stripe","version":"1.0.0"}`},
+		{name: "stripe-ai-abc/providers/cursor/plugin/mcp.json", content: `{"mcpServers":{"stripe":{"type":"http","url":"https://mcp.stripe.com"}}}`},
+		{name: "stripe-ai-abc/providers/cursor/plugin/skills/payments/SKILL.md", content: "---\ndescription: Handle Stripe payments\n---\n# Stripe\n"},
+	})
+	repacked, err := StreamFilterAndRepackPluginArchiveWithSubpath(bytes.NewReader(tarball), "providers/cursor/plugin")
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackPluginArchiveWithSubpath: %v", err)
+	}
+	parsed, err := ParsePluginArchive(repacked, "providers/cursor/plugin")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if parsed.Manifest.Name != "stripe" {
+		t.Fatalf("Manifest.Name = %q, want stripe", parsed.Manifest.Name)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://mcp.stripe.com" {
+		t.Fatalf("unexpected MCPServers: %+v", parsed.MCPServers)
+	}
+	skillsMeta, _, err := ReadAllSkillFilesFromArchive(repacked, "providers/cursor/plugin")
+	if err != nil {
+		t.Fatalf("ReadAllSkillFilesFromArchive: %v", err)
+	}
+	if len(skillsMeta) != 1 || skillsMeta[0].Name != "payments" {
+		t.Fatalf("unexpected skillsMeta: %+v", skillsMeta)
+	}
+}

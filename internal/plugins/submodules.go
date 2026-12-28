@@ -177,7 +177,7 @@ func resolveAndFetchSubmodulesWithClient(ctx context.Context, client *http.Clien
 		if filterErr != nil {
 			return merged, resolved, fmt.Errorf("filter submodule %q: %w", ref.Path, filterErr)
 		}
-		subFiles, _, err := extractSafeFiles(repacked)
+		subFiles, _, err := extractSafeFiles(repacked, "")
 		if err != nil {
 			return merged, resolved, fmt.Errorf("extract submodule %q: %w", ref.Path, err)
 		}

@@ -369,11 +369,11 @@ func detectSingleTopDirForSubpath(entries []rawArchiveEntry, sub string) (string
 // extractSafeFiles reads and validates a gzipped tarball, filtering non-plugin files before
 // applying MaxFiles/MaxFileBytes/MaxUncompressedBytes while still bounding total scanned stream
 // bytes and tar headers against zip bombs.
-func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) {
+func extractSafeFiles(archiveBytes []byte, subpath string) (map[string][]byte, []string, error) {
 	if int64(len(archiveBytes)) > MaxCompressedBytes {
 		return nil, nil, ErrArchiveTooLarge
 	}
-	return extractSafeFilesFromReader(bytes.NewReader(archiveBytes), "")
+	return extractSafeFilesFromReader(bytes.NewReader(archiveBytes), subpath)
 }
 
 func extractSafeFilesFromReader(r io.Reader, subpath string) (map[string][]byte, []string, error) {
@@ -590,7 +590,7 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 	if err != nil {
 		return nil, err
 	}
-	allFiles, skipped, err := extractSafeFiles(archiveBytes)
+	allFiles, skipped, err := extractSafeFiles(archiveBytes, sub)
 	if err != nil {
 		return nil, err
 	}
@@ -1062,7 +1062,7 @@ func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillM
 	if err != nil {
 		return nil, nil, err
 	}
-	allFiles, _, err := extractSafeFiles(archiveBytes)
+	allFiles, _, err := extractSafeFiles(archiveBytes, sub)
 	if err != nil {
 		return nil, nil, err
 	}
