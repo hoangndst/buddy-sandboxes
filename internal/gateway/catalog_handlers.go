@@ -38,7 +38,7 @@ type ConnectorCatalogStore interface {
 	CreateConnectorCatalog(ctx context.Context, entry store.ConnectorCatalogEntry) (*store.ConnectorCatalogEntry, error)
 	UpsertConnectorCatalog(ctx context.Context, entry store.ConnectorCatalogEntry) (*store.ConnectorCatalogEntry, error)
 	UpdateConnectorCatalog(ctx context.Context, slug string, patch store.ConnectorCatalogPatch) (*store.ConnectorCatalogEntry, error)
-	DeleteConnectorCatalog(ctx context.Context, slug string) error
+	DeleteConnectorCatalog(ctx context.Context, slug string, force bool) error
 }
 
 // CatalogOAuthClientStore encrypts and reads platform-level default OAuth client secrets on connector_catalog.
@@ -627,9 +627,14 @@ func (h *CatalogHandlers) DeleteCatalogHandler(w http.ResponseWriter, r *http.Re
 	if _, ok := requirePlatformAdmin(w, r); !ok {
 		return
 	}
-	if err := cs.DeleteConnectorCatalog(r.Context(), strings.TrimSpace(slug)); err != nil {
+	force := isTruthyQuery(r.URL.Query().Get("force"))
+	if err := cs.DeleteConnectorCatalog(r.Context(), strings.TrimSpace(slug), force); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSONError(w, http.StatusNotFound, "Catalog template not found")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeJSONError(w, http.StatusConflict, "Catalog template is still referenced by active connectors; disable it instead or pass ?force=true")
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)

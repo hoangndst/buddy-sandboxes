@@ -624,12 +624,12 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 
 // GetConnector fetches a connector by namespace and slug.
 func (s *Store) GetConnector(ctx context.Context, namespace, slug string) (*Connector, error) {
-	return s.getConnector(ctx, `WHERE namespace=$1 AND slug=$2`, namespace, slug)
+	return s.getConnector(ctx, `WHERE c.namespace=$1 AND c.slug=$2`, namespace, slug)
 }
 
 // GetConnectorByID fetches a connector by namespace and ID.
 func (s *Store) GetConnectorByID(ctx context.Context, namespace, id string) (*Connector, error) {
-	return s.getConnector(ctx, `WHERE namespace=$1 AND id=$2`, namespace, id)
+	return s.getConnector(ctx, `WHERE c.namespace=$1 AND c.id=$2`, namespace, id)
 }
 
 func (s *Store) getConnector(ctx context.Context, where, namespace, key string) (*Connector, error) {
@@ -637,9 +637,13 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 	var rawRules []byte
 	var rawAllowedTools []byte
 	query := `
-		SELECT id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
-			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-		FROM connectors ` + where
+		SELECT c.id, c.namespace, c.slug, c.display_name, c.description,
+			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_key, '') ELSE c.icon_key END,
+			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_url, '') ELSE c.icon_url END,
+			c.upstream_url, COALESCE(c.credential_id,''), COALESCE(c.catalog_slug,''),
+			c.enabled, c.kind, c.rules, c.allowed_tools, c.rate_limit_rps, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
+		FROM connectors c
+		LEFT JOIN connector_catalog cat ON cat.slug = c.catalog_slug ` + where
 	err := s.pool.QueryRow(ctx, query, namespace, key).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
 		&conn.IconKey, &conn.IconURL,
@@ -666,11 +670,15 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 // ListConnectors lists all connectors in a namespace.
 func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connector, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
-			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
-		FROM connectors
-		WHERE namespace=$1
-		ORDER BY slug ASC, id ASC
+		SELECT c.id, c.namespace, c.slug, c.display_name, c.description,
+			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_key, '') ELSE c.icon_key END,
+			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_url, '') ELSE c.icon_url END,
+			c.upstream_url, COALESCE(c.credential_id,''), COALESCE(c.catalog_slug,''),
+			c.enabled, c.kind, c.rules, c.allowed_tools, c.rate_limit_rps, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
+		FROM connectors c
+		LEFT JOIN connector_catalog cat ON cat.slug = c.catalog_slug
+		WHERE c.namespace=$1
+		ORDER BY c.slug ASC, c.id ASC
 	`, namespace)
 	if err != nil {
 		return nil, fmt.Errorf("list connectors: %w", err)

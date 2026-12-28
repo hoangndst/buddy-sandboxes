@@ -416,14 +416,41 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 	return &updated, nil
 }
 
-// DeleteConnectorCatalog removes a catalog template. Existing connectors keep running (catalog_slug SET NULL).
-func (p *Postgres) DeleteConnectorCatalog(ctx context.Context, slug string) error {
-	tag, err := p.Pool.Exec(ctx, `DELETE FROM connector_catalog WHERE slug = $1`, strings.TrimSpace(slug))
+// DeleteConnectorCatalog removes a catalog template.
+// When force is false, deletion is atomically rejected with ErrConflict if any tenant connector
+// still references the template. When force is true, the template is deleted and referencing
+// connectors keep running with catalog_slug set to NULL.
+func (p *Postgres) DeleteConnectorCatalog(ctx context.Context, slug string, force bool) error {
+	slug = strings.TrimSpace(slug)
+	if force {
+		tag, err := p.Pool.Exec(ctx, `DELETE FROM connector_catalog WHERE slug = $1`, slug)
+		if err != nil {
+			return fmt.Errorf("delete connector catalog: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}
+
+	tag, err := p.Pool.Exec(ctx, `
+		DELETE FROM connector_catalog
+		WHERE slug = $1
+		  AND NOT EXISTS (SELECT 1 FROM connectors WHERE catalog_slug = $1)
+	`, slug)
 	if err != nil {
 		return fmt.Errorf("delete connector catalog: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	if tag.RowsAffected() > 0 {
+		return nil
 	}
-	return nil
+
+	var exists bool
+	if err := p.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM connector_catalog WHERE slug = $1)`, slug).Scan(&exists); err != nil {
+		return fmt.Errorf("check connector catalog existence: %w", err)
+	}
+	if exists {
+		return fmt.Errorf("%w: catalog template %q is still referenced by active connectors", ErrConflict, slug)
+	}
+	return ErrNotFound
 }

@@ -24,11 +24,15 @@ import (
 const testCatalogSlug = "github"
 
 type memCatalogStore struct {
-	items map[string]store.ConnectorCatalogEntry
+	items      map[string]store.ConnectorCatalogEntry
+	referenced map[string]bool
 }
 
 func newMemCatalogStore() *memCatalogStore {
-	return &memCatalogStore{items: make(map[string]store.ConnectorCatalogEntry)}
+	return &memCatalogStore{
+		items:      make(map[string]store.ConnectorCatalogEntry),
+		referenced: make(map[string]bool),
+	}
 }
 
 func (m *memCatalogStore) ListConnectorCatalog(_ context.Context, category string, includeDisabled bool) ([]store.ConnectorCatalogEntry, error) {
@@ -115,9 +119,12 @@ func (m *memCatalogStore) UpdateConnectorCatalog(_ context.Context, slug string,
 	return &cp, nil
 }
 
-func (m *memCatalogStore) DeleteConnectorCatalog(_ context.Context, slug string) error {
+func (m *memCatalogStore) DeleteConnectorCatalog(_ context.Context, slug string, force bool) error {
 	if _, ok := m.items[slug]; !ok {
 		return store.ErrNotFound
+	}
+	if !force && m.referenced[slug] {
+		return store.ErrConflict
 	}
 	delete(m.items, slug)
 	return nil
@@ -725,4 +732,49 @@ func TestDiscoverAndBulkImportRBACAndValidation(t *testing.T) {
 	if len(bulkResp.Results) != 1 || bulkResp.Results[0].Status != bulkImportStatusFailed {
 		t.Fatalf("unexpected bulk results: %+v", bulkResp.Results)
 	}
+}
+
+func TestDeleteCatalogHandlerConflictAndForce(t *testing.T) {
+	cs := newMemCatalogStore()
+	cs.items["vercel"] = store.ConnectorCatalogEntry{Slug: "vercel", DisplayName: "Vercel", Enabled: true}
+	cs.items["unused"] = store.ConnectorCatalogEntry{Slug: "unused", DisplayName: "Unused", Enabled: true}
+	cs.referenced["vercel"] = true
+
+	h := NewCatalogHandlers(cs, nil)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/admin/connector-catalog", h.AdminRouter())
+	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-adm", Role: identity.RoleAdmin})
+
+	t.Run("unreferenced delete succeeds with 204", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/connector-catalog/unused", nil).WithContext(adminCtx)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204 (body=%s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("referenced delete without force returns 409", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/connector-catalog/vercel", nil).WithContext(adminCtx)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 (body=%s)", w.Code, w.Body.String())
+		}
+		if _, stillThere := cs.items["vercel"]; !stillThere {
+			t.Fatalf("expected referenced catalog item to remain after 409")
+		}
+	})
+
+	t.Run("referenced delete with force=true succeeds with 204", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/connector-catalog/vercel?force=true", nil).WithContext(adminCtx)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204 (body=%s)", w.Code, w.Body.String())
+		}
+		if _, stillThere := cs.items["vercel"]; stillThere {
+			t.Fatalf("expected catalog item to be deleted on force=true")
+		}
+	})
 }
