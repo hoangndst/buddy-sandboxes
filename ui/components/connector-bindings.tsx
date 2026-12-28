@@ -1,14 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { inWorkspace, type Agent } from "@/app/(console)/agents/agent-types";
 import { OptionSelect } from "@/components/connector-controls";
-import { RuleList, ToolRuleList } from "@/components/connector-policy";
+import { RuleList, SelectAllTools, ToolRuleList } from "@/components/connector-policy";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -19,6 +21,7 @@ import {
   bindingTargetTypes,
   connectorOptionLabel,
   policyOf,
+  policyTooLarge,
   targetTypeLabel,
   type BindingTargetType,
   type Connector,
@@ -103,6 +106,7 @@ export function BindingDialog({
   const [targetId, setTargetId] = useState(fixedTarget?.id ?? "");
   const [mode, setMode] = useState<"copy" | "subset">("copy");
   const [picked, setPicked] = useState<number[]>([]);
+  const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -116,7 +120,13 @@ export function BindingDialog({
     : policy.rules.map((rule) => ({ label: `${rule.methods.join(", ")} ${rule.pathPattern}`, effect: rule.effect }));
   const hasAllow = allowCount(kind, policy) > 0;
   const chosen = mode === "copy" ? policy : narrowed(kind, policy, picked);
-  const ready = Boolean(connector && targetId && hasAllow && allowCount(kind, chosen) > 0);
+  const allowed = entries.flatMap((entry, index) => entry.effect === "allow" ? [{ ...entry, index }] : []);
+  const needle = query.trim().toLowerCase();
+  const visible = allowed.filter((entry) => !needle || entry.label.toLowerCase().includes(needle));
+  const visibleIndexes = visible.map((entry) => entry.index);
+  const body = connector ? { connectorSlug: connector.slug, targetType: type, targetId, ...bindingPolicyBody(kind, chosen) } : undefined;
+  const tooLarge = Boolean(body && policyTooLarge(body));
+  const ready = Boolean(connector && targetId && hasAllow && allowCount(kind, chosen) > 0 && !tooLarge);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -124,12 +134,7 @@ export function BindingDialog({
     setBusy(true);
     setError("");
     try {
-      await connectorSend("connector-bindings", "POST", {
-        connectorSlug: connector.slug,
-        targetType: type,
-        targetId,
-        ...bindingPolicyBody(kind, chosen),
-      });
+      await connectorSend("connector-bindings", "POST", body);
       toast.add({ title: "Binding added", type: "success" });
       await onCreated();
       onOpenChange(false);
@@ -157,7 +162,7 @@ export function BindingDialog({
                   placeholder={available.length ? "Choose a connector" : "No connectors available"}
                   disabled={busy || available.length === 0}
                   options={available.map((item) => ({ value: item.slug, label: connectorOptionLabel(item) }))}
-                  onChange={(next) => { setSlug(next); setPicked([]); }}
+                  onChange={(next) => { setSlug(next); setPicked([]); setQuery(""); }}
                 />
               </Field>
             )}
@@ -209,27 +214,53 @@ export function BindingDialog({
                   <ToggleGroupItem value="subset">Subset</ToggleGroupItem>
                 </ToggleGroup>
                 {mode === "copy" ? (
-                  kind === "mcp" ? <ToolRuleList rules={policy.allowedTools} /> : <RuleList rules={policy.rules} />
+                  <div className="max-h-64 overflow-y-auto">
+                    {kind === "mcp" ? <ToolRuleList rules={policy.allowedTools} /> : <RuleList rules={policy.rules} />}
+                  </div>
                 ) : (
-                  <div className="flex flex-col gap-2 border p-3">
-                    {entries.map((entry, index) => entry.effect === "allow" && (
-                      <Field key={index} orientation="horizontal">
-                        <Checkbox
-                          id={`binding-rule-${index}`}
-                          checked={picked.includes(index)}
-                          disabled={busy}
-                          onCheckedChange={(checked) => setPicked((current) => checked === true ? [...current, index] : current.filter((item) => item !== index))}
-                        />
-                        <FieldContent className="min-w-0">
-                          <FieldLabel htmlFor={`binding-rule-${index}`} className="wrap-anywhere font-mono">{entry.label}</FieldLabel>
-                        </FieldContent>
-                      </Field>
-                    ))}
+                  <div className="flex min-w-0 flex-col gap-2">
+                    {allowed.length > 8 && (
+                      <InputGroup>
+                        <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
+                        <InputGroupInput type="search" aria-label={kind === "mcp" ? "Search tools" : "Search rules"} placeholder={kind === "mcp" ? "Search tools" : "Search rules"} value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
+                      </InputGroup>
+                    )}
+                    <div className="min-w-0 border">
+                      <SelectAllTools
+                        selected={visibleIndexes.filter((index) => picked.includes(index)).length}
+                        total={visibleIndexes.length}
+                        filtered={Boolean(needle)}
+                        disabled={busy}
+                        onChange={(checked) => setPicked((current) => {
+                          const rest = current.filter((index) => !visibleIndexes.includes(index));
+                          return checked ? [...rest, ...visibleIndexes] : rest;
+                        })}
+                      >
+                        <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{picked.length}/{allowed.length} selected</span>
+                      </SelectAllTools>
+                      <div className="flex max-h-64 flex-col gap-2 overflow-y-auto p-3">
+                        {visible.map(({ label, index }) => (
+                          <Field key={index} orientation="horizontal">
+                            <Checkbox
+                              id={`binding-rule-${index}`}
+                              checked={picked.includes(index)}
+                              disabled={busy}
+                              onCheckedChange={(checked) => setPicked((current) => checked === true ? [...current, index] : current.filter((item) => item !== index))}
+                            />
+                            <FieldContent className="min-w-0">
+                              <FieldLabel htmlFor={`binding-rule-${index}`} className="wrap-anywhere font-mono">{label}</FieldLabel>
+                            </FieldContent>
+                          </Field>
+                        ))}
+                        {visible.length === 0 && <p className="text-muted-foreground">No matches</p>}
+                      </div>
+                    </div>
                   </div>
                 )}
                 <FieldDescription>Later policy additions aren&apos;t included.</FieldDescription>
               </Field>
             )}
+            {tooLarge && <Alert variant="destructive"><AlertDescription>Policy is over 256 KB. Select fewer {kind === "mcp" ? "tools" : "rules"}.</AlertDescription></Alert>}
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           </FieldGroup>
           <DialogFooter>

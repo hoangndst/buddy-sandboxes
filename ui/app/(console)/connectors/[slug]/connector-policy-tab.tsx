@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwiseIcon, CaretDownIcon, CodeIcon, MagnifyingGlassIcon, TrashIcon } from "@phosphor-icons/react";
-import { AddToolRule, EffectBadge, RuleList, RulesEditor, ToolRuleList } from "@/components/connector-policy";
+import { AddToolRule, EffectBadge, RuleList, RulesEditor, SelectAllTools, ToolRuleList } from "@/components/connector-policy";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,9 +18,12 @@ import { toast } from "@/components/ui/toast";
 import { connectorSend, errorMessage } from "@/lib/connector-client";
 import {
   policyOf,
+  policyTooLarge,
   ruleError,
   setToolAllowed,
+  setToolsAllowed,
   toolAllowed,
+  toolNameError,
   type Connector,
   type ConnectorCatalogItem,
   type DiscoveredTool,
@@ -66,7 +69,8 @@ export function ConnectorPolicyTab({
 
   const path = `connectors/${encodeURIComponent(connector.slug)}`;
   const dirty = mcp ? JSON.stringify(tools) !== JSON.stringify(saved.allowedTools) : JSON.stringify(rules) !== JSON.stringify(saved.rules);
-  const invalid = !mcp && rules.some((rule) => ruleError(rule));
+  const tooLarge = dirty && policyTooLarge(mcp ? { allowedTools: tools } : { rules });
+  const invalid = tooLarge || (!mcp && rules.some((rule) => ruleError(rule)));
 
   async function discover() {
     setDiscovering(true);
@@ -114,6 +118,7 @@ export function ConnectorPolicyTab({
   const otherRules = tools.filter((rule) => !discoveredNames.has(rule.name) || rule.effect === "deny");
   const needle = query.trim().toLowerCase();
   const visible = (discovered ?? []).filter((tool) => !needle || `${tool.name} ${tool.description ?? ""}`.toLowerCase().includes(needle));
+  const selectable = visible.map((tool) => tool.name).filter((name) => !toolNameError(name) && !name.includes("*"));
   const allowedCount = (discovered ?? []).filter((tool) => toolAllowed(tools, tool.name)).length;
 
   const hasSuggestions = canManage && (mcp ? suggestedTools.length > 0 : suggestedRules.length > 0);
@@ -183,48 +188,56 @@ export function ConnectorPolicyTab({
             )}
             {discovered !== undefined && discovered.length > 0 && (
               <div className="flex min-w-0 flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <InputGroup className="w-full sm:max-w-xs">
-                    <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
-                    <InputGroupInput type="search" aria-label="Search tools" placeholder="Search tools" value={query} onChange={(event) => setQuery(event.target.value)} />
-                  </InputGroup>
-                  <span className="font-mono tabular-nums text-muted-foreground">{allowedCount}/{discovered.length} allowed</span>
+                <InputGroup className="w-full sm:max-w-xs">
+                  <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
+                  <InputGroupInput type="search" aria-label="Search tools" placeholder="Search tools" value={query} onChange={(event) => setQuery(event.target.value)} />
+                </InputGroup>
+                <div className="min-w-0 border">
+                  <SelectAllTools
+                    selected={selectable.filter((name) => toolAllowed(tools, name)).length}
+                    total={selectable.length}
+                    filtered={Boolean(needle)}
+                    disabled={saving}
+                    onChange={(checked) => setTools((current) => setToolsAllowed(current, selectable, checked))}
+                  >
+                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{allowedCount}/{discovered.length} allowed</span>
+                  </SelectAllTools>
+                  <ul className="flex max-h-[32rem] flex-col divide-y overflow-y-auto">
+                    {visible.map((tool) => {
+                      const id = `tool-${tool.name}`;
+                      const changed = Boolean(previous[tool.name] && previous[tool.name] !== tool.schemaDigest);
+                      const labels = hints(tool);
+                      return (
+                        <li key={tool.name} className="min-w-0 p-3">
+                          <Collapsible className="flex min-w-0 flex-col gap-2">
+                            <div className="flex min-w-0 items-start gap-2">
+                              <Field orientation="horizontal" className="min-w-0 flex-1">
+                                <Checkbox id={id} checked={toolAllowed(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolAllowed(current, tool.name, checked === true))} />
+                                <FieldContent className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <FieldLabel htmlFor={id} className="wrap-anywhere font-mono">{tool.name}</FieldLabel>
+                                    {suggestedNames.has(tool.name) && <Badge variant="secondary">Suggested</Badge>}
+                                    {changed && <Badge variant="warning">Schema changed</Badge>}
+                                  </div>
+                                  {tool.description && <FieldDescription className="line-clamp-2 wrap-anywhere">{tool.description}</FieldDescription>}
+                                  {labels.length > 0 && <span className="text-muted-foreground" title="Server-reported hints">{labels.join(", ")}</span>}
+                                </FieldContent>
+                              </Field>
+                              <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label={`Schema for ${tool.name}`} title="Schema" />}>
+                                <CodeIcon aria-hidden="true" />
+                              </CollapsibleTrigger>
+                            </div>
+                            <CollapsibleContent className="flex min-w-0 flex-col gap-2 pl-6">
+                              <p className="truncate font-mono text-muted-foreground" title={tool.schemaDigest}>SHA-256 {tool.schemaDigest}</p>
+                              {tool.inputSchema && <CodeBlock size="sm"><CodeBlockContent className="max-h-64">{JSON.stringify(tool.inputSchema, null, 2)}</CodeBlockContent></CodeBlock>}
+                            </CollapsibleContent>
+                          </Collapsible>
+                        </li>
+                      );
+                    })}
+                    {visible.length === 0 && <li className="p-3 text-muted-foreground">No matching tools</li>}
+                  </ul>
                 </div>
-                <ul className="flex max-h-[32rem] flex-col divide-y overflow-y-auto border">
-                  {visible.map((tool) => {
-                    const id = `tool-${tool.name}`;
-                    const changed = Boolean(previous[tool.name] && previous[tool.name] !== tool.schemaDigest);
-                    const labels = hints(tool);
-                    return (
-                      <li key={tool.name} className="min-w-0 p-3">
-                        <Collapsible className="flex min-w-0 flex-col gap-2">
-                          <div className="flex min-w-0 items-start gap-2">
-                            <Field orientation="horizontal" className="min-w-0 flex-1">
-                              <Checkbox id={id} checked={toolAllowed(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolAllowed(current, tool.name, checked === true))} />
-                              <FieldContent className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <FieldLabel htmlFor={id} className="wrap-anywhere font-mono">{tool.name}</FieldLabel>
-                                  {suggestedNames.has(tool.name) && <Badge variant="secondary">Suggested</Badge>}
-                                  {changed && <Badge variant="warning">Schema changed</Badge>}
-                                </div>
-                                {tool.description && <FieldDescription className="line-clamp-2 wrap-anywhere">{tool.description}</FieldDescription>}
-                                {labels.length > 0 && <span className="text-muted-foreground" title="Server-reported hints">{labels.join(", ")}</span>}
-                              </FieldContent>
-                            </Field>
-                            <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label={`Schema for ${tool.name}`} title="Schema" />}>
-                              <CodeIcon aria-hidden="true" />
-                            </CollapsibleTrigger>
-                          </div>
-                          <CollapsibleContent className="flex min-w-0 flex-col gap-2 pl-6">
-                            <p className="truncate font-mono text-muted-foreground" title={tool.schemaDigest}>SHA-256 {tool.schemaDigest}</p>
-                            {tool.inputSchema && <CodeBlock size="sm"><CodeBlockContent className="max-h-64">{JSON.stringify(tool.inputSchema, null, 2)}</CodeBlockContent></CodeBlock>}
-                          </CollapsibleContent>
-                        </Collapsible>
-                      </li>
-                    );
-                  })}
-                  {visible.length === 0 && <li className="p-3 text-muted-foreground">No matching tools</li>}
-                </ul>
               </div>
             )}
             {otherRules.length > 0 && (
@@ -249,6 +262,7 @@ export function ConnectorPolicyTab({
       </CardContent>
       {canManage && (
         <CardFooter className="flex-wrap justify-end gap-2">
+          {tooLarge && <p className="mr-auto text-destructive" role="alert">Policy is over 256 KB. Select fewer {mcp ? "tools" : "rules"}.</p>}
           {dirty && <Button type="button" variant="outline" disabled={saving} onClick={() => { setRules(saved.rules); setTools(saved.allowedTools); }}>Discard</Button>}
           <Button type="button" disabled={!dirty || saving || invalid} onClick={() => void save()}>
             {saving && <Spinner data-icon="inline-start" />}

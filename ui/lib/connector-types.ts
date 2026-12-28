@@ -328,6 +328,22 @@ export function setToolAllowed(rules: ToolRule[], name: string, allow: boolean):
   return toolAllowed(rest, name) ? [...rest, { name, effect: "deny" }] : rest;
 }
 
+export function setToolsAllowed(rules: ToolRule[], names: string[], allow: boolean): ToolRule[] {
+  const targets = new Set(names);
+  const rest = rules.filter((rule) => !targets.has(rule.name));
+  const added: ToolRule[] = [];
+  for (const name of targets) {
+    if (toolAllowed(rest, name) !== allow) added.push({ name, effect: allow ? "allow" : "deny" });
+  }
+  return [...rest, ...added];
+}
+
+export const connectorMaxBodyBytes = 256 * 1024;
+
+export function policyTooLarge(body: object) {
+  return new TextEncoder().encode(JSON.stringify(body)).length > connectorMaxBodyBytes;
+}
+
 export function policyOf(source: { kind?: string; rules?: ConnectorRule[] | null; allowedTools?: ToolRule[] | null }): ConnectorPolicy {
   return {
     rules: (source.rules ?? []).map((rule) => ({ ...rule, methods: [...(rule.methods ?? [])] })),

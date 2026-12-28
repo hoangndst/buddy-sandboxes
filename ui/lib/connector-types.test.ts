@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
@@ -52,4 +52,16 @@ test("validates optional icons and maps OAuth callback reasons", () => {
   const reasons = ["access_denied", "missing_code", "token_exchange_failed", "token_save_failed"].map(oauthReasonMessage);
   assert.equal(new Set(reasons).size, 4);
   assert.ok(!reasons.includes(oauthReasonMessage(null)));
+});
+
+test("bulk tool selection only changes the given tools", () => {
+  const rules = [{ name: "keep", effect: "allow" }, { name: "get_*", effect: "allow" }];
+  const on = setToolsAllowed(rules, ["get_user", "list"], true);
+  assert.deepEqual(on, [...rules, { name: "list", effect: "allow" }]);
+  const off = setToolsAllowed(on, ["get_user", "list"], false);
+  assert.deepEqual(off, [...rules, { name: "get_user", effect: "deny" }]);
+  assert.deepEqual(setToolsAllowed(off, ["get_user"], true), rules);
+  const many = Array.from({ length: 331 }, (_, i) => ({ name: `vercel_tool_${i}`, effect: "allow" }));
+  assert.equal(policyTooLarge({ allowedTools: many }), false);
+  assert.equal(policyTooLarge({ allowedTools: Array(10000).fill(many[0]) }), true);
 });

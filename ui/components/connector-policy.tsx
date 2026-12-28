@@ -5,6 +5,7 @@ import { PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { OptionSelect } from "@/components/connector-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,27 @@ const effectOptions = [{ value: "allow", label: "Allow" }, { value: "deny", labe
 
 export function EffectBadge({ effect }: { effect: string }) {
   return <Badge variant={effect === "allow" ? "success" : "destructive"}>{effect === "allow" ? "Allow" : "Deny"}</Badge>;
+}
+
+export function SelectAllTools({ selected, total, filtered, disabled, onChange, children }: {
+  selected: number;
+  total: number;
+  filtered?: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  children?: React.ReactNode;
+}) {
+  const id = useId();
+  const all = total > 0 && selected === total;
+  return (
+    <div className="flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2">
+      <Field orientation="horizontal" className="w-auto">
+        <Checkbox id={id} checked={all} indeterminate={selected > 0 && !all} disabled={disabled || total === 0} onCheckedChange={() => onChange(!all)} />
+        <FieldLabel htmlFor={id}>{filtered ? "Select all matching" : "Select all"}</FieldLabel>
+      </Field>
+      {children}
+    </div>
+  );
 }
 
 export function RuleList({ rules }: { rules: ConnectorRule[] }) {
