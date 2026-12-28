@@ -415,6 +415,7 @@ func main() {
 		GitBrokerHandler:         gitCredentialHandler,
 		BrokerCapabilities:       brokerCapabilities,
 		ConnectorStore:           newConnectorStoreAdapter(connectorStore),
+		ConnectorOAuthStore:      connectorStore,
 		ConnectorCapabilities:    connectorStore,
 		ConnectorsRequireCatalog: gateway.LoadConnectorsRequireCatalogFromEnv(),
 		OAuthCallbackURL:         strings.TrimSpace(os.Getenv("OAUTH_CALLBACK_URL")),
