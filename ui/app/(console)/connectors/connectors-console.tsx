@@ -38,7 +38,17 @@ function ConnectAction({ item, count, size }: { item: ConnectorCatalogItem; coun
   );
 }
 
-function CatalogDetailDialog({ item, connected, canManage, onClose }: { item: ConnectorCatalogItem; connected: Connector[]; canManage: boolean; onClose: () => void }) {
+function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { item: ConnectorCatalogItem; connected: Connector[]; canManage: boolean; onClose: () => void }) {
+  const [detail, setDetail] = useState<ConnectorCatalogItem>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void connectorGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(listed.slug)}`, controller.signal)
+      .then((next) => { if (!controller.signal.aborted) setDetail(next); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [listed.slug]);
+  const item = detail?.slug === listed.slug ? detail : listed;
+  const skills = (Array.isArray(item.discoveredSkills) ? item.discoveredSkills : []).filter((skill) => skill?.name);
   const rows: [string, React.ReactNode][] = [
     ["Slug", <span key="slug" className="font-mono">{item.slug}</span>],
     ["Kind", kindLabel(item.kind)],
@@ -85,6 +95,19 @@ function CatalogDetailDialog({ item, connected, canManage, onClose }: { item: Co
         )}
         {item.kind !== "mcp" && rules.length > 0 && (
           <div className="flex flex-col gap-2"><p className="font-medium">Suggested rules</p><RuleList rules={rules} /></div>
+        )}
+        {skills.length > 0 && (
+          <div className="flex min-w-0 flex-col gap-2">
+            <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal text-muted-foreground">{skills.length}</span></p>
+            <ul className="flex max-h-60 flex-col divide-y overflow-y-auto border">
+              {skills.map((skill) => (
+                <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
+                  <span className="wrap-anywhere font-mono">{skill.name}</span>
+                  {skill.description && <span className="wrap-anywhere text-muted-foreground">{skill.description}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {connected.length > 0 && (
           <div className="flex flex-col gap-2">

@@ -22,7 +22,7 @@ import {
   authTypeLabel,
   catalogAuthTypes,
   catalogKinds,
-  iconKeyPattern,
+  iconError,
   kindLabel,
   ruleError,
   shortSha,
@@ -93,8 +93,7 @@ export function CatalogEditorSheet({
     const iconUrl = draft.iconUrl.trim();
     const invalid =
       (!item && !slugPattern.test(draft.slug.trim()) && "Use a lowercase slug with letters, numbers, and hyphens.") ||
-      (iconKey && !iconKeyPattern.test(iconKey) && "Icon key can use lowercase letters, numbers, hyphens, and underscores.") ||
-      (iconUrl && !iconUrl.startsWith("https://") && "Icon URL must use https://.") ||
+      iconError(iconKey, iconUrl) ||
       draft.suggestedRules.map(ruleError).find(Boolean) ||
       draft.suggestedAllowedTools.map((rule) => toolNameError(rule.name)).find(Boolean);
     if (invalid) {
@@ -196,7 +195,7 @@ export function CatalogEditorSheet({
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="catalog-auth">Auth type</FieldLabel>
-                  <OptionSelect id="catalog-auth" value={draft.defaultAuthType} disabled={busy} options={catalogAuthTypes.map((value) => ({ value, label: authTypeLabel(value) }))} onChange={(defaultAuthType) => set({ defaultAuthType })} />
+                  <OptionSelect id="catalog-auth" value={draft.defaultAuthType} disabled={busy} options={(item?.defaultAuthType === "oauth2" ? [...catalogAuthTypes, "oauth2"] : catalogAuthTypes).map((value) => ({ value, label: authTypeLabel(value) }))} onChange={(defaultAuthType) => set({ defaultAuthType })} />
                 </Field>
                 {draft.defaultAuthType === "header" && (
                   <Field>
@@ -271,6 +270,8 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
   const [commitSha, setCommitSha] = useState("");
   const [category, setCategory] = useState("");
   const [subpath, setSubpath] = useState("");
+  const [iconKey, setIconKey] = useState("");
+  const [iconUrl, setIconUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<PluginImportResult>();
@@ -280,6 +281,11 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
     const sha = commitSha.trim().toLowerCase();
     if (!slugPattern.test(slug.trim())) return setError("Use a lowercase slug with letters, numbers, and hyphens.");
     if (pin === "sha" && !/^[0-9a-f]{40}$/.test(sha)) return setError("Commit SHA must be 40 hex characters.");
+    const key = iconKey.trim();
+    const url = iconUrl.trim();
+    const invalidIcon = iconError(key, url);
+    if (invalidIcon) return setError(invalidIcon);
+    const icon = { ...(key ? { iconKey: key } : {}), ...(url ? { iconUrl: url } : {}) };
     setBusy(true);
     setError("");
     try {
@@ -289,10 +295,20 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
         ...(pin === "sha" ? { commitSha: sha } : { ref: gitRef.trim() }),
         ...(category.trim() ? { category: category.trim() } : {}),
         ...(subpath.trim() ? { subpath: subpath.trim() } : {}),
+        ...icon,
       });
+      let result = body;
+      if (body && ((key && body.item.iconKey !== key) || (url && body.item.iconUrl !== url))) {
+        try {
+          const item = await connectorSend<ConnectorCatalogItem>(`admin/connector-catalog/${encodeURIComponent(body.item.slug)}`, "PATCH", icon);
+          if (item) result = { ...body, item };
+        } catch (cause) {
+          toast.add({ title: "Icon was not saved", description: errorMessage(cause), type: "error" });
+        }
+      }
       toast.add({ title: "Plugin imported", type: "success" });
       onSaved();
-      if (body) setResult(body);
+      if (result) setResult(result);
       else onOpenChange(false);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -344,6 +360,15 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
                 <Field>
                   <FieldLabel htmlFor="import-category">Category (optional)</FieldLabel>
                   <Input id="import-category" value={category} disabled={busy} placeholder="cloud" onChange={(event) => setCategory(event.target.value)} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="import-icon-key">Icon key (optional)</FieldLabel>
+                  <Input id="import-icon-key" className="font-mono" list="import-icon-keys" autoComplete="off" value={iconKey} disabled={busy} placeholder="Auto" onChange={(event) => { setIconKey(event.target.value); setError(""); }} />
+                  <datalist id="import-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="import-icon-url">Icon URL (optional)</FieldLabel>
+                  <Input id="import-icon-url" className="font-mono" autoComplete="off" value={iconUrl} disabled={busy} placeholder="https://example.com/icon.png" onChange={(event) => { setIconUrl(event.target.value); setError(""); }} />
                 </Field>
               </div>
               {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon } from "@/components/connector-icon";
-import { blankOAuthClient, OAuthClientFields, type OAuthClientDraft } from "@/components/connector-oauth";
+import { blankOAuthClient, OAuthAdvanced, type OAuthClientDraft } from "@/components/connector-oauth";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -105,7 +105,8 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
   const [queryParam, setQueryParam] = useState(template?.defaultQueryParam ?? "");
   const [username, setUsername] = useState("");
   const [oauthClient, setOAuthClient] = useState<OAuthClientDraft>(blankOAuthClient);
-  const [showClient, setShowClient] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [pendingSlug, setPendingSlug] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState(false);
@@ -122,7 +123,11 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
   const rate = rateLimit.trim() ? Number(rateLimit) : 0;
   const rateError = Number.isInteger(rate) && rate >= 0 ? "" : "Enter a whole number of 0 or more.";
   const startsOAuth = oauth && !(useExisting && existing?.oauthStatus === "connected");
-  const submitLabel = startsOAuth ? "Create and authorize" : "Create connector";
+  const locked = busy || Boolean(pendingSlug);
+  const submitLabel = pendingSlug ? "Authorize" : startsOAuth ? "Create and authorize" : "Create connector";
+  const busyLabel = pendingSlug ? "Authorizing…" : "Creating…";
+  const cancelHref = pendingSlug ? connectorHref(pendingSlug) : "/connectors";
+  const cancelLabel = pendingSlug ? "Skip" : "Cancel";
 
   function changeKind(next: string) {
     setKind(next);
@@ -136,6 +141,18 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
     event.preventDefault();
     setSubmitted(true);
     if (busy) return;
+    if (pendingSlug) {
+      if (!oauthClient.clientId.trim()) return setAdvanced(true);
+      setBusy(true);
+      setError("");
+      try {
+        await startOAuth(pendingSlug, oauthClient);
+      } catch (cause) {
+        setError(oauthErrorMessage(cause));
+        setBusy(false);
+      }
+      return;
+    }
     if (slugError || urlError || rateError) return setError("");
     setBusy(true);
     setError("");
@@ -185,11 +202,13 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           return;
         } catch (cause) {
           if (needsOAuthClient(cause)) {
-            router.push(`${href}?oauth=client`);
-          } else {
-            toast.add({ title: "Connector created, OAuth failed", description: oauthErrorMessage(cause), type: "error" });
-            router.push(href);
+            setPendingSlug(connectorSlug);
+            setAdvanced(true);
+            setBusy(false);
+            return;
           }
+          toast.add({ title: "Connector created, OAuth failed", description: oauthErrorMessage(cause), type: "error" });
+          router.push(href);
           onDone();
           return;
         }
@@ -221,20 +240,20 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="connector-name">Display name</FieldLabel>
-              <Input id="connector-name" autoComplete="off" value={displayName} disabled={busy} placeholder="Linear" onChange={(event) => setDisplayName(event.target.value)} />
+              <Input id="connector-name" autoComplete="off" value={displayName} disabled={locked} placeholder="Linear" onChange={(event) => setDisplayName(event.target.value)} />
             </Field>
             <Field data-invalid={submitted && slugError ? true : undefined}>
               <FieldLabel htmlFor="connector-slug">Slug</FieldLabel>
-              <Input id="connector-slug" autoComplete="off" className="font-mono" required value={slug} disabled={busy} placeholder="linear" aria-invalid={submitted && slugError ? true : undefined} onChange={(event) => setSlug(event.target.value)} />
+              <Input id="connector-slug" autoComplete="off" className="font-mono" required value={slug} disabled={locked} placeholder="linear" aria-invalid={submitted && slugError ? true : undefined} onChange={(event) => setSlug(event.target.value)} />
               {submitted && slugError && <FieldError>{slugError}</FieldError>}
             </Field>
             <Field data-disabled={template ? true : undefined}>
               <FieldLabel htmlFor="connector-kind">Kind</FieldLabel>
-              <OptionSelect id="connector-kind" value={kind} disabled={busy || Boolean(template)} options={connectorKinds.map((value) => ({ value, label: kindLabel(value) }))} onChange={changeKind} />
+              <OptionSelect id="connector-kind" value={kind} disabled={locked || Boolean(template)} options={connectorKinds.map((value) => ({ value, label: kindLabel(value) }))} onChange={changeKind} />
             </Field>
             <Field data-invalid={submitted && rateError ? true : undefined}>
               <FieldLabel htmlFor="connector-rate">Rate limit (req/s)</FieldLabel>
-              <Input id="connector-rate" type="number" min="0" step="1" inputMode="numeric" value={rateLimit} disabled={busy} placeholder="Default" aria-invalid={submitted && rateError ? true : undefined} onChange={(event) => setRateLimit(event.target.value)} />
+              <Input id="connector-rate" type="number" min="0" step="1" inputMode="numeric" value={rateLimit} disabled={locked} placeholder="Default" aria-invalid={submitted && rateError ? true : undefined} onChange={(event) => setRateLimit(event.target.value)} />
               {submitted && rateError && <FieldError>{rateError}</FieldError>}
             </Field>
           </div>
@@ -246,7 +265,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
               className="font-mono"
               required
               value={upstreamUrl}
-              disabled={busy}
+              disabled={locked}
               placeholder={kind === "mcp" ? "https://mcp.example.com/mcp" : kind === "git" ? "https://github.com" : "https://api.example.com"}
               aria-invalid={submitted && urlError ? true : undefined}
               onChange={(event) => setUpstreamUrl(event.target.value)}
@@ -255,7 +274,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           </Field>
           <Field>
             <FieldLabel htmlFor="connector-description">Description</FieldLabel>
-            <Textarea id="connector-description" value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
+            <Textarea id="connector-description" value={description} disabled={locked} onChange={(event) => setDescription(event.target.value)} />
           </Field>
         </FieldSet>
 
@@ -270,7 +289,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
                 <OptionSelect
                   id="connector-credential"
                   value={existing?.id ?? NEW}
-                  disabled={busy}
+                  disabled={locked}
                   options={[{ value: NEW, label: "New credential" }, ...reusable.map((item) => ({ value: item.id, label: `${item.name} (${authTypeLabel(item.authType)})` }))]}
                   onChange={setCredentialId}
                 />
@@ -279,7 +298,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
             {!useExisting && (
               <Field>
                 <FieldLabel htmlFor="connector-auth">Auth type</FieldLabel>
-                <OptionSelect id="connector-auth" value={authType} disabled={busy} options={(kind === "mcp" ? credentialAuthTypes : staticAuthTypes).map((value) => ({ value, label: authTypeLabel(value) }))} onChange={setAuthType} />
+                <OptionSelect id="connector-auth" value={authType} disabled={locked} options={(kind === "mcp" ? credentialAuthTypes : staticAuthTypes).map((value) => ({ value, label: authTypeLabel(value) }))} onChange={setAuthType} />
               </Field>
             )}
           </div>
@@ -287,39 +306,35 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
             <>
               <Field>
                 <FieldLabel htmlFor="connector-cred-name">Credential name</FieldLabel>
-                <Input id="connector-cred-name" autoComplete="off" value={credName ?? suggestedCredential} disabled={busy} placeholder={suggestedCredential || "linear-key"} onChange={(event) => setCredName(event.target.value)} />
+                <Input id="connector-cred-name" autoComplete="off" value={credName ?? suggestedCredential} disabled={locked} placeholder={suggestedCredential || "linear-key"} onChange={(event) => setCredName(event.target.value)} />
               </Field>
               {authType === "header" && (
                 <Field>
                   <FieldLabel htmlFor="connector-header">Header name</FieldLabel>
-                  <Input id="connector-header" className="font-mono" required value={headerName} disabled={busy} placeholder="X-API-Key" onChange={(event) => setHeaderName(event.target.value)} />
+                  <Input id="connector-header" className="font-mono" required value={headerName} disabled={locked} placeholder="X-API-Key" onChange={(event) => setHeaderName(event.target.value)} />
                 </Field>
               )}
               {authType === "query" && (
                 <Field>
                   <FieldLabel htmlFor="connector-query">Query parameter</FieldLabel>
-                  <Input id="connector-query" className="font-mono" required value={queryParam} disabled={busy} placeholder="api_key" onChange={(event) => setQueryParam(event.target.value)} />
+                  <Input id="connector-query" className="font-mono" required value={queryParam} disabled={locked} placeholder="api_key" onChange={(event) => setQueryParam(event.target.value)} />
                 </Field>
               )}
               {authType === "basic" && (
                 <Field>
                   <FieldLabel htmlFor="connector-user">Username</FieldLabel>
-                  <Input id="connector-user" autoComplete="off" required value={username} disabled={busy} onChange={(event) => setUsername(event.target.value)} />
+                  <Input id="connector-user" autoComplete="off" required value={username} disabled={locked} onChange={(event) => setUsername(event.target.value)} />
                 </Field>
               )}
               {!oauth && (
                 <Field>
                   <FieldLabel htmlFor="connector-secret">Secret</FieldLabel>
-                  <Input id="connector-secret" type="password" autoComplete="new-password" required value={secret} disabled={busy} onChange={(event) => setSecret(event.target.value)} />
+                  <Input id="connector-secret" type="password" autoComplete="new-password" required value={secret} disabled={locked} onChange={(event) => setSecret(event.target.value)} />
                 </Field>
               )}
             </>
           )}
-          {startsOAuth && (showClient ? (
-            <OAuthClientFields value={oauthClient} onChange={setOAuthClient} disabled={busy} />
-          ) : (
-            <Button type="button" variant="outline" size="sm" className="self-start" disabled={busy} onClick={() => setShowClient(true)}>Custom OAuth client</Button>
-          ))}
+          {startsOAuth && <OAuthAdvanced value={oauthClient} onChange={setOAuthClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={Boolean(pendingSlug)} />}
         </FieldSet>
       </FieldGroup>
 
@@ -345,7 +360,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
                 <Separator />
                 <Field orientation="horizontal">
                   <FieldLabel htmlFor="connector-enabled">Enabled</FieldLabel>
-                  <Switch id="connector-enabled" checked={enabled} disabled={busy} onCheckedChange={setEnabled} />
+                  <Switch id="connector-enabled" checked={enabled} disabled={locked} onCheckedChange={setEnabled} />
                 </Field>
               </>
             )}
@@ -354,9 +369,9 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           <CardFooter className="hidden flex-col gap-2 xl:flex">
             <Button type="submit" className="w-full" disabled={busy || !slug.trim()}>
               {busy && <Spinner data-icon="inline-start" />}
-              {busy ? "Creating…" : submitLabel}
+              {busy ? busyLabel : submitLabel}
             </Button>
-            <Button className="w-full" variant="outline" nativeButton={false} render={<Link href="/connectors" />}>Cancel</Button>
+            <Button className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>{cancelLabel}</Button>
           </CardFooter>
         </Card>
       </div>
@@ -364,9 +379,9 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
         <div className="flex gap-2">
           <Button type="submit" className="flex-1" disabled={busy || !slug.trim()}>
             {busy && <Spinner data-icon="inline-start" />}
-            {busy ? "Creating…" : submitLabel}
+            {busy ? busyLabel : submitLabel}
           </Button>
-          <Button variant="outline" nativeButton={false} render={<Link href="/connectors" />}>Cancel</Button>
+          <Button variant="outline" nativeButton={false} render={<Link href={cancelHref} />}>{cancelLabel}</Button>
         </div>
       </div>
     </form>

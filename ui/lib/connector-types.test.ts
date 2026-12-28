@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
@@ -42,4 +42,14 @@ test("suggests unused connector slugs and credential names", () => {
   assert.equal(defaultCredentialName("cloudflare-2", false, ["cloudflare-key"], "cloudflare"), "cloudflare-key-2");
   assert.equal(defaultCredentialName("cloudflare-2", true, ["cloudflare-oauth"], "cloudflare"), "cloudflare-oauth-2");
   assert.equal(defaultCredentialName("staging", false, ["staging-key"], "cloudflare"), "staging-key-2");
+});
+
+test("validates optional icons and maps OAuth callback reasons", () => {
+  assert.equal(iconError("", ""), "");
+  assert.equal(iconError("github", "https://example.com/icon.png"), "");
+  assert.notEqual(iconError("Git Hub", ""), "");
+  assert.notEqual(iconError("", "http://example.com/icon.png"), "");
+  const reasons = ["access_denied", "missing_code", "token_exchange_failed", "token_save_failed"].map(oauthReasonMessage);
+  assert.equal(new Set(reasons).size, 4);
+  assert.ok(!reasons.includes(oauthReasonMessage(null)));
 });

@@ -1,6 +1,6 @@
 export type ConnectorKind = "http" | "mcp" | "git";
 export type CatalogKind = "http" | "mcp";
-export type ConnectorAuthType = "none" | "bearer" | "header" | "query" | "basic" | "path_token";
+export type ConnectorAuthType = "none" | "bearer" | "header" | "query" | "basic" | "path_token" | "oauth2";
 export type CredentialAuthType = "bearer" | "header" | "query" | "basic" | "path_token" | "oauth2";
 export type OAuthStatus = "pending" | "connected" | "expired" | "disconnected";
 export type RuleEffect = "allow" | "deny";
@@ -26,6 +26,11 @@ export type CatalogPlugin = {
   importedAt?: string;
 };
 
+export type CatalogSkill = {
+  name: string;
+  description?: string;
+};
+
 export type ConnectorCatalogItem = {
   id: string;
   slug: string;
@@ -42,6 +47,7 @@ export type ConnectorCatalogItem = {
   suggestedRules?: ConnectorRule[] | null;
   suggestedAllowedTools?: ToolRule[] | null;
   plugin?: CatalogPlugin;
+  discoveredSkills?: CatalogSkill[] | null;
   enabled: boolean;
   builtIn: boolean;
   createdAt: string;
@@ -176,6 +182,12 @@ export const credentialAuthTypes: CredentialAuthType[] = [...staticAuthTypes, "o
 export const catalogAuthTypes: ConnectorAuthType[] = ["none", "bearer", "header", "query", "basic", "path_token"];
 
 export const bindingTargetTypes: BindingTargetType[] = ["agent", "thread", "task", "sandbox"];
+
+export function iconError(iconKey: string, iconUrl: string) {
+  if (iconKey && !iconKeyPattern.test(iconKey)) return "Icon key can use lowercase letters, numbers, hyphens, and underscores.";
+  if (iconUrl && !iconUrl.startsWith("https://")) return "Icon URL must use https://.";
+  return "";
+}
 
 export function connectorLabel(connector: Pick<Connector, "displayName" | "slug">) {
   return connector.displayName?.trim() || connector.slug;

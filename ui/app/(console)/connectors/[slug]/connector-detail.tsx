@@ -142,7 +142,6 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const [error, setError] = useState("");
   const [tab, setTab] = useState("policy");
   const [oauthError, setOAuthError] = useState("");
-  const [promptClient, setPromptClient] = useState(false);
   const [setup, setSetup] = useState(false);
   const [editing, setEditing] = useState(false);
   const [binding, setBinding] = useState(false);
@@ -177,8 +176,6 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             toast.add({ title: "OAuth connected", type: "success" });
           } else if (oauth === "error") {
             setOAuthError(oauthReasonMessage(params.get("reason")));
-          } else if (oauth === "client") {
-            setPromptClient(true);
           } else if (params.get("setup")) {
             setSetup(true);
           }
@@ -263,7 +260,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
     ["Credential", <Link key="c" className="hover:underline" href="/credentials?tab=connectors">{credential.name}</Link>],
     ["Auth", authTypeLabel(credential.authType)],
     ...(credentialDetail(credential) ? [[credential.authType === "header" ? "Header" : credential.authType === "query" ? "Query parameter" : "Username", <span key="d" className="font-mono">{credentialDetail(credential)}</span>] as [string, React.ReactNode]] : []),
-    ...(oauth && credential.oauthExpiresAt ? [["Expires", <RelativeTime key="e" value={credential.oauthExpiresAt} />] as [string, React.ReactNode]] : []),
+    ...(oauth && credential.oauthExpiresAt ? [[credential.oauthStatus === "expired" ? "Expired" : "Expires", <RelativeTime key="e" value={credential.oauthExpiresAt} />] as [string, React.ReactNode]] : []),
     ...(oauth && credential.oauthScope ? [["Scope", <span key="s" className="font-mono">{credential.oauthScope}</span>] as [string, React.ReactNode]] : []),
     ["Last used", credential.lastUsedAt ? <RelativeTime key="u" value={credential.lastUsedAt} /> : "Never"],
   ] : [["Credential", <span key="c" className="font-mono">{connector.credentialId || "-"}</span>]];
@@ -296,7 +293,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
         </div>
         {canManageNamespace && (
           <div className="flex flex-wrap gap-2">
-            {oauth && credential && <OAuthActions connector={connector} credential={credential} promptClient={promptClient} onChanged={() => refresh()} />}
+            {oauth && credential && <OAuthActions connector={connector} credential={credential} onChanged={() => refresh()} />}
             <Button onClick={() => setEditing(true)}><PencilSimpleIcon data-icon="inline-start" aria-hidden="true" />Edit</Button>
           </div>
         )}

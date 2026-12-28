@@ -41,7 +41,7 @@ export async function connectorSend<T>(path: string, method: string, body?: obje
 export function oauthUnavailable(cause: unknown) {
   const status = errorStatus(cause);
   const message = errorMessage(cause);
-  return status === 405 || (status === 404 && /route not found|^404 page not found/i.test(message)) || /invalid authType "oauth2"/.test(message);
+  return status === 405 || (status === 404 && /route not found|^404 page not found/i.test(message)) || (status === 503 && /OAuth (callback URL is not configured|store unavailable)/.test(message)) || /invalid authType "oauth2"/.test(message);
 }
 
 export function oauthErrorMessage(cause: unknown) {

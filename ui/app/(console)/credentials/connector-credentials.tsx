@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
+import { OAuthDialog } from "@/components/connector-oauth";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { RelativeTime } from "@/components/local-time";
@@ -28,7 +28,6 @@ type Draft = { name: string; authType: string; headerName: string; queryParam: s
 const blank: Draft = { name: "", authType: "bearer", headerName: "", queryParam: "", username: "", value: "" };
 
 export function ConnectorCredentials({ canManageNamespace }: { canManageNamespace: boolean }) {
-  const router = useRouter();
   const [items, setItems] = useState<ConnectorCredential[]>();
   const [search, setSearch] = useState("");
   const [connectors, setConnectors] = useState<Connector[]>([]);
@@ -41,6 +40,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   const [target, setTarget] = useState<ConnectorCredential>();
   const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState<ConnectorCredential>();
+  const [authorizing, setAuthorizing] = useState<{ slug: string; title: string; required: boolean }>();
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const [body, connectorBody] = await Promise.all([
@@ -122,13 +122,13 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
     }
   }
 
-  async function connect(connector: Connector) {
+  async function connect(connector: Connector, title: string) {
     setBusy(true);
     try {
       await startOAuth(connector.slug);
     } catch (cause) {
       setBusy(false);
-      if (needsOAuthClient(cause)) router.push(`${connectorHref(connector.slug)}?oauth=client`);
+      if (needsOAuthClient(cause)) setAuthorizing({ slug: connector.slug, title, required: true });
       else toast.add({ title: "Could not start OAuth", description: oauthErrorMessage(cause), type: "error" });
     }
   }
@@ -196,11 +196,24 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                 const isOAuth = item.authType === "oauth2";
                 const oauthTarget = users.find((connector) => connector.kind === "mcp" && connector.enabled);
                 const detail = credentialDetail(item);
+                const linked = isOAuth && (item.oauthStatus === "connected" || item.oauthStatus === "expired");
+                const connectLabel = linked ? "Reconnect" : "Connect";
                 return (
                   <TableRow key={item.id}>
                     <TableCell className="min-w-0 whitespace-normal">
                       <span className="block truncate" title={item.name}>{item.name}</span>
                       {(isOAuth ? item.oauthScope : detail) && <span className="block truncate font-mono text-muted-foreground" title={isOAuth ? item.oauthScope : detail}>{isOAuth ? item.oauthScope : detail}</span>}
+                      {isOAuth && item.oauthExpiresAt && (
+                        <span className="block truncate text-muted-foreground @[40rem]:hidden">
+                          {item.oauthStatus === "expired" ? "Expired " : "Expires "}<RelativeTime value={item.oauthExpiresAt} />
+                        </span>
+                      )}
+                      {canManageNamespace && isOAuth && (oauthTarget || linked) && (
+                        <span className="mt-2 flex flex-wrap gap-2">
+                          {oauthTarget && <Button variant="outline" size="xs" disabled={busy} onClick={() => void connect(oauthTarget, connectLabel)}>{connectLabel}</Button>}
+                          {linked && <Button variant="outline" size="xs" disabled={busy} onClick={() => setDisconnecting(item)}>Disconnect</Button>}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <span className="flex flex-col items-start gap-1">
@@ -225,10 +238,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                             <DropdownMenuGroup>
                               <DropdownMenuItem onClick={() => startEdit(item)}>{isOAuth ? "Rename" : "Edit"}</DropdownMenuItem>
                               {isOAuth && oauthTarget && (
-                                <DropdownMenuItem onClick={() => void connect(oauthTarget)}>{item.oauthStatus === "connected" || item.oauthStatus === "expired" ? "Reconnect" : "Connect"}</DropdownMenuItem>
-                              )}
-                              {isOAuth && (item.oauthStatus === "connected" || item.oauthStatus === "expired") && (
-                                <DropdownMenuItem onClick={() => setDisconnecting(item)}>Disconnect</DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => setAuthorizing({ slug: oauthTarget.slug, title: connectLabel, required: false })}>Advanced OAuth</DropdownMenuItem>
                               )}
                             </DropdownMenuGroup>
                             <DropdownMenuSeparator />
@@ -299,6 +309,8 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
           </form>
         </DialogContent>
       </Dialog>
+
+      {authorizing && <OAuthDialog slug={authorizing.slug} title={authorizing.title} requireClient={authorizing.required} onClose={() => setAuthorizing(undefined)} />}
 
       <AlertDialog open={Boolean(disconnecting)} onOpenChange={(next) => { if (!next && !busy) setDisconnecting(undefined); }}>
         <AlertDialogContent>
