@@ -1037,6 +1037,12 @@ type CatalogPluginPointer struct {
 	ImportedAt *time.Time `json:"importedAt,omitempty"`
 }
 
+// CatalogSkillSummary exposes read-only metadata for a skill bundled inside a catalog plugin.
+type CatalogSkillSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 // ConnectorCatalogItem represents a platform-wide connector template containing zero secrets.
 type ConnectorCatalogItem struct {
 	ID                    string                     `json:"id"`
@@ -1054,6 +1060,7 @@ type ConnectorCatalogItem struct {
 	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
 	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
 	Plugin                *CatalogPluginPointer      `json:"plugin,omitempty"`
+	DiscoveredSkills      []CatalogSkillSummary      `json:"discoveredSkills,omitempty"`
 	Enabled               bool                       `json:"enabled"`
 	BuiltIn               bool                       `json:"builtIn"`
 	CreatedAt             time.Time                  `json:"createdAt"`
@@ -1105,6 +1112,8 @@ type UpdateConnectorCatalogRequest struct {
 type ImportConnectorPluginRequest struct {
 	Slug      string `json:"slug"`
 	Category  string `json:"category,omitempty"`
+	IconKey   string `json:"iconKey,omitempty"`
+	IconURL   string `json:"iconUrl,omitempty"`
 	RepoURL   string `json:"repoUrl"`
 	CommitSHA string `json:"commitSha,omitempty"`
 	Ref       string `json:"ref,omitempty"`

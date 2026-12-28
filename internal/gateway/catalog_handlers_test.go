@@ -426,3 +426,9 @@ func TestCatalogIconKeyAndIconURLValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestValidCatalogAuthTypeAllowsOAuth2(t *testing.T) {
+	if !validCatalogAuthType("oauth2") {
+		t.Fatal("expected validCatalogAuthType(\"oauth2\") to return true")
+	}
+}
