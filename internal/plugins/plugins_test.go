@@ -840,4 +840,24 @@ func TestParsePluginArchiveManifestMCPPointerAndServerURLFallback(t *testing.T) 
 	if len(parsedAG.MCPServers) != 1 || parsedAG.MCPServers[0].URL != "https://mcp.supabase.com/mcp" {
 		t.Fatalf("expected serverUrl fallback to parse, got %+v", parsedAG.MCPServers)
 	}
+
+	// Case 3: standard root plugin.json ignores custom mcpServers pointer and uses root mcp.json.
+	stdTar := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "std/plugin.json", content: `{"name":"std","mcpServers":"./custom/mcp.json"}`},
+		{name: "std/custom/mcp.json", content: `{"mcpServers":{"custom":{"type":"streamable-http","url":"https://custom.example/mcp"}}}`},
+		{name: "std/mcp.json", content: `{"mcpServers":{"root":{"type":"streamable-http","url":"https://root.example/mcp"}}}`},
+	})
+	parsedStd, err := ParsePluginArchive(stdTar, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive standard root plugin.json: %v", err)
+	}
+	if len(parsedStd.MCPServers) != 1 || parsedStd.MCPServers[0].Name != "root" {
+		t.Fatalf("expected standard root plugin.json to use root mcp.json, got %+v", parsedStd.MCPServers)
+	}
 }

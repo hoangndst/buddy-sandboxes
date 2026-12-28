@@ -487,14 +487,14 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		}
 	}
 
-	manifest, hasManifest, err := parseManifestFromScoped(scoped)
+	manifest, manifestPath, hasManifest, err := parseManifestFromScoped(scoped)
 	if err != nil {
 		return nil, err
 	}
 
 	var mcpServers []MCPServerDefinition
 	var skippedMCP []string
-	if mcpBytes, hasMCP := resolvePluginMCPConfig(scoped, manifest); hasMCP {
+	if mcpBytes, hasMCP := resolvePluginMCPConfig(scoped, manifest, manifestPath); hasMCP {
 		servers, skippedStdio, err := parseMCPJSON(mcpBytes)
 		if err != nil {
 			return nil, err
@@ -551,20 +551,20 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 	}, nil
 }
 
-func parseManifestFromScoped(scoped map[string][]byte) (PluginManifest, bool, error) {
+func parseManifestFromScoped(scoped map[string][]byte) (PluginManifest, string, bool, error) {
 	manifestBytes, manifestPath, hasManifest := findFirstMatchingFile(scoped, pluginManifestPaths)
 	if !hasManifest {
-		return PluginManifest{}, false, nil
+		return PluginManifest{}, "", false, nil
 	}
 	var manifest PluginManifest
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		return PluginManifest{}, false, fmt.Errorf("parse %s: %w", manifestPath, err)
+		return PluginManifest{}, "", false, fmt.Errorf("parse %s: %w", manifestPath, err)
 	}
 	manifest.Name = strings.TrimSpace(manifest.Name)
 	manifest.Version = strings.TrimSpace(manifest.Version)
 	manifest.Description = strings.TrimSpace(manifest.Description)
 	if manifest.Name == "" {
-		return PluginManifest{}, false, fmt.Errorf("%s: name is required", manifestPath)
+		return PluginManifest{}, "", false, fmt.Errorf("%s: name is required", manifestPath)
 	}
 	if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
 		manifest.IconURL = manifest.Icon
@@ -572,14 +572,18 @@ func parseManifestFromScoped(scoped map[string][]byte) (PluginManifest, bool, er
 	if manifest.IconURL == "" && manifest.Logo != "" && strings.HasPrefix(manifest.Logo, "https://") {
 		manifest.IconURL = manifest.Logo
 	}
-	return manifest, true, nil
+	return manifest, manifestPath, true, nil
 }
 
-func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest) ([]byte, bool) {
-	if relMCP, ok := manifest.MCPServers.(string); ok {
-		if cleaned, err := ValidateSubpath(relMCP); err == nil && cleaned != "" {
-			if data, ok := scoped[cleaned]; ok {
-				return data, true
+func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest, manifestPath string) ([]byte, bool) {
+	// Standard root plugin.json uses fixed root locations per agent-plugins.org.
+	// Only follow relative mcpServers file pointers from vendor fallback manifests.
+	if manifestPath != "" && manifestPath != "plugin.json" {
+		if relMCP, ok := manifest.MCPServers.(string); ok {
+			if cleaned, err := ValidateSubpath(relMCP); err == nil && cleaned != "" {
+				if data, ok := scoped[cleaned]; ok {
+					return data, true
+				}
 			}
 		}
 	}
