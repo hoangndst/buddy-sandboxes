@@ -691,6 +691,51 @@ type TaskDispatcher struct {
 	inputPollInterval    time.Duration
 	inputWaitWarmTimeout time.Duration
 	baseCtx              context.Context
+	parsedSkillsMu       sync.Mutex
+	parsedSkillsCache    map[string]cachedParsedSkills
+	parsedSkillsOrder    []string
+}
+
+const maxParsedSkillsCacheEntries = 64
+
+type cachedParsedSkills struct {
+	skillsMeta   []plugins.SkillMetadata
+	filesBySkill map[string][]plugins.SkillFile
+}
+
+func (d *TaskDispatcher) getParsedCatalogSkills(key string) (cachedParsedSkills, bool) {
+	if key == "" {
+		return cachedParsedSkills{}, false
+	}
+	d.parsedSkillsMu.Lock()
+	defer d.parsedSkillsMu.Unlock()
+	if d.parsedSkillsCache == nil {
+		return cachedParsedSkills{}, false
+	}
+	val, ok := d.parsedSkillsCache[key]
+	return val, ok
+}
+
+func (d *TaskDispatcher) putParsedCatalogSkills(key string, val cachedParsedSkills) {
+	if key == "" {
+		return
+	}
+	d.parsedSkillsMu.Lock()
+	defer d.parsedSkillsMu.Unlock()
+	if d.parsedSkillsCache == nil {
+		d.parsedSkillsCache = make(map[string]cachedParsedSkills, maxParsedSkillsCacheEntries)
+	}
+	if _, exists := d.parsedSkillsCache[key]; exists {
+		d.parsedSkillsCache[key] = val
+		return
+	}
+	if len(d.parsedSkillsOrder) >= maxParsedSkillsCacheEntries {
+		oldest := d.parsedSkillsOrder[0]
+		d.parsedSkillsOrder = d.parsedSkillsOrder[1:]
+		delete(d.parsedSkillsCache, oldest)
+	}
+	d.parsedSkillsCache[key] = val
+	d.parsedSkillsOrder = append(d.parsedSkillsOrder, key)
 }
 
 type activeCancelEntry struct {
@@ -2762,26 +2807,48 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 		if entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
 			continue
 		}
-		archiveBytes, err := plugins.ReadOrFetchVerifiedArchiveWithSubpath(
-			ctx,
-			cache,
-			entry.PluginSourceRepo,
-			entry.PluginCommitSHA,
-			entry.PluginSubpath,
-			entry.PluginArchiveSHA256,
-			plugins.MaxCompressedBytes,
-			plugins.FetchOptions{},
+		var (
+			skillsMeta   []plugins.SkillMetadata
+			filesBySkill map[string][]plugins.SkillFile
+			cacheKey     string
+			cacheHit     bool
 		)
-		if err != nil {
-			slog.Warn("skipping catalog plugin skills due to archive cache error",
-				"namespace", namespace, "catalogSlug", catSlug, "repo", entry.PluginSourceRepo, "sha", entry.PluginCommitSHA, "err", err)
-			continue
+		if entry.PluginArchiveSHA256 != "" {
+			cacheKey = entry.PluginSourceRepo + "\x00" + entry.PluginCommitSHA + "\x00" + entry.PluginSubpath + "\x00" + entry.PluginArchiveSHA256
+			if cached, ok := d.getParsedCatalogSkills(cacheKey); ok {
+				skillsMeta = cached.skillsMeta
+				filesBySkill = cached.filesBySkill
+				cacheHit = true
+			}
 		}
-		skillsMeta, filesBySkill, err := plugins.ReadAllSkillFilesFromArchive(archiveBytes, entry.PluginSubpath)
-		if err != nil {
-			slog.Warn("skipping catalog plugin skills due to archive parse error",
-				"namespace", namespace, "catalogSlug", catSlug, "err", err)
-			continue
+		if !cacheHit {
+			archiveBytes, err := plugins.ReadOrFetchVerifiedArchiveWithSubpath(
+				ctx,
+				cache,
+				entry.PluginSourceRepo,
+				entry.PluginCommitSHA,
+				entry.PluginSubpath,
+				entry.PluginArchiveSHA256,
+				plugins.MaxCompressedBytes,
+				plugins.FetchOptions{},
+			)
+			if err != nil {
+				slog.Warn("skipping catalog plugin skills due to archive cache error",
+					"namespace", namespace, "catalogSlug", catSlug, "repo", entry.PluginSourceRepo, "sha", entry.PluginCommitSHA, "err", err)
+				continue
+			}
+			skillsMeta, filesBySkill, err = plugins.ReadAllSkillFilesFromArchive(archiveBytes, entry.PluginSubpath)
+			if err != nil {
+				slog.Warn("skipping catalog plugin skills due to archive parse error",
+					"namespace", namespace, "catalogSlug", catSlug, "err", err)
+				continue
+			}
+			if cacheKey != "" {
+				d.putParsedCatalogSkills(cacheKey, cachedParsedSkills{
+					skillsMeta:   skillsMeta,
+					filesBySkill: filesBySkill,
+				})
+			}
 		}
 		for _, sk := range skillsMeta {
 			rawName := rawSafeSkillName(sk.Name)

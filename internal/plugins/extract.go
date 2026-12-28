@@ -550,6 +550,170 @@ func StreamFilterAndRepackPluginArchiveWithSubpath(r io.Reader, subpath string) 
 	return RepackPluginArchiveDeterministic(files)
 }
 
+type subpathBucket struct {
+	sub        string
+	entries    []rawArchiveEntry
+	fileCount  int
+	totalBytes int64
+}
+
+func initSubpathBuckets(subpaths []string) ([]*subpathBucket, error) {
+	buckets := make([]*subpathBucket, 0, len(subpaths))
+	seen := make(map[string]struct{}, len(subpaths))
+	for _, raw := range subpaths {
+		sub, err := ValidateSubpath(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[sub]; dup {
+			continue
+		}
+		seen[sub] = struct{}{}
+		buckets = append(buckets, &subpathBucket{sub: sub})
+	}
+	return buckets, nil
+}
+
+func shouldSkipMultiSubpathSymlink(hdr *tar.Header, buckets []*subpathBucket) bool {
+	if hdr.Typeflag != tar.TypeSymlink {
+		return false
+	}
+	cleanRaw, err := validateArchiveEntryPath(hdr.Name)
+	if err != nil {
+		return false
+	}
+	for _, b := range buckets {
+		if isUnderSubpathCandidate(cleanRaw, b.sub) && isPluginFilePath(cleanRaw) {
+			return false
+		}
+	}
+	return isSafeRelativeLinkTarget(hdr.Linkname) || strings.Count(cleanRaw, "/") >= 2
+}
+
+func appendMultiSubpathFile(matched []*subpathBucket, entry rawArchiveEntry) error {
+	size := int64(len(entry.data))
+	for _, b := range matched {
+		b.fileCount++
+		if b.fileCount > MaxFiles {
+			return fmt.Errorf("%w: subpath %q exceeds max file count %d", ErrArchiveLimitExceeded, b.sub, MaxFiles)
+		}
+		b.totalBytes += size
+		if b.totalBytes > MaxUncompressedBytes {
+			return fmt.Errorf("%w: subpath %q total uncompressed size exceeds %d bytes", ErrArchiveLimitExceeded, b.sub, MaxUncompressedBytes)
+		}
+		b.entries = append(b.entries, entry)
+	}
+	return nil
+}
+
+func matchSubpathBuckets(buckets []*subpathBucket, cleanPath string) []*subpathBucket {
+	var matched []*subpathBucket
+	for _, b := range buckets {
+		if b.sub == "" || isUnderSubpathCandidate(cleanPath, b.sub) {
+			matched = append(matched, b)
+		}
+	}
+	return matched
+}
+
+func repackSubpathBuckets(buckets []*subpathBucket) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(buckets))
+	for _, b := range buckets {
+		files, _, err := collectSafePluginFiles(b.entries, b.sub)
+		if err != nil {
+			return nil, fmt.Errorf("subpath %q: %w", b.sub, err)
+		}
+		repacked, err := RepackPluginArchiveDeterministic(files)
+		if err != nil {
+			return nil, fmt.Errorf("repack subpath %q: %w", b.sub, err)
+		}
+		out[b.sub] = repacked
+	}
+	return out, nil
+}
+
+// StreamFilterAndRepackMultipleSubpaths streams a repository tarball once and produces a
+// deterministic filtered .tar.gz archive for each requested subpath (keyed by normalized subpath).
+func StreamFilterAndRepackMultipleSubpaths(r io.Reader, subpaths []string) (map[string][]byte, error) {
+	buckets, err := initSubpathBuckets(subpaths)
+	if err != nil {
+		return nil, err
+	}
+	if len(buckets) == 0 {
+		return map[string][]byte{}, nil
+	}
+
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, fmt.Errorf("open gzip archive: %w", err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	tr := tar.NewReader(io.LimitReader(gz, MaxScannedStreamBytes+1))
+	var scannedEntries int
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read tar entry: %w", err)
+		}
+		scannedEntries++
+		if scannedEntries > MaxScannedEntries {
+			return nil, fmt.Errorf("%w: exceeds max scanned entries %d", ErrArchiveLimitExceeded, MaxScannedEntries)
+		}
+		if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
+			if shouldSkipMultiSubpathSymlink(hdr, buckets) {
+				continue
+			}
+			return nil, fmt.Errorf("%w: unsupported entry type %q for %q", ErrUnsafeArchiveEntry, hdr.Typeflag, hdr.Name)
+		}
+		if hdr.Mode&0o6000 != 0 {
+			return nil, fmt.Errorf("%w: setuid/setgid bit forbidden on %q", ErrUnsafeArchiveEntry, hdr.Name)
+		}
+		cleanPath, err := validateArchiveEntryPath(hdr.Name)
+		if err != nil {
+			return nil, err
+		}
+		if cleanPath == "." {
+			continue
+		}
+		isDir := hdr.Typeflag == tar.TypeDir
+		if !isDir && !isPluginFilePath(cleanPath) && !isSkippedPrefixPath(cleanPath) {
+			continue
+		}
+		matched := matchSubpathBuckets(buckets, cleanPath)
+		if len(matched) == 0 {
+			continue
+		}
+		if isDir {
+			entry := rawArchiveEntry{cleanPath: cleanPath, isDir: true, mode: hdr.Mode}
+			for _, b := range matched {
+				b.entries = append(b.entries, entry)
+			}
+			continue
+		}
+		if hdr.Size > MaxFileBytes {
+			return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("read tar file %q: %w", cleanPath, err)
+		}
+		if int64(len(data)) > MaxFileBytes {
+			return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+		}
+		if err := appendMultiSubpathFile(matched, rawArchiveEntry{cleanPath: cleanPath, mode: hdr.Mode, data: data}); err != nil {
+			return nil, err
+		}
+	}
+	return repackSubpathBuckets(buckets)
+}
+
 // RepackPluginArchiveDeterministic writes files into a deterministic gzipped tarball
 // (sorted paths, zeroed timestamps, fixed uid/gid and mode 0644).
 func RepackPluginArchiveDeterministic(files map[string][]byte) ([]byte, error) {

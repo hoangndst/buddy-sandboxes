@@ -778,3 +778,19 @@ func TestDeleteCatalogHandlerConflictAndForce(t *testing.T) {
 		}
 	})
 }
+
+func TestBulkImportRejectsDuplicateSlugs(t *testing.T) {
+	cs := newMemCatalogStore()
+	h := NewCatalogHandlers(cs, nil)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/admin/connector-catalog", h.AdminRouter())
+	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-adm", Role: identity.RoleAdmin})
+
+	body := `{"items":[{"slug":"Alpha","repoUrl":"https://github.com/acme/repo","ref":"main"},{"slug":"alpha","repoUrl":"https://github.com/acme/repo","ref":"main"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog/bulk-import", bytes.NewBufferString(body)).WithContext(adminCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body=%s)", w.Code, w.Body.String())
+	}
+}

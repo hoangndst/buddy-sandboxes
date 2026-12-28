@@ -4,14 +4,19 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
 	"path"
 	"sort"
 	"strings"
 )
+
+const maxRawMarketplaceManifestBytes = 2 << 20 // 2 MiB
 
 // PluginSource describes a discovered plugin entry inside a marketplace or monorepo archive.
 type PluginSource struct {
@@ -78,7 +83,87 @@ func DiscoverMarketplacePluginsFromReader(r io.Reader, repoURL, commitSHA string
 	return discoverFallbackPluginManifests(candidates, repoURL, commitSHA, allowedHosts)
 }
 
+// DiscoverMarketplacePluginsFast attempts to fetch marketplace.json directly from GitHub's
+// raw endpoint at the pinned commit SHA before falling back to streaming the full tarball.
+func DiscoverMarketplacePluginsFast(ctx context.Context, repoURL, commitSHA string, opts FetchOptions) ([]PluginSource, error) {
+	allowedHosts := effectiveAllowedHosts(opts)
+	u, err := ValidateRepoURL(repoURL, allowedHosts)
+	if err != nil {
+		return nil, err
+	}
+	sha := strings.ToLower(strings.TrimSpace(commitSHA))
+	if !CommitSHAPattern.MatchString(sha) {
+		return nil, ErrInvalidCommitSHA
+	}
+
+	if owner, repo, isGitHub := parseGitHubOwnerRepo(u); isGitHub {
+		rawHosts := allowedHosts
+		if !hostAllowed("raw.githubusercontent.com", rawHosts) {
+			rawHosts = append(append([]string(nil), rawHosts...), "raw.githubusercontent.com")
+		}
+		rawOpts := opts
+		rawOpts.AllowedHosts = rawHosts
+		client := newPinnedHTTPClient(rawOpts, rawHosts)
+		token := strings.TrimSpace(opts.GitHubToken)
+		if token == "" {
+			token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+		}
+		for _, manifestPath := range marketplaceManifestPaths {
+			rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, sha, manifestPath)
+			data, ok, fetchErr := fetchRawMarketplaceManifest(ctx, client, rawURL, token)
+			if fetchErr != nil || !ok {
+				continue
+			}
+			if pluginsList, parseErr := parseMarketplaceManifest(data, repoURL, sha, allowedHosts); parseErr == nil {
+				return pluginsList, nil
+			}
+		}
+	}
+
+	rc, err := FetchArchive(ctx, repoURL, sha, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	return DiscoverMarketplacePluginsFromReader(rc, repoURL, sha, allowedHosts)
+}
+
+func fetchRawMarketplaceManifest(ctx context.Context, client *http.Client, rawURL, token string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("User-Agent", "buddy-sandboxes-plugin-importer")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, false, fmt.Errorf("raw manifest returned status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRawMarketplaceManifestBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > maxRawMarketplaceManifestBytes {
+		return nil, false, fmt.Errorf("raw manifest exceeds %d bytes", maxRawMarketplaceManifestBytes)
+	}
+	return data, true, nil
+}
+
 func isDiscoveryCandidatePath(rel string) bool {
+	if strings.HasPrefix(rel, "node_modules/") || strings.Contains(rel, "/node_modules/") {
+		return false
+	}
 	for _, p := range marketplaceManifestPaths {
 		if rel == p || strings.HasSuffix(rel, "/"+p) {
 			return true
@@ -254,6 +339,7 @@ func normalizeMarketplaceSource(raw json.RawMessage, defaultRepoURL string, allo
 	if trimmed[0] == '{' {
 		var obj struct {
 			Repo string `json:"repo"`
+			URL  string `json:"url"`
 			Ref  string `json:"ref"`
 			Path string `json:"path"`
 		}
@@ -265,6 +351,9 @@ func normalizeMarketplaceSource(raw json.RawMessage, defaultRepoURL string, allo
 			return "", "", "", err
 		}
 		repo := strings.TrimSpace(obj.Repo)
+		if repo == "" {
+			repo = strings.TrimSpace(obj.URL)
+		}
 		ref = strings.TrimSpace(obj.Ref)
 		if repo == "" {
 			return defaultRepoURL, ref, sub, nil
