@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
@@ -464,6 +465,7 @@ func NewServer(cfg Config) *Server {
 	r.With(unauthRateLimit).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
 	r.With(unauthRateLimit).Get("/api/v1/invitations/verify", s.namespaceHandlers.VerifyInvitation)
 	if s.connectorHandlers != nil {
+		r.With(unauthRateLimit).Get(connectors.OAuthWellKnownClientMetadata, s.connectorHandlers.OAuthClientMetadataHandler)
 		r.With(unauthRateLimit).Get("/api/v1/connectors/oauth/launch", s.connectorHandlers.OAuthLaunchHandler)
 		r.With(unauthRateLimit).Get("/api/v1/connectors/oauth/callback", s.connectorHandlers.OAuthCallbackHandler)
 	}
