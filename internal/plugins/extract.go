@@ -74,7 +74,9 @@ type PluginManifest struct {
 	License     string   `json:"license,omitempty"`
 	Keywords    []string `json:"keywords,omitempty"`
 	Icon        string   `json:"icon,omitempty"`
+	Logo        string   `json:"logo,omitempty"`
 	IconURL     string   `json:"iconUrl,omitempty"`
+	MCPServers  any      `json:"mcpServers,omitempty"`
 }
 
 // MCPServerDefinition holds sanitized declarative MCP endpoint settings extracted from mcp.json.
@@ -485,26 +487,14 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		}
 	}
 
-	manifestBytes, manifestPath, hasManifest := findFirstMatchingFile(scoped, pluginManifestPaths)
-	var manifest PluginManifest
-	if hasManifest {
-		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", manifestPath, err)
-		}
-		manifest.Name = strings.TrimSpace(manifest.Name)
-		manifest.Version = strings.TrimSpace(manifest.Version)
-		manifest.Description = strings.TrimSpace(manifest.Description)
-		if manifest.Name == "" {
-			return nil, fmt.Errorf("%s: name is required", manifestPath)
-		}
-		if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
-			manifest.IconURL = manifest.Icon
-		}
+	manifest, hasManifest, err := parseManifestFromScoped(scoped)
+	if err != nil {
+		return nil, err
 	}
 
 	var mcpServers []MCPServerDefinition
 	var skippedMCP []string
-	if mcpBytes, _, ok := findFirstMatchingFile(scoped, pluginMCPConfigPaths); ok {
+	if mcpBytes, hasMCP := resolvePluginMCPConfig(scoped, manifest); hasMCP {
 		servers, skippedStdio, err := parseMCPJSON(mcpBytes)
 		if err != nil {
 			return nil, err
@@ -561,6 +551,88 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 	}, nil
 }
 
+func parseManifestFromScoped(scoped map[string][]byte) (PluginManifest, bool, error) {
+	manifestBytes, manifestPath, hasManifest := findFirstMatchingFile(scoped, pluginManifestPaths)
+	if !hasManifest {
+		return PluginManifest{}, false, nil
+	}
+	var manifest PluginManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		return PluginManifest{}, false, fmt.Errorf("parse %s: %w", manifestPath, err)
+	}
+	manifest.Name = strings.TrimSpace(manifest.Name)
+	manifest.Version = strings.TrimSpace(manifest.Version)
+	manifest.Description = strings.TrimSpace(manifest.Description)
+	if manifest.Name == "" {
+		return PluginManifest{}, false, fmt.Errorf("%s: name is required", manifestPath)
+	}
+	if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
+		manifest.IconURL = manifest.Icon
+	}
+	if manifest.IconURL == "" && manifest.Logo != "" && strings.HasPrefix(manifest.Logo, "https://") {
+		manifest.IconURL = manifest.Logo
+	}
+	return manifest, true, nil
+}
+
+func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest) ([]byte, bool) {
+	if relMCP, ok := manifest.MCPServers.(string); ok {
+		if cleaned, err := ValidateSubpath(relMCP); err == nil && cleaned != "" {
+			if data, ok := scoped[cleaned]; ok {
+				return data, true
+			}
+		}
+	}
+	data, _, ok := findFirstMatchingFile(scoped, pluginMCPConfigPaths)
+	return data, ok
+}
+
+func extractMCPServerEntries(raw map[string]any) (map[string]map[string]any, error) {
+	entries := make(map[string]map[string]any)
+	if serversVal, ok := raw["mcpServers"]; ok {
+		serversMap, ok := serversVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: mcpServers must be an object", ErrInvalidMCPConfig)
+		}
+		for name, v := range serversMap {
+			obj, ok := v.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("%w: mcpServers.%s must be an object", ErrInvalidMCPConfig, name)
+			}
+			entries[name] = obj
+		}
+		return entries, nil
+	}
+	if _, hasURL := raw["url"]; hasURL {
+		entries["default"] = raw
+		return entries, nil
+	}
+	if _, hasCmd := raw["command"]; hasCmd {
+		entries["default"] = raw
+		return entries, nil
+	}
+	if _, hasArgs := raw["args"]; hasArgs {
+		entries["default"] = raw
+		return entries, nil
+	}
+	// Support flat map format used by some plugins: { "<name>": { "type": "http", "url": "https://..." } }.
+	for name, v := range raw {
+		obj, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		_, hasURL := obj["url"]
+		_, hasServerURL := obj["serverUrl"]
+		_, hasCmd := obj["command"]
+		_, hasArgs := obj["args"]
+		_, hasType := obj["type"]
+		if hasURL || hasServerURL || hasCmd || hasArgs || hasType {
+			entries[name] = obj
+		}
+	}
+	return entries, nil
+}
+
 // parseMCPJSON validates declarative remote HTTPS MCP entries, skips stdio command/args
 // entries (returning them in skipped), and strips hardcoded secret header values.
 func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
@@ -568,41 +640,9 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidMCPConfig, err)
 	}
-
-	entries := make(map[string]map[string]any)
-	if serversVal, ok := raw["mcpServers"]; ok {
-		serversMap, ok := serversVal.(map[string]any)
-		if !ok {
-			return nil, nil, fmt.Errorf("%w: mcpServers must be an object", ErrInvalidMCPConfig)
-		}
-		for name, v := range serversMap {
-			obj, ok := v.(map[string]any)
-			if !ok {
-				return nil, nil, fmt.Errorf("%w: mcpServers.%s must be an object", ErrInvalidMCPConfig, name)
-			}
-			entries[name] = obj
-		}
-	} else if _, hasURL := raw["url"]; hasURL {
-		entries["default"] = raw
-	} else if _, hasCmd := raw["command"]; hasCmd {
-		entries["default"] = raw
-	} else if _, hasArgs := raw["args"]; hasArgs {
-		entries["default"] = raw
-	} else {
-		// Support flat map format used by some plugins: { "<name>": { "type": "http", "url": "https://..." } }.
-		for name, v := range raw {
-			obj, ok := v.(map[string]any)
-			if !ok {
-				continue
-			}
-			_, hasURL := obj["url"]
-			_, hasCmd := obj["command"]
-			_, hasArgs := obj["args"]
-			_, hasType := obj["type"]
-			if hasURL || hasCmd || hasArgs || hasType {
-				entries[name] = obj
-			}
-		}
+	entries, err := extractMCPServerEntries(raw)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	names := make([]string, 0, len(entries))
@@ -635,6 +675,9 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 			return nil, nil, fmt.Errorf("%w: server %q unsupported transport %q", ErrInvalidMCPConfig, name, transport)
 		}
 		rawURL, _ := obj["url"].(string)
+		if strings.TrimSpace(rawURL) == "" {
+			rawURL, _ = obj["serverUrl"].(string)
+		}
 		rawURL = strings.TrimSpace(rawURL)
 		if strings.Contains(rawURL, "${") {
 			skipped = append(skipped, "mcp:"+name+" (templated url skipped)")

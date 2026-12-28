@@ -797,3 +797,47 @@ func TestParsePluginArchiveRejectsDeepHardlink(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeArchiveEntry for deep hardlink, got %v", err)
 	}
 }
+
+func TestParsePluginArchiveManifestMCPPointerAndServerURLFallback(t *testing.T) {
+	// Case 1: .plugin/plugin.json points to a custom relative MCP file + logo URL.
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "supa/.plugin/plugin.json", content: `{"name":"supabase","logo":"https://supabase.com/favicon/favicon.svg","mcpServers":"./agents/open-plugin/.mcp.json"}`},
+		{name: "supa/agents/open-plugin/.mcp.json", content: `{"mcpServers":{"supabase":{"type":"http","url":"https://mcp.supabase.com/mcp"}}}`},
+		{name: "supa/mcp_config.json", content: `{"mcpServers":{"mcp":{"serverUrl":"https://mcp.supabase.com/mcp"}}}`},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive custom mcpServers pointer: %v", err)
+	}
+	if parsed.Manifest.IconURL != "https://supabase.com/favicon/favicon.svg" {
+		t.Fatalf("expected logo fallback IconURL, got %q", parsed.Manifest.IconURL)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].Name != "supabase" || parsed.MCPServers[0].URL != "https://mcp.supabase.com/mcp" {
+		t.Fatalf("expected pointer MCP file to win, got %+v", parsed.MCPServers)
+	}
+
+	// Case 2: mcp_config.json with serverUrl instead of url.
+	serverURLTar := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "ag/plugin.json", content: `{"name":"ag"}`},
+		{name: "ag/mcp_config.json", content: `{"mcpServers":{"mcp":{"serverUrl":"https://mcp.supabase.com/mcp"}}}`},
+	})
+	parsedAG, err := ParsePluginArchive(serverURLTar, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive serverUrl fallback: %v", err)
+	}
+	if len(parsedAG.MCPServers) != 1 || parsedAG.MCPServers[0].URL != "https://mcp.supabase.com/mcp" {
+		t.Fatalf("expected serverUrl fallback to parse, got %+v", parsedAG.MCPServers)
+	}
+}
