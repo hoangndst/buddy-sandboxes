@@ -2724,7 +2724,7 @@ func rawSafeSkillName(name string) string {
 }
 
 func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string, runner RunnerInstance, plan agents.RunPlan) (store.ExecutionResult, error) {
-	writeCtx, writeCancel := context.WithTimeout(ctx, 30*time.Second)
+	writeCtx, writeCancel := context.WithTimeout(ctx, 120*time.Second)
 	defer writeCancel()
 
 	var resetErrBuf bytes.Buffer
@@ -2858,15 +2858,6 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		{path: agents.DefaultSystemPromptFile, require: true, data: systemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
 	}
-	for _, sf := range skillFiles {
-		inputs = append(inputs, struct {
-			path    string
-			data    []byte
-			label   string
-			require bool
-		}{path: sf.path, data: sf.data, label: sf.label, require: true})
-	}
-
 	for _, in := range inputs {
 		if !in.require && len(in.data) == 0 {
 			continue
@@ -2892,7 +2883,74 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 			}, err
 		}
 	}
+	if err := d.writeStagedSkillFiles(writeCtx, runner, skillFiles); err != nil {
+		exitCode := 1
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: err.Error(),
+		}, err
+	}
 	return store.ExecutionResult{}, nil
+}
+
+func (d *TaskDispatcher) writeStagedSkillFiles(ctx context.Context, runner RunnerInstance, files []stagedSkillFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	const maxWorkers = 8
+	workers := maxWorkers
+	if len(files) < workers {
+		workers = len(files)
+	}
+	execCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan stagedSkillFile, len(files))
+	for _, sf := range files {
+		jobs <- sf
+	}
+	close(jobs)
+
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for sf := range jobs {
+				if execCtx.Err() != nil {
+					return
+				}
+				cmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", sf.path}
+				_, err := d.executor.StreamExec(
+					execCtx,
+					runner.Namespace(),
+					runner.PodName(),
+					cmd,
+					false,
+					bytes.NewReader(sf.data),
+					nil,
+					nil,
+					nil,
+				)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("write %s: %w", sf.label, err)
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 type liveLogWriter struct {
