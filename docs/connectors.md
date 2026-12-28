@@ -65,12 +65,13 @@ All endpoints are served by `buddy-api` under `/api/v1`:
 
 ### Supported Enum Values
 
-- Credential `authType`: `bearer`, `header`, `query`, `basic`, `path_token`.
+- Credential `authType`: `bearer`, `header`, `query`, `basic`, `path_token`, `oauth2`.
   - `bearer`: injects `Authorization: Bearer <value>`.
   - `header`: injects `<headerName>: <value>` (no prefix is added). Forbidden headers include `Host`, `Cookie`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Forwarded`, `X-Forwarded-*`, and `X-Buddy-Connector-Token`.
   - `query`: appends `<queryParam>=<value>` to the upstream query string.
   - `basic`: injects HTTP Basic auth using `username` and `value`.
   - `path_token`: substitutes a single `{token}` placeholder in the connector `upstreamUrl` path with the URL-escaped secret value. The `{token}` placeholder is forbidden in scheme, host, port, query, fragment, and caller request paths.
+  - `oauth2`: managed OAuth 2.1 + PKCE (`S256`) credential for remote MCP connectors. Access tokens are injected as `Authorization: Bearer <access_token>`. Manual secret rotation and changing `authType` to or from `oauth2` are rejected.
 - Connector `kind`: `http` (default), `mcp`, `git`.
 - Tool rule `effect`: `allow`, `deny`. Each rule matches an exact tool name, `*`, or a single trailing `*` prefix wildcard (for example, `get_*`). Empty `allowedTools` denies all tools.
 - Binding `targetType`: `agent`, `task`, `sandbox`, `thread`.
@@ -410,3 +411,30 @@ Precedence for name collisions is explicit `agent_skills` > `connectorSlug` > `d
 - **Lifecycle:** Capabilities are issued in `pending` state before launch, activated with `sandbox_uid` once the sandbox UID is known, and revoked on release across dedicated, warm thread, and pool scratch runners as well as budget cleanup, orphan reaping, execution sweeps, and sandbox invalidation.
 - **Read-only tools:** v1 exposes `list_connectors`, `describe_connector`, and `list_schedules`. Outputs omit secrets, credential IDs, upstream URLs, and schedule prompts. Audit events are recorded in append-only `platform_mcp_audit_events`; audit write failures fail closed with HTTP `503`.
 - **Startup index:** Bound connectors are rendered as a sanitized `<buddy_connectors>` block (capped at 4 KiB) appended to `plan.SystemPromptText` after `agents.PlanWithExecution` so `SessionFingerprint` remains invariant for warm threads. The same summary list is written to `/run/buddy/connectors.json`.
+
+## OAuth 2.1 + PKCE for Remote MCP Connectors
+
+Remote MCP connectors can authenticate with `authType: "oauth2"`. Secrets are never returned in API responses; credential metadata exposes only read-only `oauthStatus` (`pending`, `connected`, `expired`, `disconnected`), `oauthExpiresAt`, and `oauthScope`.
+
+### Endpoints
+
+- `POST /api/v1/connectors/{slug}/oauth/start` (namespace `owner` or `admin`): runs RFC 9728 protected resource metadata discovery (path-aware then origin root), RFC 8414 authorization server metadata discovery requiring `S256` in `code_challenge_methods_supported`, and optional RFC 7591 dynamic client registration when no `clientId` is supplied. Stores SHA-256(`state`) and AAD-encrypted `code_verifier` with a 10-minute TTL in `connector_oauth_states`, initializes `connector_oauth_tokens` to `pending` if absent, and returns `{ authorizationUrl, state, expiresAt }` with `Cache-Control: no-store`.
+- `GET /api/v1/connectors/oauth/callback` (unauthenticated, outside `SessionRoutePolicy`): sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, atomically consumes the single-use unexpired `state`, never reads `namespace`, `credential_id`, or `redirect_uri` from query parameters, exchanges the authorization code over SSRF-pinned HTTPS, stores encrypted tokens, and redirects `302` strictly to `OAUTH_UI_REDIRECT_URL` plus a validated relative `returnTo` path (must start with `/`, not `//`, and contain no `\`).
+- `POST /api/v1/connector-credentials/{id}/oauth/disconnect` (namespace `owner` or `admin`): wipes all encrypted token ciphertexts and sets `status: "disconnected"`.
+
+### Configuration
+
+- `OAUTH_CALLBACK_URL`: public callback URL pointing to `GET /api/v1/connectors/oauth/callback`.
+- `OAUTH_UI_REDIRECT_URL`: base UI URL used for post-callback `302` redirects.
+
+### Multi-Replica Token Refresh
+
+Every outbound request uses `Store.ResolveSecret`:
+
+1. **Fast path (no lock):** if `status == "connected"` and `expires_at > now() + 60s`, decrypt and return `access_token`.
+2. **Refresh path:** begin a 15-second PostgreSQL transaction with `SELECT ... FROM connector_oauth_tokens WHERE namespace=$1 AND credential_id=$2 FOR UPDATE`. Re-check expiry after acquiring the lock so only one replica refreshes when tokens expire concurrently.
+3. On `200 OK`, encrypt and store the new `access_token` and rotated `refresh_token` (preserving the prior refresh token if omitted), update `expires_at` and `last_refreshed_at`, and commit.
+4. On `400`/`401` (such as `invalid_grant`), wipe encrypted token ciphertexts, set `status = "expired"` and `refresh_error = "refresh_rejected"`, commit, and return unauthorized.
+5. On `5xx`, timeout, or network failure, roll back so the existing refresh token is preserved.
+
+All discovery, dynamic client registration, code exchange, and refresh requests enforce `ValidateUpstreamURL` (HTTPS port 443, public FQDN), pinned DNS dialing (`egressgateway.DialPinnedIP`), TLS 1.2+, HTTP/2 disabled, no redirects (`http.ErrUseLastResponse`), bounded timeouts, and a 64 KiB response body cap.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -59,19 +60,21 @@ func New(starter drivers.ProcessStarter) *Driver {
 }
 
 // BuildStartArgs constructs CLI arguments for codex app-server.
-// When Platform MCP environment variables are present, it configures the buddy_platform
-// MCP server using env_http_headers so the raw token never appears in argv.
+// When Platform MCP or bound MCP connector environment variables are present, it configures
+// each MCP server using env_http_headers so raw tokens never appear in argv.
 func BuildStartArgs(cfg drivers.RunConfig) []string {
 	args := []string{"app-server"}
-	if mcpURL, _ := drivers.PlatformMCPConfigFromEnv(cfg.Env); mcpURL != "" {
-		urlTOML, _ := json.Marshal(mcpURL)
+	for _, s := range drivers.BoundMCPServersFromEnv(cfg.Env) {
+		key := strings.ReplaceAll(s.Name, "-", "_")
+		urlTOML, _ := json.Marshal(s.URL)
 		envHeaders := fmt.Sprintf(
-			"mcp_servers.buddy_platform.env_http_headers={%q=%q}",
-			drivers.HeaderPlatformMCPToken,
-			drivers.EnvPlatformMCPToken,
+			"mcp_servers.%s.env_http_headers={%q=%q}",
+			key,
+			s.HeaderName,
+			s.HeaderEnv,
 		)
 		args = append(args,
-			"-c", "mcp_servers.buddy_platform.url="+string(urlTOML),
+			"-c", fmt.Sprintf("mcp_servers.%s.url=%s", key, string(urlTOML)),
 			"-c", envHeaders,
 		)
 	}

@@ -407,6 +407,8 @@ func main() {
 		ConnectorStore:           newConnectorStoreAdapter(connectorStore),
 		ConnectorCapabilities:    connectorStore,
 		ConnectorsRequireCatalog: gateway.LoadConnectorsRequireCatalogFromEnv(),
+		OAuthCallbackURL:         strings.TrimSpace(os.Getenv("OAUTH_CALLBACK_URL")),
+		OAuthUIRedirectURL:       strings.TrimSpace(os.Getenv("OAUTH_UI_REDIRECT_URL")),
 		StorageReady:             database.Ready,
 		TaskStore:                database,
 		HarnessStore:             database,

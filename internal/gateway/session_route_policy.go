@@ -433,30 +433,40 @@ func sessionConnectorRouteAllowed(method, path string) bool {
 	case "connector-catalog":
 		return (len(parts) == 3 || len(parts) == 4) && method == http.MethodGet
 	case "connector-credentials":
-		switch len(parts) {
-		case 3:
-			return method == http.MethodGet || method == http.MethodPost
-		case 4:
-			return method == http.MethodPatch || method == http.MethodDelete
-		}
+		return sessionConnectorCredentialRouteAllowed(method, parts)
 	case "connectors":
-		switch len(parts) {
-		case 3:
-			return method == http.MethodGet || method == http.MethodPost
-		case 4:
-			return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
-		case 5:
-			return parts[4] == "discover-tools" && method == http.MethodPost
-		}
+		return sessionConnectorResourceRouteAllowed(method, parts)
 	case "connector-bindings":
-		switch len(parts) {
-		case 3:
-			return method == http.MethodGet || method == http.MethodPost
-		case 4:
-			return method == http.MethodDelete
-		}
+		return (len(parts) == 3 && (method == http.MethodGet || method == http.MethodPost)) ||
+			(len(parts) == 4 && method == http.MethodDelete)
 	case "connector-audit-events":
 		return len(parts) == 3 && method == http.MethodGet
+	}
+	return false
+}
+
+func sessionConnectorCredentialRouteAllowed(method string, parts []string) bool {
+	switch len(parts) {
+	case 3:
+		return method == http.MethodGet || method == http.MethodPost
+	case 4:
+		return method == http.MethodPatch || method == http.MethodDelete
+	case 6:
+		return parts[3] != "" && parts[4] == "oauth" && parts[5] == "disconnect" && method == http.MethodPost
+	}
+	return false
+}
+
+func sessionConnectorResourceRouteAllowed(method string, parts []string) bool {
+	switch len(parts) {
+	case 3:
+		return method == http.MethodGet || method == http.MethodPost
+	case 4:
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+	case 5:
+		return parts[4] == "discover-tools" && method == http.MethodPost
+	case 6:
+		return parts[3] != "" && parts[4] == "oauth" && parts[5] == "start" && method == http.MethodPost
 	}
 	return false
 }

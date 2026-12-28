@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"regexp"
 	"strings"
 )
 
@@ -160,7 +162,33 @@ const (
 	EnvPlatformMCPToken = "BUDDY_PLATFORM_MCP_TOKEN"
 	// HeaderPlatformMCPToken is the HTTP header carrying the capability token.
 	HeaderPlatformMCPToken = "X-Buddy-Platform-MCP-Token"
+
+	// EnvBrokerURL is the connector gateway base URL env var.
+	EnvBrokerURL = "BUDDY_BROKER_URL"
+	// EnvBrokerToken is the execution-scoped connector capability token env var.
+	EnvBrokerToken = "BUDDY_BROKER_TOKEN"
+	// HeaderConnectorToken is the HTTP header carrying the connector capability token.
+	HeaderConnectorToken = "X-Buddy-Connector-Token"
+
+	// DefaultConnectorsFile is the secret-free connector index written by buddy-api.
+	DefaultConnectorsFile = "/run/buddy/connectors.json"
 )
+
+var safeConnectorSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// BoundMCPServer describes a single HTTP MCP server configured for a harness run.
+type BoundMCPServer struct {
+	Name       string
+	URL        string
+	HeaderName string
+	HeaderEnv  string
+	Token      string
+}
+
+type connectorIndexEntry struct {
+	Slug string `json:"slug"`
+	Kind string `json:"kind"`
+}
 
 // PlatformMCPConfigFromEnv extracts BUDDY_PLATFORM_MCP_URL and BUDDY_PLATFORM_MCP_TOKEN
 // from a KEY=VALUE environment slice. Returns empty strings if either value is missing.
@@ -181,4 +209,78 @@ func PlatformMCPConfigFromEnv(env []string) (url, token string) {
 		return "", ""
 	}
 	return url, token
+}
+
+// BrokerConfigFromEnv extracts BUDDY_BROKER_URL and BUDDY_BROKER_TOKEN from a KEY=VALUE
+// environment slice. Returns empty strings if either value is missing.
+func BrokerConfigFromEnv(env []string) (url, token string) {
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case EnvBrokerURL:
+			url = strings.TrimSpace(v)
+		case EnvBrokerToken:
+			token = strings.TrimSpace(v)
+		}
+	}
+	if url == "" || token == "" {
+		return "", ""
+	}
+	return url, token
+}
+
+// BoundMCPServersFromEnv returns the built-in Platform MCP server (when configured)
+// followed by any bound kind="mcp" connectors listed in DefaultConnectorsFile.
+func BoundMCPServersFromEnv(env []string) []BoundMCPServer {
+	return BoundMCPServersFromEnvAndFile(env, DefaultConnectorsFile)
+}
+
+// BoundMCPServersFromEnvAndFile behaves like BoundMCPServersFromEnv with an explicit
+// connectors index file path. Missing or invalid connector index files are ignored.
+func BoundMCPServersFromEnvAndFile(env []string, connectorsPath string) []BoundMCPServer {
+	out := make([]BoundMCPServer, 0, 4)
+	if mcpURL, mcpToken := PlatformMCPConfigFromEnv(env); mcpURL != "" && mcpToken != "" {
+		out = append(out, BoundMCPServer{
+			Name:       "buddy-platform",
+			URL:        mcpURL,
+			HeaderName: HeaderPlatformMCPToken,
+			HeaderEnv:  EnvPlatformMCPToken,
+			Token:      mcpToken,
+		})
+	}
+	brokerURL, brokerToken := BrokerConfigFromEnv(env)
+	if brokerURL == "" || brokerToken == "" || connectorsPath == "" {
+		return out
+	}
+	raw, err := os.ReadFile(connectorsPath)
+	if err != nil {
+		return out
+	}
+	var entries []connectorIndexEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return out
+	}
+	baseURL := strings.TrimRight(brokerURL, "/")
+	seen := map[string]bool{"buddy-platform": true}
+	for _, e := range entries {
+		if !strings.EqualFold(strings.TrimSpace(e.Kind), "mcp") {
+			continue
+		}
+		slug := strings.ToLower(strings.TrimSpace(e.Slug))
+		if !safeConnectorSlugRe.MatchString(slug) || seen[slug] {
+			continue
+		}
+		seen[slug] = true
+		out = append(out, BoundMCPServer{
+			Name:       slug,
+			URL:        baseURL + "/mcp/" + slug,
+			HeaderName: HeaderConnectorToken,
+			HeaderEnv:  EnvBrokerToken,
+			Token:      brokerToken,
+		})
+	}
+	return out
 }

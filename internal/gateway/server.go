@@ -171,6 +171,9 @@ type Config struct {
 	TaskStore                TaskStore
 	TaskDispatcher           *TaskDispatcher
 	ConnectorStore           ConnectorStore
+	ConnectorOAuthStore      ConnectorOAuthStore
+	OAuthCallbackURL         string
+	OAuthUIRedirectURL       string
 	ConnectorCapabilities    ConnectorCapabilityLifecycle
 	ConnectorCatalogStore    ConnectorCatalogStore
 	ConnectorsRequireCatalog bool
@@ -303,6 +306,12 @@ func NewServer(cfg Config) *Server {
 		if sr, ok := s.connectorStore.(ConnectorSecretResolver); ok {
 			s.connectorHandlers.SetSecretResolver(sr)
 		}
+		if cfg.ConnectorOAuthStore != nil {
+			s.connectorHandlers.SetOAuthStore(cfg.ConnectorOAuthStore)
+		} else if os, ok := s.connectorStore.(ConnectorOAuthStore); ok {
+			s.connectorHandlers.SetOAuthStore(os)
+		}
+		s.connectorHandlers.SetOAuthConfig(cfg.OAuthCallbackURL, cfg.OAuthUIRedirectURL)
 	}
 	if s.taskStore != nil {
 		if cfg.TaskDispatcher != nil {
@@ -442,6 +451,9 @@ func NewServer(cfg Config) *Server {
 	r.With(unauthRateLimit).Post("/api/v1/auth/device/authorizations", s.deviceAuthHandlers.Create)
 	r.With(unauthRateLimit).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
 	r.With(unauthRateLimit).Get("/api/v1/invitations/verify", s.namespaceHandlers.VerifyInvitation)
+	if s.connectorHandlers != nil {
+		r.With(unauthRateLimit).Get("/api/v1/connectors/oauth/callback", s.connectorHandlers.OAuthCallbackHandler)
+	}
 	if s.githubOAuthHandlers != nil {
 		s.githubOAuthHandlers.Routes(r, s.rateLimiter)
 	} else {
