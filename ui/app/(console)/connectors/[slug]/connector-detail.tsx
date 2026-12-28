@@ -7,7 +7,7 @@ import { FolderSimpleIcon, GlobeIcon, HashIcon, PencilSimpleIcon, PlusIcon, Tras
 import { BindingDialog, targetHref, targetLabel, useBindingTargets } from "@/components/connector-bindings";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon } from "@/components/connector-icon";
-import { OAuthActions } from "@/components/connector-oauth";
+import { OAuthActions, OAuthScopes } from "@/components/connector-oauth";
 import { DetailMeta } from "@/components/detail-meta";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
@@ -270,7 +270,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
     ["Auth", authTypeLabel(credential.authType)],
     ...(credentialDetail(credential) ? [[credential.authType === "header" ? "Header" : credential.authType === "query" ? "Query parameter" : "Username", <span key="d" className="font-mono">{credentialDetail(credential)}</span>] as [string, React.ReactNode]] : []),
     ...(oauth && credential.oauthExpiresAt ? [[credential.oauthStatus === "expired" ? "Expired" : "Expires", <RelativeTime key="e" value={credential.oauthExpiresAt} />] as [string, React.ReactNode]] : []),
-    ...(oauth && credential.oauthScope ? [["Scope", <span key="s" className="font-mono">{credential.oauthScope}</span>] as [string, React.ReactNode]] : []),
+    ...(oauth && credential.oauthScope?.trim() ? [["Scope", <OAuthScopes key="s" scope={credential.oauthScope} />] as [string, React.ReactNode]] : []),
     ["Last used", credential.lastUsedAt ? <RelativeTime key="u" value={credential.lastUsedAt} /> : "Never"],
   ] : [["Credential", <span key="c" className="font-mono">{connector.credentialId || "-"}</span>]];
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
@@ -64,4 +64,9 @@ test("bulk tool selection only changes the given tools", () => {
   const many = Array.from({ length: 331 }, (_, i) => ({ name: `vercel_tool_${i}`, effect: "allow" }));
   assert.equal(policyTooLarge({ allowedTools: many }), false);
   assert.equal(policyTooLarge({ allowedTools: Array(10000).fill(many[0]) }), true);
+});
+
+test("splits OAuth scopes", () => {
+  assert.deepEqual(oauthScopes(" read  write\nread "), ["read", "write"]);
+  assert.deepEqual(oauthScopes(undefined), []);
 });

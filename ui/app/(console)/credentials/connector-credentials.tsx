@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
-import { OAuthDialog } from "@/components/connector-oauth";
+import { OAuthDialog, OAuthScopes } from "@/components/connector-oauth";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { RelativeTime } from "@/components/local-time";
@@ -202,7 +202,9 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                   <TableRow key={item.id}>
                     <TableCell className="min-w-0 whitespace-normal">
                       <span className="block truncate" title={item.name}>{item.name}</span>
-                      {(isOAuth ? item.oauthScope : detail) && <span className="block truncate font-mono text-muted-foreground" title={isOAuth ? item.oauthScope : detail}>{isOAuth ? item.oauthScope : detail}</span>}
+                      {isOAuth
+                        ? item.oauthScope?.trim() && <span className="block text-muted-foreground"><OAuthScopes scope={item.oauthScope} align="start" /></span>
+                        : detail && <span className="block truncate font-mono text-muted-foreground" title={detail}>{detail}</span>}
                       {isOAuth && item.oauthExpiresAt && (
                         <span className="block truncate text-muted-foreground @[40rem]:hidden">
                           {item.oauthStatus === "expired" ? "Expired " : "Expires "}<RelativeTime value={item.oauthExpiresAt} />

@@ -383,6 +383,10 @@ export function gitReadOnlyRules(repo: string): ConnectorRule[] {
   ];
 }
 
+export function oauthScopes(scope?: string) {
+  return [...new Set((scope ?? "").split(/\s+/).filter(Boolean))];
+}
+
 export function oauthReasonMessage(reason?: string | null) {
   switch (reason) {
     case "access_denied":
