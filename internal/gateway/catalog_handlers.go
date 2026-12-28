@@ -228,8 +228,17 @@ func (h *CatalogHandlers) loadCachedPluginSkills(ctx context.Context, entry *sto
 	if h.cache == nil || entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
 		return nil
 	}
-	key := plugins.ArchiveKey(entry.PluginSourceRepo, entry.PluginCommitSHA)
-	archiveBytes, err := plugins.VerifyAndReadArchive(ctx, h.cache, key, entry.PluginArchiveSHA256, plugins.MaxCompressedBytes)
+	fetchCtx, cancel := context.WithTimeout(ctx, catalogOAuthProbeLimit)
+	defer cancel()
+	archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+		fetchCtx,
+		h.cache,
+		entry.PluginSourceRepo,
+		entry.PluginCommitSHA,
+		entry.PluginArchiveSHA256,
+		plugins.MaxCompressedBytes,
+		h.fetchOpts,
+	)
 	if err != nil {
 		return nil
 	}

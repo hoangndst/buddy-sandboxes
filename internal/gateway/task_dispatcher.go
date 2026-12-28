@@ -2639,11 +2639,18 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 		if err != nil || entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
 			continue
 		}
-		key := plugins.ArchiveKey(entry.PluginSourceRepo, entry.PluginCommitSHA)
-		archiveBytes, err := plugins.VerifyAndReadArchive(ctx, cache, key, entry.PluginArchiveSHA256, plugins.MaxCompressedBytes)
+		archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+			ctx,
+			cache,
+			entry.PluginSourceRepo,
+			entry.PluginCommitSHA,
+			entry.PluginArchiveSHA256,
+			plugins.MaxCompressedBytes,
+			plugins.FetchOptions{},
+		)
 		if err != nil {
 			slog.Warn("skipping catalog plugin skills due to archive cache error",
-				"namespace", namespace, "catalogSlug", catSlug, "key", key, "err", err)
+				"namespace", namespace, "catalogSlug", catSlug, "repo", entry.PluginSourceRepo, "sha", entry.PluginCommitSHA, "err", err)
 			continue
 		}
 		parsed, err := plugins.ParsePluginArchive(archiveBytes, entry.PluginSubpath)

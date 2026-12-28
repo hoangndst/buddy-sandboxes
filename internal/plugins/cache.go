@@ -187,3 +187,51 @@ func VerifyAndReadArchive(ctx context.Context, cache ArchiveCache, key, expected
 	}
 	return data, nil
 }
+
+// ReadOrFetchVerifiedArchive reads a pinned plugin archive from cache, and on os.ErrNotExist
+// re-fetches the exact commitSHA, verifies its SHA-256 digest when expectedSHA256 is non-empty,
+// and repopulates cache best-effort.
+func ReadOrFetchVerifiedArchive(
+	ctx context.Context,
+	cache ArchiveCache,
+	repoURL, commitSHA, expectedSHA256 string,
+	maxBytes int64,
+	fetchOpts FetchOptions,
+) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxCompressedBytes
+	}
+	key := ArchiveKey(repoURL, commitSHA)
+	data, err := VerifyAndReadArchive(ctx, cache, key, expectedSHA256, maxBytes)
+	if err == nil {
+		return data, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	rc, fetchErr := FetchArchive(ctx, repoURL, commitSHA, fetchOpts)
+	if fetchErr != nil {
+		return nil, fetchErr
+	}
+	defer func() { _ = rc.Close() }()
+
+	fetched, readErr := io.ReadAll(io.LimitReader(rc, maxBytes+1))
+	if readErr != nil {
+		return nil, fmt.Errorf("read fetched archive: %w", readErr)
+	}
+	if int64(len(fetched)) > maxBytes {
+		return nil, ErrArchiveTooLarge
+	}
+	if expected := strings.ToLower(strings.TrimSpace(expectedSHA256)); expected != "" {
+		sum := sha256.Sum256(fetched)
+		actual := hex.EncodeToString(sum[:])
+		if !bytes.Equal([]byte(actual), []byte(expected)) {
+			return nil, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expected, actual)
+		}
+	}
+	if cache != nil {
+		_, _ = cache.Put(ctx, key, bytes.NewReader(fetched), maxBytes)
+	}
+	return fetched, nil
+}
