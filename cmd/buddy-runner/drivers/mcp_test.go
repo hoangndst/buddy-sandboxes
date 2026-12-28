@@ -33,10 +33,17 @@ func TestBoundMCPServersFromEnvAndFile(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("expected 3 servers, got %d: %+v", len(got), got)
 	}
-	if got[0].Name != "buddy-platform" || got[0].URL != "http://buddy-api:8082/mcp" || got[0].HeaderName != HeaderPlatformMCPToken || got[0].Token != "bmcp_test_tok" {
+	if got[0].Name != "buddy-platform" ||
+		got[0].URL != "http://buddy-api:8082/mcp" ||
+		got[0].HeaderName != HeaderPlatformMCPToken ||
+		got[0].Token != "bmcp_test_tok" {
 		t.Fatalf("unexpected server[0]: %+v", got[0])
 	}
-	if got[1].Name != "cloudflare" || got[1].URL != "http://buddy-connector-gateway:8080/mcp/cloudflare" || got[1].HeaderName != HeaderConnectorToken || got[1].HeaderEnv != EnvBrokerToken || got[1].Token != "bconn_test_tok" {
+	if got[1].Name != "cloudflare" ||
+		got[1].URL != "http://buddy-connector-gateway:8080/mcp/cloudflare" ||
+		got[1].HeaderName != HeaderConnectorToken ||
+		got[1].HeaderEnv != EnvBrokerToken ||
+		got[1].Token != "bconn_test_tok" {
 		t.Fatalf("unexpected server[1]: %+v", got[1])
 	}
 	if got[2].Name != "vercel-prod" || got[2].URL != "http://buddy-connector-gateway:8080/mcp/vercel-prod" {

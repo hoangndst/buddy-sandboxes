@@ -241,7 +241,7 @@ func BoundMCPServersFromEnv(env []string) []BoundMCPServer {
 // BoundMCPServersFromEnvAndFile behaves like BoundMCPServersFromEnv with an explicit
 // connectors index file path. Missing or invalid connector index files are ignored.
 func BoundMCPServersFromEnvAndFile(env []string, connectorsPath string) []BoundMCPServer {
-	var out []BoundMCPServer
+	out := make([]BoundMCPServer, 0, 4)
 	if mcpURL, mcpToken := PlatformMCPConfigFromEnv(env); mcpURL != "" && mcpToken != "" {
 		out = append(out, BoundMCPServer{
 			Name:       "buddy-platform",
