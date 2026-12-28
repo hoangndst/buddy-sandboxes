@@ -4154,6 +4154,9 @@
       "SyncConnectorCatalogRequest": {
         "additionalProperties": false,
         "properties": {
+          "force": {
+            "type": "boolean"
+          },
           "ref": {
             "type": "string"
           }
@@ -5706,7 +5709,7 @@
     },
     "/api/v1/admin/connector-catalog/{slug}/sync": {
       "post": {
-        "description": "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Requires platform admin role.",
+        "description": "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Pass force=true (query or body) to re-parse metadata and skills even when the commit SHA is unchanged. Requires platform admin role.",
         "operationId": "syncConnectorPlugin",
         "parameters": [
           {
@@ -5717,6 +5720,16 @@
             "schema": {
               "description": "Catalog template slug.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Re-download and re-parse the archive even when commit SHA is unchanged.",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Re-download and re-parse the archive even when commit SHA is unchanged.",
+              "type": "boolean"
             }
           }
         ],

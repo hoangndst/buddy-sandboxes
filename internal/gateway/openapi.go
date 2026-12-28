@@ -2802,7 +2802,7 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/admin/connector-catalog/{slug}/sync",
 		Summary:       "Sync connector catalog plugin",
-		Description:   "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Requires platform admin role.",
+		Description:   "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Pass force=true (query or body) to re-parse metadata and skills even when the commit SHA is unchanged. Requires platform admin role.",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Admin"},
 	}, func(_ context.Context, _ *SyncConnectorPluginOpenAPIInput) (*SyncConnectorPluginOutput, error) {
@@ -2893,8 +2893,9 @@ type BulkImportConnectorPluginsOutput struct {
 }
 
 type SyncConnectorPluginOpenAPIInput struct {
-	Slug string `path:"slug" doc:"Catalog template slug."`
-	Body apiv1.SyncConnectorCatalogRequest
+	Slug  string `path:"slug" doc:"Catalog template slug."`
+	Force bool   `query:"force" doc:"Re-download and re-parse the archive even when commit SHA is unchanged."`
+	Body  apiv1.SyncConnectorCatalogRequest
 }
 
 type SyncConnectorPluginOutput struct {

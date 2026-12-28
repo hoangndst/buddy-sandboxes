@@ -1139,7 +1139,8 @@ type ImportConnectorPluginResponse struct {
 
 // SyncConnectorCatalogRequest optionally specifies a branch/tag ref when syncing a plugin template.
 type SyncConnectorCatalogRequest struct {
-	Ref string `json:"ref,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	Force bool   `json:"force,omitempty"`
 }
 
 // SyncConnectorCatalogResponse reports the result of checking a catalog plugin for updates.

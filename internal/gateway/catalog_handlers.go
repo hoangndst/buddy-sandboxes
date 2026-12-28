@@ -1094,13 +1094,18 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	if ref == "" {
 		ref = defaultSyncRef
 	}
+	force := req.Force || isTruthyQuery(r.URL.Query().Get("force"))
+	etag := existing.PluginETag
+	if force {
+		etag = ""
+	}
 
-	res, err := plugins.ResolveCommitSHA(r.Context(), existing.PluginSourceRepo, ref, existing.PluginETag, h.fetchOpts)
+	res, err := plugins.ResolveCommitSHA(r.Context(), existing.PluginSourceRepo, ref, etag, h.fetchOpts)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if res.NotModified || res.CommitSHA == existing.PluginCommitSHA {
+	if !force && (res.NotModified || res.CommitSHA == existing.PluginCommitSHA) {
 		// Ensure the pinned archive exists in cache even when upstream SHA is unchanged.
 		if h.cache != nil && existing.PluginCommitSHA != "" {
 			_, _ = plugins.ReadOrFetchVerifiedArchiveWithSubpath(
@@ -1200,6 +1205,15 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		DiscoveredSkills: skillNames,
 		SkippedPaths:     parsed.SkippedPaths,
 	})
+}
+
+func isTruthyQuery(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case queryTrue, "1", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func fillEmptyCatalogMetadata(patch *store.ConnectorCatalogPatch, existing *store.ConnectorCatalogEntry, manifest plugins.PluginManifest) {
