@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -855,17 +854,7 @@ func (h *CatalogHandlers) DiscoverPluginsHandler(w http.ResponseWriter, r *http.
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Failed to read plugin archive")
-		return
-	}
-	if int64(len(archiveBytes)) > plugins.MaxCompressedBytes {
-		writeJSONError(w, http.StatusBadRequest, plugins.ErrArchiveTooLarge.Error())
-		return
-	}
-
-	discovered, err := plugins.DiscoverMarketplacePlugins(archiveBytes, req.RepoURL, resolvedSHA, h.fetchOpts.AllowedHosts)
+	discovered, err := plugins.DiscoverMarketplacePluginsFromReader(rc, req.RepoURL, resolvedSHA, h.fetchOpts.AllowedHosts)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

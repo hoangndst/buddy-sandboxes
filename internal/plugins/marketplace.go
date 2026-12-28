@@ -58,10 +58,16 @@ func DiscoverMarketplacePlugins(archiveBytes []byte, repoURL, commitSHA string, 
 	if int64(len(archiveBytes)) > MaxCompressedBytes {
 		return nil, ErrArchiveTooLarge
 	}
+	return DiscoverMarketplacePluginsFromReader(bytes.NewReader(archiveBytes), repoURL, commitSHA, allowedHosts)
+}
+
+// DiscoverMarketplacePluginsFromReader streams a repository tarball without buffering the
+// entire compressed archive in memory, inspecting marketplace.json or falling back to **/plugin.json.
+func DiscoverMarketplacePluginsFromReader(r io.Reader, repoURL, commitSHA string, allowedHosts []string) ([]PluginSource, error) {
 	if len(allowedHosts) == 0 {
 		allowedHosts = AllowedHostsFromEnv()
 	}
-	candidates, err := extractDiscoveryFiles(archiveBytes)
+	candidates, err := extractDiscoveryFilesFromReader(r)
 	if err != nil {
 		return nil, err
 	}
@@ -81,8 +87,8 @@ func isDiscoveryCandidatePath(rel string) bool {
 	return path.Base(rel) == rootPluginManifestFile
 }
 
-func extractDiscoveryFiles(archiveBytes []byte) (map[string][]byte, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(archiveBytes))
+func extractDiscoveryFilesFromReader(r io.Reader) (map[string][]byte, error) {
+	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, fmt.Errorf("open gzip archive: %w", err)
 	}

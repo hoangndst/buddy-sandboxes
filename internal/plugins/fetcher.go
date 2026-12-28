@@ -461,7 +461,7 @@ func fetchArchiveWithClient(ctx context.Context, client *http.Client, rawRepoURL
 	}
 	maxBytes := opts.MaxBytes
 	if maxBytes <= 0 {
-		maxBytes = MaxCompressedBytes
+		maxBytes = MaxDownloadCompressedBytes
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarballURL, nil)

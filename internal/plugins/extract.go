@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	// MaxCompressedBytes is the maximum allowed compressed archive size (16 MiB).
+	// MaxCompressedBytes is the maximum allowed compressed size for a repacked/cached plugin archive (16 MiB).
 	MaxCompressedBytes = 16 << 20
+	// MaxDownloadCompressedBytes is the maximum allowed compressed size streamed from an upstream repository tarball (64 MiB).
+	MaxDownloadCompressedBytes = 64 << 20
 	// MaxUncompressedBytes is the maximum allowed total uncompressed archive size (64 MiB).
 	MaxUncompressedBytes = 64 << 20
 	// MaxFileBytes is the maximum allowed single file size inside an archive (1 MiB).
