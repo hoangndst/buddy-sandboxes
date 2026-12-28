@@ -45,6 +45,21 @@ func ArchiveKey(repoURL, commitSHA string) string {
 	return repoHash + "/" + strings.ToLower(strings.TrimSpace(commitSHA)) + ".tar.gz"
 }
 
+// ArchiveKeyWithSubpath returns the canonical cache key for a repository URL, 40-char commit SHA,
+// and optional plugin subpath. When normalized subpath is empty, it returns ArchiveKey.
+func ArchiveKeyWithSubpath(repoURL, commitSHA, subpath string) string {
+	sub, err := ValidateSubpath(subpath)
+	if err != nil {
+		sub = strings.TrimSpace(subpath)
+	}
+	if sub == "" {
+		return ArchiveKey(repoURL, commitSHA)
+	}
+	repoSum := sha256.Sum256([]byte(strings.TrimSpace(strings.TrimSuffix(repoURL, ".git"))))
+	subSum := sha256.Sum256([]byte(sub))
+	return hex.EncodeToString(repoSum[:16]) + "/" + strings.ToLower(strings.TrimSpace(commitSHA)) + "-" + hex.EncodeToString(subSum[:8]) + ".tar.gz"
+}
+
 // DiskCache stores plugin archives on the local filesystem using atomic temp-file renames.
 type DiskCache struct {
 	root string
@@ -198,10 +213,23 @@ func ReadOrFetchVerifiedArchive(
 	maxBytes int64,
 	fetchOpts FetchOptions,
 ) ([]byte, error) {
+	return ReadOrFetchVerifiedArchiveWithSubpath(ctx, cache, repoURL, commitSHA, "", expectedSHA256, maxBytes, fetchOpts)
+}
+
+// ReadOrFetchVerifiedArchiveWithSubpath reads a pinned subpath-scoped plugin archive from cache,
+// and on os.ErrNotExist re-fetches the exact commitSHA filtered by subpath, verifies its SHA-256
+// digest when expectedSHA256 is non-empty, and repopulates cache best-effort.
+func ReadOrFetchVerifiedArchiveWithSubpath(
+	ctx context.Context,
+	cache ArchiveCache,
+	repoURL, commitSHA, subpath, expectedSHA256 string,
+	maxBytes int64,
+	fetchOpts FetchOptions,
+) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxCompressedBytes
 	}
-	key := ArchiveKey(repoURL, commitSHA)
+	key := ArchiveKeyWithSubpath(repoURL, commitSHA, subpath)
 	data, err := VerifyAndReadArchive(ctx, cache, key, expectedSHA256, maxBytes)
 	if err == nil {
 		return data, nil
@@ -216,7 +244,7 @@ func ReadOrFetchVerifiedArchive(
 	}
 	defer func() { _ = rc.Close() }()
 
-	fetched, filterErr := StreamFilterAndRepackPluginArchive(rc)
+	fetched, filterErr := StreamFilterAndRepackPluginArchiveWithSubpath(rc, subpath)
 	if filterErr != nil {
 		return nil, filterErr
 	}

@@ -586,3 +586,79 @@ func TestConnectorOAuthLaunchTicketAndBindingCookie(t *testing.T) {
 		}
 	})
 }
+
+func TestOAuthClientMetadataDocumentAndFallback(t *testing.T) {
+	const cbURL = "https://buddy-sbx.example.com/api/v1/connectors/oauth/callback"
+	const wantClientID = "https://buddy-sbx.example.com/.well-known/oauth-client-metadata.json"
+
+	t.Run("serves CIMD JSON derived from callback URL", func(t *testing.T) {
+		h := &ConnectorHandlers{oauthCallbackURL: cbURL}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, connectors.OAuthWellKnownClientMetadata, nil)
+		h.OAuthClientMetadataHandler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var got connectors.OAuthClientMetadata
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode CIMD JSON: %v", err)
+		}
+		if got.ClientID != wantClientID {
+			t.Fatalf("client_id = %q, want %q", got.ClientID, wantClientID)
+		}
+		if len(got.RedirectURIs) != 1 || got.RedirectURIs[0] != cbURL {
+			t.Fatalf("redirect_uris = %v, want [%s]", got.RedirectURIs, cbURL)
+		}
+		if got.TokenEndpointAuthMethod != "none" {
+			t.Fatalf("token_endpoint_auth_method = %q, want none", got.TokenEndpointAuthMethod)
+		}
+	})
+
+	t.Run("returns 404 when callback URL is non-HTTPS or empty", func(t *testing.T) {
+		for _, bad := range []string{"", "http://localhost:8080/api/v1/connectors/oauth/callback"} {
+			h := &ConnectorHandlers{oauthCallbackURL: bad}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, connectors.OAuthWellKnownClientMetadata, nil)
+			h.OAuthClientMetadataHandler(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("callbackURL=%q: status = %d, want 404", bad, rec.Code)
+			}
+		}
+	})
+
+	t.Run("prefers CIMD over DCR when supported", func(t *testing.T) {
+		h := &ConnectorHandlers{oauthCallbackURL: cbURL}
+		disc := &connectors.OAuthDiscoveryResult{
+			AuthorizationEndpoint:             "https://auth.example.com/authorize",
+			TokenEndpoint:                     "https://auth.example.com/token",
+			RegistrationEndpoint:              "https://auth.example.com/register",
+			ClientIDMetadataDocumentSupported: true,
+			ScopesSupported:                   []string{"openid"},
+		}
+		cid, csec, scope, status, errMsg := h.resolveOAuthClientCredentials(context.Background(), StartConnectorOAuthRequest{}, "", "https://mcp.example.com", disc)
+		if status != 0 || errMsg != "" {
+			t.Fatalf("unexpected error: status=%d msg=%q", status, errMsg)
+		}
+		if cid != wantClientID || csec != "" || scope != "openid" {
+			t.Fatalf("got (%q, %q, %q), want (%q, \"\", \"openid\")", cid, csec, scope, wantClientID)
+		}
+	})
+
+	t.Run("manual clientId overrides CIMD", func(t *testing.T) {
+		h := &ConnectorHandlers{oauthCallbackURL: cbURL}
+		disc := &connectors.OAuthDiscoveryResult{
+			ClientIDMetadataDocumentSupported: true,
+			ScopesSupported:                   []string{"openid"},
+		}
+		cid, csec, _, status, errMsg := h.resolveOAuthClientCredentials(context.Background(), StartConnectorOAuthRequest{
+			ClientID:     "manual-id",
+			ClientSecret: "manual-secret",
+		}, "", "https://mcp.example.com", disc)
+		if status != 0 || errMsg != "" {
+			t.Fatalf("unexpected error: status=%d msg=%q", status, errMsg)
+		}
+		if cid != "manual-id" || csec != "manual-secret" {
+			t.Fatalf("got (%q, %q), want (manual-id, manual-secret)", cid, csec)
+		}
+	})
+}

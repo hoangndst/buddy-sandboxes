@@ -2762,11 +2762,12 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 		if entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
 			continue
 		}
-		archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+		archiveBytes, err := plugins.ReadOrFetchVerifiedArchiveWithSubpath(
 			ctx,
 			cache,
 			entry.PluginSourceRepo,
 			entry.PluginCommitSHA,
+			entry.PluginSubpath,
 			entry.PluginArchiveSHA256,
 			plugins.MaxCompressedBytes,
 			plugins.FetchOptions{},
@@ -2908,6 +2909,7 @@ func buildBatchControlFilesCmd(relPaths []string) string {
 	b.WriteString("if [ -L /run/buddy ]; then echo 'symlink forbidden: /run/buddy' >&2; exit 1; fi\n")
 	b.WriteString("mkdir -p /run/buddy /run/buddy/skills\n")
 	b.WriteString("if [ -L /run/buddy/skills ]; then echo 'symlink forbidden: /run/buddy/skills' >&2; exit 1; fi\n")
+	b.WriteString("rm -rf /run/buddy/skills/buddy-*\n")
 	for _, rel := range relPaths {
 		fmt.Fprintf(&b, "if [ -L '/run/buddy/%s' ]; then echo 'symlink forbidden: /run/buddy/%s' >&2; exit 1; fi\n", rel, rel)
 	}
@@ -3051,7 +3053,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 				skillBase := "/run/buddy/skills/" + dirName
 				manifestPath := manifestBaseDir + "/" + dirName + "/SKILL.md"
 				if sk.SourceType == "git_pointer" {
-					key := plugins.ArchiveKey(sk.SourceRepo, sk.PinnedCommitSHA)
+					key := plugins.ArchiveKeyWithSubpath(sk.SourceRepo, sk.PinnedCommitSHA, sk.Subpath)
 					archiveBytes, err := plugins.VerifyAndReadArchive(writeCtx, cache, key, sk.ArchiveSHA256, plugins.MaxCompressedBytes)
 					if err != nil {
 						slog.Warn("skipping git_pointer skill due to archive cache error",

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,9 +20,15 @@ import (
 )
 
 const (
-	catalogMaxBodyBytes    = 256 * 1024
-	defaultSyncRef         = "main"
-	catalogOAuthProbeLimit = 5 * time.Second
+	catalogMaxBodyBytes      = 256 * 1024
+	defaultSyncRef           = "main"
+	catalogOAuthProbeLimit   = 5 * time.Second
+	bulkImportMaxWorkers     = 3
+	bulkImportMaxItems       = 50
+	bulkImportStatusImported = "imported"
+	bulkImportStatusUpdated  = "updated"
+	bulkImportStatusSkipped  = "skipped"
+	bulkImportStatusFailed   = "failed"
 )
 
 // ConnectorCatalogStore defines persistence operations for platform connector catalog templates.
@@ -31,7 +38,7 @@ type ConnectorCatalogStore interface {
 	CreateConnectorCatalog(ctx context.Context, entry store.ConnectorCatalogEntry) (*store.ConnectorCatalogEntry, error)
 	UpsertConnectorCatalog(ctx context.Context, entry store.ConnectorCatalogEntry) (*store.ConnectorCatalogEntry, error)
 	UpdateConnectorCatalog(ctx context.Context, slug string, patch store.ConnectorCatalogPatch) (*store.ConnectorCatalogEntry, error)
-	DeleteConnectorCatalog(ctx context.Context, slug string) error
+	DeleteConnectorCatalog(ctx context.Context, slug string, force bool) error
 }
 
 // CatalogOAuthClientStore encrypts and reads platform-level default OAuth client secrets on connector_catalog.
@@ -98,6 +105,8 @@ func (h *CatalogHandlers) AdminRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Post("/", h.CreateCatalogHandler)
 	r.Post("/import", h.ImportPluginHandler)
+	r.Post("/discover", h.DiscoverPluginsHandler)
+	r.Post("/bulk-import", h.BulkImportPluginsHandler)
 	r.Route("/{slug}", func(sr chi.Router) {
 		sr.Patch("/", func(w http.ResponseWriter, r *http.Request) {
 			h.UpdateCatalogHandler(w, r, chi.URLParam(r, "slug"))
@@ -251,12 +260,16 @@ func marshalSkillsSummary(skills []plugins.SkillMetadata) json.RawMessage {
 }
 
 func unmarshalCatalogSkills(raw json.RawMessage) []apiv1.CatalogSkillSummary {
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
 	var skills []apiv1.CatalogSkillSummary
-	if err := json.Unmarshal(raw, &skills); err != nil || len(skills) == 0 {
+	if err := json.Unmarshal(trimmed, &skills); err != nil {
 		return nil
+	}
+	if skills == nil {
+		return []apiv1.CatalogSkillSummary{}
 	}
 	return skills
 }
@@ -296,7 +309,7 @@ func (h *CatalogHandlers) GetCatalogHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	item := catalogEntryToAPI(entry)
-	if skills := unmarshalCatalogSkills(entry.SkillsSummary); len(skills) > 0 {
+	if skills := unmarshalCatalogSkills(entry.SkillsSummary); skills != nil {
 		item.DiscoveredSkills = skills
 	} else {
 		item.DiscoveredSkills = h.loadCachedPluginSkills(r.Context(), entry)
@@ -310,11 +323,12 @@ func (h *CatalogHandlers) loadCachedPluginSkills(ctx context.Context, entry *sto
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, catalogOAuthProbeLimit)
 	defer cancel()
-	archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+	archiveBytes, err := plugins.ReadOrFetchVerifiedArchiveWithSubpath(
 		fetchCtx,
 		h.cache,
 		entry.PluginSourceRepo,
 		entry.PluginCommitSHA,
+		entry.PluginSubpath,
 		entry.PluginArchiveSHA256,
 		plugins.MaxCompressedBytes,
 		h.fetchOpts,
@@ -613,9 +627,14 @@ func (h *CatalogHandlers) DeleteCatalogHandler(w http.ResponseWriter, r *http.Re
 	if _, ok := requirePlatformAdmin(w, r); !ok {
 		return
 	}
-	if err := cs.DeleteConnectorCatalog(r.Context(), strings.TrimSpace(slug)); err != nil {
+	force := isTruthyQuery(r.URL.Query().Get("force"))
+	if err := cs.DeleteConnectorCatalog(r.Context(), strings.TrimSpace(slug), force); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSONError(w, http.StatusNotFound, "Catalog template not found")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeJSONError(w, http.StatusConflict, "Catalog template is still referenced by active connectors; disable it instead or pass ?force=true")
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
@@ -624,101 +643,79 @@ func (h *CatalogHandlers) DeleteCatalogHandler(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ImportPluginHandler handles POST /api/v1/admin/connector-catalog/import.
-func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Request) {
-	cs, ok := h.storeOrError(w)
-	if !ok {
-		return
-	}
-	principal, ok := requirePlatformAdmin(w, r)
-	if !ok {
-		return
-	}
-	var req apiv1.ImportConnectorPluginRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, catalogMaxBodyBytes)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
-		return
-	}
-	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
-	req.RepoURL = strings.TrimSpace(req.RepoURL)
-	req.CommitSHA = strings.ToLower(strings.TrimSpace(req.CommitSHA))
-	req.Ref = strings.TrimSpace(req.Ref)
-	req.Category = strings.TrimSpace(req.Category)
-	req.IconKey = strings.TrimSpace(req.IconKey)
-	req.IconURL = strings.TrimSpace(req.IconURL)
+type catalogImportOutcome struct {
+	saved            *store.ConnectorCatalogEntry
+	discoveredSkills []string
+	skippedPaths     []string
+	existed          bool
+	skipped          bool
+}
 
-	if req.Slug == "" || req.RepoURL == "" {
-		writeJSONError(w, http.StatusBadRequest, "slug and repoUrl are required")
-		return
-	}
-	if req.CommitSHA == "" && req.Ref == "" {
-		writeJSONError(w, http.StatusBadRequest, "either commitSha or ref is required")
-		return
-	}
-	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	subpath, err := plugins.ValidateSubpath(req.Subpath)
+func (h *CatalogHandlers) importPlugin(
+	ctx context.Context,
+	cs ConnectorCatalogStore,
+	actorID string,
+	req apiv1.ImportConnectorPluginRequest,
+	skipIfUnchanged bool,
+) (*catalogImportOutcome, int, error) {
+	subpath, err := normalizeAndValidateImportRequest(&req)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, http.StatusBadRequest, err
 	}
 
-	resolvedSHA := req.CommitSHA
-	resolvedETag := ""
-	if resolvedSHA == "" {
-		res, err := plugins.ResolveCommitSHA(r.Context(), req.RepoURL, req.Ref, "", h.fetchOpts)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
+	resolvedSHA, resolvedETag, err := h.resolveImportCommitSHA(ctx, req.RepoURL, req.CommitSHA, req.Ref)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+
+	existing, err := cs.GetConnectorCatalogBySlug(ctx, req.Slug, true)
+	existed := false
+	if err == nil && existing != nil {
+		existed = true
+		if skipIfUnchanged &&
+			strings.EqualFold(existing.PluginSourceRepo, req.RepoURL) &&
+			existing.PluginSubpath == subpath &&
+			existing.PluginCommitSHA == resolvedSHA {
+			return &catalogImportOutcome{
+				saved:   existing,
+				existed: true,
+				skipped: true,
+			}, http.StatusOK, nil
 		}
-		resolvedSHA = res.CommitSHA
-		resolvedETag = res.ETag
-	} else if !plugins.CommitSHAPattern.MatchString(resolvedSHA) {
-		writeJSONError(w, http.StatusBadRequest, plugins.ErrInvalidCommitSHA.Error())
-		return
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, http.StatusInternalServerError, errors.New(msgInternalServerError)
 	}
 
-	rc, err := plugins.FetchArchive(r.Context(), req.RepoURL, resolvedSHA, h.fetchOpts)
+	rc, err := plugins.FetchArchive(ctx, req.RepoURL, resolvedSHA, h.fetchOpts)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchive(rc)
+	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchiveWithSubpath(rc, subpath)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	if int64(len(archiveBytes)) > plugins.MaxCompressedBytes {
-		writeJSONError(w, http.StatusBadRequest, plugins.ErrArchiveTooLarge.Error())
-		return
+		return nil, http.StatusBadRequest, plugins.ErrArchiveTooLarge
 	}
 
 	parsed, err := plugins.ParsePluginArchive(archiveBytes, subpath)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, http.StatusBadRequest, err
 	}
 
 	archiveSHA := ""
 	if h.cache != nil {
-		key := plugins.ArchiveKey(req.RepoURL, resolvedSHA)
-		digest, err := h.cache.Put(r.Context(), key, bytes.NewReader(archiveBytes), plugins.MaxCompressedBytes)
+		key := plugins.ArchiveKeyWithSubpath(req.RepoURL, resolvedSHA, subpath)
+		digest, err := h.cache.Put(ctx, key, bytes.NewReader(archiveBytes), plugins.MaxCompressedBytes)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "Failed to cache plugin archive")
-			return
+			return nil, http.StatusInternalServerError, errors.New("Failed to cache plugin archive")
 		}
 		archiveSHA = digest
 	}
 
-	kind, defaultUpstreamURL, defaultAuthType, defaultHeaderName := h.deriveImportMCPDefaults(r.Context(), parsed.MCPServers)
+	kind, defaultUpstreamURL, defaultAuthType, defaultHeaderName := h.deriveImportMCPDefaults(ctx, parsed.MCPServers)
 	category := req.Category
 	if category == "" {
 		category = parsed.Manifest.Category
@@ -744,7 +741,6 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 	authorName, authorURL, homepageURL, license := extractManifestMetadata(parsed.Manifest)
 	skillsSummary := marshalSkillsSummary(parsed.DiscoveredSkills)
 	now := time.Now().UTC()
-	actorID := principal.ID
 	entry := store.ConnectorCatalogEntry{
 		ID:                  generateID("cat"),
 		Slug:                req.Slug,
@@ -773,20 +769,228 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		CreatedBy:           &actorID,
 		UpdatedBy:           &actorID,
 	}
-	saved, err := cs.UpsertConnectorCatalog(r.Context(), entry)
+	saved, err := cs.UpsertConnectorCatalog(ctx, entry)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
-		return
+		return nil, http.StatusInternalServerError, errors.New(msgInternalServerError)
 	}
 
 	skillNames := make([]string, 0, len(parsed.DiscoveredSkills))
 	for _, sk := range parsed.DiscoveredSkills {
 		skillNames = append(skillNames, sk.Name)
 	}
+	return &catalogImportOutcome{
+		saved:            saved,
+		discoveredSkills: skillNames,
+		skippedPaths:     parsed.SkippedPaths,
+		existed:          existed,
+	}, http.StatusOK, nil
+}
+
+// ImportPluginHandler handles POST /api/v1/admin/connector-catalog/import.
+func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Request) {
+	cs, ok := h.storeOrError(w)
+	if !ok {
+		return
+	}
+	principal, ok := requirePlatformAdmin(w, r)
+	if !ok {
+		return
+	}
+	var req apiv1.ImportConnectorPluginRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, catalogMaxBodyBytes)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	outcome, status, err := h.importPlugin(r.Context(), cs, principal.ID, req, false)
+	if err != nil {
+		writeJSONError(w, status, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, apiv1.ImportConnectorPluginResponse{
-		Item:             catalogEntryToAPI(saved),
-		DiscoveredSkills: skillNames,
-		SkippedPaths:     parsed.SkippedPaths,
+		Item:             catalogEntryToAPI(outcome.saved),
+		DiscoveredSkills: outcome.discoveredSkills,
+		SkippedPaths:     outcome.skippedPaths,
+	})
+}
+
+// DiscoverPluginsHandler handles POST /api/v1/admin/connector-catalog/discover.
+func (h *CatalogHandlers) DiscoverPluginsHandler(w http.ResponseWriter, r *http.Request) {
+	cs, ok := h.storeOrError(w)
+	if !ok {
+		return
+	}
+	if _, ok := requirePlatformAdmin(w, r); !ok {
+		return
+	}
+	var req apiv1.DiscoverConnectorPluginsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, catalogMaxBodyBytes)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	req.RepoURL = strings.TrimSpace(req.RepoURL)
+	req.CommitSHA = strings.ToLower(strings.TrimSpace(req.CommitSHA))
+	req.Ref = strings.TrimSpace(req.Ref)
+	if req.RepoURL == "" {
+		writeJSONError(w, http.StatusBadRequest, "repoUrl is required")
+		return
+	}
+
+	resolvedSHA := req.CommitSHA
+	if resolvedSHA == "" {
+		ref := req.Ref
+		if ref == "" {
+			ref = defaultSyncRef
+		}
+		res, err := plugins.ResolveCommitSHA(r.Context(), req.RepoURL, ref, "", h.fetchOpts)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		resolvedSHA = res.CommitSHA
+	} else if !plugins.CommitSHAPattern.MatchString(resolvedSHA) {
+		writeJSONError(w, http.StatusBadRequest, plugins.ErrInvalidCommitSHA.Error())
+		return
+	}
+
+	rc, err := plugins.FetchArchive(r.Context(), req.RepoURL, resolvedSHA, h.fetchOpts)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer func() { _ = rc.Close() }()
+
+	discovered, err := plugins.DiscoverMarketplacePluginsFromReader(rc, req.RepoURL, resolvedSHA, h.fetchOpts.AllowedHosts)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	entries, err := cs.ListConnectorCatalog(r.Context(), "", true)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
+		return
+	}
+	existingBySlug := make(map[string]store.ConnectorCatalogEntry, len(entries))
+	for i := range entries {
+		existingBySlug[strings.ToLower(strings.TrimSpace(entries[i].Slug))] = entries[i]
+	}
+
+	items := make([]apiv1.DiscoveredConnectorPlugin, 0, len(discovered))
+	for _, src := range discovered {
+		sourceRepo := strings.TrimSpace(src.SourceRepo)
+		if sourceRepo == "" {
+			sourceRepo = req.RepoURL
+		}
+		item := apiv1.DiscoveredConnectorPlugin{
+			Slug:        src.Slug,
+			DisplayName: src.DisplayName,
+			Description: src.Description,
+			Category:    src.Category,
+			SourceRepo:  sourceRepo,
+			Ref:         src.Ref,
+			Subpath:     src.Subpath,
+			IconURL:     src.IconURL,
+		}
+		if existing, exists := existingBySlug[strings.ToLower(strings.TrimSpace(src.Slug))]; exists {
+			item.AlreadyImported = true
+			item.ExistingSHA = existing.PluginCommitSHA
+			if strings.EqualFold(sourceRepo, req.RepoURL) &&
+				strings.EqualFold(existing.PluginSourceRepo, sourceRepo) &&
+				existing.PluginCommitSHA != "" &&
+				resolvedSHA != "" &&
+				existing.PluginCommitSHA != resolvedSHA {
+				item.UpdateAvailable = true
+			}
+		}
+		items = append(items, item)
+	}
+	writeJSON(w, http.StatusOK, apiv1.DiscoverConnectorPluginsResponse{
+		RepoURL:   req.RepoURL,
+		CommitSHA: resolvedSHA,
+		Items:     items,
+	})
+}
+
+// BulkImportPluginsHandler handles POST /api/v1/admin/connector-catalog/bulk-import.
+func (h *CatalogHandlers) BulkImportPluginsHandler(w http.ResponseWriter, r *http.Request) {
+	cs, ok := h.storeOrError(w)
+	if !ok {
+		return
+	}
+	principal, ok := requirePlatformAdmin(w, r)
+	if !ok {
+		return
+	}
+	var req apiv1.BulkImportConnectorPluginsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, catalogMaxBodyBytes)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if len(req.Items) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "items must not be empty")
+		return
+	}
+	if len(req.Items) > bulkImportMaxItems {
+		writeJSONError(w, http.StatusBadRequest, "too many items in bulk import request")
+		return
+	}
+
+	results := make([]apiv1.BulkImportConnectorPluginResult, len(req.Items))
+	jobs := make(chan int, len(req.Items))
+	for i := range req.Items {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := bulkImportMaxWorkers
+	if len(req.Items) < workers {
+		workers = len(req.Items)
+	}
+	var wg sync.WaitGroup
+	for wIdx := 0; wIdx < workers; wIdx++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				it := req.Items[idx]
+				res := apiv1.BulkImportConnectorPluginResult{
+					Slug:    strings.ToLower(strings.TrimSpace(it.Slug)),
+					RepoURL: strings.TrimSpace(it.RepoURL),
+					Subpath: strings.TrimSpace(it.Subpath),
+				}
+				if err := r.Context().Err(); err != nil {
+					res.Status = bulkImportStatusFailed
+					res.Error = err.Error()
+					results[idx] = res
+					continue
+				}
+				outcome, _, err := h.importPlugin(r.Context(), cs, principal.ID, apiv1.ImportConnectorPluginRequest(it), true)
+				if err != nil {
+					res.Status = bulkImportStatusFailed
+					res.Error = err.Error()
+					results[idx] = res
+					continue
+				}
+				apiItem := catalogEntryToAPI(outcome.saved)
+				res.Item = &apiItem
+				res.DiscoveredSkills = outcome.discoveredSkills
+				res.SkippedPaths = outcome.skippedPaths
+				switch {
+				case outcome.skipped:
+					res.Status = bulkImportStatusSkipped
+				case outcome.existed:
+					res.Status = bulkImportStatusUpdated
+				default:
+					res.Status = bulkImportStatusImported
+				}
+				results[idx] = res
+			}
+		}()
+	}
+	wg.Wait()
+
+	writeJSON(w, http.StatusOK, apiv1.BulkImportConnectorPluginsResponse{
+		Results: results,
 	})
 }
 
@@ -808,6 +1012,44 @@ func (h *CatalogHandlers) deriveImportMCPDefaults(ctx context.Context, servers [
 		cancel()
 	}
 	return kind, upstreamURL, authType, servers[0].HeaderName
+}
+
+func (h *CatalogHandlers) resolveImportCommitSHA(ctx context.Context, repoURL, commitSHA, ref string) (string, string, error) {
+	if commitSHA == "" {
+		res, err := plugins.ResolveCommitSHA(ctx, repoURL, ref, "", h.fetchOpts)
+		if err != nil {
+			return "", "", err
+		}
+		return res.CommitSHA, res.ETag, nil
+	}
+	if !plugins.CommitSHAPattern.MatchString(commitSHA) {
+		return "", "", plugins.ErrInvalidCommitSHA
+	}
+	return commitSHA, "", nil
+}
+
+func normalizeAndValidateImportRequest(req *apiv1.ImportConnectorPluginRequest) (string, error) {
+	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
+	req.RepoURL = strings.TrimSpace(req.RepoURL)
+	req.CommitSHA = strings.ToLower(strings.TrimSpace(req.CommitSHA))
+	req.Ref = strings.TrimSpace(req.Ref)
+	req.Category = strings.TrimSpace(req.Category)
+	req.IconKey = strings.TrimSpace(req.IconKey)
+	req.IconURL = strings.TrimSpace(req.IconURL)
+
+	if req.Slug == "" || req.RepoURL == "" {
+		return "", errors.New("slug and repoUrl are required")
+	}
+	if req.CommitSHA == "" && req.Ref == "" {
+		return "", errors.New("either commitSha or ref is required")
+	}
+	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
+		return "", err
+	}
+	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
+		return "", err
+	}
+	return plugins.ValidateSubpath(req.Subpath)
 }
 
 // SyncPluginHandler handles POST /api/v1/admin/connector-catalog/{slug}/sync.
@@ -846,20 +1088,26 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	if ref == "" {
 		ref = defaultSyncRef
 	}
+	force := req.Force || isTruthyQuery(r.URL.Query().Get("force"))
+	etag := existing.PluginETag
+	if force {
+		etag = ""
+	}
 
-	res, err := plugins.ResolveCommitSHA(r.Context(), existing.PluginSourceRepo, ref, existing.PluginETag, h.fetchOpts)
+	res, err := plugins.ResolveCommitSHA(r.Context(), existing.PluginSourceRepo, ref, etag, h.fetchOpts)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if res.NotModified || res.CommitSHA == existing.PluginCommitSHA {
+	if !force && (res.NotModified || res.CommitSHA == existing.PluginCommitSHA) {
 		// Ensure the pinned archive exists in cache even when upstream SHA is unchanged.
 		if h.cache != nil && existing.PluginCommitSHA != "" {
-			_, _ = plugins.ReadOrFetchVerifiedArchive(
+			_, _ = plugins.ReadOrFetchVerifiedArchiveWithSubpath(
 				r.Context(),
 				h.cache,
 				existing.PluginSourceRepo,
 				existing.PluginCommitSHA,
+				existing.PluginSubpath,
 				existing.PluginArchiveSHA256,
 				plugins.MaxCompressedBytes,
 				h.fetchOpts,
@@ -881,7 +1129,7 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchive(rc)
+	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchiveWithSubpath(rc, existing.PluginSubpath)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -898,7 +1146,7 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 
 	archiveSHA := ""
 	if h.cache != nil {
-		key := plugins.ArchiveKey(existing.PluginSourceRepo, res.CommitSHA)
+		key := plugins.ArchiveKeyWithSubpath(existing.PluginSourceRepo, res.CommitSHA, existing.PluginSubpath)
 		digest, err := h.cache.Put(r.Context(), key, bytes.NewReader(archiveBytes), plugins.MaxCompressedBytes)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "Failed to cache plugin archive")
@@ -951,6 +1199,15 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		DiscoveredSkills: skillNames,
 		SkippedPaths:     parsed.SkippedPaths,
 	})
+}
+
+func isTruthyQuery(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case queryTrue, "1", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func fillEmptyCatalogMetadata(patch *store.ConnectorCatalogPatch, existing *store.ConnectorCatalogEntry, manifest plugins.PluginManifest) {

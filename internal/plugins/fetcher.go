@@ -434,6 +434,12 @@ func dereferenceGitHubTag(ctx context.Context, client *http.Client, tagURL, toke
 // The caller is responsible for closing the returned ReadCloser.
 func FetchArchive(ctx context.Context, rawRepoURL, commitSHA string, opts FetchOptions) (io.ReadCloser, error) {
 	allowedHosts := effectiveAllowedHosts(opts)
+	client := newPinnedHTTPClient(opts, allowedHosts)
+	return fetchArchiveWithClient(ctx, client, rawRepoURL, commitSHA, opts)
+}
+
+func fetchArchiveWithClient(ctx context.Context, client *http.Client, rawRepoURL, commitSHA string, opts FetchOptions) (io.ReadCloser, error) {
+	allowedHosts := effectiveAllowedHosts(opts)
 	u, err := ValidateRepoURL(rawRepoURL, allowedHosts)
 	if err != nil {
 		return nil, err
@@ -455,10 +461,9 @@ func FetchArchive(ctx context.Context, rawRepoURL, commitSHA string, opts FetchO
 	}
 	maxBytes := opts.MaxBytes
 	if maxBytes <= 0 {
-		maxBytes = MaxCompressedBytes
+		maxBytes = MaxDownloadCompressedBytes
 	}
 
-	client := newPinnedHTTPClient(opts, allowedHosts)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarballURL, nil)
 	if err != nil {
 		return nil, err

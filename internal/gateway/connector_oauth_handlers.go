@@ -525,6 +525,23 @@ func (h *ConnectorHandlers) DisconnectConnectorOAuthHandler(w http.ResponseWrite
 	writeJSON(w, http.StatusOK, DisconnectConnectorOAuthResponse{Status: connectors.OAuthStatusDisconnected})
 }
 
+// OAuthClientMetadataHandler handles GET /.well-known/oauth-client-metadata.json (unauthenticated).
+// It serves the MCP Client ID Metadata Document derived from OAUTH_CALLBACK_URL so authorization
+// servers that support client_id_metadata_document_supported can authenticate Buddy without DCR.
+func (h *ConnectorHandlers) OAuthClientMetadataHandler(w http.ResponseWriter, r *http.Request) {
+	if h == nil {
+		writeJSONError(w, http.StatusNotFound, "OAuth client metadata is not configured")
+		return
+	}
+	meta, err := connectors.BuildOAuthClientMetadata(h.oauthCallbackURL)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "OAuth client metadata is not configured")
+		return
+	}
+	w.Header().Set(headerCacheControl, "public, max-age=3600")
+	writeJSON(w, http.StatusOK, meta)
+}
+
 func (h *ConnectorHandlers) resolveOAuthClientCredentials(
 	ctx context.Context,
 	req StartConnectorOAuthRequest,
@@ -543,14 +560,20 @@ func (h *ConnectorHandlers) resolveOAuthClientCredentials(
 				if defErr != nil {
 					return "", "", "", http.StatusInternalServerError, msgInternalServerError
 				}
+				if scope == "" && defScope != "" {
+					scope = defScope
+				}
 				if defID != "" {
 					clientID = defID
 					clientSecret = defSecret
-					if scope == "" && defScope != "" {
-						scope = defScope
-					}
 				}
 			}
+		}
+	}
+	if clientID == "" && discovery.ClientIDMetadataDocumentSupported {
+		if cimdURL, cimdErr := connectors.OAuthClientMetadataURL(h.oauthCallbackURL); cimdErr == nil {
+			clientID = cimdURL
+			clientSecret = ""
 		}
 	}
 	if clientID == "" {

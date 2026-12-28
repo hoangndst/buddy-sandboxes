@@ -906,17 +906,22 @@ func (b *Broker) captureUpstreamMCPSession(
 }
 
 func mcpGet405CacheKey(connectorID string, upstreamURL *url.URL) string {
-	if id := strings.TrimSpace(connectorID); id != "" {
-		return id
+	id := strings.TrimSpace(connectorID)
+	normalizedURL := ""
+	if upstreamURL != nil {
+		normalized := *upstreamURL
+		normalized.User = nil
+		normalized.RawQuery = ""
+		normalized.Fragment = ""
+		normalizedURL = normalized.String()
 	}
-	if upstreamURL == nil {
-		return ""
+	if id != "" {
+		if normalizedURL == "" {
+			return id
+		}
+		return id + "\x00" + normalizedURL
 	}
-	normalized := *upstreamURL
-	normalized.User = nil
-	normalized.RawQuery = ""
-	normalized.Fragment = ""
-	return normalized.String()
+	return normalizedURL
 }
 
 func (b *Broker) isMCPGet405Cached(key string, now time.Time) bool {

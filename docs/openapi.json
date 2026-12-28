@@ -262,6 +262,122 @@
         ],
         "type": "object"
       },
+      "BulkImportConnectorPluginItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "commitSha": {
+            "type": "string"
+          },
+          "iconKey": {
+            "type": "string"
+          },
+          "iconUrl": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "repoUrl": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "subpath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "repoUrl"
+        ],
+        "type": "object"
+      },
+      "BulkImportConnectorPluginResult": {
+        "additionalProperties": false,
+        "properties": {
+          "discoveredSkills": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ConnectorCatalogItem"
+          },
+          "repoUrl": {
+            "type": "string"
+          },
+          "skippedPaths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subpath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BulkImportConnectorPluginsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportConnectorPluginItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "BulkImportConnectorPluginsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BulkImportConnectorPluginResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
       "CancelTaskOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1524,6 +1640,50 @@
         ],
         "type": "object"
       },
+      "DiscoverConnectorPluginsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "commitSha": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "repoUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoUrl"
+        ],
+        "type": "object"
+      },
+      "DiscoverConnectorPluginsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "commitSha": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredConnectorPlugin"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repoUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoUrl",
+          "commitSha",
+          "items"
+        ],
+        "type": "object"
+      },
       "DiscoverToolsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1568,6 +1728,51 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "DiscoveredConnectorPlugin": {
+        "additionalProperties": false,
+        "properties": {
+          "alreadyImported": {
+            "type": "boolean"
+          },
+          "category": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "existingSha": {
+            "type": "string"
+          },
+          "iconUrl": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sourceRepo": {
+            "type": "string"
+          },
+          "subpath": {
+            "type": "string"
+          },
+          "updateAvailable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "sourceRepo",
+          "alreadyImported",
+          "updateAvailable"
+        ],
         "type": "object"
       },
       "DiscoveredTool": {
@@ -3949,6 +4154,9 @@
       "SyncConnectorCatalogRequest": {
         "additionalProperties": false,
         "properties": {
+          "force": {
+            "type": "boolean"
+          },
           "ref": {
             "type": "string"
           }
@@ -5277,6 +5485,92 @@
         ]
       }
     },
+    "/api/v1/admin/connector-catalog/bulk-import": {
+      "post": {
+        "description": "Imports multiple selected connector plugins using bounded concurrency (3 workers) and returns per-item results (imported, updated, skipped, failed). Requires platform admin role.",
+        "operationId": "bulkImportConnectorPlugins",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkImportConnectorPluginsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkImportConnectorPluginsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Bulk import declarative connector plugins",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/api/v1/admin/connector-catalog/discover": {
+      "post": {
+        "description": "Scans a Git repository archive for marketplace manifests or plugin.json files and returns preview items annotated with alreadyImported and updateAvailable status. Requires platform admin role.",
+        "operationId": "discoverConnectorPlugins",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverConnectorPluginsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverConnectorPluginsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Discover connector plugins in a repository",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/connector-catalog/import": {
       "post": {
         "description": "Imports plugin.json (or standard fallback manifests under .plugin/, .claude-plugin/, .cursor-plugin/, .antigravity-plugin/, .codex-plugin/, .kimi-plugin/), optional mcp.json/.mcp.json/mcp_config.json, and skills/*/SKILL.md metadata from a pinned Git commit archive. Skips hooks/, rejects stdio MCP entries, and strips secret header values. Accepts either commitSha or ref (resolved to an immutable 40-char SHA). Requires platform admin role.",
@@ -5415,7 +5709,7 @@
     },
     "/api/v1/admin/connector-catalog/{slug}/sync": {
       "post": {
-        "description": "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Requires platform admin role.",
+        "description": "Checks a catalog entry's linked Git repository for a newer commit SHA using conditional ETag requests and refreshes the cached archive when changed. Pass force=true (query or body) to re-parse metadata and skills even when the commit SHA is unchanged. Requires platform admin role.",
         "operationId": "syncConnectorPlugin",
         "parameters": [
           {
@@ -5426,6 +5720,16 @@
             "schema": {
               "description": "Catalog template slug.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Re-download and re-parse the archive even when commit SHA is unchanged.",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Re-download and re-parse the archive even when commit SHA is unchanged.",
+              "type": "boolean"
             }
           }
         ],

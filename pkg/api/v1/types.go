@@ -1139,7 +1139,8 @@ type ImportConnectorPluginResponse struct {
 
 // SyncConnectorCatalogRequest optionally specifies a branch/tag ref when syncing a plugin template.
 type SyncConnectorCatalogRequest struct {
-	Ref string `json:"ref,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	Force bool   `json:"force,omitempty"`
 }
 
 // SyncConnectorCatalogResponse reports the result of checking a catalog plugin for updates.
@@ -1150,6 +1151,69 @@ type SyncConnectorCatalogResponse struct {
 	CurrentSHA       string               `json:"currentSha"`
 	DiscoveredSkills []string             `json:"discoveredSkills,omitempty"`
 	SkippedPaths     []string             `json:"skippedPaths,omitempty"`
+}
+
+// DiscoverConnectorPluginsRequest discovers plugin templates from a Git marketplace or monorepo.
+type DiscoverConnectorPluginsRequest struct {
+	RepoURL   string `json:"repoUrl"`
+	CommitSHA string `json:"commitSha,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+}
+
+// DiscoveredConnectorPlugin represents a plugin template discovered inside a repository.
+type DiscoveredConnectorPlugin struct {
+	Slug            string `json:"slug"`
+	DisplayName     string `json:"displayName,omitempty"`
+	Description     string `json:"description,omitempty"`
+	Category        string `json:"category,omitempty"`
+	SourceRepo      string `json:"sourceRepo"`
+	Ref             string `json:"ref,omitempty"`
+	Subpath         string `json:"subpath,omitempty"`
+	IconURL         string `json:"iconUrl,omitempty"`
+	AlreadyImported bool   `json:"alreadyImported"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+	ExistingSHA     string `json:"existingSha,omitempty"`
+}
+
+// DiscoverConnectorPluginsResponse returns discovered plugins annotated with import status.
+type DiscoverConnectorPluginsResponse struct {
+	RepoURL   string                      `json:"repoUrl"`
+	CommitSHA string                      `json:"commitSha"`
+	Items     []DiscoveredConnectorPlugin `json:"items"`
+}
+
+// BulkImportConnectorPluginItem identifies a single plugin to import in a bulk request.
+type BulkImportConnectorPluginItem struct {
+	Slug      string `json:"slug"`
+	Category  string `json:"category,omitempty"`
+	IconKey   string `json:"iconKey,omitempty"`
+	IconURL   string `json:"iconUrl,omitempty"`
+	RepoURL   string `json:"repoUrl"`
+	CommitSHA string `json:"commitSha,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	Subpath   string `json:"subpath,omitempty"`
+}
+
+// BulkImportConnectorPluginsRequest imports multiple plugin templates with bounded concurrency.
+type BulkImportConnectorPluginsRequest struct {
+	Items []BulkImportConnectorPluginItem `json:"items"`
+}
+
+// BulkImportConnectorPluginResult reports the outcome of importing a single plugin in a bulk request.
+type BulkImportConnectorPluginResult struct {
+	Slug             string                `json:"slug"`
+	RepoURL          string                `json:"repoUrl,omitempty"`
+	Subpath          string                `json:"subpath,omitempty"`
+	Status           string                `json:"status"` // imported, updated, skipped, failed
+	Error            string                `json:"error,omitempty"`
+	Item             *ConnectorCatalogItem `json:"item,omitempty"`
+	DiscoveredSkills []string              `json:"discoveredSkills,omitempty"`
+	SkippedPaths     []string              `json:"skippedPaths,omitempty"`
+}
+
+// BulkImportConnectorPluginsResponse summarizes the per-item outcomes of a bulk plugin import.
+type BulkImportConnectorPluginsResponse struct {
+	Results []BulkImportConnectorPluginResult `json:"results"`
 }
 
 // DiscoveredToolAnnotations carries untrusted upstream tool hints as UI labels only.

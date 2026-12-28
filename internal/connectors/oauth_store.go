@@ -679,7 +679,7 @@ func (s *Store) GetCatalogOAuthClient(ctx context.Context, slug string) (string,
 		return "", "", "", fmt.Errorf("get catalog oauth client %q: %w", slug, err)
 	}
 	if clientID == "" {
-		return "", "", "", nil
+		return "", "", scope, nil
 	}
 	var secret string
 	if len(ct) > 0 && kv != nil {

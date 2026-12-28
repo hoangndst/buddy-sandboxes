@@ -22,16 +22,17 @@ import (
 )
 
 const (
-	OAuthHTTPTimeout        = 12 * time.Second
-	OAuthMaxResponseBytes   = 64 << 10 // 64 KiB
-	OAuthStateTTL           = 10 * time.Minute
-	OAuthRefreshSkew        = 60 * time.Second
-	oauthRandomBytes        = 32
-	oauthDefaultClientName  = "Buddy Sandboxes"
-	oauthWellKnownPRM       = "/.well-known/oauth-protected-resource"
-	oauthWellKnownAS        = "/.well-known/oauth-authorization-server"
-	oauthCodeChallengeS256  = "S256"
-	oauthRefreshRejectedMsg = "refresh_rejected"
+	OAuthHTTPTimeout             = 12 * time.Second
+	OAuthMaxResponseBytes        = 64 << 10 // 64 KiB
+	OAuthStateTTL                = 10 * time.Minute
+	OAuthRefreshSkew             = 60 * time.Second
+	oauthRandomBytes             = 32
+	oauthDefaultClientName       = "Buddy Sandboxes"
+	OAuthWellKnownClientMetadata = "/.well-known/oauth-client-metadata.json"
+	oauthWellKnownPRM            = "/.well-known/oauth-protected-resource"
+	oauthWellKnownAS             = "/.well-known/oauth-authorization-server"
+	oauthCodeChallengeS256       = "S256"
+	oauthRefreshRejectedMsg      = "refresh_rejected"
 )
 
 var (
@@ -61,22 +62,61 @@ type OAuthProtectedResourceMetadata struct {
 
 // OAuthAuthorizationServerMetadata models the relevant fields of RFC 8414 metadata.
 type OAuthAuthorizationServerMetadata struct {
-	Issuer                        string   `json:"issuer"`
-	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
-	TokenEndpoint                 string   `json:"token_endpoint"`
-	RegistrationEndpoint          string   `json:"registration_endpoint"`
-	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
-	ScopesSupported               []string `json:"scopes_supported"`
+	Issuer                            string   `json:"issuer"`
+	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
+	TokenEndpoint                     string   `json:"token_endpoint"`
+	RegistrationEndpoint              string   `json:"registration_endpoint"`
+	ClientIDMetadataDocumentSupported bool     `json:"client_id_metadata_document_supported"`
+	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
+	ScopesSupported                   []string `json:"scopes_supported"`
 }
 
 // OAuthDiscoveryResult contains validated OAuth 2.1 endpoints discovered for an upstream MCP server.
 type OAuthDiscoveryResult struct {
-	Resource              string
-	Issuer                string
-	AuthorizationEndpoint string
-	TokenEndpoint         string
-	RegistrationEndpoint  string
-	ScopesSupported       []string
+	Resource                          string
+	Issuer                            string
+	AuthorizationEndpoint             string
+	TokenEndpoint                     string
+	RegistrationEndpoint              string
+	ClientIDMetadataDocumentSupported bool
+	ScopesSupported                   []string
+}
+
+// OAuthClientMetadata models an MCP Client ID Metadata Document (CIMD).
+type OAuthClientMetadata struct {
+	ClientID                string   `json:"client_id"`
+	ClientName              string   `json:"client_name"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+}
+
+// BuildOAuthClientMetadata constructs the CIMD JSON payload derived from the gateway callback URL.
+func BuildOAuthClientMetadata(callbackURL string) (*OAuthClientMetadata, error) {
+	callbackURL = strings.TrimSpace(callbackURL)
+	parsed, err := url.Parse(callbackURL)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+		return nil, fmt.Errorf("oauth callback URL must be a valid https URL")
+	}
+	clientID := "https://" + parsed.Host + OAuthWellKnownClientMetadata
+	return &OAuthClientMetadata{
+		ClientID:                clientID,
+		ClientName:              oauthDefaultClientName,
+		RedirectURIs:            []string{callbackURL},
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		ResponseTypes:           []string{"code"},
+		TokenEndpointAuthMethod: "none",
+	}, nil
+}
+
+// OAuthClientMetadataURL returns the HTTPS CIMD client_id URL derived from callbackURL.
+func OAuthClientMetadataURL(callbackURL string) (string, error) {
+	meta, err := BuildOAuthClientMetadata(callbackURL)
+	if err != nil {
+		return "", err
+	}
+	return meta.ClientID, nil
 }
 
 // OAuthClientRegistration holds the client credentials obtained from RFC 7591 DCR.
@@ -347,12 +387,13 @@ func DiscoverOAuthMetadata(ctx context.Context, upstreamURL string, opts OAuthCl
 	}
 
 	return &OAuthDiscoveryResult{
-		Resource:              resource,
-		Issuer:                asMeta.Issuer,
-		AuthorizationEndpoint: asMeta.AuthorizationEndpoint,
-		TokenEndpoint:         asMeta.TokenEndpoint,
-		RegistrationEndpoint:  asMeta.RegistrationEndpoint,
-		ScopesSupported:       scopes,
+		Resource:                          resource,
+		Issuer:                            asMeta.Issuer,
+		AuthorizationEndpoint:             asMeta.AuthorizationEndpoint,
+		TokenEndpoint:                     asMeta.TokenEndpoint,
+		RegistrationEndpoint:              asMeta.RegistrationEndpoint,
+		ClientIDMetadataDocumentSupported: asMeta.ClientIDMetadataDocumentSupported,
+		ScopesSupported:                   scopes,
 	}, nil
 }
 

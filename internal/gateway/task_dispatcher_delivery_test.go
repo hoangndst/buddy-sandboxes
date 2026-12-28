@@ -165,7 +165,7 @@ func TestDeliverTaskInputsSkillDigestHitManifestPaths(t *testing.T) {
 
 	for _, cmd := range mockExec.commands {
 		joined := strings.Join(cmd, " ")
-		if strings.Contains(joined, "rm -rf /run/buddy/skills") {
+		if strings.Contains(joined, "rm -rf /run/buddy/skills ") || strings.Contains(joined, "rm -rf /run/buddy/skills\n") || strings.HasSuffix(joined, "rm -rf /run/buddy/skills") {
 			t.Fatalf("unexpected wipe of /run/buddy/skills on HIT: %q", joined)
 		}
 		if strings.Contains(joined, "unpack-skills") && !strings.Contains(joined, "--check-digest") {
@@ -215,6 +215,15 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 				tarCalls++
 				if !strings.Contains(cmd[2], "[ -L '/run/buddy/task.json' ]") {
 					t.Fatalf("expected symlink guard in tar command: %s", cmd[2])
+				}
+				guardIdx := strings.Index(cmd[2], "if [ -L /run/buddy/skills ]")
+				cleanIdx := strings.Index(cmd[2], "rm -rf /run/buddy/skills/buddy-*\n")
+				tarIdx := strings.Index(cmd[2], "exec tar -xf - -C /run/buddy")
+				if guardIdx < 0 || cleanIdx < 0 || tarIdx < 0 {
+					t.Fatalf("expected symlink guard, buddy-* cleanup, and tar extract in command: %s", cmd[2])
+				}
+				if !(guardIdx < cleanIdx && cleanIdx < tarIdx) {
+					t.Fatalf("expected buddy-* cleanup after /run/buddy/skills guard and before tar extract: %s", cmd[2])
 				}
 			}
 			if strings.Contains(joined, testWriteFileCmd) {
