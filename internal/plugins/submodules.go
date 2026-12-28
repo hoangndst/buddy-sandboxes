@@ -103,6 +103,41 @@ func ParseGitmodules(data []byte, allowedHosts []string) ([]SubmoduleRef, error)
 	return refs, nil
 }
 
+// FetchAndRepackPluginArchiveWithSubpath fetches a pinned repository archive, filters it
+// for subpath, resolves any declared .gitmodules entries at depth 1 via the host API, and
+// returns a deterministic compressed plugin archive within MaxCompressedBytes.
+func FetchAndRepackPluginArchiveWithSubpath(ctx context.Context, repoURL, commitSHA, subpath string, opts FetchOptions) ([]byte, error) {
+	sub, err := ValidateSubpath(subpath)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := FetchArchive(ctx, repoURL, commitSHA, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+
+	files, _, err := extractSafeFilesFromReader(rc, sub)
+	if err != nil {
+		return nil, err
+	}
+	if raw, ok := files[".gitmodules"]; ok && len(bytes.TrimSpace(raw)) > 0 {
+		merged, _, subErr := ResolveAndFetchSubmodules(ctx, repoURL, commitSHA, files, opts)
+		if subErr != nil {
+			return nil, subErr
+		}
+		files = merged
+	}
+	repacked, err := RepackPluginArchiveDeterministic(files)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(repacked)) > MaxCompressedBytes {
+		return nil, ErrArchiveTooLarge
+	}
+	return repacked, nil
+}
+
 // ResolveAndFetchSubmodules resolves pinned 40-char SHAs for git submodules declared in
 // archiveFiles[".gitmodules"] via the GitHub Contents API, fetches each archive (depth 1,
 // max 8 submodules), filters it with StreamFilterAndRepackPluginArchive, and mounts the

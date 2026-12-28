@@ -15,6 +15,7 @@ import (
 
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
@@ -490,5 +491,24 @@ func TestTaskDispatcherLogsSwallowedErrors(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Errorf("expected warning log containing %q, got:\n%s", want, logged)
 		}
+	}
+}
+
+func TestTaskDispatcherParsedSkillsCache(t *testing.T) {
+	d := &TaskDispatcher{}
+	k1 := "https://github.com/acme/repo\x00sha1\x00sub\x00digest1"
+	k2 := "https://github.com/acme/repo\x00sha1\x00sub\x00digest2"
+	if _, ok := d.getParsedCatalogSkills(k1); ok {
+		t.Fatal("expected cache miss on empty cache")
+	}
+	d.putParsedCatalogSkills(k1, cachedParsedSkills{
+		skillsMeta: []plugins.SkillMetadata{{Name: "s1", Description: "d1"}},
+	})
+	got, ok := d.getParsedCatalogSkills(k1)
+	if !ok || len(got.skillsMeta) != 1 || got.skillsMeta[0].Name != "s1" {
+		t.Fatalf("expected cache hit for k1, got ok=%v val=%+v", ok, got)
+	}
+	if _, ok := d.getParsedCatalogSkills(k2); ok {
+		t.Fatal("expected cache miss for different archive digest")
 	}
 }

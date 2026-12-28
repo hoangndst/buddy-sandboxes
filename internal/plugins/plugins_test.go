@@ -1583,3 +1583,78 @@ func TestDiscoverMarketplaceAppliesMetadataPluginRoot(t *testing.T) {
 		t.Fatalf("external repo subpath = %q, want pkg (must not prepend parent pluginRoot)", items[2].Subpath)
 	}
 }
+
+func TestMarketplaceSkipsNodeModulesAndSupportsURLSource(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "repo-abc/plugins/real/plugin.json", content: `{"name":"real","description":"ok"}`},
+		{name: "repo-abc/node_modules/fake/plugin.json", content: `{"name":"fake","description":"skip"}`},
+	})
+	items, err := DiscoverMarketplacePlugins(tarball, "https://github.com/acme/repo", "0123456789abcdef0123456789abcdef01234567", []string{"github.com"})
+	if err != nil {
+		t.Fatalf("DiscoverMarketplacePlugins: %v", err)
+	}
+	if len(items) != 1 || items[0].Slug != "real" {
+		t.Fatalf("got %+v, want only [real]", items)
+	}
+
+	manifestTar := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{
+			name: "repo-abc/.cursor-plugin/marketplace.json",
+			content: `{
+				"plugins": [
+					{ "name": "ext", "source": { "url": "https://github.com/acme/ext", "path": "pkg-ext" } }
+				]
+			}`,
+		},
+	})
+	items, err = DiscoverMarketplacePlugins(manifestTar, "https://github.com/acme/repo", "0123456789abcdef0123456789abcdef01234567", []string{"github.com"})
+	if err != nil {
+		t.Fatalf("DiscoverMarketplacePlugins url source: %v", err)
+	}
+	if len(items) != 1 || items[0].SourceRepo != "https://github.com/acme/ext" || items[0].Subpath != "pkg-ext" {
+		t.Fatalf("unexpected url source result: %+v", items)
+	}
+}
+
+func TestStreamFilterAndRepackMultipleSubpaths(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "mono-abc/plugins/alpha/plugin.json", content: `{"name":"alpha","version":"1.0.0"}`},
+		{name: "mono-abc/plugins/alpha/skills/a/SKILL.md", content: "---\nname: alpha-skill\ndescription: alpha\n---\nbody\n"},
+		{name: "mono-abc/plugins/beta/plugin.json", content: `{"name":"beta","version":"2.0.0"}`},
+		{name: "mono-abc/plugins/beta/skills/b/SKILL.md", content: "---\nname: beta-skill\ndescription: beta\n---\nbody\n"},
+		{name: "mono-abc/other/ignored.txt", content: "ignored"},
+	})
+	split, err := StreamFilterAndRepackMultipleSubpaths(bytes.NewReader(tarball), []string{"plugins/alpha", "plugins/beta", "plugins/alpha"})
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackMultipleSubpaths: %v", err)
+	}
+	if len(split) != 2 {
+		t.Fatalf("len(split) = %d, want 2", len(split))
+	}
+	parsedA, err := ParsePluginArchive(split["plugins/alpha"], "plugins/alpha")
+	if err != nil || parsedA.Manifest.Name != "alpha" || len(parsedA.DiscoveredSkills) != 1 {
+		t.Fatalf("alpha parse failed: err=%v parsed=%+v", err, parsedA)
+	}
+	parsedB, err := ParsePluginArchive(split["plugins/beta"], "plugins/beta")
+	if err != nil || parsedB.Manifest.Name != "beta" || len(parsedB.DiscoveredSkills) != 1 {
+		t.Fatalf("beta parse failed: err=%v parsed=%+v", err, parsedB)
+	}
+}

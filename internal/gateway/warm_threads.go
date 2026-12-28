@@ -368,16 +368,12 @@ func (d *TaskDispatcher) ensureThreadSandbox(
 		err := d.client.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: th.WarmSandboxName}, sbx)
 		if err == nil {
 			if sbx.Spec.Image == image && sbx.DeletionTimestamp == nil && sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseFailed {
-				needsWake := sbx.Spec.Suspend || sbx.Status.Phase != sandboxesv1alpha1.SandboxPhaseRunning
 				if sbx.Spec.Suspend {
 					patch := client.MergeFrom(sbx.DeepCopy())
 					sbx.Spec.Suspend = false
 					if err := d.client.Patch(ctx, sbx, patch); err != nil {
 						return nil, fmt.Errorf("wake thread sandbox %s: %w", sbx.Name, err)
 					}
-				}
-				if needsWake {
-					emitWakeStatusEvent(ctx, d.store, execID, "Waking sandbox...")
 				}
 				running, waitErr := d.waitForSandboxRunning(ctx, task.Namespace, sbx.Name)
 				if waitErr != nil {

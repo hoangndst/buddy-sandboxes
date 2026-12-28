@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -657,6 +658,7 @@ func (h *CatalogHandlers) importPlugin(
 	actorID string,
 	req apiv1.ImportConnectorPluginRequest,
 	skipIfUnchanged bool,
+	preRepacked []byte,
 ) (*catalogImportOutcome, int, error) {
 	subpath, err := normalizeAndValidateImportRequest(&req)
 	if err != nil {
@@ -686,15 +688,14 @@ func (h *CatalogHandlers) importPlugin(
 		return nil, http.StatusInternalServerError, errors.New(msgInternalServerError)
 	}
 
-	rc, err := plugins.FetchArchive(ctx, req.RepoURL, resolvedSHA, h.fetchOpts)
-	if err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	defer func() { _ = rc.Close() }()
-
-	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchiveWithSubpath(rc, subpath)
-	if err != nil {
-		return nil, http.StatusBadRequest, err
+	var archiveBytes []byte
+	if len(preRepacked) > 0 {
+		archiveBytes = preRepacked
+	} else {
+		archiveBytes, err = plugins.FetchAndRepackPluginArchiveWithSubpath(ctx, req.RepoURL, resolvedSHA, subpath, h.fetchOpts)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
 	}
 	if int64(len(archiveBytes)) > plugins.MaxCompressedBytes {
 		return nil, http.StatusBadRequest, plugins.ErrArchiveTooLarge
@@ -801,7 +802,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
-	outcome, status, err := h.importPlugin(r.Context(), cs, principal.ID, req, false)
+	outcome, status, err := h.importPlugin(r.Context(), cs, principal.ID, req, false, nil)
 	if err != nil {
 		writeJSONError(w, status, err.Error())
 		return
@@ -852,14 +853,7 @@ func (h *CatalogHandlers) DiscoverPluginsHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
-	rc, err := plugins.FetchArchive(r.Context(), req.RepoURL, resolvedSHA, h.fetchOpts)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	defer func() { _ = rc.Close() }()
-
-	discovered, err := plugins.DiscoverMarketplacePluginsFromReader(rc, req.RepoURL, resolvedSHA, h.fetchOpts.AllowedHosts)
+	discovered, err := plugins.DiscoverMarketplacePluginsFast(r.Context(), req.RepoURL, resolvedSHA, h.fetchOpts)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -934,6 +928,20 @@ func (h *CatalogHandlers) BulkImportPluginsHandler(w http.ResponseWriter, r *htt
 		writeJSONError(w, http.StatusBadRequest, "too many items in bulk import request")
 		return
 	}
+	seenSlugs := make(map[string]struct{}, len(req.Items))
+	for _, it := range req.Items {
+		slug := strings.ToLower(strings.TrimSpace(it.Slug))
+		if slug == "" {
+			continue
+		}
+		if _, dup := seenSlugs[slug]; dup {
+			writeJSONError(w, http.StatusBadRequest, "duplicate slug in bulk import request")
+			return
+		}
+		seenSlugs[slug] = struct{}{}
+	}
+
+	prepacked := h.prefetchMonorepoBulkArchives(r.Context(), req.Items)
 
 	results := make([]apiv1.BulkImportConnectorPluginResult, len(req.Items))
 	jobs := make(chan int, len(req.Items))
@@ -964,7 +972,13 @@ func (h *CatalogHandlers) BulkImportPluginsHandler(w http.ResponseWriter, r *htt
 					results[idx] = res
 					continue
 				}
-				outcome, _, err := h.importPlugin(r.Context(), cs, principal.ID, apiv1.ImportConnectorPluginRequest(it), true)
+				importReq := apiv1.ImportConnectorPluginRequest(it)
+				var preBytes []byte
+				if p, ok := prepacked[idx]; ok {
+					importReq.CommitSHA = p.commitSHA
+					preBytes = p.archive
+				}
+				outcome, _, err := h.importPlugin(r.Context(), cs, principal.ID, importReq, true, preBytes)
 				if err != nil {
 					res.Status = bulkImportStatusFailed
 					res.Error = err.Error()
@@ -992,6 +1006,96 @@ func (h *CatalogHandlers) BulkImportPluginsHandler(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, apiv1.BulkImportConnectorPluginsResponse{
 		Results: results,
 	})
+}
+
+type prepackedBulkItem struct {
+	commitSHA string
+	archive   []byte
+}
+
+func (h *CatalogHandlers) prefetchMonorepoBulkArchives(ctx context.Context, items []apiv1.BulkImportConnectorPluginItem) map[int]prepackedBulkItem {
+	type resolvedRef struct {
+		commitSHA string
+		subpath   string
+		repoKey   string
+	}
+	type refCacheKey struct {
+		repoKey string
+		ref     string
+	}
+	resolved := make(map[int]resolvedRef, len(items))
+	refCache := make(map[refCacheKey]string)
+	type groupKey struct {
+		repoKey   string
+		commitSHA string
+	}
+	groups := make(map[groupKey][]int)
+	repoURLByGroup := make(map[groupKey]string)
+
+	for i, it := range items {
+		req := apiv1.ImportConnectorPluginRequest(it)
+		subpath, err := normalizeAndValidateImportRequest(&req)
+		if err != nil {
+			continue
+		}
+		repoKey := strings.ToLower(req.RepoURL)
+		sha := req.CommitSHA
+		if sha == "" {
+			ck := refCacheKey{repoKey: repoKey, ref: req.Ref}
+			if cached, ok := refCache[ck]; ok {
+				sha = cached
+			} else {
+				res, resErr := plugins.ResolveCommitSHA(ctx, req.RepoURL, req.Ref, "", h.fetchOpts)
+				if resErr != nil {
+					continue
+				}
+				sha = res.CommitSHA
+				refCache[ck] = sha
+			}
+		}
+		resolved[i] = resolvedRef{commitSHA: sha, subpath: subpath, repoKey: repoKey}
+		if subpath != "" {
+			gk := groupKey{repoKey: repoKey, commitSHA: sha}
+			groups[gk] = append(groups[gk], i)
+			repoURLByGroup[gk] = req.RepoURL
+		}
+	}
+
+	out := make(map[int]prepackedBulkItem)
+	for gk, idxs := range groups {
+		if len(idxs) < 2 {
+			continue
+		}
+		subpaths := make([]string, 0, len(idxs))
+		for _, idx := range idxs {
+			subpaths = append(subpaths, resolved[idx].subpath)
+		}
+		rc, err := plugins.FetchArchive(ctx, repoURLByGroup[gk], gk.commitSHA, h.fetchOpts)
+		if err != nil {
+			slog.Warn("monorepo bulk prefetch archive failed; falling back to per-item fetch",
+				"repo", repoURLByGroup[gk], "sha", gk.commitSHA, "err", err)
+			continue
+		}
+		split, splitErr := plugins.StreamFilterAndRepackMultipleSubpaths(rc, subpaths)
+		_ = rc.Close()
+		if splitErr != nil {
+			slog.Warn("monorepo bulk split failed; falling back to per-item fetch",
+				"repo", repoURLByGroup[gk], "sha", gk.commitSHA, "err", splitErr)
+			continue
+		}
+		for _, idx := range idxs {
+			sub := resolved[idx].subpath
+			data, ok := split[sub]
+			if !ok || int64(len(data)) > plugins.MaxCompressedBytes {
+				continue
+			}
+			out[idx] = prepackedBulkItem{
+				commitSHA: gk.commitSHA,
+				archive:   data,
+			}
+		}
+	}
+	return out
 }
 
 func (h *CatalogHandlers) deriveImportMCPDefaults(ctx context.Context, servers []plugins.MCPServerDefinition) (kind, upstreamURL, authType, headerName string) {
@@ -1122,14 +1226,7 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	rc, err := plugins.FetchArchive(r.Context(), existing.PluginSourceRepo, res.CommitSHA, h.fetchOpts)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	defer func() { _ = rc.Close() }()
-
-	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchiveWithSubpath(rc, existing.PluginSubpath)
+	archiveBytes, err := plugins.FetchAndRepackPluginArchiveWithSubpath(r.Context(), existing.PluginSourceRepo, res.CommitSHA, existing.PluginSubpath, h.fetchOpts)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

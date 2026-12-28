@@ -5616,19 +5616,29 @@
     },
     "/api/v1/admin/connector-catalog/{slug}": {
       "delete": {
-        "description": "Deletes a platform-wide connector catalog template. Existing connectors remain operational with catalog_slug set to NULL. Requires platform admin role.",
+        "description": "Deletes a platform-wide connector catalog template. Returns 409 Conflict if any tenant connector still references it unless force=true is passed (which keeps existing connectors running with catalog_slug set to NULL). Requires platform admin role.",
         "operationId": "deleteConnectorCatalog",
         "parameters": [
           {
-            "description": "Connector slug (lowercase alphanumeric and hyphens)",
+            "description": "Catalog template slug (lowercase alphanumeric and hyphens)",
             "in": "path",
             "name": "slug",
             "required": true,
             "schema": {
-              "description": "Connector slug (lowercase alphanumeric and hyphens)",
+              "description": "Catalog template slug (lowercase alphanumeric and hyphens)",
               "maxLength": 63,
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "description": "Delete even when active tenant connectors still reference this template (sets catalog_slug to NULL)",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Delete even when active tenant connectors still reference this template (sets catalog_slug to NULL)",
+              "type": "boolean"
             }
           }
         ],

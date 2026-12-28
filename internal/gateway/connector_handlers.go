@@ -708,6 +708,7 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 	req.CatalogSlug = strings.ToLower(strings.TrimSpace(req.CatalogSlug))
 	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
 
+	var catalogTmpl *store.ConnectorCatalogEntry
 	if h.requireCatalog {
 		if req.CatalogSlug == "" {
 			writeJSONError(w, http.StatusBadRequest, "catalogSlug is required when CONNECTORS_REQUIRE_CATALOG is enabled")
@@ -748,6 +749,7 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		catalogTmpl = tmpl
 		applyCatalogDefaults(&req, tmpl)
 	} else if req.CatalogSlug != "" && h.catalogStore != nil {
 		tmpl, err := h.catalogStore.GetConnectorCatalogBySlug(r.Context(), req.CatalogSlug, false)
@@ -759,6 +761,7 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 			return
 		}
+		catalogTmpl = tmpl
 		applyCatalogDefaults(&req, tmpl)
 	}
 	if req.Kind == "" {
@@ -795,6 +798,10 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 	if err != nil {
 		writeConnectorStoreError(w, err, msgConnectorCredNotFound, "Connector with this slug already exists")
 		return
+	}
+	if catalogTmpl != nil && created.IconKey == "" && created.IconURL == "" {
+		created.IconKey = catalogTmpl.IconKey
+		created.IconURL = catalogTmpl.IconURL
 	}
 	SetAuditResource(r.Context(), created.ID, created.Slug)
 	writeJSON(w, http.StatusCreated, connectorToResponse(created))
@@ -1175,12 +1182,6 @@ func applyCatalogDefaults(req *CreateConnectorRequest, tmpl *store.ConnectorCata
 	}
 	if req.Description == "" {
 		req.Description = tmpl.Description
-	}
-	if req.IconKey == "" {
-		req.IconKey = tmpl.IconKey
-	}
-	if req.IconURL == "" {
-		req.IconURL = tmpl.IconURL
 	}
 	if len(req.Rules) == 0 && len(tmpl.SuggestedRules) > 0 {
 		var suggested []ConnectorRule

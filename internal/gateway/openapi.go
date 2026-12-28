@@ -2430,6 +2430,11 @@ type ConnectorSlugPathInput struct {
 	Slug string `path:"slug" doc:"Connector slug (lowercase alphanumeric and hyphens)" minLength:"1" maxLength:"63"`
 }
 
+type DeleteConnectorCatalogOpenAPIInput struct {
+	Slug  string `path:"slug" doc:"Catalog template slug (lowercase alphanumeric and hyphens)" minLength:"1" maxLength:"63"`
+	Force bool   `query:"force" doc:"Delete even when active tenant connectors still reference this template (sets catalog_slug to NULL)"`
+}
+
 type ConnectorOutput struct {
 	Body ConnectorResponse
 }
@@ -2754,10 +2759,10 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 		Method:        http.MethodDelete,
 		Path:          "/api/v1/admin/connector-catalog/{slug}",
 		Summary:       "Delete connector catalog template",
-		Description:   "Deletes a platform-wide connector catalog template. Existing connectors remain operational with catalog_slug set to NULL. Requires platform admin role.",
+		Description:   "Deletes a platform-wide connector catalog template. Returns 409 Conflict if any tenant connector still references it unless force=true is passed (which keeps existing connectors running with catalog_slug set to NULL). Requires platform admin role.",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Admin"},
-	}, func(_ context.Context, _ *ConnectorSlugPathInput) (*ConnectorNoContentOutput, error) {
+	}, func(_ context.Context, _ *DeleteConnectorCatalogOpenAPIInput) (*ConnectorNoContentOutput, error) {
 		return &ConnectorNoContentOutput{Status: http.StatusNoContent}, nil
 	})
 
