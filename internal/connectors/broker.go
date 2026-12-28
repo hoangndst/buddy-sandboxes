@@ -98,6 +98,9 @@ type Broker struct {
 
 	limiterMu sync.Mutex
 	limiters  map[string]*tokenBucket
+
+	mcpGet405Mu    sync.Mutex
+	mcpGet405Cache map[string]*mcpGet405Entry
 }
 
 type brokerTransportEntry struct {
@@ -105,7 +108,16 @@ type brokerTransportEntry struct {
 	lastUsed time.Time
 }
 
-const maxCachedTransports = 256
+type mcpGet405Entry struct {
+	expiresAt time.Time
+	lastUsed  time.Time
+}
+
+const (
+	maxCachedTransports = 256
+	maxCachedMCPGet405  = 256
+	mcpGet405CacheTTL   = 15 * time.Minute
+)
 
 // NewBroker constructs a Broker handler.
 func NewBroker(cfg BrokerConfig) *Broker {
@@ -135,6 +147,7 @@ func NewBroker(cfg BrokerConfig) *Broker {
 		logger:           logger,
 		transports:       make(map[string]*brokerTransportEntry),
 		limiters:         make(map[string]*tokenBucket),
+		mcpGet405Cache:   make(map[string]*mcpGet405Entry),
 	}
 }
 

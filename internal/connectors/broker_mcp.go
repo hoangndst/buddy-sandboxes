@@ -516,6 +516,18 @@ func (b *Broker) handleMCPGet(
 		lastEventID = ""
 	}
 
+	cacheKey := upstreamURL.String()
+	if b.isMCPGet405Cached(cacheKey, time.Now()) {
+		event.Decision = DecisionAllow
+		event.StatusCode = http.StatusMethodNotAllowed
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(r.Context(), w, *event) {
+			return
+		}
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
 	totalCtx, totalCancel := context.WithTimeout(r.Context(), MCPSSETotalTimeout)
 	defer totalCancel()
 	idleCtx, resetIdle, stopIdle := newIdleTimeoutContext(totalCtx, MCPSSEIdleTimeout)
@@ -557,6 +569,10 @@ func (b *Broker) handleMCPGet(
 
 	if !b.captureUpstreamMCPSession(r.Context(), w, capRow, conn.ID, executionKey, resp.Header.Get(mcpHeaderSessionID), event, start) {
 		return
+	}
+
+	if resp.StatusCode == http.StatusMethodNotAllowed {
+		b.cacheMCPGet405(cacheKey, time.Now())
 	}
 
 	if resp.StatusCode >= http.StatusBadRequest {
@@ -886,6 +902,58 @@ func (b *Broker) captureUpstreamMCPSession(
 		return false
 	}
 	return true
+}
+
+func (b *Broker) isMCPGet405Cached(upstreamURL string, now time.Time) bool {
+	b.mcpGet405Mu.Lock()
+	defer b.mcpGet405Mu.Unlock()
+	entry, ok := b.mcpGet405Cache[upstreamURL]
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(b.mcpGet405Cache, upstreamURL)
+		return false
+	}
+	entry.lastUsed = now
+	return true
+}
+
+func (b *Broker) cacheMCPGet405(upstreamURL string, now time.Time) {
+	b.mcpGet405Mu.Lock()
+	defer b.mcpGet405Mu.Unlock()
+	if b.mcpGet405Cache == nil {
+		b.mcpGet405Cache = make(map[string]*mcpGet405Entry)
+	}
+	if entry, ok := b.mcpGet405Cache[upstreamURL]; ok {
+		entry.expiresAt = now.Add(mcpGet405CacheTTL)
+		entry.lastUsed = now
+		return
+	}
+	for k, e := range b.mcpGet405Cache {
+		if !now.Before(e.expiresAt) {
+			delete(b.mcpGet405Cache, k)
+		}
+	}
+	if len(b.mcpGet405Cache) >= maxCachedMCPGet405 {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, e := range b.mcpGet405Cache {
+			if first || e.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = e.lastUsed
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(b.mcpGet405Cache, oldestKey)
+		}
+	}
+	b.mcpGet405Cache[upstreamURL] = &mcpGet405Entry{
+		expiresAt: now.Add(mcpGet405CacheTTL),
+		lastUsed:  now,
+	}
 }
 
 func (b *Broker) mcpHTTPClient(host string) *http.Client {
