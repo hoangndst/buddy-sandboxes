@@ -979,7 +979,9 @@ func (d *TaskDispatcher) sweepConnectorCapabilities(ctx context.Context) {
 	if _, err := cs.SweepExpiredMCPSessions(ctx); err != nil {
 		slog.Warn("failed to sweep expired mcp sessions", "error", err)
 	}
-	if sweeper, ok := cs.(interface{ SweepExpiredOAuthStates(context.Context) (int64, error) }); ok {
+	if sweeper, ok := cs.(interface {
+		SweepExpiredOAuthStates(context.Context) (int64, error)
+	}); ok {
 		if _, err := sweeper.SweepExpiredOAuthStates(ctx); err != nil {
 			slog.Warn("failed to sweep expired oauth states", "error", err)
 		}

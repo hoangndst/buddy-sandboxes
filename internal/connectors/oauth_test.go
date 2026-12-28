@@ -131,13 +131,13 @@ func TestDiscoverOAuthMetadata_RequiresS256AndFallback(t *testing.T) {
 		case "/.well-known/oauth-protected-resource/v1/mcp":
 			sawPathAwarePRM.Store(true)
 			http.NotFound(w, r)
-		case "/.well-known/oauth-protected-resource":
+		case oauthWellKnownPRM:
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"resource":              "https://mcp.example.com/v1/mcp",
 				"authorization_servers": []string{"https://auth.example.com"},
 				"scopes_supported":      []string{"read", "write"},
 			})
-		case "/.well-known/oauth-authorization-server":
+		case oauthWellKnownAS:
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"issuer":                           "https://auth.example.com",
 				"authorization_endpoint":           "https://auth.example.com/authorize",
@@ -473,11 +473,11 @@ func TestDiscoverOAuthMetadata_IssuerValidation(t *testing.T) {
 		mockSrv := postOAuthTokenFormForTest(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
-			case "/.well-known/oauth-protected-resource":
+			case oauthWellKnownPRM:
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"authorization_servers": []string{"https://auth.example.com/"},
 				})
-			case "/.well-known/oauth-authorization-server":
+			case oauthWellKnownAS:
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"issuer":                           "https://AUTH.EXAMPLE.COM:443",
 					"authorization_endpoint":           "https://auth.example.com/authorize",
@@ -506,11 +506,11 @@ func TestDiscoverOAuthMetadata_IssuerValidation(t *testing.T) {
 			mockSrv := postOAuthTokenFormForTest(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
-				case "/.well-known/oauth-protected-resource":
+				case oauthWellKnownPRM:
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"authorization_servers": []string{"https://auth.example.com"},
 					})
-				case "/.well-known/oauth-authorization-server":
+				case oauthWellKnownAS:
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"issuer":                           tc.issuer,
 						"authorization_endpoint":           "https://auth.example.com/authorize",

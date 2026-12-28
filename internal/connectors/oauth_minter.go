@@ -114,18 +114,12 @@ func (m *OAuthTokenMinter) ResolveAccessToken(ctx context.Context, namespace, cr
 			return nil
 		}
 		if len(locked.RefreshTokenCiphertext) == 0 {
-			if len(locked.AccessTokenCiphertext) > 0 && (locked.ExpiresAt == nil || locked.ExpiresAt.After(checkNow)) {
-				tok, decErr := m.decryptAccessToken(locked)
-				if decErr != nil {
-					return decErr
-				}
-				resolvedToken = tok
-				return nil
+			tok, expired, err := m.resolveNoRefreshToken(lockedCtx, locked, tx, checkNow)
+			if err != nil {
+				return err
 			}
-			if markErr := tx.MarkExpired(lockedCtx, oauthAccessExpiredNoRefreshMsg); markErr != nil {
-				return fmt.Errorf("mark oauth token expired: %w", markErr)
-			}
-			authFailed = true
+			resolvedToken = tok
+			authFailed = expired
 			return nil
 		}
 		if _, urlErr := ValidateUpstreamURL(locked.TokenEndpoint); urlErr != nil {
@@ -207,6 +201,20 @@ func (m *OAuthTokenMinter) ResolveAccessToken(ctx context.Context, namespace, cr
 		return "", ErrUnauthorized
 	}
 	return resolvedToken, nil
+}
+
+func (m *OAuthTokenMinter) resolveNoRefreshToken(ctx context.Context, locked *OAuthTokenRecord, tx OAuthTokenLockTx, now time.Time) (string, bool, error) {
+	if len(locked.AccessTokenCiphertext) > 0 && (locked.ExpiresAt == nil || locked.ExpiresAt.After(now)) {
+		tok, err := m.decryptAccessToken(locked)
+		if err != nil {
+			return "", false, err
+		}
+		return tok, false, nil
+	}
+	if err := tx.MarkExpired(ctx, oauthAccessExpiredNoRefreshMsg); err != nil {
+		return "", false, fmt.Errorf("mark oauth token expired: %w", err)
+	}
+	return "", true, nil
 }
 
 func (m *OAuthTokenMinter) isTokenFresh(rec *OAuthTokenRecord, now time.Time) bool {
