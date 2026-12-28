@@ -35,6 +35,9 @@ var marketplaceManifestPaths = []string{
 }
 
 type marketplaceManifest struct {
+	Metadata struct {
+		PluginRoot string `json:"pluginRoot,omitempty"`
+	} `json:"metadata,omitempty"`
 	Plugins []marketplacePluginEntry `json:"plugins"`
 }
 
@@ -175,12 +178,23 @@ func parseMarketplaceManifest(data []byte, repoURL, commitSHA string, allowedHos
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, fmt.Errorf("parse marketplace manifest: %w", err)
 	}
+	pluginRoot, err := ValidateSubpath(manifest.Metadata.PluginRoot)
+	if err != nil {
+		return nil, fmt.Errorf("invalid marketplace metadata.pluginRoot: %w", err)
+	}
 	out := make([]PluginSource, 0, len(manifest.Plugins))
 	seen := make(map[string]struct{}, len(manifest.Plugins))
 	for _, entry := range manifest.Plugins {
 		srcRepo, ref, subpath, err := normalizeMarketplaceSource(entry.Source, repoURL, allowedHosts)
 		if err != nil {
 			return nil, fmt.Errorf("plugin %q: %w", strings.TrimSpace(entry.Name), err)
+		}
+		if pluginRoot != "" && strings.EqualFold(srcRepo, repoURL) && subpath != "" && subpath != pluginRoot && !strings.HasPrefix(subpath, pluginRoot+"/") {
+			joined, jErr := ValidateSubpath(path.Join(pluginRoot, subpath))
+			if jErr != nil {
+				return nil, fmt.Errorf("plugin %q: %w", strings.TrimSpace(entry.Name), jErr)
+			}
+			subpath = joined
 		}
 		slug := normalizePluginSlug(entry.Name, subpath)
 		if slug == "" {

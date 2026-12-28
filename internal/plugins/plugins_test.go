@@ -1544,3 +1544,42 @@ func TestSubpathRoundTripDoesNotStripArbitraryTopDir(t *testing.T) {
 		t.Fatalf("unexpected skillsMeta: %+v", skillsMeta)
 	}
 }
+
+func TestDiscoverMarketplaceAppliesMetadataPluginRoot(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{
+			name: "agent-skills-abc/.cursor-plugin/marketplace.json",
+			content: `{
+				"name": "neon",
+				"metadata": { "pluginRoot": "plugins" },
+				"plugins": [
+					{ "name": "neon-postgres", "source": "neon-postgres" },
+					{ "name": "already-prefixed", "source": "./plugins/other" },
+					{ "name": "external", "source": { "repo": "acme/ext", "path": "pkg" } }
+				]
+			}`,
+		},
+	})
+	items, err := DiscoverMarketplacePlugins(tarball, "https://github.com/neondatabase/agent-skills", "0123456789abcdef0123456789abcdef01234567", []string{"github.com"})
+	if err != nil {
+		t.Fatalf("DiscoverMarketplacePlugins: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("len(items) = %d, want 3", len(items))
+	}
+	if items[0].Subpath != "plugins/neon-postgres" {
+		t.Fatalf("neon-postgres subpath = %q, want plugins/neon-postgres", items[0].Subpath)
+	}
+	if items[1].Subpath != "plugins/other" {
+		t.Fatalf("already-prefixed subpath = %q, want plugins/other", items[1].Subpath)
+	}
+	if items[2].Subpath != "pkg" {
+		t.Fatalf("external repo subpath = %q, want pkg (must not prepend parent pluginRoot)", items[2].Subpath)
+	}
+}
