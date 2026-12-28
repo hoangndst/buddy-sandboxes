@@ -324,11 +324,12 @@ func (h *CatalogHandlers) loadCachedPluginSkills(ctx context.Context, entry *sto
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, catalogOAuthProbeLimit)
 	defer cancel()
-	archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+	archiveBytes, err := plugins.ReadOrFetchVerifiedArchiveWithSubpath(
 		fetchCtx,
 		h.cache,
 		entry.PluginSourceRepo,
 		entry.PluginCommitSHA,
+		entry.PluginSubpath,
 		entry.PluginArchiveSHA256,
 		plugins.MaxCompressedBytes,
 		h.fetchOpts,
@@ -653,42 +654,14 @@ func (h *CatalogHandlers) importPlugin(
 	req apiv1.ImportConnectorPluginRequest,
 	skipIfUnchanged bool,
 ) (*catalogImportOutcome, int, error) {
-	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
-	req.RepoURL = strings.TrimSpace(req.RepoURL)
-	req.CommitSHA = strings.ToLower(strings.TrimSpace(req.CommitSHA))
-	req.Ref = strings.TrimSpace(req.Ref)
-	req.Category = strings.TrimSpace(req.Category)
-	req.IconKey = strings.TrimSpace(req.IconKey)
-	req.IconURL = strings.TrimSpace(req.IconURL)
-
-	if req.Slug == "" || req.RepoURL == "" {
-		return nil, http.StatusBadRequest, errors.New("slug and repoUrl are required")
-	}
-	if req.CommitSHA == "" && req.Ref == "" {
-		return nil, http.StatusBadRequest, errors.New("either commitSha or ref is required")
-	}
-	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	subpath, err := plugins.ValidateSubpath(req.Subpath)
+	subpath, err := normalizeAndValidateImportRequest(&req)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
 
-	resolvedSHA := req.CommitSHA
-	resolvedETag := ""
-	if resolvedSHA == "" {
-		res, err := plugins.ResolveCommitSHA(ctx, req.RepoURL, req.Ref, "", h.fetchOpts)
-		if err != nil {
-			return nil, http.StatusBadRequest, err
-		}
-		resolvedSHA = res.CommitSHA
-		resolvedETag = res.ETag
-	} else if !plugins.CommitSHAPattern.MatchString(resolvedSHA) {
-		return nil, http.StatusBadRequest, plugins.ErrInvalidCommitSHA
+	resolvedSHA, resolvedETag, err := h.resolveImportCommitSHA(ctx, req.RepoURL, req.CommitSHA, req.Ref)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
 	}
 
 	existing, err := cs.GetConnectorCatalogBySlug(ctx, req.Slug, true)
@@ -997,16 +970,7 @@ func (h *CatalogHandlers) BulkImportPluginsHandler(w http.ResponseWriter, r *htt
 					results[idx] = res
 					continue
 				}
-				outcome, _, err := h.importPlugin(r.Context(), cs, principal.ID, apiv1.ImportConnectorPluginRequest{
-					Slug:      it.Slug,
-					Category:  it.Category,
-					IconKey:   it.IconKey,
-					IconURL:   it.IconURL,
-					RepoURL:   it.RepoURL,
-					CommitSHA: it.CommitSHA,
-					Ref:       it.Ref,
-					Subpath:   it.Subpath,
-				}, true)
+				outcome, _, err := h.importPlugin(r.Context(), cs, principal.ID, apiv1.ImportConnectorPluginRequest(it), true)
 				if err != nil {
 					res.Status = bulkImportStatusFailed
 					res.Error = err.Error()
@@ -1056,6 +1020,44 @@ func (h *CatalogHandlers) deriveImportMCPDefaults(ctx context.Context, servers [
 	return kind, upstreamURL, authType, servers[0].HeaderName
 }
 
+func (h *CatalogHandlers) resolveImportCommitSHA(ctx context.Context, repoURL, commitSHA, ref string) (string, string, error) {
+	if commitSHA == "" {
+		res, err := plugins.ResolveCommitSHA(ctx, repoURL, ref, "", h.fetchOpts)
+		if err != nil {
+			return "", "", err
+		}
+		return res.CommitSHA, res.ETag, nil
+	}
+	if !plugins.CommitSHAPattern.MatchString(commitSHA) {
+		return "", "", plugins.ErrInvalidCommitSHA
+	}
+	return commitSHA, "", nil
+}
+
+func normalizeAndValidateImportRequest(req *apiv1.ImportConnectorPluginRequest) (string, error) {
+	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
+	req.RepoURL = strings.TrimSpace(req.RepoURL)
+	req.CommitSHA = strings.ToLower(strings.TrimSpace(req.CommitSHA))
+	req.Ref = strings.TrimSpace(req.Ref)
+	req.Category = strings.TrimSpace(req.Category)
+	req.IconKey = strings.TrimSpace(req.IconKey)
+	req.IconURL = strings.TrimSpace(req.IconURL)
+
+	if req.Slug == "" || req.RepoURL == "" {
+		return "", errors.New("slug and repoUrl are required")
+	}
+	if req.CommitSHA == "" && req.Ref == "" {
+		return "", errors.New("either commitSha or ref is required")
+	}
+	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
+		return "", err
+	}
+	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
+		return "", err
+	}
+	return plugins.ValidateSubpath(req.Subpath)
+}
+
 // SyncPluginHandler handles POST /api/v1/admin/connector-catalog/{slug}/sync.
 // Uses conditional ETag requests to check for a newer resolved commit SHA without wasting quota.
 func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Request, slug string) {
@@ -1101,11 +1103,12 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	if res.NotModified || res.CommitSHA == existing.PluginCommitSHA {
 		// Ensure the pinned archive exists in cache even when upstream SHA is unchanged.
 		if h.cache != nil && existing.PluginCommitSHA != "" {
-			_, _ = plugins.ReadOrFetchVerifiedArchive(
+			_, _ = plugins.ReadOrFetchVerifiedArchiveWithSubpath(
 				r.Context(),
 				h.cache,
 				existing.PluginSourceRepo,
 				existing.PluginCommitSHA,
+				existing.PluginSubpath,
 				existing.PluginArchiveSHA256,
 				plugins.MaxCompressedBytes,
 				h.fetchOpts,

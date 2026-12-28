@@ -251,7 +251,7 @@ func sessionAdminCatalogRouteAllowed(method, path string) bool {
 	case 4:
 		return method == http.MethodPost
 	case 5:
-		if parts[4] == "import" {
+		if parts[4] == "import" || parts[4] == "discover" || parts[4] == "bulk-import" {
 			return method == http.MethodPost
 		}
 		return method == http.MethodPatch || method == http.MethodDelete

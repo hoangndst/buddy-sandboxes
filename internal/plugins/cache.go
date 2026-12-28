@@ -213,10 +213,23 @@ func ReadOrFetchVerifiedArchive(
 	maxBytes int64,
 	fetchOpts FetchOptions,
 ) ([]byte, error) {
+	return ReadOrFetchVerifiedArchiveWithSubpath(ctx, cache, repoURL, commitSHA, "", expectedSHA256, maxBytes, fetchOpts)
+}
+
+// ReadOrFetchVerifiedArchiveWithSubpath reads a pinned subpath-scoped plugin archive from cache,
+// and on os.ErrNotExist re-fetches the exact commitSHA filtered by subpath, verifies its SHA-256
+// digest when expectedSHA256 is non-empty, and repopulates cache best-effort.
+func ReadOrFetchVerifiedArchiveWithSubpath(
+	ctx context.Context,
+	cache ArchiveCache,
+	repoURL, commitSHA, subpath, expectedSHA256 string,
+	maxBytes int64,
+	fetchOpts FetchOptions,
+) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxCompressedBytes
 	}
-	key := ArchiveKey(repoURL, commitSHA)
+	key := ArchiveKeyWithSubpath(repoURL, commitSHA, subpath)
 	data, err := VerifyAndReadArchive(ctx, cache, key, expectedSHA256, maxBytes)
 	if err == nil {
 		return data, nil
@@ -231,7 +244,7 @@ func ReadOrFetchVerifiedArchive(
 	}
 	defer func() { _ = rc.Close() }()
 
-	fetched, filterErr := StreamFilterAndRepackPluginArchive(rc)
+	fetched, filterErr := StreamFilterAndRepackPluginArchiveWithSubpath(rc, subpath)
 	if filterErr != nil {
 		return nil, filterErr
 	}

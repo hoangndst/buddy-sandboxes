@@ -32,6 +32,8 @@ const (
 	// MaxScannedStreamBytes is the maximum raw decompressed tar bytes scanned during stream filtering.
 	MaxScannedStreamBytes = 256 << 20
 	skillFileName         = "SKILL.md"
+	// rootPluginManifestFile is the standard root plugin manifest filename.
+	rootPluginManifestFile = "plugin.json"
 )
 
 var (
@@ -48,7 +50,7 @@ var (
 
 	// pluginManifestPaths defines candidate manifest paths in deterministic priority order.
 	pluginManifestPaths = []string{
-		"plugin.json",
+		rootPluginManifestFile,
 		".plugin/plugin.json",
 		".claude-plugin/plugin.json",
 		".cursor-plugin/plugin.json",
@@ -796,7 +798,7 @@ func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest, m
 	var warnings []string
 	// Standard root plugin.json uses fixed root locations per agent-plugins.org.
 	// Only follow relative mcpServers file pointers from vendor fallback manifests.
-	if manifestPath != "" && manifestPath != "plugin.json" {
+	if manifestPath != "" && manifestPath != rootPluginManifestFile {
 		if relMCP, ok := manifest.MCPServers.(string); ok {
 			cleaned, err := ValidateSubpath(relMCP)
 			if err != nil || cleaned == "" {

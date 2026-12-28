@@ -75,7 +75,7 @@ func isDiscoveryCandidatePath(rel string) bool {
 			return true
 		}
 	}
-	return path.Base(rel) == "plugin.json"
+	return path.Base(rel) == rootPluginManifestFile
 }
 
 func extractDiscoveryFiles(archiveBytes []byte) (map[string][]byte, error) {
@@ -263,7 +263,7 @@ func normalizeMarketplaceSource(raw json.RawMessage, defaultRepoURL string, allo
 func discoverFallbackPluginManifests(files map[string][]byte, repoURL, commitSHA string, allowedHosts []string) ([]PluginSource, error) {
 	paths := make([]string, 0, len(files))
 	for rel := range files {
-		if path.Base(rel) == "plugin.json" {
+		if path.Base(rel) == rootPluginManifestFile {
 			paths = append(paths, rel)
 		}
 	}

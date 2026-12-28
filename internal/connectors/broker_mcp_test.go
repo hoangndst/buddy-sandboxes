@@ -134,7 +134,7 @@ func newTestMCPBroker(
 		ID:           "conn_mcp1",
 		Namespace:    "team-a",
 		Slug:         "linear-mcp",
-		UpstreamURL:  "https://mcp.example.com/v1/mcp",
+		UpstreamURL:  testMCPUpstreamURL,
 		CredentialID: "ccred_1",
 		Enabled:      true,
 		Kind:         kind,
@@ -786,7 +786,7 @@ func TestBrokerMCPGetAndDeleteErrorBodiesScrubbed(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 
-				upstreamURL := "https://mcp.example.com/v1/mcp"
+				upstreamURL := testMCPUpstreamURL
 				if as.secret.AuthType == AuthPathToken {
 					upstreamURL = "https://mcp.example.com/v1/" + PathTokenPlaceholder + "/mcp"
 				}
@@ -843,6 +843,8 @@ func TestBrokerMCPGetAndDeleteErrorBodiesScrubbed(t *testing.T) {
 		}
 	}
 }
+
+const testMCPUpstreamURL = "https://mcp.example.com/v1/mcp"
 
 func TestBrokerMCPGet405CacheHitAndAudit(t *testing.T) {
 	sessions := newFakeMCPSessionStore()
@@ -916,7 +918,7 @@ func TestBrokerMCPGet405CacheHitAndAudit(t *testing.T) {
 func TestBrokerMCPGet405CacheTTLExpiry(t *testing.T) {
 	b := NewBroker(BrokerConfig{})
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	u := "https://mcp.example.com/v1/mcp"
+	u := testMCPUpstreamURL
 
 	b.cacheMCPGet405(u, base)
 	if !b.isMCPGet405Cached(u, base.Add(mcpGet405CacheTTL-time.Second)) {
@@ -1053,7 +1055,7 @@ func TestBrokerMCPGet405CacheKeyURLChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse u1: %v", err)
 	}
-	u1Clean, err := url.Parse("https://mcp.example.com/v1/mcp")
+	u1Clean, err := url.Parse(testMCPUpstreamURL)
 	if err != nil {
 		t.Fatalf("parse u1Clean: %v", err)
 	}
@@ -1079,7 +1081,7 @@ func TestBrokerMCPGet405CacheKeyURLChange(t *testing.T) {
 	if k1 == k2 {
 		t.Fatalf("expected distinct cache keys for changed URL, both %q", k1)
 	}
-	if got := mcpGet405CacheKey("", u1); got != "https://mcp.example.com/v1/mcp" {
+	if got := mcpGet405CacheKey("", u1); got != testMCPUpstreamURL {
 		t.Fatalf("empty connector ID key = %q, want normalized URL", got)
 	}
 	if got := mcpGet405CacheKey("conn-1", nil); got != "conn-1" {

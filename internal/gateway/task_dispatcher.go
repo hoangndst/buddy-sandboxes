@@ -2762,11 +2762,12 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 		if entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
 			continue
 		}
-		archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+		archiveBytes, err := plugins.ReadOrFetchVerifiedArchiveWithSubpath(
 			ctx,
 			cache,
 			entry.PluginSourceRepo,
 			entry.PluginCommitSHA,
+			entry.PluginSubpath,
 			entry.PluginArchiveSHA256,
 			plugins.MaxCompressedBytes,
 			plugins.FetchOptions{},
@@ -3052,7 +3053,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 				skillBase := "/run/buddy/skills/" + dirName
 				manifestPath := manifestBaseDir + "/" + dirName + "/SKILL.md"
 				if sk.SourceType == "git_pointer" {
-					key := plugins.ArchiveKey(sk.SourceRepo, sk.PinnedCommitSHA)
+					key := plugins.ArchiveKeyWithSubpath(sk.SourceRepo, sk.PinnedCommitSHA, sk.Subpath)
 					archiveBytes, err := plugins.VerifyAndReadArchive(writeCtx, cache, key, sk.ArchiveSHA256, plugins.MaxCompressedBytes)
 					if err != nil {
 						slog.Warn("skipping git_pointer skill due to archive cache error",
