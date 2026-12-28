@@ -32,6 +32,7 @@ const (
 	OAuthAADPurposeAccessToken   = "oauth_access_token"
 	OAuthAADPurposeRefreshToken  = "oauth_refresh_token"
 	OAuthAADPurposeClientSecret  = "oauth_client_secret"
+	OAuthAADPurposeLaunchURL     = "oauth_launch_url"
 
 	PathTokenPlaceholder = "{token}"
 

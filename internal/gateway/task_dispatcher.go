@@ -2024,13 +2024,22 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	return d.executeHarnessWithResume(ctx, task, exec, profile, nil)
 }
 
-func (d *TaskDispatcher) populateConnectorsDigest(ctx context.Context, task *store.Task, agentID string, agent *agents.Agent) {
+func (d *TaskDispatcher) populateConnectorsDigest(ctx context.Context, task *store.Task, agentID, sandboxName string, agent *agents.Agent) {
 	if task == nil || agent == nil || task.ThreadID == nil || *task.ThreadID == "" {
 		return
 	}
-	if resolved, rErr := d.resolveConnectorBindings(ctx, task.Namespace, agentID, task.ID, *task.ThreadID, ""); rErr == nil {
-		agent.ConnectorsDigest = resolved.digest
+	resolved, rErr := d.resolveConnectorBindings(ctx, task.Namespace, agentID, task.ID, *task.ThreadID, sandboxName)
+	if rErr != nil {
+		slog.Warn("failed to resolve connector bindings for session fingerprint",
+			"namespace", task.Namespace,
+			"agentId", agentID,
+			"threadId", *task.ThreadID,
+			"sandbox", sandboxName,
+			"err", rErr,
+		)
+		return
 	}
+	agent.ConnectorsDigest = resolved.digest
 }
 
 func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, resume *resumeSpec) (result store.ExecutionResult, retErr error) {
@@ -2086,14 +2095,16 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	}
 	d.loadAgentMemoriesForPlan(ctx, agent, profile.ID, task.Namespace, task.WorkspaceName)
 	d.loadThreadHistoryForPlan(ctx, agent, task)
+	var warmSandboxName string
 	if ws, ok := d.store.(warmThreadStore); ok && task.ThreadID != nil && *task.ThreadID != "" {
 		if th, e := ws.GetThread(ctx, *task.ThreadID); e == nil && th != nil {
 			agent.HarnessSessionID, agent.SessionFingerprint = th.HarnessSessionID, th.SessionFingerprint
+			warmSandboxName = th.WarmSandboxName
 		}
 	}
 	planTask := applyResumeSpec(task, agent, resume)
 	planTask, scheduleTimezone := d.prepareScheduleRuntimeContext(ctx, task.Namespace, planTask, resume)
-	d.populateConnectorsDigest(ctx, task, profile.ID, agent)
+	d.populateConnectorsDigest(ctx, task, profile.ID, warmSandboxName, agent)
 	plan, err := agents.PlanWithExecution(planTask, exec, agent, harness)
 	if err != nil {
 		exitCode := 1

@@ -15,8 +15,9 @@ import (
 const (
 	oauthRefreshTxTimeout          = 15 * time.Second
 	oauthRefreshLeaseTTL           = 20 * time.Second
-	oauthRefreshLeaseWaitTimeout   = 3 * time.Second
+	oauthRefreshLeaseWaitTimeout   = 15 * time.Second
 	oauthRefreshLeasePollInterval  = 150 * time.Millisecond
+	oauthRefreshPersistTimeout     = 5 * time.Second
 	oauthAccessExpiredNoRefreshMsg = "oauth access token expired without refresh token"
 )
 
@@ -262,7 +263,9 @@ func (m *OAuthTokenMinter) resolveWithLease(ctx context.Context, leaseBackend OA
 			release()
 			return m.decryptAccessToken(locked)
 		}
-		_ = leaseBackend.MarkExpiredWithLease(ctx, namespace, credentialID, owner, oauthAccessExpiredNoRefreshMsg)
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), oauthRefreshPersistTimeout)
+		defer persistCancel()
+		_ = leaseBackend.MarkExpiredWithLease(persistCtx, namespace, credentialID, owner, oauthAccessExpiredNoRefreshMsg)
 		return "", ErrUnauthorized
 	}
 	if _, urlErr := ValidateUpstreamURL(locked.TokenEndpoint); urlErr != nil {
@@ -299,7 +302,9 @@ func (m *OAuthTokenMinter) resolveWithLease(ctx context.Context, leaseBackend OA
 	if refErr != nil {
 		var oauthErr *OAuthTokenError
 		if errors.As(refErr, &oauthErr) && oauthErr.Permanent {
-			if markErr := leaseBackend.MarkExpiredWithLease(ctx, namespace, credentialID, owner, oauthRefreshRejectedMsg); markErr != nil {
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), oauthRefreshPersistTimeout)
+			defer persistCancel()
+			if markErr := leaseBackend.MarkExpiredWithLease(persistCtx, namespace, credentialID, owner, oauthRefreshRejectedMsg); markErr != nil {
 				return "", fmt.Errorf("mark oauth token expired: %w", markErr)
 			}
 			return "", ErrUnauthorized
@@ -334,7 +339,11 @@ func (m *OAuthTokenMinter) resolveWithLease(ctx context.Context, leaseBackend OA
 	if scope == "" {
 		scope = locked.Scope
 	}
-	if saveErr := leaseBackend.SaveRefreshedWithLease(ctx, namespace, credentialID, owner, accessCT, accessKV, refreshCT, refreshKV, tokResp.TokenType, scope, expiresAt); saveErr != nil {
+	// Detach from caller cancellation so a rotated single-use refresh token is not lost
+	// if the triggering client disconnects after the upstream token endpoint responded.
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), oauthRefreshPersistTimeout)
+	defer persistCancel()
+	if saveErr := leaseBackend.SaveRefreshedWithLease(persistCtx, namespace, credentialID, owner, accessCT, accessKV, refreshCT, refreshKV, tokResp.TokenType, scope, expiresAt); saveErr != nil {
 		release()
 		return "", fmt.Errorf("save refreshed oauth token: %w", saveErr)
 	}

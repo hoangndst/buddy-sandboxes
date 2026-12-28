@@ -27,6 +27,8 @@ type OAuthStateInput struct {
 	Scope                 string
 	ReturnTo              string
 	BindingCookieHash     []byte
+	LaunchTicketHash      []byte
+	AuthorizationURL      string
 	ExpiresAt             time.Time
 }
 
@@ -48,6 +50,8 @@ type OAuthStateRecord struct {
 	Scope                 string
 	ReturnTo              string
 	BindingCookieHash     []byte
+	LaunchTicketHash      []byte
+	LaunchConsumedAt      *time.Time
 	ExpiresAt             time.Time
 }
 
@@ -161,6 +165,16 @@ func (s *Store) CreateOAuthState(ctx context.Context, in OAuthStateInput) error 
 		}
 	}
 
+	var authURLCT []byte
+	var authURLKV int
+	if in.AuthorizationURL != "" {
+		authURLAAD := BuildOAuthAAD(OAuthAADPurposeLaunchURL, in.Namespace, stateID)
+		authURLCT, authURLKV, err = s.keys.EncryptWithAAD([]byte(in.AuthorizationURL), authURLAAD)
+		if err != nil {
+			return fmt.Errorf("encrypt oauth authorization url: %w", err)
+		}
+	}
+
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin oauth state tx: %w", err)
@@ -173,13 +187,17 @@ func (s *Store) CreateOAuthState(ctx context.Context, in OAuthStateInput) error 
 			code_verifier_ciphertext, code_verifier_key_version,
 			authorization_endpoint, token_endpoint, resource,
 			client_id, client_secret_ciphertext, client_secret_key_version,
-			redirect_uri, scope, return_to, binding_cookie_hash, expires_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+			redirect_uri, scope, return_to, binding_cookie_hash,
+			launch_ticket_hash, authorization_url_ciphertext, authorization_url_key_version,
+			expires_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 	`, in.StateHash, in.Namespace, in.UserID, in.ConnectorID, in.CredentialID,
 		verifierCT, verifierKV,
 		in.AuthorizationEndpoint, in.TokenEndpoint, in.Resource,
 		in.ClientID, clientSecretCT, clientSecretKV,
-		in.RedirectURI, in.Scope, in.ReturnTo, in.BindingCookieHash, in.ExpiresAt,
+		in.RedirectURI, in.Scope, in.ReturnTo, in.BindingCookieHash,
+		in.LaunchTicketHash, authURLCT, authURLKV,
+		in.ExpiresAt,
 	); err != nil {
 		return fmt.Errorf("insert oauth state: %w", err)
 	}
@@ -193,6 +211,42 @@ func (s *Store) CreateOAuthState(ctx context.Context, in OAuthStateInput) error 
 	}
 
 	return tx.Commit(ctx)
+}
+
+// ConsumeOAuthLaunchTicket atomically consumes a single-use launch ticket, records the
+// first-party browser-binding cookie hash on the state row, and returns the decrypted
+// upstream authorization URL to redirect the browser to.
+func (s *Store) ConsumeOAuthLaunchTicket(ctx context.Context, ticketHash, bindingCookieHash []byte) (string, error) {
+	if s.keys == nil {
+		return "", fmt.Errorf("credential encryption keys are not configured")
+	}
+	var stateHash, authURLCT []byte
+	var namespace string
+	var authURLKV int
+	err := s.pool.QueryRow(ctx, `
+		UPDATE connector_oauth_states
+		SET launch_consumed_at = now(),
+		    binding_cookie_hash = $2
+		WHERE launch_ticket_hash = $1
+			AND launch_consumed_at IS NULL
+			AND consumed_at IS NULL
+			AND expires_at > now()
+			AND authorization_url_ciphertext IS NOT NULL
+		RETURNING state_hash, namespace, authorization_url_ciphertext, authorization_url_key_version
+	`, ticketHash, bindingCookieHash).Scan(&stateHash, &namespace, &authURLCT, &authURLKV)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrOAuthStateInvalid
+		}
+		return "", fmt.Errorf("consume oauth launch ticket: %w", err)
+	}
+	stateID := hex.EncodeToString(stateHash)
+	authURLAAD := BuildOAuthAAD(OAuthAADPurposeLaunchURL, namespace, stateID)
+	plain, err := s.keys.DecryptWithAAD(authURLKV, authURLCT, authURLAAD)
+	if err != nil {
+		return "", fmt.Errorf("decrypt oauth authorization url: %w", err)
+	}
+	return string(plain), nil
 }
 
 // ConsumeOAuthState atomically marks a valid, unconsumed, unexpired state as consumed
@@ -214,13 +268,15 @@ func (s *Store) ConsumeOAuthState(ctx context.Context, stateHash []byte) (*OAuth
 			code_verifier_ciphertext, code_verifier_key_version,
 			authorization_endpoint, token_endpoint, resource,
 			client_id, client_secret_ciphertext, client_secret_key_version,
-			redirect_uri, scope, return_to, binding_cookie_hash, expires_at
+			redirect_uri, scope, return_to, binding_cookie_hash,
+			launch_ticket_hash, launch_consumed_at, expires_at
 	`, stateHash).Scan(
 		&rec.StateHash, &rec.Namespace, &rec.UserID, &rec.ConnectorID, &rec.CredentialID,
 		&verifierCT, &verifierKV,
 		&rec.AuthorizationEndpoint, &rec.TokenEndpoint, &rec.Resource,
 		&rec.ClientID, &clientSecretCT, &clientSecretKV,
-		&rec.RedirectURI, &rec.Scope, &rec.ReturnTo, &rec.BindingCookieHash, &rec.ExpiresAt,
+		&rec.RedirectURI, &rec.Scope, &rec.ReturnTo, &rec.BindingCookieHash,
+		&rec.LaunchTicketHash, &rec.LaunchConsumedAt, &rec.ExpiresAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

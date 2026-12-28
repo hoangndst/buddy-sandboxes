@@ -464,6 +464,7 @@ func NewServer(cfg Config) *Server {
 	r.With(unauthRateLimit).Post("/api/v1/auth/device/token", s.deviceAuthHandlers.Poll)
 	r.With(unauthRateLimit).Get("/api/v1/invitations/verify", s.namespaceHandlers.VerifyInvitation)
 	if s.connectorHandlers != nil {
+		r.With(unauthRateLimit).Get("/api/v1/connectors/oauth/launch", s.connectorHandlers.OAuthLaunchHandler)
 		r.With(unauthRateLimit).Get("/api/v1/connectors/oauth/callback", s.connectorHandlers.OAuthCallbackHandler)
 	}
 	if s.githubOAuthHandlers != nil {
