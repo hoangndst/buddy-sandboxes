@@ -510,14 +510,14 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 	skills := make([]SkillMetadata, 0)
 	skillNames := make(map[string]struct{})
 	for rel, data := range scoped {
-		if !strings.HasPrefix(rel, "skills/") {
+		if !strings.HasPrefix(rel, "skills/") || path.Base(rel) != skillFileName {
 			continue
 		}
-		parts := strings.Split(rel, "/")
-		if len(parts) != 3 || parts[2] != skillFileName {
+		relDir := path.Dir(rel)
+		if relDir == "skills" || relDir == "." {
 			continue
 		}
-		skillName := strings.TrimSpace(parts[1])
+		skillName := strings.TrimSpace(path.Base(relDir))
 		if skillName == "" || skillName == "." || skillName == ".." {
 			continue
 		}
@@ -529,7 +529,7 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		skills = append(skills, SkillMetadata{
 			Name:        skillName,
 			Description: desc,
-			RelDir:      "skills/" + skillName,
+			RelDir:      relDir,
 		})
 	}
 	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
@@ -723,27 +723,37 @@ func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillM
 		prefix = sub + "/"
 	}
 	skillsPrefix := prefix + "skills/"
-	filesBySkill := make(map[string][]SkillFile)
+	skillDirs := make(map[string]string) // skillName -> full dir (with subpath prefix)
 	descs := make(map[string]string)
 	for rel, data := range allFiles {
-		if !strings.HasPrefix(rel, skillsPrefix) {
+		if !strings.HasPrefix(rel, skillsPrefix) || path.Base(rel) != skillFileName {
 			continue
 		}
-		rest := strings.TrimPrefix(rel, skillsPrefix)
-		slash := strings.IndexByte(rest, '/')
-		if slash <= 0 {
+		relDir := path.Dir(rel)
+		if relDir == strings.TrimSuffix(skillsPrefix, "/") || relDir == "." {
 			continue
 		}
-		skillName := strings.TrimSpace(rest[:slash])
+		skillName := strings.TrimSpace(path.Base(relDir))
 		if skillName == "" || skillName == "." || skillName == ".." {
 			continue
 		}
-		inner := rest[slash+1:]
-		if inner == skillFileName {
-			descs[skillName] = extractSkillDescription(data)
-			filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
-		} else if strings.HasPrefix(inner, "references/") {
-			filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
+		if _, dup := skillDirs[skillName]; dup {
+			continue
+		}
+		skillDirs[skillName] = relDir
+		descs[skillName] = extractSkillDescription(data)
+	}
+	filesBySkill := make(map[string][]SkillFile, len(skillDirs))
+	for skillName, dir := range skillDirs {
+		dirPrefix := dir + "/"
+		for rel, data := range allFiles {
+			if !strings.HasPrefix(rel, dirPrefix) {
+				continue
+			}
+			inner := strings.TrimPrefix(rel, dirPrefix)
+			if inner == skillFileName || strings.HasPrefix(inner, "references/") || strings.HasPrefix(inner, "reference/") {
+				filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
+			}
 		}
 	}
 	meta := make([]SkillMetadata, 0, len(descs))
@@ -754,7 +764,7 @@ func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillM
 		meta = append(meta, SkillMetadata{
 			Name:        name,
 			Description: desc,
-			RelDir:      "skills/" + name,
+			RelDir:      strings.TrimPrefix(skillDirs[name], prefix),
 		})
 	}
 	sort.Slice(meta, func(i, j int) bool { return meta[i].Name < meta[j].Name })

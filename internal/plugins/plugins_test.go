@@ -628,3 +628,31 @@ func TestParsePluginArchiveFlatMCPMap(t *testing.T) {
 		t.Fatalf("unexpected MCP servers: %+v", parsed.MCPServers)
 	}
 }
+
+func TestParsePluginArchiveNestedSkillsDirectory(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "notion-claude/.claude-plugin/plugin.json", content: `{"name":"notion","version":"0.1.0"}`},
+		{name: "notion-claude/skills/notion/meeting-prep/SKILL.md", content: "---\ndescription: Prep meetings\n---\n# Prep\n"},
+		{name: "notion-claude/skills/notion/meeting-prep/reference/guide.md", content: "guide"},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive nested skills: %v", err)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "meeting-prep" || parsed.DiscoveredSkills[0].RelDir != "skills/notion/meeting-prep" {
+		t.Fatalf("unexpected nested discovered skills: %+v", parsed.DiscoveredSkills)
+	}
+	meta, filesBySkill, err := ReadAllSkillFilesFromArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ReadAllSkillFilesFromArchive nested skills: %v", err)
+	}
+	if len(meta) != 1 || len(filesBySkill["meeting-prep"]) != 2 {
+		t.Fatalf("unexpected nested files: meta=%+v files=%+v", meta, filesBySkill)
+	}
+}
