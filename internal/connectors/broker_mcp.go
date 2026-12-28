@@ -516,7 +516,7 @@ func (b *Broker) handleMCPGet(
 		lastEventID = ""
 	}
 
-	cacheKey := upstreamURL.String()
+	cacheKey := mcpGet405CacheKey(conn.ID, upstreamURL)
 	if b.isMCPGet405Cached(cacheKey, time.Now()) {
 		event.Decision = DecisionAllow
 		event.StatusCode = http.StatusMethodNotAllowed
@@ -524,6 +524,7 @@ func (b *Broker) handleMCPGet(
 		if !b.recordAuditFailClosed(r.Context(), w, *event) {
 			return
 		}
+		w.Header().Set("Allow", "POST, DELETE")
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
@@ -904,28 +905,42 @@ func (b *Broker) captureUpstreamMCPSession(
 	return true
 }
 
-func (b *Broker) isMCPGet405Cached(upstreamURL string, now time.Time) bool {
+func mcpGet405CacheKey(connectorID string, upstreamURL *url.URL) string {
+	if id := strings.TrimSpace(connectorID); id != "" {
+		return id
+	}
+	if upstreamURL == nil {
+		return ""
+	}
+	normalized := *upstreamURL
+	normalized.User = nil
+	normalized.RawQuery = ""
+	normalized.Fragment = ""
+	return normalized.String()
+}
+
+func (b *Broker) isMCPGet405Cached(key string, now time.Time) bool {
 	b.mcpGet405Mu.Lock()
 	defer b.mcpGet405Mu.Unlock()
-	entry, ok := b.mcpGet405Cache[upstreamURL]
+	entry, ok := b.mcpGet405Cache[key]
 	if !ok {
 		return false
 	}
 	if !now.Before(entry.expiresAt) {
-		delete(b.mcpGet405Cache, upstreamURL)
+		delete(b.mcpGet405Cache, key)
 		return false
 	}
 	entry.lastUsed = now
 	return true
 }
 
-func (b *Broker) cacheMCPGet405(upstreamURL string, now time.Time) {
+func (b *Broker) cacheMCPGet405(key string, now time.Time) {
 	b.mcpGet405Mu.Lock()
 	defer b.mcpGet405Mu.Unlock()
 	if b.mcpGet405Cache == nil {
 		b.mcpGet405Cache = make(map[string]*mcpGet405Entry)
 	}
-	if entry, ok := b.mcpGet405Cache[upstreamURL]; ok {
+	if entry, ok := b.mcpGet405Cache[key]; ok {
 		entry.expiresAt = now.Add(mcpGet405CacheTTL)
 		entry.lastUsed = now
 		return
@@ -950,7 +965,7 @@ func (b *Broker) cacheMCPGet405(upstreamURL string, now time.Time) {
 			delete(b.mcpGet405Cache, oldestKey)
 		}
 	}
-	b.mcpGet405Cache[upstreamURL] = &mcpGet405Entry{
+	b.mcpGet405Cache[key] = &mcpGet405Entry{
 		expiresAt: now.Add(mcpGet405CacheTTL),
 		lastUsed:  now,
 	}

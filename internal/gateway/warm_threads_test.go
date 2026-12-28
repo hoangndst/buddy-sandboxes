@@ -885,7 +885,7 @@ func TestSweepOrphanedThreadRetainPVCsSafety(t *testing.T) {
 	ttl := 7 * 24 * time.Hour
 
 	objects := []client.Object{
-		// Eligible: suspended unnamed thread sandbox, expired Retain PVC -> delete.
+		// Keep: suspended unnamed thread sandbox whose Sandbox CR still exists.
 		&sandboxesv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "sbx-thr-expired",
@@ -1047,13 +1047,13 @@ func TestSweepOrphanedThreadRetainPVCsSafety(t *testing.T) {
 	d := NewTaskDispatcher(newMemWarmThreadStore(), k8sClient, nil, "worker-test")
 	d.sweepOrphanedThreadRetainPVCs(context.Background(), now, ttl)
 
-	for _, name := range []string{"pvc-thr-expired", "pvc-thr-orphan"} {
+	for _, name := range []string{"pvc-thr-orphan"} {
 		err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: name}, &corev1.PersistentVolumeClaim{})
 		if !k8serrors.IsNotFound(err) {
 			t.Fatalf("expected PVC %s to be deleted, got err=%v", name, err)
 		}
 	}
-	for _, name := range []string{"pvc-thr-young", "pvc-thr-running", "pvc-thr-named-ws", "pvc-user-ws", "pvc-nonthread-orphan", "pvc-thr-recent-suspend"} {
+	for _, name := range []string{"pvc-thr-expired", "pvc-thr-young", "pvc-thr-running", "pvc-thr-named-ws", "pvc-user-ws", "pvc-nonthread-orphan", "pvc-thr-recent-suspend"} {
 		err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: name}, &corev1.PersistentVolumeClaim{})
 		if err != nil {
 			t.Fatalf("expected PVC %s to be preserved, got err=%v", name, err)

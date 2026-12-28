@@ -310,10 +310,7 @@ func unpackSkillsTarGz(r io.Reader, target, digest string) error {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return err
 		}
-		mode := os.FileMode(hdr.Mode) & 0o755
-		if mode == 0 {
-			mode = 0o644
-		}
+		mode := (os.FileMode(hdr.Mode) & 0o755) | 0o600
 		if err := os.WriteFile(dest, data, mode); err != nil {
 			return err
 		}

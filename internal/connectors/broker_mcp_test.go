@@ -870,6 +870,11 @@ func TestBrokerMCPGet405CacheHitAndAudit(t *testing.T) {
 		if rr.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("request %d: expected 405, got %d body=%s", i, rr.Code, rr.Body.String())
 		}
+		if i == 2 {
+			if got := rr.Header().Get("Allow"); got != "POST, DELETE" {
+				t.Fatalf("request %d: expected Allow=POST, DELETE on cached 405, got %q", i, got)
+			}
+		}
 	}
 
 	if upstreamCalls != 1 {
@@ -886,7 +891,11 @@ func TestBrokerMCPGet405CacheHitAndAudit(t *testing.T) {
 
 	// Expire entry and confirm upstream is called again.
 	broker.mcpGet405Mu.Lock()
-	for _, entry := range broker.mcpGet405Cache {
+	for k, entry := range broker.mcpGet405Cache {
+		if strings.Contains(k, "://") {
+			broker.mcpGet405Mu.Unlock()
+			t.Fatalf("expected connector ID cache key, got URL %q", k)
+		}
 		entry.expiresAt = time.Now().Add(-time.Second)
 	}
 	broker.mcpGet405Mu.Unlock()

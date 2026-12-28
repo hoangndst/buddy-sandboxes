@@ -171,6 +171,7 @@ func TestUnpackSkillsTarGzPreservesSafeExecutableModes(t *testing.T) {
 		{name: "buddy-exec/scripts/wide.sh", mode: 0o777, body: "#!/bin/sh\necho wide\n"},
 		{name: "buddy-exec/SKILL.md", mode: 0o666, body: "# doc\n"},
 		{name: "buddy-exec/zero.txt", mode: 0o000, body: "default\n"},
+		{name: "buddy-exec/ro.txt", mode: 0o444, body: "readonly\n"},
 		{name: "buddy-exec/priv.sh", mode: 0o700, body: "#!/bin/sh\n"},
 	})
 	if err := unpackSkillsTarGz(bytes.NewReader(archive), target, "execdigest"); err != nil {
@@ -181,7 +182,8 @@ func TestUnpackSkillsTarGzPreservesSafeExecutableModes(t *testing.T) {
 		"buddy-exec/scripts/run.sh":  0o755,
 		"buddy-exec/scripts/wide.sh": 0o755,
 		"buddy-exec/SKILL.md":        0o644,
-		"buddy-exec/zero.txt":        0o644,
+		"buddy-exec/zero.txt":        0o600,
+		"buddy-exec/ro.txt":          0o644,
 		"buddy-exec/priv.sh":         0o700,
 	}
 	for rel, want := range wantModes {
