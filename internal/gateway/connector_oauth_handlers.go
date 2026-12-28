@@ -87,12 +87,14 @@ func isAllowedOAuthUIOrigin(origin string, allowlist []string) bool {
 	if err != nil || (u.Scheme != httpScheme && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
+	normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 	for _, pattern := range allowlist {
-		if origin == pattern {
+		pattern = strings.ToLower(strings.TrimRight(strings.TrimSpace(pattern), "/"))
+		if normalized == pattern {
 			return true
 		}
 		if strings.Contains(pattern, "*") {
-			if matched, matchErr := path.Match(pattern, origin); matchErr == nil && matched {
+			if matched, matchErr := path.Match(pattern, normalized); matchErr == nil && matched && !strings.Contains(pattern, "?") && !strings.Contains(pattern, "[") {
 				return true
 			}
 		}
@@ -194,7 +196,7 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		return
 	}
 
-	clientID, clientSecret, scope, statusCode, errMsg := h.resolveOAuthClientCredentials(r.Context(), req, conn.CatalogSlug, discovery)
+	clientID, clientSecret, scope, statusCode, errMsg := h.resolveOAuthClientCredentials(r.Context(), req, conn.CatalogSlug, conn.UpstreamURL, discovery)
 	if statusCode != 0 {
 		writeJSONError(w, statusCode, errMsg)
 		return
@@ -369,22 +371,26 @@ func (h *ConnectorHandlers) resolveOAuthClientCredentials(
 	ctx context.Context,
 	req StartConnectorOAuthRequest,
 	catalogSlug string,
+	upstreamURL string,
 	discovery *connectors.OAuthDiscoveryResult,
 ) (string, string, string, int, string) {
 	clientID := strings.TrimSpace(req.ClientID)
 	clientSecret := req.ClientSecret
 	scope := strings.TrimSpace(req.Scope)
-	if clientID == "" && catalogSlug != "" {
-		if catOAuth, ok := h.oauthStore.(CatalogOAuthClientStore); ok {
-			defID, defSecret, defScope, defErr := catOAuth.GetCatalogOAuthClient(ctx, catalogSlug)
-			if defErr != nil {
-				return "", "", "", http.StatusInternalServerError, msgInternalServerError
-			}
-			if defID != "" {
-				clientID = defID
-				clientSecret = defSecret
-				if scope == "" && defScope != "" {
-					scope = defScope
+	if clientID == "" && catalogSlug != "" && h.catalogStore != nil {
+		if tmpl, tmplErr := h.catalogStore.GetConnectorCatalogBySlug(ctx, catalogSlug, true); tmplErr == nil &&
+			tmpl != nil && tmpl.DefaultUpstreamURL != "" && sameCatalogUpstreamURL(upstreamURL, tmpl.DefaultUpstreamURL) {
+			if catOAuth, ok := h.oauthStore.(CatalogOAuthClientStore); ok {
+				defID, defSecret, defScope, defErr := catOAuth.GetCatalogOAuthClient(ctx, catalogSlug)
+				if defErr != nil {
+					return "", "", "", http.StatusInternalServerError, msgInternalServerError
+				}
+				if defID != "" {
+					clientID = defID
+					clientSecret = defSecret
+					if scope == "" && defScope != "" {
+						scope = defScope
+					}
 				}
 			}
 		}
@@ -416,10 +422,14 @@ func (h *ConnectorHandlers) resolveOAuthReturnTo(r *http.Request, returnTo strin
 func (h *ConnectorHandlers) redirectOAuthResult(w http.ResponseWriter, r *http.Request, returnTo, status, reason string) {
 	target := ""
 	if strings.HasPrefix(returnTo, "http://") || strings.HasPrefix(returnTo, "https://") {
-		if u, err := url.Parse(returnTo); err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
-			origin := u.Scheme + "://" + u.Host
+		if u, err := url.Parse(returnTo); err == nil && u.User == nil && u.Fragment == "" {
+			origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 			if isAllowedOAuthUIOrigin(origin, h.oauthUIRedirectAllowlist) {
-				if safePath, pErr := connectors.ValidateOAuthReturnTo(u.Path); pErr == nil {
+				rel := u.Path
+				if u.RawQuery != "" {
+					rel += "?" + u.RawQuery
+				}
+				if safePath, pErr := connectors.ValidateOAuthReturnTo(rel); pErr == nil {
 					target = origin + safePath
 				}
 			}

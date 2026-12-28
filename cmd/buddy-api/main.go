@@ -263,6 +263,14 @@ func main() {
 	userProvisioner := provisioning.NewStore(database.Pool)
 	brokerCapabilities := credentials.NewCapabilities(database.Pool)
 	connectorStore := newConnectorStore(database, keySet)
+	var connectorOAuthStore gateway.ConnectorOAuthStore
+	if connectorStore != nil {
+		connectorOAuthStore = connectorStore
+	}
+	var connectorCapabilities gateway.ConnectorCapabilityLifecycle
+	if connectorStore != nil {
+		connectorCapabilities = connectorStore
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 	log := ctrl.Log.WithName("main")
@@ -415,8 +423,8 @@ func main() {
 		GitBrokerHandler:         gitCredentialHandler,
 		BrokerCapabilities:       brokerCapabilities,
 		ConnectorStore:           newConnectorStoreAdapter(connectorStore),
-		ConnectorOAuthStore:      connectorStore,
-		ConnectorCapabilities:    connectorStore,
+		ConnectorOAuthStore:      connectorOAuthStore,
+		ConnectorCapabilities:    connectorCapabilities,
 		ConnectorsRequireCatalog: gateway.LoadConnectorsRequireCatalogFromEnv(),
 		OAuthCallbackURL:         strings.TrimSpace(os.Getenv("OAUTH_CALLBACK_URL")),
 		OAuthUIRedirectURL:       strings.TrimSpace(os.Getenv("OAUTH_UI_REDIRECT_URL")),

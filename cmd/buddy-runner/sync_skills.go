@@ -280,7 +280,8 @@ func unpackSkillsTarGz(r io.Reader, target, digest string) error {
 			strings.HasPrefix(cleaned, "/") ||
 			strings.HasPrefix(cleaned, "../") ||
 			strings.Contains(cleaned, "\\") ||
-			!strings.HasPrefix(cleaned, "buddy-") {
+			!strings.HasPrefix(cleaned, "buddy-") ||
+			!strings.Contains(cleaned, "/") {
 			return fmt.Errorf("skills tar rejects unsafe path %q", hdr.Name)
 		}
 		if hdr.Size > maxUnpackSkillFileBytes {

@@ -4851,12 +4851,6 @@
           "defaultHeaderName": {
             "type": "string"
           },
-          "defaultOAuthClientId": {
-            "type": "string"
-          },
-          "defaultOAuthScope": {
-            "type": "string"
-          },
           "defaultQueryParam": {
             "type": "string"
           },
@@ -4870,9 +4864,6 @@
             "type": "string"
           },
           "enabled": {
-            "type": "boolean"
-          },
-          "hasDefaultOAuthClientSecret": {
             "type": "boolean"
           },
           "iconKey": {

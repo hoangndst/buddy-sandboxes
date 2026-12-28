@@ -639,6 +639,10 @@ func extractMCPServerEntries(raw map[string]any) (map[string]map[string]any, err
 		entries["default"] = raw
 		return entries, nil
 	}
+	if _, hasServerURL := raw["serverUrl"]; hasServerURL {
+		entries["default"] = raw
+		return entries, nil
+	}
 	if _, hasCmd := raw["command"]; hasCmd {
 		entries["default"] = raw
 		return entries, nil

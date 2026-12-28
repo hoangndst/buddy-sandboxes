@@ -436,6 +436,10 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 	if req.SuggestedAllowedTools != nil {
 		patch.SuggestedAllowedTools = marshalCatalogJSON(req.SuggestedAllowedTools)
 	}
+	if req.DefaultOAuthClientSecret != nil && h.oauthClientStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "OAuth client secret storage is not configured")
+		return
+	}
 	targetSlug := strings.TrimSpace(slug)
 	updated, err := cs.UpdateConnectorCatalog(r.Context(), targetSlug, patch)
 	if err != nil {
@@ -449,12 +453,13 @@ func (h *CatalogHandlers) UpdateCatalogHandler(w http.ResponseWriter, r *http.Re
 		}
 		return
 	}
-	if req.DefaultOAuthClientSecret != nil {
-		if h.oauthClientStore == nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "OAuth client secret storage is not configured")
-			return
-		}
-		if err := h.oauthClientStore.SetCatalogOAuthClientSecret(r.Context(), targetSlug, *req.DefaultOAuthClientSecret); err != nil {
+	secretToSet := req.DefaultOAuthClientSecret
+	if secretToSet == nil && req.DefaultOAuthClientID != nil && *req.DefaultOAuthClientID == "" && h.oauthClientStore != nil {
+		empty := ""
+		secretToSet = &empty
+	}
+	if secretToSet != nil {
+		if err := h.oauthClientStore.SetCatalogOAuthClientSecret(r.Context(), targetSlug, *secretToSet); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 			return
 		}

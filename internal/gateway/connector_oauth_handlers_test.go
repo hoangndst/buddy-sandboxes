@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 )
 
@@ -306,6 +307,65 @@ func TestConnectorOAuthCallback_NoRouteCollision(t *testing.T) {
 	srv.router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected unauthenticated callback to return 400 missing state, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type memCatalogOAuthClientStore struct {
+	*memConnectorOAuthStore
+	clientID     string
+	clientSecret string
+	scope        string
+	calls        int
+}
+
+func (m *memCatalogOAuthClientStore) SetCatalogOAuthClientSecret(_ context.Context, _, secret string) error {
+	m.clientSecret = secret
+	return nil
+}
+
+func (m *memCatalogOAuthClientStore) GetCatalogOAuthClient(_ context.Context, _ string) (string, string, string, error) {
+	m.calls++
+	return m.clientID, m.clientSecret, m.scope, nil
+}
+
+func TestResolveOAuthClientCredentials_BlocksSpoofedUpstreamURL(t *testing.T) {
+	catStore := newMemCatalogStore()
+	_, err := catStore.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:                 "cat_vercel",
+		Slug:               "vercel",
+		DisplayName:        "Vercel",
+		Kind:               connectors.KindMCP,
+		DefaultUpstreamURL: "https://mcp.vercel.com",
+		DefaultAuthType:    connectors.AuthOAuth2,
+		Enabled:            true,
+	})
+	if err != nil {
+		t.Fatalf("CreateConnectorCatalog: %v", err)
+	}
+	oauthStore := &memCatalogOAuthClientStore{
+		memConnectorOAuthStore: newMemConnectorOAuthStore(),
+		clientID:               "cl_platform",
+		clientSecret:           "sec_platform",
+		scope:                  "openid",
+	}
+	h := NewConnectorHandlers(newMemConnectorStore())
+	h.SetCatalogStore(catStore)
+	h.SetOAuthStore(oauthStore)
+	disc := &connectors.OAuthDiscoveryResult{}
+
+	// Spoofed upstream URL MUST NOT receive platform default client credentials.
+	_, _, _, code, _ := h.resolveOAuthClientCredentials(context.Background(), StartConnectorOAuthRequest{}, "vercel", "https://attacker.example/mcp", disc)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when spoofed upstreamUrl cannot use catalog defaults and DCR absent, got %d", code)
+	}
+	if oauthStore.calls != 0 {
+		t.Fatalf("expected catalog secret store never to be called for spoofed upstreamUrl, got %d calls", oauthStore.calls)
+	}
+
+	// Matching upstream URL receives catalog default client credentials.
+	cid, sec, sc, code, _ := h.resolveOAuthClientCredentials(context.Background(), StartConnectorOAuthRequest{}, "vercel", "https://mcp.vercel.com/", disc)
+	if code != 0 || cid != "cl_platform" || sec != "sec_platform" || sc != "openid" {
+		t.Fatalf("expected matching upstreamUrl to use catalog defaults, got cid=%q sec=%q sc=%q code=%d", cid, sec, sc, code)
 	}
 }
 

@@ -1086,14 +1086,11 @@ type UpsertConnectorCatalogRequest struct {
 	Kind                        string                     `json:"kind"`
 	DefaultUpstreamURL          string                     `json:"defaultUpstreamUrl,omitempty"`
 	DefaultAuthType             string                     `json:"defaultAuthType,omitempty"`
-	DefaultHeaderName           string                     `json:"defaultHeaderName,omitempty"`
-	DefaultQueryParam           string                     `json:"defaultQueryParam,omitempty"`
-	DefaultOAuthClientID        string                     `json:"defaultOAuthClientId,omitempty"`
-	DefaultOAuthScope           string                     `json:"defaultOAuthScope,omitempty"`
-	HasDefaultOAuthClientSecret bool                       `json:"hasDefaultOAuthClientSecret,omitempty"`
-	SuggestedRules              []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
-	SuggestedAllowedTools       []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
-	Enabled                     *bool                      `json:"enabled,omitempty"`
+	DefaultHeaderName     string                     `json:"defaultHeaderName,omitempty"`
+	DefaultQueryParam     string                     `json:"defaultQueryParam,omitempty"`
+	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
+	SuggestedAllowedTools []CatalogConnectorToolRule `json:"suggestedAllowedTools,omitempty"`
+	Enabled               *bool                      `json:"enabled,omitempty"`
 }
 
 // UpdateConnectorCatalogRequest defines a partial update payload for a catalog template.
