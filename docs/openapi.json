@@ -351,6 +351,21 @@
         ],
         "type": "object"
       },
+      "CatalogSkillSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "ConnectorAuditEventResponse": {
         "additionalProperties": false,
         "properties": {
@@ -489,6 +504,15 @@
           },
           "description": {
             "type": "string"
+          },
+          "discoveredSkills": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogSkillSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "displayName": {
             "type": "string"
@@ -1889,6 +1913,12 @@
             "type": "string"
           },
           "commitSha": {
+            "type": "string"
+          },
+          "iconKey": {
+            "type": "string"
+          },
+          "iconUrl": {
             "type": "string"
           },
           "ref": {
