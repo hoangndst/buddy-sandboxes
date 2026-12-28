@@ -2774,6 +2774,30 @@ func registerConnectorOpenAPIRoutes(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "discoverConnectorPlugins",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/admin/connector-catalog/discover",
+		Summary:       "Discover connector plugins in a repository",
+		Description:   "Scans a Git repository archive for marketplace manifests or plugin.json files and returns preview items annotated with alreadyImported and updateAvailable status. Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *DiscoverConnectorPluginsOpenAPIInput) (*DiscoverConnectorPluginsOutput, error) {
+		return &DiscoverConnectorPluginsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "bulkImportConnectorPlugins",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/admin/connector-catalog/bulk-import",
+		Summary:       "Bulk import declarative connector plugins",
+		Description:   "Imports multiple selected connector plugins using bounded concurrency (3 workers) and returns per-item results (imported, updated, skipped, failed). Requires platform admin role.",
+		DefaultStatus: http.StatusOK,
+		Tags:          []string{"Admin"},
+	}, func(_ context.Context, _ *BulkImportConnectorPluginsOpenAPIInput) (*BulkImportConnectorPluginsOutput, error) {
+		return &BulkImportConnectorPluginsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "syncConnectorPlugin",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/admin/connector-catalog/{slug}/sync",
@@ -2850,6 +2874,22 @@ type ImportConnectorPluginOpenAPIInput struct {
 
 type ImportConnectorPluginOutput struct {
 	Body apiv1.ImportConnectorPluginResponse
+}
+
+type DiscoverConnectorPluginsOpenAPIInput struct {
+	Body apiv1.DiscoverConnectorPluginsRequest
+}
+
+type DiscoverConnectorPluginsOutput struct {
+	Body apiv1.DiscoverConnectorPluginsResponse
+}
+
+type BulkImportConnectorPluginsOpenAPIInput struct {
+	Body apiv1.BulkImportConnectorPluginsRequest
+}
+
+type BulkImportConnectorPluginsOutput struct {
+	Body apiv1.BulkImportConnectorPluginsResponse
 }
 
 type SyncConnectorPluginOpenAPIInput struct {

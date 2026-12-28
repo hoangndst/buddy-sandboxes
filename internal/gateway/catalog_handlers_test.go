@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -594,4 +596,133 @@ func TestFillEmptyCatalogMetadata(t *testing.T) {
 			t.Fatalf("expected nil DisplayName when candidate matches slug, got %q", *patch.DisplayName)
 		}
 	})
+}
+
+type countingArchiveCache struct {
+	gets atomic.Int32
+}
+
+func (c *countingArchiveCache) Get(_ context.Context, _ string) (io.ReadCloser, error) {
+	c.gets.Add(1)
+	return nil, errors.New("cache miss")
+}
+
+func (c *countingArchiveCache) Put(_ context.Context, _ string, _ io.Reader, _ int64) (string, error) {
+	return "", nil
+}
+
+func TestUnmarshalCatalogSkillsZeroSkillCache(t *testing.T) {
+	if got := unmarshalCatalogSkills(nil); got != nil {
+		t.Fatalf("nil raw = %#v, want nil", got)
+	}
+	if got := unmarshalCatalogSkills(json.RawMessage("null")); got != nil {
+		t.Fatalf("null raw = %#v, want nil", got)
+	}
+	empty := unmarshalCatalogSkills(json.RawMessage("[]"))
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("[] raw = %#v, want non-nil empty slice", empty)
+	}
+	nonEmpty := unmarshalCatalogSkills(json.RawMessage(`[{"name":"alpha","description":"Alpha skill"}]`))
+	if len(nonEmpty) != 1 || nonEmpty[0].Name != "alpha" {
+		t.Fatalf("non-empty raw = %#v, want 1 element alpha", nonEmpty)
+	}
+
+	cs := newMemCatalogStore()
+	cache := &countingArchiveCache{}
+	h := NewCatalogHandlers(cs, cache)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/connector-catalog", h.PublicRouter())
+
+	_, _ = cs.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:               "cat-zero",
+		Slug:             "zero-skills",
+		DisplayName:      "Zero Skills",
+		Kind:             connectors.KindMCP,
+		PluginSourceRepo: "https://github.com/example/zero",
+		PluginCommitSHA:  "0123456789abcdef0123456789abcdef01234567",
+		SkillsSummary:    json.RawMessage("[]"),
+		Enabled:          true,
+	})
+	_, _ = cs.CreateConnectorCatalog(context.Background(), store.ConnectorCatalogEntry{
+		ID:               "cat-legacy",
+		Slug:             "legacy-skills",
+		DisplayName:      "Legacy Skills",
+		Kind:             connectors.KindMCP,
+		PluginSourceRepo: "https://github.com/example/legacy",
+		PluginCommitSHA:  "0123456789abcdef0123456789abcdef01234567",
+		SkillsSummary:    nil,
+		Enabled:          true,
+	})
+
+	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-mem", Role: identity.RoleUser})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/connector-catalog/zero-skills", nil).WithContext(memberCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET zero-skills status = %d, want 200", w.Code)
+	}
+	if cache.gets.Load() != 0 {
+		t.Fatalf("expected 0 cache reads for persisted 0-skill plugin, got %d", cache.gets.Load())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/connector-catalog/legacy-skills", nil).WithContext(memberCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET legacy-skills status = %d, want 200", w.Code)
+	}
+	if cache.gets.Load() == 0 {
+		t.Fatalf("expected cache read fallback for legacy nil skills_summary row")
+	}
+}
+
+func TestDiscoverAndBulkImportRBACAndValidation(t *testing.T) {
+	cs := newMemCatalogStore()
+	h := NewCatalogHandlers(cs, nil)
+	r := chi.NewRouter()
+	r.Mount("/api/v1/admin/connector-catalog", h.AdminRouter())
+
+	memberCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-mem", Role: identity.RoleUser})
+	adminCtx := WithPrincipal(context.Background(), identity.Principal{ID: "u-adm", Role: identity.RoleAdmin})
+
+	for _, path := range []string{
+		"/api/v1/admin/connector-catalog/discover",
+		"/api/v1/admin/connector-catalog/bulk-import",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{}`)).WithContext(memberCtx)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("member POST %s status = %d, want 403", path, w.Code)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog/discover", bytes.NewBufferString(`{"repoUrl":""}`)).WithContext(adminCtx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("admin discover empty repoUrl status = %d, want 400", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog/bulk-import", bytes.NewBufferString(`{"items":[]}`)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("admin bulk-import empty items status = %d, want 400", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/connector-catalog/bulk-import", bytes.NewBufferString(`{"items":[{"slug":"","repoUrl":""}]}`)).WithContext(adminCtx)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin bulk-import item validation status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var bulkResp apiv1.BulkImportConnectorPluginsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &bulkResp); err != nil {
+		t.Fatalf("decode bulk response: %v", err)
+	}
+	if len(bulkResp.Results) != 1 || bulkResp.Results[0].Status != bulkImportStatusFailed {
+		t.Fatalf("unexpected bulk results: %+v", bulkResp.Results)
+	}
 }
