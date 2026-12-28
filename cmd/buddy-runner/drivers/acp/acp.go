@@ -200,23 +200,25 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 }
 
 func buildACPMCPServers(env []string) []any {
-	mcpURL, mcpToken := drivers.PlatformMCPConfigFromEnv(env)
-	if mcpURL == "" || mcpToken == "" {
+	servers := drivers.BoundMCPServersFromEnv(env)
+	if len(servers) == 0 {
 		return []any{}
 	}
-	return []any{
-		map[string]any{
+	out := make([]any, 0, len(servers))
+	for _, s := range servers {
+		out = append(out, map[string]any{
 			"type": "http",
-			"name": "buddy-platform",
-			"url":  mcpURL,
+			"name": s.Name,
+			"url":  s.URL,
 			"headers": []map[string]string{
 				{
-					"name":  drivers.HeaderPlatformMCPToken,
-					"value": mcpToken,
+					"name":  s.HeaderName,
+					"value": s.Token,
 				},
 			},
-		},
+		})
 	}
+	return out
 }
 
 // resolveACPAutoEditMode inspects the standard ACP modes block returned by

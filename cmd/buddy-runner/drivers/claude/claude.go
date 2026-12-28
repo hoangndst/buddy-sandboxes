@@ -102,8 +102,8 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	}
 	args := BuildArgs(cfg)
 	var mcpConfigPath string
-	if mcpURL, mcpToken := drivers.PlatformMCPConfigFromEnv(cfg.Env); mcpURL != "" && mcpToken != "" {
-		p, err := writePlatformMCPConfig(mcpURL, mcpToken)
+	if servers := drivers.BoundMCPServersFromEnv(cfg.Env); len(servers) > 0 {
+		p, err := writeMCPConfig(servers)
 		if err != nil {
 			return fmt.Errorf("write claude mcp config: %w", err)
 		}
@@ -233,17 +233,19 @@ func (d *Driver) Close() error {
 	return err
 }
 
-func writePlatformMCPConfig(mcpURL, mcpToken string) (string, error) {
-	payload := map[string]any{
-		"mcpServers": map[string]any{
-			"buddy-platform": map[string]any{
-				"type": "http",
-				"url":  mcpURL,
-				"headers": map[string]string{
-					drivers.HeaderPlatformMCPToken: mcpToken,
-				},
+func writeMCPConfig(servers []drivers.BoundMCPServer) (string, error) {
+	mcpServers := make(map[string]any, len(servers))
+	for _, s := range servers {
+		mcpServers[s.Name] = map[string]any{
+			"type": "http",
+			"url":  s.URL,
+			"headers": map[string]string{
+				s.HeaderName: s.Token,
 			},
-		},
+		}
+	}
+	payload := map[string]any{
+		"mcpServers": mcpServers,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
