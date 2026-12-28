@@ -329,6 +329,9 @@ func NewServer(cfg Config) *Server {
 				s.taskDispatcher.SetPluginCache(s.catalogHandlers.cache)
 			}
 		}
+		if s.taskDispatcher.catalogStore == nil && catalogStore != nil {
+			s.taskDispatcher.SetCatalogStore(catalogStore)
+		}
 		if s.taskDispatcher.inputs == nil {
 			s.taskDispatcher.inputs = &execInputRouter{}
 		}

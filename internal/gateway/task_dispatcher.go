@@ -307,6 +307,7 @@ func revokeSandboxPlatformMCPCapabilitiesDetached(
 type resolvedConnectorBindings struct {
 	connectorIDs []string
 	slugs        []string
+	catalogSlugs []string
 	entries      []ConnectorIndexEntry
 }
 
@@ -355,6 +356,8 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 	}
 	var ids []string
 	var slugs []string
+	var catalogSlugs []string
+	seenCatalog := make(map[string]struct{})
 	var entries []ConnectorIndexEntry
 	baseURL := connectorGatewayURL()
 	for _, c := range conns {
@@ -364,6 +367,12 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 		if _, ok := boundConnIDs[c.ID]; ok {
 			ids = append(ids, c.ID)
 			slugs = append(slugs, c.Slug)
+			if catSlug := strings.TrimSpace(c.CatalogSlug); catSlug != "" {
+				if _, exists := seenCatalog[catSlug]; !exists {
+					seenCatalog[catSlug] = struct{}{}
+					catalogSlugs = append(catalogSlugs, catSlug)
+				}
+			}
 			kind := c.Kind
 			if kind == "" {
 				kind = connectors.KindHTTP
@@ -386,12 +395,14 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 	}
 	slices.Sort(ids)
 	slices.Sort(slugs)
+	slices.Sort(catalogSlugs)
 	slices.SortFunc(entries, func(a, b ConnectorIndexEntry) int {
 		return strings.Compare(a.Slug, b.Slug)
 	})
 	return resolvedConnectorBindings{
 		connectorIDs: ids,
 		slugs:        slugs,
+		catalogSlugs: catalogSlugs,
 		entries:      entries,
 	}, nil
 }
@@ -569,6 +580,7 @@ type TaskDispatcher struct {
 	platformMCPStore     PlatformMCPCapabilityLifecycle
 	platformMCPURL       string
 	pluginCache          plugins.ArchiveCache
+	catalogStore         ConnectorCatalogStore
 	pollInterval         time.Duration
 	sweepInterval        time.Duration
 	orphanTimeout        time.Duration
@@ -2581,6 +2593,95 @@ func (d *TaskDispatcher) SetPluginCache(cache plugins.ArchiveCache) {
 	d.mu.Unlock()
 }
 
+// SetCatalogStore configures the catalog store used to extract bundled plugin skills
+// for bound connectors.
+func (d *TaskDispatcher) SetCatalogStore(cs ConnectorCatalogStore) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.catalogStore = cs
+	d.mu.Unlock()
+}
+
+type stagedSkillManifestEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Path        string `json:"path"`
+}
+
+type stagedSkillFile struct {
+	path  string
+	data  []byte
+	label string
+}
+
+func (d *TaskDispatcher) appendCatalogPluginSkills(
+	ctx context.Context,
+	namespace string,
+	catalogSlugs []string,
+	seenSkills map[string]bool,
+	manifestEntries *[]stagedSkillManifestEntry,
+	skillFiles *[]stagedSkillFile,
+) {
+	if len(catalogSlugs) == 0 {
+		return
+	}
+	d.mu.Lock()
+	catStore := d.catalogStore
+	cache := d.pluginCache
+	d.mu.Unlock()
+	if catStore == nil || cache == nil {
+		return
+	}
+	for _, catSlug := range catalogSlugs {
+		entry, err := catStore.GetConnectorCatalogBySlug(ctx, catSlug, true)
+		if err != nil || entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
+			continue
+		}
+		key := plugins.ArchiveKey(entry.PluginSourceRepo, entry.PluginCommitSHA)
+		archiveBytes, err := plugins.VerifyAndReadArchive(ctx, cache, key, entry.PluginArchiveSHA256, plugins.MaxCompressedBytes)
+		if err != nil {
+			slog.Warn("skipping catalog plugin skills due to archive cache error",
+				"namespace", namespace, "catalogSlug", catSlug, "key", key, "err", err)
+			continue
+		}
+		parsed, err := plugins.ParsePluginArchive(archiveBytes, entry.PluginSubpath)
+		if err != nil {
+			slog.Warn("skipping catalog plugin skills due to archive parse error",
+				"namespace", namespace, "catalogSlug", catSlug, "err", err)
+			continue
+		}
+		for _, sk := range parsed.DiscoveredSkills {
+			rawName := rawSafeSkillName(sk.Name)
+			dirName := sanitizeSkillDirName(sk.Name)
+			if rawName == "" || dirName == "" || seenSkills[rawName] {
+				continue
+			}
+			extracted, err := plugins.ReadSkillFilesFromArchive(archiveBytes, entry.PluginSubpath, rawName)
+			if err != nil {
+				slog.Warn("skipping catalog plugin skill due to extraction error",
+					"namespace", namespace, "catalogSlug", catSlug, "skill", rawName, "err", err)
+				continue
+			}
+			skillBase := "/run/buddy/skills/" + dirName
+			*manifestEntries = append(*manifestEntries, stagedSkillManifestEntry{
+				Name:        rawName,
+				Description: sk.Description,
+				Path:        skillBase + "/SKILL.md",
+			})
+			seenSkills[rawName] = true
+			for _, ef := range extracted {
+				*skillFiles = append(*skillFiles, stagedSkillFile{
+					path:  skillBase + "/" + ef.RelPath,
+					data:  ef.Data,
+					label: "skill " + rawName + "/" + ef.RelPath,
+				})
+			}
+		}
+	}
+}
+
 func (d *TaskDispatcher) applySkillDeliveryPlan(task *store.Task, profile *store.Agent, harnessID string, plan *agents.RunPlan) {
 	if targetDir := agents.SkillsTargetDirForHarness(harnessID); targetDir != "" {
 		plan.SkillsTargetDir = targetDir
@@ -2632,17 +2733,25 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 			ErrorMessage: fmt.Sprintf("reset skills staging: %v", err)}, err
 	}
 
-	type skillManifestEntry struct {
-		Name        string `json:"name"`
-		Description string `json:"description,omitempty"`
-		Path        string `json:"path"`
+	manifestEntries := make([]stagedSkillManifestEntry, 0)
+	var skillFiles []stagedSkillFile
+
+	var connectorsEntries []ConnectorIndexEntry
+	var boundCatalogSlugs []string
+	var taskMeta struct {
+		TaskID   string `json:"task_id"`
+		ThreadID string `json:"thread_id"`
 	}
-	manifestEntries := make([]skillManifestEntry, 0)
-	var skillFiles []struct {
-		path  string
-		data  []byte
-		label string
+	_ = json.Unmarshal(plan.TaskJSON, &taskMeta)
+	if resolved, rErr := d.resolveConnectorBindings(writeCtx, namespace, plan.AgentID, taskMeta.TaskID, taskMeta.ThreadID, runner.SandboxName()); rErr == nil {
+		connectorsEntries = resolved.entries
+		boundCatalogSlugs = resolved.catalogSlugs
 	}
+	if connectorsEntries == nil {
+		connectorsEntries = []ConnectorIndexEntry{}
+	}
+
+	seenSkills := make(map[string]bool)
 	if strings.TrimSpace(namespace) != "" {
 		var skills []store.Skill
 		var listErr error
@@ -2686,17 +2795,14 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 						continue
 					}
 					skillPath := skillBase + "/SKILL.md"
-					manifestEntries = append(manifestEntries, skillManifestEntry{
+					manifestEntries = append(manifestEntries, stagedSkillManifestEntry{
 						Name:        rawName,
 						Description: sk.Description,
 						Path:        skillPath,
 					})
+					seenSkills[rawName] = true
 					for _, ef := range extracted {
-						skillFiles = append(skillFiles, struct {
-							path  string
-							data  []byte
-							label string
-						}{
+						skillFiles = append(skillFiles, stagedSkillFile{
 							path:  skillBase + "/" + ef.RelPath,
 							data:  ef.Data,
 							label: "skill " + rawName + "/" + ef.RelPath,
@@ -2705,39 +2811,24 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 					continue
 				}
 				skillPath := skillBase + "/SKILL.md"
-				manifestEntries = append(manifestEntries, skillManifestEntry{
+				manifestEntries = append(manifestEntries, stagedSkillManifestEntry{
 					Name:        rawName,
 					Description: sk.Description,
 					Path:        skillPath,
 				})
-				skillFiles = append(skillFiles, struct {
-					path  string
-					data  []byte
-					label string
-				}{
+				seenSkills[rawName] = true
+				skillFiles = append(skillFiles, stagedSkillFile{
 					path:  skillPath,
 					data:  []byte(sk.Content),
 					label: "skill " + rawName,
 				})
 			}
 		}
+		d.appendCatalogPluginSkills(writeCtx, namespace, boundCatalogSlugs, seenSkills, &manifestEntries, &skillFiles)
 	}
 	manifestJSON, err := json.Marshal(manifestEntries)
 	if err != nil {
 		manifestJSON = []byte("[]")
-	}
-
-	var connectorsEntries []ConnectorIndexEntry
-	var taskMeta struct {
-		TaskID   string `json:"task_id"`
-		ThreadID string `json:"thread_id"`
-	}
-	_ = json.Unmarshal(plan.TaskJSON, &taskMeta)
-	if resolved, rErr := d.resolveConnectorBindings(writeCtx, namespace, plan.AgentID, taskMeta.TaskID, taskMeta.ThreadID, runner.SandboxName()); rErr == nil {
-		connectorsEntries = resolved.entries
-	}
-	if connectorsEntries == nil {
-		connectorsEntries = []ConnectorIndexEntry{}
 	}
 	connectorsJSON, err := json.Marshal(connectorsEntries)
 	if err != nil {
