@@ -202,21 +202,41 @@ func isSkippedPrefixPath(cleanPath string) bool {
 	return false
 }
 
+func isPluginSkillContentPath(rel string) bool {
+	var after string
+	switch {
+	case strings.HasPrefix(rel, "skills/"):
+		after = strings.TrimPrefix(rel, "skills/")
+	default:
+		idx := strings.Index(rel, "/skills/")
+		if idx < 0 {
+			return false
+		}
+		after = rel[idx+len("/skills/"):]
+	}
+	if after == "" {
+		return false
+	}
+	return path.Base(after) == skillFileName ||
+		strings.Contains(after, "/references/") ||
+		strings.Contains(after, "/reference/")
+}
+
+func isMCPConfigFileName(rel string) bool {
+	base := strings.ToLower(path.Base(rel))
+	return strings.HasSuffix(base, ".json") && strings.Contains(base, "mcp")
+}
+
 func isPluginFilePath(rel string) bool {
 	for _, p := range pluginManifestPaths {
 		if rel == p || strings.HasSuffix(rel, "/"+p) {
 			return true
 		}
 	}
-	for _, p := range pluginMCPConfigPaths {
-		if rel == p || strings.HasSuffix(rel, "/"+p) {
-			return true
-		}
-	}
-	if strings.HasPrefix(rel, "skills/") {
+	if isMCPConfigFileName(rel) {
 		return true
 	}
-	return strings.Contains(rel, "/skills/")
+	return isPluginSkillContentPath(rel)
 }
 
 func findFirstMatchingFile(files map[string][]byte, candidates []string) ([]byte, string, bool) {
@@ -259,7 +279,7 @@ func detectSingleTopDir(entries []rawArchiveEntry) (string, bool) {
 			return "", false
 		}
 	}
-	if topPrefix == "skills" || strings.HasSuffix(topPrefix, "-plugin") || topPrefix == ".plugin" {
+	if topPrefix == "skills" || topPrefix == "plugins" || topPrefix == "agents" || strings.HasSuffix(topPrefix, "-plugin") || topPrefix == ".plugin" {
 		return "", false
 	}
 	return topPrefix, allShareTop
@@ -493,14 +513,14 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 	}
 
 	var mcpServers []MCPServerDefinition
-	var skippedMCP []string
-	if mcpBytes, hasMCP := resolvePluginMCPConfig(scoped, manifest, manifestPath); hasMCP {
+	mcpBytes, skippedMCP, hasMCP := resolvePluginMCPConfig(scoped, manifest, manifestPath)
+	if hasMCP {
 		servers, skippedStdio, err := parseMCPJSON(mcpBytes)
 		if err != nil {
 			return nil, err
 		}
 		mcpServers = servers
-		skippedMCP = skippedStdio
+		skippedMCP = append(skippedMCP, skippedStdio...)
 	}
 
 	skills := make([]SkillMetadata, 0)
@@ -575,33 +595,41 @@ func parseManifestFromScoped(scoped map[string][]byte) (PluginManifest, string, 
 	return manifest, manifestPath, true, nil
 }
 
-func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest, manifestPath string) ([]byte, bool) {
+func resolvePluginMCPConfig(scoped map[string][]byte, manifest PluginManifest, manifestPath string) ([]byte, []string, bool) {
+	var warnings []string
 	// Standard root plugin.json uses fixed root locations per agent-plugins.org.
 	// Only follow relative mcpServers file pointers from vendor fallback manifests.
 	if manifestPath != "" && manifestPath != "plugin.json" {
 		if relMCP, ok := manifest.MCPServers.(string); ok {
-			if cleaned, err := ValidateSubpath(relMCP); err == nil && cleaned != "" {
-				if data, ok := scoped[cleaned]; ok {
-					return data, true
-				}
+			cleaned, err := ValidateSubpath(relMCP)
+			if err != nil || cleaned == "" {
+				warnings = append(warnings, "manifest:mcpServers invalid path: "+relMCP)
+			} else if data, ok := scoped[cleaned]; ok {
+				return data, warnings, true
+			} else {
+				warnings = append(warnings, "manifest:mcpServers not found: "+cleaned)
 			}
 		}
 	}
 	data, _, ok := findFirstMatchingFile(scoped, pluginMCPConfigPaths)
-	return data, ok
+	return data, warnings, ok
 }
 
 func extractMCPServerEntries(raw map[string]any) (map[string]map[string]any, error) {
 	entries := make(map[string]map[string]any)
-	if serversVal, ok := raw["mcpServers"]; ok {
+	for _, key := range []string{"mcpServers", "mcp_servers"} {
+		serversVal, ok := raw[key]
+		if !ok {
+			continue
+		}
 		serversMap, ok := serversVal.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("%w: mcpServers must be an object", ErrInvalidMCPConfig)
+			return nil, fmt.Errorf("%w: %s must be an object", ErrInvalidMCPConfig, key)
 		}
 		for name, v := range serversMap {
 			obj, ok := v.(map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("%w: mcpServers.%s must be an object", ErrInvalidMCPConfig, name)
+				return nil, fmt.Errorf("%w: %s.%s must be an object", ErrInvalidMCPConfig, key, name)
 			}
 			entries[name] = obj
 		}

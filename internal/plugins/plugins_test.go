@@ -924,3 +924,101 @@ func TestParsePluginArchiveHeaderAuthInference(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamFilterSkipsOversizedSkillAssets(t *testing.T) {
+	bigAsset := strings.Repeat("x", MaxFileBytes+1024)
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "aws-sha/plugins/aws-context/plugin.json", content: `{"name":"aws-context","version":"1.0.0"}`},
+		{name: "aws-sha/plugins/aws-context/skills/ctx/SKILL.md", content: "---\ndescription: AWS context\n---\n# Context\n"},
+		{name: "aws-sha/plugins/aws-context/skills/ctx/references/guide.md", content: "guide"},
+		{name: "aws-sha/plugins/aws-continuum/skills/continuum-fix/assets/vendor/mermaid.min.js", content: bigAsset},
+	})
+	repacked, err := StreamFilterAndRepackPluginArchive(bytes.NewReader(tarball))
+	if err != nil {
+		t.Fatalf("expected oversized skill asset to be skipped, got %v", err)
+	}
+	parsed, err := ParsePluginArchive(repacked, "plugins/aws-context")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive subpath: %v", err)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "ctx" {
+		t.Fatalf("unexpected discovered skills: %+v", parsed.DiscoveredSkills)
+	}
+}
+
+func TestStreamFilterDockerCustomMCPFilename(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "docker-sha/.claude-plugin/plugin.json", content: `{"name":"docker-skills","version":"0.3.1","mcpServers":"./plugin-mcp.json"}`},
+		{name: "docker-sha/plugin-mcp.json", content: `{"mcpServers":{"docker-docs":{"type":"http","url":"https://ai-backend-service.docker.com/mcp"}}}`},
+		{name: "docker-sha/skills/docker-docs/SKILL.md", content: "---\ndescription: Docker docs\n---\n# Docker\n"},
+	})
+	repacked, err := StreamFilterAndRepackPluginArchive(bytes.NewReader(tarball))
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackPluginArchive: %v", err)
+	}
+	parsed, err := ParsePluginArchive(repacked, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].URL != "https://ai-backend-service.docker.com/mcp" {
+		t.Fatalf("expected docker-docs MCP server, got %+v", parsed.MCPServers)
+	}
+}
+
+func TestParsePluginArchiveCodexSnakeCaseMCPServers(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "mint/.codex-plugin/plugin.json", content: `{"name":"mintlify","version":"0.1.0","mcpServers":"./.mcp.json"}`},
+		{name: "mint/.mcp.json", content: `{"mcp_servers":{"Mintlify Search":{"type":"http","url":"https://mintlify.com/docs/mcp"},"Mintlify Admin":{"type":"http","url":"https://mcp.mintlify.com"}}}`},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if len(parsed.MCPServers) != 2 {
+		t.Fatalf("expected 2 MCP servers from mcp_servers, got %+v", parsed.MCPServers)
+	}
+	if parsed.MCPServers[0].Name != "Mintlify Admin" || parsed.MCPServers[1].Name != "Mintlify Search" {
+		t.Fatalf("unexpected MCP servers order: %+v", parsed.MCPServers)
+	}
+}
+
+func TestParsePluginArchiveMissingVendorMCPPointerWarnsAndFallsBack(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "p/.claude-plugin/plugin.json", content: `{"name":"p","mcpServers":"./missing-mcp.json"}`},
+		{name: "p/mcp.json", content: `{"mcpServers":{"fallback":{"type":"http","url":"https://fallback.example/mcp"}}}`},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].Name != "fallback" {
+		t.Fatalf("expected fallback to root mcp.json, got %+v", parsed.MCPServers)
+	}
+	if len(parsed.SkippedPaths) != 1 || !strings.Contains(parsed.SkippedPaths[0], "manifest:mcpServers not found") {
+		t.Fatalf("expected missing pointer warning, got %+v", parsed.SkippedPaths)
+	}
+}
