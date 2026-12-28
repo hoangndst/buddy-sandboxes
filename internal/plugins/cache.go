@@ -238,15 +238,9 @@ func ReadOrFetchVerifiedArchiveWithSubpath(
 		return nil, err
 	}
 
-	rc, fetchErr := FetchArchive(ctx, repoURL, commitSHA, fetchOpts)
+	fetched, fetchErr := FetchAndRepackPluginArchiveWithSubpath(ctx, repoURL, commitSHA, subpath, fetchOpts)
 	if fetchErr != nil {
 		return nil, fetchErr
-	}
-	defer func() { _ = rc.Close() }()
-
-	fetched, filterErr := StreamFilterAndRepackPluginArchiveWithSubpath(rc, subpath)
-	if filterErr != nil {
-		return nil, filterErr
 	}
 	if int64(len(fetched)) > maxBytes {
 		return nil, ErrArchiveTooLarge

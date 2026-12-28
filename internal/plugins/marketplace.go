@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"sort"
@@ -109,7 +110,7 @@ func DiscoverMarketplacePluginsFast(ctx context.Context, repoURL, commitSHA stri
 			token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
 		}
 		for _, manifestPath := range marketplaceManifestPaths {
-			rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, sha, manifestPath)
+			rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", url.PathEscape(owner), url.PathEscape(repo), sha, manifestPath)
 			data, ok, fetchErr := fetchRawMarketplaceManifest(ctx, client, rawURL, token)
 			if fetchErr != nil || !ok {
 				continue

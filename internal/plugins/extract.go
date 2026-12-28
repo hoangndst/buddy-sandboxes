@@ -587,7 +587,7 @@ func shouldSkipMultiSubpathSymlink(hdr *tar.Header, buckets []*subpathBucket) bo
 			return false
 		}
 	}
-	return isSafeRelativeLinkTarget(hdr.Linkname) || strings.Count(cleanRaw, "/") >= 2
+	return isSafeRelativeLinkTarget(hdr.Linkname)
 }
 
 func appendMultiSubpathFile(matched []*subpathBucket, entry rawArchiveEntry) error {
