@@ -308,3 +308,72 @@ func TestConnectorOAuthCallback_NoRouteCollision(t *testing.T) {
 		t.Fatalf("expected unauthenticated callback to return 400 missing state, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestConnectorOAuthRedirectAllowlist(t *testing.T) {
+	allowlist := []string{
+		"https://bsbx.hoangndst.com",
+		"http://localhost:3000",
+		"https://buddy-sandboxes-*-hoangndsts-projects.vercel.app",
+		"https://*--buddy-sandboxes.amplify.app",
+	}
+
+	h := NewConnectorHandlers(newMemConnectorStore())
+	h.SetOAuthConfig("https://buddy-sbx.hoangndst.com/api/v1/connectors/oauth/callback", "https://bsbx.hoangndst.com")
+	h.SetOAuthUIRedirectAllowlist(allowlist)
+
+	cases := []struct {
+		name     string
+		origin   string
+		returnTo string
+		wantLoc  string
+	}{
+		{
+			name:     "exact localhost origin",
+			origin:   "http://localhost:3000",
+			returnTo: "/connectors/vercel",
+			wantLoc:  "http://localhost:3000/connectors/vercel?oauth=connected",
+		},
+		{
+			name:     "vercel preview wildcard",
+			origin:   "https://buddy-sandboxes-abc123-hoangndsts-projects.vercel.app",
+			returnTo: "/connectors/cloudflare",
+			wantLoc:  "https://buddy-sandboxes-abc123-hoangndsts-projects.vercel.app/connectors/cloudflare?oauth=connected",
+		},
+		{
+			name:     "amplify preview wildcard",
+			origin:   "https://pr-42--buddy-sandboxes.amplify.app",
+			returnTo: "/connectors",
+			wantLoc:  "https://pr-42--buddy-sandboxes.amplify.app/connectors?oauth=connected",
+		},
+		{
+			name:     "disallowed origin falls back to default",
+			origin:   "https://evil.com",
+			returnTo: "/connectors/vercel",
+			wantLoc:  "https://bsbx.hoangndst.com/connectors/vercel?oauth=connected",
+		},
+		{
+			name:     "disallowed stored absolute url falls back to default",
+			origin:   "",
+			returnTo: "https://evil.com/steal",
+			wantLoc:  "https://bsbx.hoangndst.com?oauth=connected",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := tc.returnTo
+			if tc.origin != "" && isAllowedOAuthUIOrigin(tc.origin, allowlist) {
+				stored = tc.origin + tc.returnTo
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/oauth/callback", nil)
+			h.redirectOAuthResult(rec, req, stored, "connected", "")
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302", rec.Code)
+			}
+			if got := rec.Header().Get("Location"); got != tc.wantLoc {
+				t.Fatalf("Location = %q, want %q", got, tc.wantLoc)
+			}
+		})
+	}
+}

@@ -52,6 +52,7 @@ type runtimeConfig struct {
 	githubAPICallbackURL      string
 	githubUICallbackURL       string
 	githubUICallbackAllowlist []string
+	oauthUIRedirectAllowlist  []string
 }
 
 func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
@@ -92,6 +93,15 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 	}
 	if (config.githubOAuthClientID == "") != (config.githubOAuthSecret == "") {
 		return runtimeConfig{}, fmt.Errorf("GitHub OAuth client ID and client secret must be configured together")
+	}
+	if rawOAuthAllowlist := strings.TrimSpace(getenv("OAUTH_UI_REDIRECT_ALLOWLIST")); rawOAuthAllowlist != "" {
+		oauthAllowlist, err := parseWSAllowedOrigins(rawOAuthAllowlist)
+		if err != nil {
+			return runtimeConfig{}, fmt.Errorf("invalid OAUTH_UI_REDIRECT_ALLOWLIST: %w", err)
+		}
+		config.oauthUIRedirectAllowlist = oauthAllowlist
+	} else {
+		config.oauthUIRedirectAllowlist = origins
 	}
 	if config.githubOAuthEnabled && (config.githubOAuthClientID == "" || config.githubOAuthSecret == "" || config.githubAPICallbackURL == "" || config.githubUICallbackURL == "") {
 		return runtimeConfig{}, fmt.Errorf("GitHub sign-in requires OAuth client ID, client secret, API callback URL, and UI callback URL")
@@ -409,6 +419,7 @@ func main() {
 		ConnectorsRequireCatalog: gateway.LoadConnectorsRequireCatalogFromEnv(),
 		OAuthCallbackURL:         strings.TrimSpace(os.Getenv("OAUTH_CALLBACK_URL")),
 		OAuthUIRedirectURL:       strings.TrimSpace(os.Getenv("OAUTH_UI_REDIRECT_URL")),
+		OAuthUIRedirectAllowlist: runtimeCfg.oauthUIRedirectAllowlist,
 		StorageReady:             database.Ready,
 		TaskStore:                database,
 		HarnessStore:             database,

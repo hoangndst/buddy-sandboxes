@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -59,6 +60,44 @@ func (h *ConnectorHandlers) SetOAuthConfig(callbackURL, uiRedirectURL string) {
 		h.oauthCallbackURL = strings.TrimSpace(callbackURL)
 		h.oauthUIRedirectURL = strings.TrimRight(strings.TrimSpace(uiRedirectURL), "/")
 	}
+}
+
+// SetOAuthUIRedirectAllowlist configures allowed UI origins (exact or single-wildcard host)
+// for post-OAuth redirects when starting a flow from multiple UI deployments.
+func (h *ConnectorHandlers) SetOAuthUIRedirectAllowlist(origins []string) {
+	if h == nil {
+		return
+	}
+	cleaned := make([]string, 0, len(origins))
+	for _, o := range origins {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o != "" {
+			cleaned = append(cleaned, o)
+		}
+	}
+	h.oauthUIRedirectAllowlist = cleaned
+}
+
+func isAllowedOAuthUIOrigin(origin string, allowlist []string) bool {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if origin == "" || len(allowlist) == 0 {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != httpScheme && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	for _, pattern := range allowlist {
+		if origin == pattern {
+			return true
+		}
+		if strings.Contains(pattern, "*") {
+			if matched, matchErr := path.Match(pattern, origin); matchErr == nil && matched {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SetOAuthClientOptions overrides the outbound SSRF-pinned HTTP client options (primarily for tests).
@@ -187,6 +226,8 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		return
 	}
 
+	storedReturnTo := h.resolveOAuthReturnTo(r, returnTo)
+
 	expiresAt := time.Now().UTC().Add(connectors.OAuthStateTTL)
 	if err := h.oauthStore.CreateOAuthState(r.Context(), connectors.OAuthStateInput{
 		StateHash:             stateHash,
@@ -202,7 +243,7 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		ClientSecret:          clientSecret,
 		RedirectURI:           h.oauthCallbackURL,
 		Scope:                 scope,
-		ReturnTo:              returnTo,
+		ReturnTo:              storedReturnTo,
 		ExpiresAt:             expiresAt,
 	}); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
@@ -339,18 +380,38 @@ func (h *ConnectorHandlers) DisconnectConnectorOAuthHandler(w http.ResponseWrite
 	writeJSON(w, http.StatusOK, DisconnectConnectorOAuthResponse{Status: connectors.OAuthStatusDisconnected})
 }
 
+func (h *ConnectorHandlers) resolveOAuthReturnTo(r *http.Request, returnTo string) string {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); isAllowedOAuthUIOrigin(origin, h.oauthUIRedirectAllowlist) {
+		return strings.TrimRight(origin, "/") + returnTo
+	}
+	return returnTo
+}
+
 func (h *ConnectorHandlers) redirectOAuthResult(w http.ResponseWriter, r *http.Request, returnTo, status, reason string) {
-	if h.oauthUIRedirectURL == "" {
-		if status == "connected" {
-			writeJSON(w, http.StatusOK, map[string]string{"oauth": status})
+	target := ""
+	if strings.HasPrefix(returnTo, "http://") || strings.HasPrefix(returnTo, "https://") {
+		if u, err := url.Parse(returnTo); err == nil && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+			origin := u.Scheme + "://" + u.Host
+			if isAllowedOAuthUIOrigin(origin, h.oauthUIRedirectAllowlist) {
+				if safePath, pErr := connectors.ValidateOAuthReturnTo(u.Path); pErr == nil {
+					target = origin + safePath
+				}
+			}
+		}
+	}
+	if target == "" {
+		if h.oauthUIRedirectURL == "" {
+			if status == "connected" {
+				writeJSON(w, http.StatusOK, map[string]string{"oauth": status})
+				return
+			}
+			writeJSONError(w, http.StatusBadGateway, reason)
 			return
 		}
-		writeJSONError(w, http.StatusBadGateway, reason)
-		return
-	}
-	target := h.oauthUIRedirectURL
-	if safe, err := connectors.ValidateOAuthReturnTo(returnTo); err == nil && safe != "" {
-		target += safe
+		target = h.oauthUIRedirectURL
+		if safe, err := connectors.ValidateOAuthReturnTo(returnTo); err == nil && safe != "" {
+			target += safe
+		}
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {
