@@ -44,6 +44,9 @@ export type ConnectorCatalogItem = {
   defaultAuthType: ConnectorAuthType | string;
   defaultHeaderName?: string;
   defaultQueryParam?: string;
+  defaultOAuthClientId?: string;
+  defaultOAuthScope?: string;
+  hasDefaultOAuthClientSecret?: boolean;
   suggestedRules?: ConnectorRule[] | null;
   suggestedAllowedTools?: ToolRule[] | null;
   plugin?: CatalogPlugin;
@@ -385,6 +388,31 @@ export function gitReadOnlyRules(repo: string): ConnectorRule[] {
 
 export function oauthScopes(scope?: string) {
   return [...new Set((scope ?? "").split(/\s+/).filter(Boolean))];
+}
+
+export type CatalogOAuthDefaults = {
+  clientId: string;
+  clientSecret: string;
+  scope: string;
+  clearSecret: boolean;
+};
+
+export function catalogOAuthDefaultsPatch(defaults: CatalogOAuthDefaults) {
+  return {
+    defaultOAuthClientId: defaults.clientId.trim(),
+    defaultOAuthScope: oauthScopes(defaults.scope).join(" "),
+    ...(defaults.clientSecret
+      ? { defaultOAuthClientSecret: defaults.clientSecret }
+      : defaults.clearSecret ? { defaultOAuthClientSecret: "" } : {}),
+  };
+}
+
+export function oauthStartBody(slug: string, options: Omit<StartOAuthRequest, "returnTo"> = {}): StartOAuthRequest {
+  const body: StartOAuthRequest = { returnTo: connectorHref(slug) };
+  if (options.clientId?.trim()) body.clientId = options.clientId.trim();
+  if (options.clientSecret) body.clientSecret = options.clientSecret;
+  if (options.scope?.trim()) body.scope = options.scope.trim();
+  return body;
 }
 
 export function oauthReasonMessage(reason?: string | null) {

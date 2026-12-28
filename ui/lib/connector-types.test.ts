@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { catalogOAuthDefaultsPatch, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
@@ -69,4 +69,17 @@ test("bulk tool selection only changes the given tools", () => {
 test("splits OAuth scopes", () => {
   assert.deepEqual(oauthScopes(" read  write\nread "), ["read", "write"]);
   assert.deepEqual(oauthScopes(undefined), []);
+});
+
+test("catalog OAuth defaults only send a secret when it changes", () => {
+  const draft = { clientId: " linear-app ", clientSecret: "", scope: "read   write", clearSecret: false };
+  assert.deepEqual(catalogOAuthDefaultsPatch(draft), { defaultOAuthClientId: "linear-app", defaultOAuthScope: "read write" });
+  assert.equal(catalogOAuthDefaultsPatch({ ...draft, clientSecret: "next" }).defaultOAuthClientSecret, "next");
+  assert.equal(catalogOAuthDefaultsPatch({ ...draft, clearSecret: true }).defaultOAuthClientSecret, "");
+  assert.deepEqual(catalogOAuthDefaultsPatch({ clientId: "", clientSecret: "", scope: " ", clearSecret: false }), { defaultOAuthClientId: "", defaultOAuthScope: "" });
+});
+
+test("OAuth start omits blank client credentials", () => {
+  assert.deepEqual(oauthStartBody("notion", { clientId: " ", clientSecret: "", scope: "" }), { returnTo: "/connectors/notion" });
+  assert.deepEqual(oauthStartBody("notion", { clientId: "app", clientSecret: "s", scope: "read" }), { returnTo: "/connectors/notion", clientId: "app", clientSecret: "s", scope: "read" });
 });

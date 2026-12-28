@@ -99,7 +99,7 @@ export function ConnectorSkillsTab({ connector, template, skills, error, onRetry
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <InputGroup className="w-full sm:max-w-xs">
+            <InputGroup className="min-w-0 flex-1 sm:max-w-xs">
               <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
               <InputGroupInput type="search" aria-label="Search skills" placeholder="Search skills" value={query} onChange={(event) => setQuery(event.target.value)} />
             </InputGroup>
@@ -128,8 +128,8 @@ export function ConnectorSkillsTab({ connector, template, skills, error, onRetry
                       <TableRow key={row.key}>
                         <TableCell className="min-w-0 whitespace-normal">
                           {row.href
-                            ? <Link className="block wrap-anywhere font-mono font-medium hover:underline" href={row.href}>{row.name}</Link>
-                            : <span className="block wrap-anywhere font-mono font-medium">{row.name}</span>}
+                            ? <Link className="block truncate font-mono font-medium hover:underline" href={row.href} title={row.name}>{row.name}</Link>
+                            : <span className="block truncate font-mono font-medium" title={row.name}>{row.name}</span>}
                           {row.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={row.description}>{row.description}</span>}
                           <span className="mt-1 block @md:hidden">{badges}</span>
                         </TableCell>

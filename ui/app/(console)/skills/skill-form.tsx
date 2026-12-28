@@ -155,7 +155,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
                 onChange={(next) => setDraft({ ...draft, connectorSlug: next === "__none__" ? "" : next })}
               />
             </Field>
-            <Field orientation="horizontal" className="sm:self-end sm:pb-2">
+            <Field orientation="horizontal" className="h-8 sm:self-end">
               <Switch id="skill-default" checked={draft.defaultForNamespace} disabled={busy} onCheckedChange={(defaultForNamespace) => setDraft({ ...draft, defaultForNamespace })} />
               <FieldLabel htmlFor="skill-default">Namespace default</FieldLabel>
             </Field>
@@ -205,7 +205,6 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
             {tooLarge && <FieldDescription>Must be under 250 KB.</FieldDescription>}
           </Field>
         </FieldSet>
-
       </FieldGroup>
 
       <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">

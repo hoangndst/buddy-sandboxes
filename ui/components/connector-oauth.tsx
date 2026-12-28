@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CaretDownIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
@@ -13,8 +13,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
-import { disconnectOAuth, needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
-import { oauthScopes, type Connector, type ConnectorCredential } from "@/lib/connector-types";
+import { connectorGet, disconnectOAuth, needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
+import { oauthScopes, type Connector, type ConnectorCatalogItem, type ConnectorCredential } from "@/lib/connector-types";
 
 export type OAuthClientDraft = { clientId: string; clientSecret: string; scope: string };
 export const blankOAuthClient: OAuthClientDraft = { clientId: "", clientSecret: "", scope: "" };
@@ -26,6 +26,7 @@ export function OAuthAdvanced({
   onOpenChange,
   disabled,
   requireClient,
+  template,
 }: {
   value: OAuthClientDraft;
   onChange: (value: OAuthClientDraft) => void;
@@ -33,8 +34,11 @@ export function OAuthAdvanced({
   onOpenChange: (open: boolean) => void;
   disabled?: boolean;
   requireClient?: boolean;
+  template?: ConnectorCatalogItem;
 }) {
   const missing = Boolean(requireClient && !value.clientId.trim());
+  const templateDefault = Boolean(template?.defaultOAuthClientId) && !requireClient;
+  const usesDefault = templateDefault && !value.clientId.trim();
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className="flex min-w-0 flex-col gap-4">
       <CollapsibleTrigger render={<Button type="button" variant="ghost" size="sm" className="group -ml-2 self-start px-2" disabled={disabled} />}>
@@ -45,16 +49,16 @@ export function OAuthAdvanced({
         <FieldGroup>
           <Field data-invalid={missing || undefined}>
             <FieldLabel htmlFor="oauth-client-id">Client ID{requireClient ? "" : " (optional)"}</FieldLabel>
-            <Input id="oauth-client-id" className="font-mono" autoComplete="off" value={value.clientId} disabled={disabled} required={requireClient} aria-invalid={missing || undefined} placeholder={requireClient ? undefined : "Auto-register"} onChange={(event) => onChange({ ...value, clientId: event.target.value })} />
+            <Input id="oauth-client-id" className="font-mono" autoComplete="off" value={value.clientId} disabled={disabled} required={requireClient} aria-invalid={missing || undefined} placeholder={requireClient ? undefined : templateDefault ? "Template default" : "Auto-register"} onChange={(event) => onChange({ ...value, clientId: event.target.value })} />
             {missing && <FieldError>This provider requires a client ID.</FieldError>}
           </Field>
           <Field>
             <FieldLabel htmlFor="oauth-client-secret">Client secret (optional)</FieldLabel>
-            <Input id="oauth-client-secret" type="password" autoComplete="new-password" value={value.clientSecret} disabled={disabled} onChange={(event) => onChange({ ...value, clientSecret: event.target.value })} />
+            <Input id="oauth-client-secret" type="password" autoComplete="new-password" value={value.clientSecret} disabled={disabled} placeholder={usesDefault && template?.hasDefaultOAuthClientSecret ? "Template default" : undefined} onChange={(event) => onChange({ ...value, clientSecret: event.target.value })} />
           </Field>
           <Field>
             <FieldLabel htmlFor="oauth-scope">Scope (optional)</FieldLabel>
-            <Input id="oauth-scope" className="font-mono" autoComplete="off" value={value.scope} disabled={disabled} placeholder="Default" onChange={(event) => onChange({ ...value, scope: event.target.value })} />
+            <Input id="oauth-scope" className="font-mono" autoComplete="off" value={value.scope} disabled={disabled} placeholder={usesDefault && template?.defaultOAuthScope ? template.defaultOAuthScope : "Default"} onChange={(event) => onChange({ ...value, scope: event.target.value })} />
           </Field>
         </FieldGroup>
       </CollapsibleContent>
@@ -71,10 +75,10 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
   const visible = needle ? scopes.filter((item) => item.toLowerCase().includes(needle)) : scopes;
   return (
     <Popover onOpenChange={(open) => { if (!open) setQuery(""); }}>
-      <PopoverTrigger className="cursor-pointer underline decoration-dotted underline-offset-4 hover:decoration-solid focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:outline-none">
+      <PopoverTrigger className="cursor-pointer whitespace-nowrap tabular-nums underline decoration-dotted underline-offset-4 hover:text-foreground hover:decoration-solid focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:outline-none">
         {scopes.length} scopes
       </PopoverTrigger>
-      <PopoverContent align={align} className="w-80 max-w-[calc(100vw-2rem)]">
+      <PopoverContent align={align} className="max-h-(--available-height) w-80 max-w-[calc(100vw-2rem)]">
         <PopoverTitle className="flex items-center justify-between gap-2 text-xs">
           Scopes
           <span className="font-mono font-normal tabular-nums text-muted-foreground">{needle ? `${visible.length}/${scopes.length}` : scopes.length}</span>
@@ -83,7 +87,7 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
           <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
           <InputGroupInput type="search" aria-label="Search scopes" placeholder="Search scopes" value={query} onChange={(event) => setQuery(event.target.value)} />
         </InputGroup>
-        <ul className="flex max-h-64 flex-col divide-y overflow-y-auto border" aria-label="OAuth scopes">
+        <ul className="flex max-h-64 min-h-0 flex-col divide-y overflow-y-auto border" aria-label="OAuth scopes">
           {visible.map((item) => <li key={item} className="px-2 py-1.5 font-mono wrap-anywhere">{item}</li>)}
           {visible.length === 0 && <li className="px-2 py-1.5 text-muted-foreground">No matching scopes</li>}
         </ul>
@@ -92,12 +96,22 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
   );
 }
 
-export function OAuthDialog({ slug, title, onClose }: { slug: string; title: string; onClose: () => void }) {
+export function OAuthDialog({ slug, title, catalogSlug, template, onClose }: { slug: string; title: string; catalogSlug?: string; template?: ConnectorCatalogItem; onClose: () => void }) {
+  const [loaded, setLoaded] = useState<ConnectorCatalogItem>();
   const [client, setClient] = useState<OAuthClientDraft>(blankOAuthClient);
   const [advanced, setAdvanced] = useState(false);
   const [requireClient, setRequireClient] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!advanced || !catalogSlug || template || loaded) return;
+    const controller = new AbortController();
+    void connectorGet<{ items: ConnectorCatalogItem[] | null }>("connector-catalog", controller.signal)
+      .then((body) => { if (!controller.signal.aborted) setLoaded(body.items?.find((item) => item.slug === catalogSlug)); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [advanced, catalogSlug, template, loaded]);
 
   async function start(event: React.FormEvent) {
     event.preventDefault();
@@ -119,13 +133,13 @@ export function OAuthDialog({ slug, title, onClose }: { slug: string; title: str
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>Continue to the provider to authorize <span className="font-mono">{slug}</span>.</DialogDescription>
+          <DialogDescription className="wrap-anywhere">Authorize <span className="font-mono">{slug}</span> with its provider.</DialogDescription>
         </DialogHeader>
-        <form className="flex flex-col gap-4" noValidate onSubmit={(event) => void start(event)}>
-          <OAuthAdvanced value={client} onChange={setClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={requireClient} />
+        <form className="flex min-w-0 flex-col gap-4" noValidate onSubmit={(event) => void start(event)}>
+          <OAuthAdvanced value={client} onChange={setClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={requireClient} template={template ?? loaded} />
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -143,9 +157,11 @@ export function OAuthDialog({ slug, title, onClose }: { slug: string; title: str
 export function OAuthActions({
   connector,
   credential,
+  template,
   onChanged,
 }: {
   connector: Connector;
+  template?: ConnectorCatalogItem;
   credential: ConnectorCredential;
   onChanged: () => void | Promise<void>;
 }) {
@@ -172,14 +188,14 @@ export function OAuthActions({
   }
 
   return (
-    <div className="flex flex-wrap gap-2">
+    <>
       <Button type="button" variant="outline" disabled={busy || !canStart} onClick={() => setOpen(true)}>{label}</Button>
       {linked && (
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
           <AlertDialogTrigger render={<Button type="button" variant="outline" disabled={busy} />}>Disconnect</AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Disconnect {credential.name}?</AlertDialogTitle>
+              <AlertDialogTitle className="max-w-full wrap-anywhere">Disconnect {credential.name}?</AlertDialogTitle>
               <AlertDialogDescription>Connectors using this credential stop working until you reconnect.</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -189,7 +205,7 @@ export function OAuthActions({
           </AlertDialogContent>
         </AlertDialog>
       )}
-      {open && <OAuthDialog slug={connector.slug} title={label} onClose={() => setOpen(false)} />}
-    </div>
+      {open && <OAuthDialog slug={connector.slug} title={label} catalogSlug={connector.catalogSlug} template={template} onClose={() => setOpen(false)} />}
+    </>
   );
 }

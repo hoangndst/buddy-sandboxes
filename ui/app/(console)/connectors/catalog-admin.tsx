@@ -8,7 +8,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -22,12 +22,14 @@ import {
   authTypeLabel,
   catalogAuthTypes,
   catalogKinds,
+  catalogOAuthDefaultsPatch,
   iconError,
   kindLabel,
   ruleError,
   shortSha,
   slugPattern,
   toolNameError,
+  type CatalogOAuthDefaults,
   type ConnectorCatalogItem,
   type ConnectorRule,
   type PluginImportResult,
@@ -85,7 +87,16 @@ export function CatalogEditorSheet({
   const [draft, setDraft] = useState<CatalogDraft>(() => draftFrom(item));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [oauthDefaults, setOAuthDefaults] = useState<CatalogOAuthDefaults>(() => ({
+    clientId: item?.defaultOAuthClientId ?? "",
+    clientSecret: "",
+    scope: item?.defaultOAuthScope ?? "",
+    clearSecret: false,
+  }));
   const set = (patch: Partial<CatalogDraft>) => setDraft((current) => ({ ...current, ...patch }));
+  const setOAuth = (patch: Partial<CatalogOAuthDefaults>) => setOAuthDefaults((current) => ({ ...current, ...patch }));
+  const showOAuthDefaults = Boolean(item) && draft.defaultAuthType === "oauth2";
+  const hasSecret = Boolean(item?.hasDefaultOAuthClientSecret);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -118,7 +129,7 @@ export function CatalogEditorSheet({
       enabled: draft.enabled,
     };
     try {
-      if (item) await connectorSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", body);
+      if (item) await connectorSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", showOAuthDefaults ? { ...body, ...catalogOAuthDefaultsPatch(oauthDefaults) } : body);
       else await connectorSend("admin/connector-catalog", "POST", { slug: draft.slug.trim(), ...body });
       toast.add({
         title: item ? "Template updated" : "Template created",
@@ -171,19 +182,19 @@ export function CatalogEditorSheet({
               <Separator />
               <FieldSet>
                 <FieldLegend>Icon</FieldLegend>
-                <div className="flex items-start gap-3">
-                  <ConnectorIcon className="mt-6" iconKey={draft.iconKey} iconUrl={draft.iconUrl.trim()} />
-                  <div className="flex min-w-0 flex-1 flex-col gap-4">
-                    <Field>
-                      <FieldLabel htmlFor="catalog-icon-key">Icon key</FieldLabel>
-                      <Input id="catalog-icon-key" className="font-mono" list="catalog-icon-keys" value={draft.iconKey} disabled={busy} placeholder="github" onChange={(event) => set({ iconKey: event.target.value })} />
-                      <datalist id="catalog-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor="catalog-icon-url">Icon URL</FieldLabel>
-                      <Input id="catalog-icon-url" className="font-mono" value={draft.iconUrl} disabled={busy} placeholder="https://example.com/icon.png" onChange={(event) => set({ iconUrl: event.target.value })} />
-                    </Field>
-                  </div>
+                <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                  <Field>
+                    <FieldLabel htmlFor="catalog-icon-key">Icon key</FieldLabel>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ConnectorIcon iconKey={draft.iconKey} iconUrl={draft.iconUrl.trim()} />
+                      <Input id="catalog-icon-key" className="min-w-0 flex-1 font-mono" list="catalog-icon-keys" autoComplete="off" value={draft.iconKey} disabled={busy} placeholder="notion" onChange={(event) => set({ iconKey: event.target.value })} />
+                    </div>
+                    <datalist id="catalog-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="catalog-icon-url">Icon URL</FieldLabel>
+                    <Input id="catalog-icon-url" className="font-mono" autoComplete="off" value={draft.iconUrl} disabled={busy} placeholder="https://linear.app/favicon.ico" onChange={(event) => set({ iconUrl: event.target.value })} />
+                  </Field>
                 </div>
               </FieldSet>
               <Separator />
@@ -191,11 +202,11 @@ export function CatalogEditorSheet({
                 <FieldLegend>Defaults</FieldLegend>
                 <Field>
                   <FieldLabel htmlFor="catalog-url">Upstream URL</FieldLabel>
-                  <Input id="catalog-url" className="font-mono" value={draft.defaultUpstreamUrl} disabled={busy} placeholder="https://mcp.example.com" onChange={(event) => set({ defaultUpstreamUrl: event.target.value })} />
+                  <Input id="catalog-url" className="font-mono" value={draft.defaultUpstreamUrl} disabled={busy} placeholder={draft.kind === "mcp" ? "https://mcp.linear.app/mcp" : "https://api.cloudflare.com/client/v4"} onChange={(event) => set({ defaultUpstreamUrl: event.target.value })} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="catalog-auth">Auth type</FieldLabel>
-                  <OptionSelect id="catalog-auth" value={draft.defaultAuthType} disabled={busy} options={(item?.defaultAuthType === "oauth2" ? [...catalogAuthTypes, "oauth2"] : catalogAuthTypes).map((value) => ({ value, label: authTypeLabel(value) }))} onChange={(defaultAuthType) => set({ defaultAuthType })} />
+                  <OptionSelect id="catalog-auth" value={draft.defaultAuthType} disabled={busy} options={(draft.kind === "mcp" || draft.defaultAuthType === "oauth2" ? [...catalogAuthTypes, "oauth2"] : catalogAuthTypes).map((value) => ({ value, label: authTypeLabel(value) }))} onChange={(defaultAuthType) => set({ defaultAuthType })} />
                 </Field>
                 {draft.defaultAuthType === "header" && (
                   <Field>
@@ -210,6 +221,42 @@ export function CatalogEditorSheet({
                   </Field>
                 )}
               </FieldSet>
+              {showOAuthDefaults && (
+                <>
+                  <Separator />
+                  <FieldSet className="min-w-0">
+                    <FieldLegend>OAuth App Defaults</FieldLegend>
+                    <Field>
+                      <FieldLabel htmlFor="catalog-oauth-client-id">Client ID</FieldLabel>
+                      <Input id="catalog-oauth-client-id" className="font-mono" autoComplete="off" spellCheck={false} value={oauthDefaults.clientId} disabled={busy} onChange={(event) => setOAuth({ clientId: event.target.value })} />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="catalog-oauth-client-secret">Client Secret</FieldLabel>
+                      <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                        <Input
+                          id="catalog-oauth-client-secret"
+                          className="min-w-0 sm:flex-1"
+                          type="password"
+                          autoComplete="new-password"
+                          value={oauthDefaults.clientSecret}
+                          disabled={busy}
+                          placeholder={oauthDefaults.clearSecret ? "Cleared on save" : hasSecret ? "Configured (leave blank to keep)" : undefined}
+                          onChange={(event) => setOAuth({ clientSecret: event.target.value, clearSecret: false })}
+                        />
+                        {hasSecret && (
+                          <Button type="button" variant="outline" className="shrink-0 self-start" disabled={busy} onClick={() => setOAuth({ clientSecret: "", clearSecret: !oauthDefaults.clearSecret })}>
+                            {oauthDefaults.clearSecret ? "Keep secret" : "Clear secret"}
+                          </Button>
+                        )}
+                      </div>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="catalog-oauth-scope">Scope (optional)</FieldLabel>
+                      <Input id="catalog-oauth-scope" className="font-mono" autoComplete="off" spellCheck={false} value={oauthDefaults.scope} disabled={busy} placeholder="openid offline_access" onChange={(event) => setOAuth({ scope: event.target.value })} />
+                    </Field>
+                  </FieldSet>
+                </>
+              )}
               <Separator />
               <FieldSet>
                 <FieldLegend>{draft.kind === "mcp" ? "Suggested tools" : "Suggested rules"}</FieldLegend>
@@ -219,10 +266,12 @@ export function CatalogEditorSheet({
               </FieldSet>
               <Separator />
               <Field orientation="horizontal">
-                <FieldLabel htmlFor="catalog-enabled">Enabled</FieldLabel>
+                <FieldContent>
+                  <FieldLabel htmlFor="catalog-enabled">Enabled</FieldLabel>
+                  {!draft.enabled && <FieldDescription>Disabled templates can&apos;t be reopened from the catalog.</FieldDescription>}
+                </FieldContent>
                 <Switch id="catalog-enabled" checked={draft.enabled} disabled={busy} onCheckedChange={(enabled) => set({ enabled })} />
               </Field>
-              {!draft.enabled && <FieldDescription>Disabled templates can&apos;t be reopened from the catalog.</FieldDescription>}
             </FieldGroup>
           </div>
           <SheetFooter className="border-t">
@@ -243,18 +292,18 @@ export function CatalogEditorSheet({
 
 function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped?: string[] | null }) {
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <p className="font-medium">Skills ({skills?.length ?? 0})</p>
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-2">
+        <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal tabular-nums text-muted-foreground">{skills?.length ?? 0}</span></p>
         {skills?.length ? (
-          <div className="flex flex-wrap gap-1">{skills.map((skill) => <Badge key={skill} variant="outline" className="max-w-full truncate font-mono">{skill}</Badge>)}</div>
+          <div className="flex max-h-48 flex-wrap gap-1 overflow-y-auto">{skills.map((skill) => <Badge key={skill} variant="outline" className="max-w-full font-mono" title={skill}><span className="truncate">{skill}</span></Badge>)}</div>
         ) : null}
       </div>
       {skipped?.length ? (
-        <div className="flex flex-col gap-2">
-          <p className="font-medium">Skipped paths ({skipped.length})</p>
-          <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto border p-2 font-mono text-muted-foreground">
-            {skipped.map((path) => <li key={path} className="wrap-anywhere">{path}</li>)}
+        <div className="flex min-w-0 flex-col gap-2">
+          <p className="flex items-center gap-2 font-medium">Skipped paths <span className="font-mono font-normal tabular-nums text-muted-foreground">{skipped.length}</span></p>
+          <ul className="flex max-h-40 flex-col divide-y overflow-y-auto border font-mono text-muted-foreground">
+            {skipped.map((path) => <li key={path} className="px-3 py-1.5 wrap-anywhere">{path}</li>)}
           </ul>
         </div>
       ) : null}
@@ -319,7 +368,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex min-w-0 items-center gap-2 pr-8 wrap-anywhere">
             {result && <ConnectorIcon iconKey={result.item.iconKey} iconUrl={result.item.iconUrl} size="sm" />}
@@ -354,7 +403,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
               </Field>
               <Field>
                 <FieldLabel htmlFor="import-repo">Repository URL</FieldLabel>
-                <Input id="import-repo" className="font-mono" value={repoUrl} disabled={busy} required placeholder="https://github.com/owner/plugin" onChange={(event) => setRepoUrl(event.target.value)} />
+                <Input id="import-repo" className="font-mono" value={repoUrl} disabled={busy} required placeholder="https://github.com/vercel/vercel-plugin" onChange={(event) => setRepoUrl(event.target.value)} />
               </Field>
               <Field>
                 <FieldLabel htmlFor="import-pin">Version</FieldLabel>
@@ -384,7 +433,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="import-icon-url">Icon URL (optional)</FieldLabel>
-                  <Input id="import-icon-url" className="font-mono" autoComplete="off" value={iconUrl} disabled={busy} placeholder="https://example.com/icon.png" onChange={(event) => { setIconUrl(event.target.value); setError(""); }} />
+                  <Input id="import-icon-url" className="font-mono" autoComplete="off" value={iconUrl} disabled={busy} placeholder="https://vercel.com/icon.png" onChange={(event) => { setIconUrl(event.target.value); setError(""); }} />
                 </Field>
               </div>
               {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
@@ -426,9 +475,9 @@ export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: Conne
 
   return (
     <Dialog open onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{result ? (result.updated ? "Plugin synced" : "Up to date") : `Sync ${item.displayName}`}</DialogTitle>
+          <DialogTitle className="pr-8 wrap-anywhere">{result ? (result.updated ? "Plugin synced" : "Up to date") : `Sync ${item.displayName}`}</DialogTitle>
           <DialogDescription className="wrap-anywhere font-mono">
             {result
               ? result.updated ? `${shortSha(result.previousSha)} to ${shortSha(result.currentSha)}` : shortSha(result.currentSha)

@@ -21,7 +21,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { connectorGet, connectorSend, disconnectOAuth, errorMessage, errorStatus, oauthErrorMessage } from "@/lib/connector-client";
-import { authTypeLabel, connectorHref, connectorLabel, credentialAuthTypes, credentialDetail, staticAuthTypes, type Connector, type ConnectorCredential } from "@/lib/connector-types";
+import { authTypeLabel, connectorHref, connectorLabel, connectorOptionLabel, credentialAuthTypes, credentialDetail, staticAuthTypes, type Connector, type ConnectorCredential } from "@/lib/connector-types";
 
 type Draft = { name: string; authType: string; headerName: string; queryParam: string; username: string; value: string };
 
@@ -40,7 +40,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   const [target, setTarget] = useState<ConnectorCredential>();
   const [deleteError, setDeleteError] = useState("");
   const [disconnecting, setDisconnecting] = useState<ConnectorCredential>();
-  const [authorizing, setAuthorizing] = useState<{ slug: string; title: string }>();
+  const [authorizing, setAuthorizing] = useState<{ slug: string; title: string; catalogSlug?: string }>();
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const [body, connectorBody] = await Promise.all([
@@ -163,7 +163,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       ) : items === undefined ? (
         <TableSkeleton label="Loading connector credentials" />
       ) : visible.length === 0 ? (
-        <Empty>
+        <Empty className="border">
           <EmptyHeader><EmptyTitle>{items.length ? "No matching credentials" : "No connector credentials"}</EmptyTitle></EmptyHeader>
         </Empty>
       ) : (
@@ -172,10 +172,11 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
             <TableHeader>
               <TableRow>
                 <TableHead className="w-full min-w-0">Name</TableHead>
-                <TableHead className="w-36">Auth</TableHead>
-                <TableHead className="hidden w-40 @xl:table-cell">Used by</TableHead>
-                <TableHead className="hidden w-28 @[40rem]:table-cell">Expires</TableHead>
-                <TableHead className="hidden w-28 @3xl:table-cell">Last used</TableHead>
+                <TableHead className="w-32 @md:w-48">Auth</TableHead>
+                <TableHead className="hidden w-28 @[44rem]:table-cell @4xl:w-36">Details</TableHead>
+                <TableHead className="hidden w-28 @xl:table-cell @3xl:w-36 @4xl:w-40">Used by</TableHead>
+                <TableHead className="hidden w-24 @xl:table-cell">Expires</TableHead>
+                <TableHead className="hidden w-24 @4xl:table-cell">Last used</TableHead>
                 {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
               </TableRow>
             </TableHeader>
@@ -187,38 +188,58 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                 const detail = credentialDetail(item);
                 const linked = isOAuth && (item.oauthStatus === "connected" || item.oauthStatus === "expired");
                 const connectLabel = linked ? "Reconnect" : "Connect";
+                const expiresAt = isOAuth ? item.oauthExpiresAt : undefined;
+                const hasDetail = isOAuth ? Boolean(item.oauthScope?.trim()) : Boolean(detail);
+                const detailNode = isOAuth
+                  ? <OAuthScopes scope={item.oauthScope} align="start" />
+                  : <span className="block truncate font-mono" title={detail}>{detail}</span>;
                 return (
                   <TableRow key={item.id}>
-                    <TableCell className="min-w-0 whitespace-normal">
+                    <TableCell className="min-w-0">
                       <span className="block truncate" title={item.name}>{item.name}</span>
-                      {isOAuth
-                        ? item.oauthScope?.trim() && <span className="block text-muted-foreground"><OAuthScopes scope={item.oauthScope} align="start" /></span>
-                        : detail && <span className="block truncate font-mono text-muted-foreground" title={detail}>{detail}</span>}
-                      {isOAuth && item.oauthExpiresAt && (
-                        <span className="block truncate text-muted-foreground @[40rem]:hidden">
-                          {item.oauthStatus === "expired" ? "Expired " : "Expires "}<RelativeTime value={item.oauthExpiresAt} />
-                        </span>
-                      )}
-                      {canManageNamespace && isOAuth && (oauthTarget || linked) && (
-                        <span className="mt-2 flex flex-wrap gap-2">
-                          {oauthTarget && <Button variant="outline" size="xs" disabled={busy} onClick={() => setAuthorizing({ slug: oauthTarget.slug, title: connectLabel })}>{connectLabel}</Button>}
-                          {linked && <Button variant="outline" size="xs" disabled={busy} onClick={() => setDisconnecting(item)}>Disconnect</Button>}
+                      {(hasDetail || expiresAt) && (
+                        <span className={`flex min-w-0 items-center gap-2 text-muted-foreground ${hasDetail ? "@[44rem]:hidden" : "@xl:hidden"}`}>
+                          {hasDetail && <span className="min-w-0 truncate">{detailNode}</span>}
+                          {expiresAt && (
+                            <span className="shrink-0 @xl:hidden">
+                              {item.oauthStatus === "expired" ? "Expired " : "Expires "}<RelativeTime value={expiresAt} />
+                            </span>
+                          )}
                         </span>
                       )}
                     </TableCell>
                     <TableCell>
-                      <span className="flex flex-col items-start gap-1">
-                        {authTypeLabel(item.authType)}
-                        {isOAuth && <OAuthStatusBadge status={item.oauthStatus} />}
-                      </span>
+                      {isOAuth ? (
+                        <span className="flex min-w-0 items-center gap-2" title={authTypeLabel(item.authType)}>
+                          <span className="sr-only whitespace-nowrap @md:not-sr-only">{authTypeLabel(item.authType)}</span>
+                          <OAuthStatusBadge status={item.oauthStatus} />
+                        </span>
+                      ) : authTypeLabel(item.authType)}
                     </TableCell>
-                    <TableCell className="hidden whitespace-normal @xl:table-cell">
-                      {users.length ? users.map((connector) => (
-                        <Link key={connector.id} className="block truncate hover:underline" href={connectorHref(connector.slug)}>{connectorLabel(connector)}</Link>
-                      )) : <span className="text-muted-foreground">-</span>}
+                    <TableCell className="hidden min-w-0 text-muted-foreground @[44rem]:table-cell">{hasDetail ? detailNode : "-"}</TableCell>
+                    <TableCell className="hidden min-w-0 @xl:table-cell">
+                      {users.length ? (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Link className="min-w-0 truncate hover:underline" href={connectorHref(users[0].slug)} title={connectorLabel(users[0])}>{connectorLabel(users[0])}</Link>
+                          {users.length > 1 && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="shrink-0 font-mono tabular-nums text-muted-foreground" aria-label={`${users.length - 1} more connectors using ${item.name}`} />}>
+                                +{users.length - 1}
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="start">
+                                <DropdownMenuGroup>
+                                  {users.slice(1).map((connector) => (
+                                    <DropdownMenuItem key={connector.id} render={<Link href={connectorHref(connector.slug)} />}>{connectorOptionLabel(connector)}</DropdownMenuItem>
+                                  ))}
+                                </DropdownMenuGroup>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                        </span>
+                      ) : <span className="text-muted-foreground">-</span>}
                     </TableCell>
-                    <TableCell className="hidden text-muted-foreground @[40rem]:table-cell">{isOAuth && item.oauthExpiresAt ? <RelativeTime value={item.oauthExpiresAt} /> : "-"}</TableCell>
-                    <TableCell className="hidden text-muted-foreground @3xl:table-cell">{item.lastUsedAt ? <RelativeTime value={item.lastUsedAt} /> : "Never"}</TableCell>
+                    <TableCell className="hidden truncate text-muted-foreground @xl:table-cell">{expiresAt ? <RelativeTime value={expiresAt} /> : "-"}</TableCell>
+                    <TableCell className="hidden truncate text-muted-foreground @4xl:table-cell">{item.lastUsedAt ? <RelativeTime value={item.lastUsedAt} /> : "Never"}</TableCell>
                     {canManageNamespace && (
                       <TableCell className="text-right">
                         <DropdownMenu>
@@ -227,6 +248,8 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
                             <DropdownMenuGroup>
+                              {isOAuth && oauthTarget && <DropdownMenuItem onClick={() => setAuthorizing({ slug: oauthTarget.slug, title: connectLabel, catalogSlug: oauthTarget.catalogSlug })}>{connectLabel}</DropdownMenuItem>}
+                              {linked && <DropdownMenuItem onClick={() => setDisconnecting(item)}>Disconnect</DropdownMenuItem>}
                               <DropdownMenuItem onClick={() => startEdit(item)}>{isOAuth ? "Rename" : "Edit"}</DropdownMenuItem>
                             </DropdownMenuGroup>
                             <DropdownMenuSeparator />
@@ -246,10 +269,10 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       )}
 
       <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{editing ? (oauth ? "Rename credential" : "Edit credential") : "Add credential"}</DialogTitle>
-            {!oauth && <DialogDescription>{editing ? "Leave the secret blank to keep the current one." : "Stored encrypted; never shown again after saving."}</DialogDescription>}
+            {!oauth && !editing && <DialogDescription>Stored encrypted and hidden after saving.</DialogDescription>}
           </DialogHeader>
           <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
             <FieldGroup>
@@ -285,7 +308,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
               {!oauth && (
                 <Field>
                   <FieldLabel htmlFor="cc-value">{editing ? "New secret" : "Secret"}</FieldLabel>
-                  <Input id="cc-value" type="password" autoComplete="new-password" value={draft.value} disabled={busy} onChange={(event) => setDraft({ ...draft, value: event.target.value })} required={!editing} />
+                  <Input id="cc-value" type="password" autoComplete="new-password" placeholder={editing ? "Leave blank to keep" : undefined} value={draft.value} disabled={busy} onChange={(event) => setDraft({ ...draft, value: event.target.value })} required={!editing} />
                 </Field>
               )}
               {formError && <Alert variant="destructive"><AlertDescription>{formError}</AlertDescription></Alert>}
@@ -298,12 +321,12 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
         </DialogContent>
       </Dialog>
 
-      {authorizing && <OAuthDialog slug={authorizing.slug} title={authorizing.title} onClose={() => setAuthorizing(undefined)} />}
+      {authorizing && <OAuthDialog slug={authorizing.slug} title={authorizing.title} catalogSlug={authorizing.catalogSlug} onClose={() => setAuthorizing(undefined)} />}
 
       <AlertDialog open={Boolean(disconnecting)} onOpenChange={(next) => { if (!next && !busy) setDisconnecting(undefined); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Disconnect {disconnecting?.name}?</AlertDialogTitle>
+            <AlertDialogTitle className="max-w-full wrap-anywhere">Disconnect {disconnecting?.name}?</AlertDialogTitle>
             <AlertDialogDescription>Connectors using this credential stop working until you reconnect.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -316,7 +339,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       <AlertDialog open={Boolean(target)} onOpenChange={(next) => { if (!next && !busy) setTarget(undefined); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {target?.name}?</AlertDialogTitle>
+            <AlertDialogTitle className="max-w-full wrap-anywhere">Delete {target?.name}?</AlertDialogTitle>
             <AlertDialogDescription>This can&apos;t be undone.</AlertDialogDescription>
           </AlertDialogHeader>
           {deleteError && <Alert variant="destructive"><AlertDescription>{deleteError}</AlertDescription></Alert>}

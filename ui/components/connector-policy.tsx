@@ -15,7 +15,7 @@ import { gitReadOnlyRules, httpMethods, ruleError, toolNameError, type Connector
 const effectOptions = [{ value: "allow", label: "Allow" }, { value: "deny", label: "Deny" }];
 
 export function EffectBadge({ effect }: { effect: string }) {
-  return <Badge variant={effect === "allow" ? "success" : "destructive"}>{effect === "allow" ? "Allow" : "Deny"}</Badge>;
+  return <Badge className="w-12" variant={effect === "allow" ? "success" : "destructive"}>{effect === "allow" ? "Allow" : "Deny"}</Badge>;
 }
 
 export function SelectAllTools({ selected, total, filtered, disabled, onChange, children }: {
@@ -30,7 +30,7 @@ export function SelectAllTools({ selected, total, filtered, disabled, onChange, 
   const all = total > 0 && selected === total;
   return (
     <div className="flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2">
-      <Field orientation="horizontal" className="w-auto">
+      <Field orientation="horizontal" className="w-auto min-w-0">
         <Checkbox id={id} checked={all} indeterminate={selected > 0 && !all} disabled={disabled || total === 0} onCheckedChange={() => onChange(!all)} />
         <FieldLabel htmlFor={id}>{filtered ? "Select all matching" : "Select all"}</FieldLabel>
       </Field>
@@ -97,7 +97,7 @@ export function RulesEditor({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="@container flex min-w-0 flex-col gap-3">
       {git && (
         <Field>
           <FieldLabel htmlFor={`${id}-repo`}>Read-only repository</FieldLabel>
@@ -122,17 +122,17 @@ export function RulesEditor({
         const error = ruleError(rule);
         return (
           <div key={index} className="flex min-w-0 flex-col gap-2 border p-3">
-            <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_auto]">
+            <div className="grid min-w-0 gap-2 @sm:grid-cols-[minmax(0,1fr)_7rem_auto]">
               <Input
                 aria-label={`Rule ${index + 1} path pattern`}
                 aria-invalid={error ? true : undefined}
                 className="font-mono"
                 value={rule.pathPattern}
                 disabled={disabled}
-                placeholder="/repos/**"
+                placeholder="/zones/**"
                 onChange={(event) => update(index, { pathPattern: event.target.value })}
               />
-              <div className="flex gap-2 sm:contents">
+              <div className="flex gap-2 @sm:contents">
                 <OptionSelect label={`Rule ${index + 1} effect`} value={rule.effect} options={effectOptions} disabled={disabled} onChange={(effect) => update(index, { effect })} />
                 <Button type="button" variant="ghost" size="icon" aria-label={`Remove rule ${index + 1}`} disabled={disabled} onClick={() => onChange(rules.filter((_, i) => i !== index))}>
                   <TrashIcon aria-hidden="true" />
@@ -210,12 +210,12 @@ export function AddToolRule({ onAdd, disabled }: { onAdd: (rule: ToolRule) => vo
     setName("");
   }
   return (
-    <Field data-invalid={error ? true : undefined}>
+    <Field className="@container" data-invalid={error ? true : undefined}>
       <FieldLabel htmlFor={`${id}-tool`}>Tool rule</FieldLabel>
-      <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+      <div className="flex flex-wrap gap-2 @sm:flex-nowrap">
         <Input
           id={`${id}-tool`}
-          className="w-full min-w-0 font-mono sm:flex-1"
+          className="w-full min-w-0 font-mono @sm:flex-1"
           value={name}
           disabled={disabled}
           placeholder="list_*"
@@ -223,7 +223,7 @@ export function AddToolRule({ onAdd, disabled }: { onAdd: (rule: ToolRule) => vo
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(); } }}
         />
-        <OptionSelect className="min-w-0 flex-1 sm:w-24 sm:flex-none" label="New tool rule effect" value={effect} options={effectOptions} disabled={disabled} onChange={setEffect} />
+        <OptionSelect className="min-w-0 flex-1 @sm:w-24 @sm:flex-none" label="New tool rule effect" value={effect} options={effectOptions} disabled={disabled} onChange={setEffect} />
         <Button type="button" variant="outline" disabled={disabled || !value || Boolean(error)} onClick={add}>Add</Button>
       </div>
       {error && <FieldError>{error}</FieldError>}

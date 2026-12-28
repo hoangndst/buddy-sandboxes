@@ -97,7 +97,7 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Edit connector</DialogTitle>
         </DialogHeader>
@@ -115,14 +115,16 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
               <FieldLabel htmlFor="edit-url">Upstream URL</FieldLabel>
               <Input id="edit-url" className="font-mono" required value={upstreamUrl} disabled={busy} onChange={(event) => setUpstreamUrl(event.target.value)} />
             </Field>
-            <Field>
-              <FieldLabel htmlFor="edit-credential">Credential</FieldLabel>
-              <OptionSelect id="edit-credential" value={credentialId} disabled={busy} options={options.map((item) => ({ value: item.id, label: `${item.name} (${authTypeLabel(item.authType)})` }))} onChange={setCredentialId} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="edit-rate">Rate limit (req/s)</FieldLabel>
-              <Input id="edit-rate" type="number" min="0" step="1" value={rate} disabled={busy} placeholder="Default" onChange={(event) => setRate(event.target.value)} />
-            </Field>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_9rem]">
+              <Field className="min-w-0">
+                <FieldLabel htmlFor="edit-credential">Credential</FieldLabel>
+                <OptionSelect id="edit-credential" value={credentialId} disabled={busy} options={options.map((item) => ({ value: item.id, label: `${item.name} (${authTypeLabel(item.authType)})` }))} onChange={setCredentialId} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-rate">Rate limit (req/s)</FieldLabel>
+                <Input id="edit-rate" type="number" min="0" step="1" inputMode="numeric" value={rate} disabled={busy} placeholder="Default" onChange={(event) => setRate(event.target.value)} />
+              </Field>
+            </div>
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           </FieldGroup>
           <DialogFooter>
@@ -281,9 +283,9 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   ];
 
   return (
-    <article className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+    <article className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex min-w-0 flex-col gap-2">
+        <div className="flex min-w-0 flex-1 basis-80 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <ConnectorIcon iconKey={connector.iconKey} iconUrl={connector.iconUrl} size="sm" />
             <span className="text-sm text-muted-foreground">{kindLabel(connector.kind)}</span>
@@ -302,7 +304,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
         </div>
         {canManageNamespace && (
           <div className="flex flex-wrap gap-2">
-            {oauth && credential && <OAuthActions connector={connector} credential={credential} onChanged={() => refresh()} />}
+            {oauth && credential && <OAuthActions connector={connector} credential={credential} template={template} onChanged={() => refresh()} />}
             <Button onClick={() => setEditing(true)}><PencilSimpleIcon data-icon="inline-start" aria-hidden="true" />Edit</Button>
           </div>
         )}
@@ -366,8 +368,8 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                           return (
                             <TableRow key={entry.id}>
                               <TableCell className="min-w-0 whitespace-normal">
-                                {href ? <Link className="block truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="block truncate">{label}</span>}
-                                <span className="block text-muted-foreground @md:hidden">{targetTypeLabel(entry.targetType)}, {access}</span>
+                                {href ? <Link className="block truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="block truncate font-medium" title={entry.targetId}>{label}</span>}
+                                <span className="block truncate text-muted-foreground @md:hidden">{targetTypeLabel(entry.targetType)}, {access}</span>
                               </TableCell>
                               <TableCell className="hidden @md:table-cell">{targetTypeLabel(entry.targetType)}</TableCell>
                               <TableCell className="hidden truncate text-muted-foreground @md:table-cell">{access}</TableCell>
@@ -427,7 +429,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   </AlertDialogTrigger>
                   <AlertDialogContent>
                     <AlertDialogHeader>
-                      <AlertDialogTitle>Delete {connectorLabel(connector)}?</AlertDialogTitle>
+                      <AlertDialogTitle className="max-w-full wrap-anywhere">Delete {connectorLabel(connector)}?</AlertDialogTitle>
                       <AlertDialogDescription>Its bindings are removed. The credential is kept.</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

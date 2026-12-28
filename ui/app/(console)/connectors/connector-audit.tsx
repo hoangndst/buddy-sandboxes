@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { OptionSelect } from "@/components/connector-controls";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
@@ -9,7 +10,7 @@ import { RelativeTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { connectorGet, errorMessage } from "@/lib/connector-client";
@@ -86,8 +87,11 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
 
   return (
     <div className="@container flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap gap-2">
-        <Input aria-label="Filter by task ID" className="w-full font-mono @2xl:w-64" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder="Task ID" />
+      <div className="flex flex-wrap items-center gap-2">
+        <InputGroup className={fixedSlug ? "min-w-0 flex-1 @2xl:max-w-64" : "w-full @2xl:max-w-64"}>
+          <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
+          <InputGroupInput type="search" aria-label="Filter by task ID" className="font-mono" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder="Task ID" />
+        </InputGroup>
         {!fixedSlug && (
           <OptionSelect
             label="Filter by connector"
@@ -97,7 +101,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
             onChange={setSlug}
           />
         )}
-        <OptionSelect label="Filter by decision" className="min-w-0 flex-1 @2xl:w-40 @2xl:flex-none" value={decision} options={decisions} onChange={setDecision} />
+        <OptionSelect label="Filter by decision" className={fixedSlug ? "w-36 shrink-0 @2xl:w-40" : "min-w-0 flex-1 @2xl:w-40 @2xl:flex-none"} value={decision} options={decisions} onChange={setDecision} />
       </div>
 
       {error ? (
@@ -125,34 +129,42 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {events.map((event) => (
-                  <TableRow key={event.id}>
-                    <TableCell className="min-w-0 whitespace-normal">
-                      <span className="block wrap-anywhere font-mono text-xs"><span className="text-muted-foreground">{event.method}</span> {event.path}</span>
-                      {event.reason && <span className="block wrap-anywhere font-mono text-xs text-muted-foreground">{event.reason}</span>}
-                      <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground @4xl:hidden">
-                        {!fixedSlug && <Link className="font-mono hover:underline @xl:hidden" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>}
-                        <span className="font-mono @lg:hidden">{event.statusCode}</span>
-                        <RelativeTime className="@lg:hidden" value={event.createdAt} />
-                        {event.taskId && <Link className="max-w-full truncate font-mono hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`}>{event.taskId}</Link>}
-                        {event.executionId && <Link className="max-w-full truncate font-mono hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`}>{event.executionId}</Link>}
-                      </span>
-                    </TableCell>
-                    {!fixedSlug && (
-                      <TableCell className="hidden truncate font-mono @xl:table-cell" title={event.connectorSlug}>
-                        <Link className="hover:underline" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>
+                {events.map((event) => {
+                  const hasRun = Boolean(event.taskId || event.executionId);
+                  const metaHidden = hasRun ? "@4xl:hidden" : fixedSlug ? "@lg:hidden" : "@xl:hidden";
+                  return (
+                    <TableRow key={event.id}>
+                      <TableCell className="min-w-0 whitespace-normal">
+                        <span className="block truncate font-mono" title={`${event.method} ${event.path}`}><span className="text-muted-foreground">{event.method}</span> {event.path}</span>
+                        {event.reason && <span className="block truncate font-mono text-muted-foreground" title={event.reason}>{event.reason}</span>}
+                        <span className={`flex min-w-0 flex-wrap items-center gap-x-3 text-muted-foreground ${metaHidden}`}>
+                          {!fixedSlug && <Link className="max-w-full truncate font-mono hover:underline @xl:hidden" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>}
+                          <span className="shrink-0 font-mono tabular-nums @lg:hidden">{event.statusCode}</span>
+                          <RelativeTime className="shrink-0 whitespace-nowrap @lg:hidden" value={event.createdAt} />
+                          {hasRun && (
+                            <span className="flex w-full min-w-0 gap-3 @xl:w-auto">
+                              {event.taskId && <Link className="min-w-0 truncate font-mono hover:underline" title={event.taskId} href={`/tasks/${encodeURIComponent(event.taskId)}`}>{event.taskId}</Link>}
+                              {event.executionId && <Link className="min-w-0 truncate font-mono hover:underline" title={event.executionId} href={`/executions/${encodeURIComponent(event.executionId)}`}>{event.executionId}</Link>}
+                            </span>
+                          )}
+                        </span>
                       </TableCell>
-                    )}
-                    <TableCell className="hidden font-mono text-xs text-muted-foreground @4xl:table-cell">
-                      {event.taskId && <Link className="block truncate hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`} title={event.taskId}>{event.taskId}</Link>}
-                      {event.executionId && <Link className="block truncate hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`} title={event.executionId}>{event.executionId}</Link>}
-                      {!event.taskId && !event.executionId && "-"}
-                    </TableCell>
-                    <TableCell><DecisionBadge decision={event.decision} /></TableCell>
-                    <TableCell className="hidden font-mono tabular-nums @lg:table-cell">{event.statusCode}</TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-muted-foreground @lg:table-cell"><RelativeTime value={event.createdAt} /></TableCell>
-                  </TableRow>
-                ))}
+                      {!fixedSlug && (
+                        <TableCell className="hidden truncate font-mono @xl:table-cell" title={event.connectorSlug}>
+                          <Link className="hover:underline" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>
+                        </TableCell>
+                      )}
+                      <TableCell className="hidden font-mono text-xs text-muted-foreground @4xl:table-cell">
+                        {event.taskId && <Link className="block truncate hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`} title={event.taskId}>{event.taskId}</Link>}
+                        {event.executionId && <Link className="block truncate hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`} title={event.executionId}>{event.executionId}</Link>}
+                        {!event.taskId && !event.executionId && "-"}
+                      </TableCell>
+                      <TableCell><DecisionBadge decision={event.decision} /></TableCell>
+                      <TableCell className="hidden font-mono tabular-nums @lg:table-cell">{event.statusCode}</TableCell>
+                      <TableCell className="hidden whitespace-nowrap text-muted-foreground @lg:table-cell"><RelativeTime value={event.createdAt} /></TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>

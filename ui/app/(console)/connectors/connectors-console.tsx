@@ -62,7 +62,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
   if (item.plugin) {
     if (item.plugin.version) rows.push(["Version", <span key="v" className="font-mono">{item.plugin.version}</span>]);
     rows.push(["Repository", item.plugin.sourceRepo.startsWith("https://")
-      ? <a key="repo" href={item.plugin.sourceRepo} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono hover:underline">{item.plugin.sourceRepo}<ArrowSquareOutIcon className="size-3 shrink-0" aria-hidden="true" /></a>
+      ? <a key="repo" href={item.plugin.sourceRepo} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-start gap-1 font-mono hover:underline"><span className="min-w-0">{item.plugin.sourceRepo}</span><ArrowSquareOutIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" /></a>
       : <span key="repo" className="font-mono">{item.plugin.sourceRepo}</span>]);
     rows.push(["Commit", <span key="sha" className="font-mono" title={item.plugin.commitSha}>{shortSha(item.plugin.commitSha)}</span>]);
     if (item.plugin.subpath) rows.push(["Subpath", <span key="sub" className="font-mono">{item.plugin.subpath}</span>]);
@@ -73,7 +73,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
         <DialogHeader className="pr-8">
           <DialogTitle className="flex min-w-0 items-center gap-2 wrap-anywhere">
             <ConnectorIcon iconKey={item.iconKey} iconUrl={item.iconUrl} size="sm" />
@@ -91,14 +91,14 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           ))}
         </dl>
         {item.kind === "mcp" && tools.length > 0 && (
-          <div className="flex flex-col gap-2"><p className="font-medium">Suggested tools</p><ToolRuleList rules={tools} /></div>
+          <div className="flex min-w-0 flex-col gap-2"><p className="font-medium">Suggested tools</p><div className="max-h-48 overflow-y-auto"><ToolRuleList rules={tools} /></div></div>
         )}
         {item.kind !== "mcp" && rules.length > 0 && (
-          <div className="flex flex-col gap-2"><p className="font-medium">Suggested rules</p><RuleList rules={rules} /></div>
+          <div className="flex min-w-0 flex-col gap-2"><p className="font-medium">Suggested rules</p><div className="max-h-48 overflow-y-auto"><RuleList rules={rules} /></div></div>
         )}
         {skills.length > 0 && (
           <div className="flex min-w-0 flex-col gap-2">
-            <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal text-muted-foreground">{skills.length}</span></p>
+            <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal tabular-nums text-muted-foreground">{skills.length}</span></p>
             <ul className="flex max-h-60 flex-col divide-y overflow-y-auto border">
               {skills.map((skill) => (
                 <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
@@ -234,7 +234,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
         <LoadError title="Could not load connectors" message={error} onRetry={reload} />
       ) : (
         <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>
-          <TabsList>
+          <TabsList className="max-w-full">
             <TabsTrigger value="catalog">Catalog</TabsTrigger>
             <TabsTrigger value="connected">
               Connected
@@ -282,12 +282,12 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                 {visibleCatalog.map((item) => {
                   const connected = connectedByCatalog.get(item.slug) ?? [];
                   return (
-                    <Card key={item.id} className="min-w-0">
+                    <Card key={item.id} className="@container/card min-w-0">
                       <CardHeader className="flex-1 content-start gap-3">
                         <div className="flex min-w-0 items-center gap-3">
                           <ConnectorIcon iconKey={item.iconKey} iconUrl={item.iconUrl} />
-                          <div className="min-w-0 flex-1">
-                            <CardTitle className="truncate">{item.displayName}</CardTitle>
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <CardTitle className="truncate" title={item.displayName}>{item.displayName}</CardTitle>
                             <CardDescription className="truncate">
                               {kindLabel(item.kind)}{item.category ? `, ${item.category}` : ""}
                             </CardDescription>
@@ -314,12 +314,15 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                             </DropdownMenu>
                           )}
                         </div>
-                        {item.description && <p className="line-clamp-2 text-muted-foreground">{item.description}</p>}
-                        {connected.length > 0 && <Badge variant="success">{connected.length} connected</Badge>}
+                        {item.description && <p className="line-clamp-2 wrap-anywhere text-muted-foreground" title={item.description}>{item.description}</p>}
+                        {connected.length > 0 && <Badge variant="success" className="@[19rem]/card:hidden">{connected.length} connected</Badge>}
                       </CardHeader>
-                      <CardFooter className="justify-between gap-2">
-                        <Button variant="ghost" size="sm" onClick={() => setViewing(item)} aria-label={`View ${item.displayName} details`}>Details</Button>
-                        {canManageNamespace && <ConnectAction item={item} count={connected.length} size="sm" />}
+                      <CardFooter className="flex-wrap justify-between gap-2 py-3">
+                        <Button variant="ghost" size="sm" className="-ml-2 px-2" onClick={() => setViewing(item)} aria-label={`View ${item.displayName} details`}>Details</Button>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {connected.length > 0 && <Badge variant="success" className="hidden @[19rem]/card:inline-flex">{connected.length} connected</Badge>}
+                          {canManageNamespace && <ConnectAction item={item} count={connected.length} size="sm" />}
+                        </div>
                       </CardFooter>
                     </Card>
                   );
@@ -346,8 +349,8 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                     <TableRow>
                       <TableHead className="w-full min-w-0">Connector</TableHead>
                       <TableHead className="hidden w-20 @lg:table-cell">Kind</TableHead>
-                      <TableHead className="hidden w-40 @xl:table-cell">Auth</TableHead>
-                      <TableHead className="hidden w-28 @[40rem]:table-cell">Policy</TableHead>
+                      <TableHead className="hidden w-48 @2xl:table-cell">Auth</TableHead>
+                      <TableHead className="hidden w-28 @3xl:table-cell">Policy</TableHead>
                       <TableHead className="w-28">Status</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -366,12 +369,12 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                             </div>
                           </TableCell>
                           <TableCell className="hidden @lg:table-cell">{kindLabel(connector.kind)}</TableCell>
-                          <TableCell className="hidden @xl:table-cell">
+                          <TableCell className="hidden @2xl:table-cell">
                             {credential?.authType === "oauth2" ? (
-                              <span className="flex flex-col items-start gap-1">OAuth 2.1<OAuthStatusBadge status={credential.oauthStatus} /></span>
+                              <span className="flex items-center gap-2">OAuth 2.1<OAuthStatusBadge status={credential.oauthStatus} /></span>
                             ) : credential ? authTypeLabel(credential.authType) : "-"}
                           </TableCell>
-                          <TableCell className="hidden truncate text-muted-foreground @[40rem]:table-cell">{policySummary(connector.kind, connector)}</TableCell>
+                          <TableCell className="hidden truncate text-muted-foreground @3xl:table-cell">{policySummary(connector.kind, connector)}</TableCell>
                           <TableCell><StatusBadge status={connector.enabled ? "enabled" : "disabled"} /></TableCell>
                         </TableRow>
                       );
@@ -404,7 +407,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
           <AlertDialog open={Boolean(deleting)} onOpenChange={(open) => { if (!open) setDeleting(undefined); }}>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>Delete {deleting?.displayName}?</AlertDialogTitle>
+                <AlertDialogTitle className="max-w-full wrap-anywhere">Delete {deleting?.displayName}?</AlertDialogTitle>
                 <AlertDialogDescription>Existing connectors keep working without this template.</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

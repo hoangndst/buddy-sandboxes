@@ -92,7 +92,7 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
             <TableBody>
               {visible.map((skill) => {
                 const source = inherited(skill);
-                const badge = !skill.enabled ? <Badge variant="muted">Disabled</Badge> : source ? <Badge variant="secondary" className="max-w-full truncate">{source}</Badge> : null;
+                const badge = !skill.enabled ? <Badge variant="muted">Disabled</Badge> : source ? <Badge variant="secondary" className="max-w-full" title={source}><span className="truncate">{source}</span></Badge> : null;
                 return (
                   <TableRow key={skill.id}>
                     <TableCell>
@@ -104,8 +104,8 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
                       />
                     </TableCell>
                     <TableCell className="min-w-0 whitespace-normal">
-                      <Link className="block wrap-anywhere font-mono font-medium hover:underline" href={`/skills/${encodeURIComponent(skill.name)}`}>{skill.name}</Link>
-                      {skill.description && <span className="line-clamp-2 text-muted-foreground">{skill.description}</span>}
+                      <Link className="block truncate font-mono font-medium hover:underline" href={`/skills/${encodeURIComponent(skill.name)}`} title={skill.name}>{skill.name}</Link>
+                      {skill.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={skill.description}>{skill.description}</span>}
                       {badge && <span className="mt-1 block @md:hidden">{badge}</span>}
                     </TableCell>
                     <TableCell className="hidden @md:table-cell">{badge ?? <span className="text-muted-foreground">-</span>}</TableCell>

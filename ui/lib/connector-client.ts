@@ -1,6 +1,6 @@
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
-import { connectorHref, type StartOAuthRequest, type StartOAuthResponse } from "@/lib/connector-types";
+import { oauthStartBody, type StartOAuthRequest, type StartOAuthResponse } from "@/lib/connector-types";
 
 export type ConnectorRequestError = Error & { status?: number };
 
@@ -54,10 +54,7 @@ export function needsOAuthClient(cause: unknown) {
 }
 
 export async function startOAuth(slug: string, options: Omit<StartOAuthRequest, "returnTo"> = {}) {
-  const body: StartOAuthRequest = { returnTo: connectorHref(slug) };
-  if (options.clientId?.trim()) body.clientId = options.clientId.trim();
-  if (options.clientSecret) body.clientSecret = options.clientSecret;
-  if (options.scope?.trim()) body.scope = options.scope.trim();
+  const body = oauthStartBody(slug, options);
   const result = await connectorSend<StartOAuthResponse>(`connectors/${encodeURIComponent(slug)}/oauth/start`, "POST", body);
   const target = result?.authorizationUrl ? new URL(result.authorizationUrl) : undefined;
   if (!target || target.protocol !== "https:") throw new Error("The gateway returned an invalid authorization URL.");

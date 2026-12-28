@@ -79,7 +79,7 @@ export function AgentAccessTabs({ agentId, canManage, overview }: { agentId: str
           <TableSkeleton label="Loading agent connectors" rows={2} />
         ) : bindings.length === 0 ? (
           <Empty className="border">
-            <EmptyHeader><EmptyTitle>No connectors for this agent</EmptyTitle></EmptyHeader>
+            <EmptyHeader><EmptyTitle>No connectors</EmptyTitle></EmptyHeader>
             {canManage && (
               <EmptyContent>
                 {connectors.length
@@ -116,8 +116,8 @@ export function AgentAccessTabs({ agentId, canManage, overview }: { agentId: str
                             <ConnectorIcon iconKey={connector?.iconKey} iconUrl={connector?.iconUrl} size="sm" />
                             <div className="min-w-0">
                               <Link className="block truncate font-medium hover:underline" href={connectorHref(binding.connectorSlug)}>{label}</Link>
-                              <span className="block truncate font-mono text-xs text-muted-foreground">{binding.connectorSlug}</span>
-                              <span className="block text-muted-foreground @md:hidden">{access}</span>
+                              <span className="hidden truncate font-mono text-muted-foreground @md:block">{binding.connectorSlug}</span>
+                              <span className="block truncate text-muted-foreground @md:hidden">{access}</span>
                             </div>
                           </div>
                         </TableCell>

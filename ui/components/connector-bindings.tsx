@@ -147,7 +147,7 @@ export function BindingDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{fixedTarget ? "Add connector" : "Add binding"}</DialogTitle>
         </DialogHeader>
@@ -167,7 +167,7 @@ export function BindingDialog({
               </Field>
             )}
             {!fixedTarget && (
-              <div className="grid min-w-0 gap-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
+              <div className="grid min-w-0 gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
                 <Field>
                   <FieldLabel htmlFor="binding-type">Target type</FieldLabel>
                   <OptionSelect
@@ -238,9 +238,9 @@ export function BindingDialog({
                       >
                         <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{picked.length}/{allowed.length} selected</span>
                       </SelectAllTools>
-                      <div className="flex max-h-64 flex-col gap-2 overflow-y-auto p-3">
+                      <div className="flex max-h-64 flex-col divide-y overflow-y-auto">
                         {visible.map(({ label, index }) => (
-                          <Field key={index} orientation="horizontal">
+                          <Field key={index} orientation="horizontal" className="px-3 py-2">
                             <Checkbox
                               id={`binding-rule-${index}`}
                               checked={picked.includes(index)}
@@ -252,7 +252,7 @@ export function BindingDialog({
                             </FieldContent>
                           </Field>
                         ))}
-                        {visible.length === 0 && <p className="text-muted-foreground">No matches</p>}
+                        {visible.length === 0 && <p className="px-3 py-2 text-muted-foreground">No matches</p>}
                       </div>
                     </div>
                   </div>

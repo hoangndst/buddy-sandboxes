@@ -266,7 +266,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
               required
               value={upstreamUrl}
               disabled={locked}
-              placeholder={kind === "mcp" ? "https://mcp.example.com/mcp" : kind === "git" ? "https://github.com" : "https://api.example.com"}
+              placeholder={kind === "mcp" ? "https://mcp.linear.app/mcp" : kind === "git" ? "https://github.com" : "https://api.cloudflare.com/client/v4"}
               aria-invalid={submitted && urlError ? true : undefined}
               onChange={(event) => setUpstreamUrl(event.target.value)}
             />
@@ -284,7 +284,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           <SectionLegend step={2} title="Authentication" />
           <div className="grid gap-4 sm:grid-cols-2">
             {reusable.length > 0 && (
-              <Field>
+              <Field className={useExisting ? "min-w-0 sm:col-span-2" : "min-w-0"}>
                 <FieldLabel htmlFor="connector-credential">Credential</FieldLabel>
                 <OptionSelect
                   id="connector-credential"
@@ -303,8 +303,8 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
             )}
           </div>
           {!useExisting && (
-            <>
-              <Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field className={oauth ? "sm:col-span-2" : undefined}>
                 <FieldLabel htmlFor="connector-cred-name">Credential name</FieldLabel>
                 <Input id="connector-cred-name" autoComplete="off" value={credName ?? suggestedCredential} disabled={locked} placeholder={suggestedCredential || "linear-key"} onChange={(event) => setCredName(event.target.value)} />
               </Field>
@@ -327,14 +327,14 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
                 </Field>
               )}
               {!oauth && (
-                <Field>
+                <Field className={["header", "query", "basic"].includes(authType) ? "sm:col-span-2" : undefined}>
                   <FieldLabel htmlFor="connector-secret">Secret</FieldLabel>
                   <Input id="connector-secret" type="password" autoComplete="new-password" required value={secret} disabled={locked} onChange={(event) => setSecret(event.target.value)} />
                 </Field>
               )}
-            </>
+            </div>
           )}
-          {startsOAuth && <OAuthAdvanced value={oauthClient} onChange={setOAuthClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={Boolean(pendingSlug)} />}
+          {startsOAuth && <OAuthAdvanced value={oauthClient} onChange={setOAuthClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={Boolean(pendingSlug)} template={template} />}
         </FieldSet>
       </FieldGroup>
 
@@ -344,7 +344,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
             <CardTitle className="flex min-w-0 items-center gap-2">
               {template ? <><ConnectorIcon iconKey={template.iconKey} iconUrl={template.iconUrl} size="sm" /><span className="truncate">{template.displayName}</span></> : "Summary"}
             </CardTitle>
-            <CardAction className="max-w-32 truncate font-mono text-xs text-muted-foreground">{slug.trim() || "unnamed"}</CardAction>
+            <CardAction className="max-w-32 self-center truncate font-mono text-xs text-muted-foreground" title={slug.trim() || undefined}>{slug.trim() || "unnamed"}</CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <dl className="flex flex-col gap-3 text-xs">

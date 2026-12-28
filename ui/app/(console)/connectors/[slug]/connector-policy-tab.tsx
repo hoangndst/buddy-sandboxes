@@ -138,13 +138,13 @@ export function ConnectorPolicyTab({
       </CardHeader>
       <CardContent className="flex min-w-0 flex-col gap-4">
         {hasSuggestions && (
-          <Collapsible className="border">
-            <CollapsibleTrigger className="group flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium">
-              Suggested by template ({mcp ? suggestedTools.length : suggestedRules.length})
-              <CaretDownIcon className="size-3.5 transition-transform group-data-panel-open:rotate-180" aria-hidden="true" />
+          <Collapsible className="min-w-0 border">
+            <CollapsibleTrigger className="group flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:outline-none">
+              <span className="flex items-center gap-2">Suggested by template <span className="font-mono font-normal tabular-nums text-muted-foreground">{mcp ? suggestedTools.length : suggestedRules.length}</span></span>
+              <CaretDownIcon className="size-3.5 shrink-0 transition-transform group-data-panel-open:rotate-180" aria-hidden="true" />
             </CollapsibleTrigger>
             <CollapsibleContent className="flex flex-col gap-3 border-t p-3">
-              {mcp ? <ToolRuleList rules={suggestedTools} /> : <RuleList rules={suggestedRules} />}
+              <div className="max-h-48 overflow-y-auto">{mcp ? <ToolRuleList rules={suggestedTools} /> : <RuleList rules={suggestedRules} />}</div>
               <Button
                 type="button"
                 variant="outline"
@@ -208,7 +208,7 @@ export function ConnectorPolicyTab({
                       const changed = Boolean(previous[tool.name] && previous[tool.name] !== tool.schemaDigest);
                       const labels = hints(tool);
                       return (
-                        <li key={tool.name} className="min-w-0 p-3">
+                        <li key={tool.name} className="min-w-0 px-3 py-2.5">
                           <Collapsible className="flex min-w-0 flex-col gap-2">
                             <div className="flex min-w-0 items-start gap-2">
                               <Field orientation="horizontal" className="min-w-0 flex-1">
@@ -223,7 +223,7 @@ export function ConnectorPolicyTab({
                                   {labels.length > 0 && <span className="text-muted-foreground" title="Server-reported hints">{labels.join(", ")}</span>}
                                 </FieldContent>
                               </Field>
-                              <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label={`Schema for ${tool.name}`} title="Schema" />}>
+                              <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" className="-my-1 -mr-1 shrink-0" aria-label={`Schema for ${tool.name}`} title="Schema" />}>
                                 <CodeIcon aria-hidden="true" />
                               </CollapsibleTrigger>
                             </div>
@@ -243,7 +243,7 @@ export function ConnectorPolicyTab({
             {otherRules.length > 0 && (
               <div className="flex flex-col gap-2">
                 {discovered && <p className="font-medium">Other rules</p>}
-                <ul className="flex flex-col divide-y border">
+                <ul className="flex max-h-80 flex-col divide-y overflow-y-auto border">
                   {otherRules.map((rule, index) => (
                     <li key={`${rule.name}-${index}`} className="flex items-center gap-2 px-3 py-1.5">
                       <EffectBadge effect={rule.effect} />
