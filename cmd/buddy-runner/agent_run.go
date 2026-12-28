@@ -92,15 +92,15 @@ func runAgentRun(args []string) error {
 		}
 	}
 
-	if err := syncConfiguredSkills(); err != nil {
-		return err
-	}
 	_ = os.Unsetenv("BUDDY_JSONL")
 	_ = os.Unsetenv("BUDDY_RESUME")
 	_ = os.Unsetenv("BUDDY_PROMPT_FILE")
 
 	// Configure environment variables: apply user env first (excluding BUDDY_ control overrides)
 	setupAgentRunEnv(*taskFile, *resultFile, responseFile, *pristineDir, &taskSpec)
+	if err := syncConfiguredSkills(); err != nil {
+		return err
+	}
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
