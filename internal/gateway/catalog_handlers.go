@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -512,7 +511,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
+	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchive(rc)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -572,12 +571,16 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 			iconURL = candidate
 		}
 	}
+	displayName := parsed.Manifest.Name
+	if displayName == "" {
+		displayName = req.Slug
+	}
 	now := time.Now().UTC()
 	actorID := principal.ID
 	entry := store.ConnectorCatalogEntry{
 		ID:                  generateID("cat"),
 		Slug:                req.Slug,
-		DisplayName:         parsed.Manifest.Name,
+		DisplayName:         displayName,
 		Description:         parsed.Manifest.Description,
 		IconKey:             req.IconKey,
 		IconURL:             iconURL,
@@ -657,6 +660,18 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if res.NotModified || res.CommitSHA == existing.PluginCommitSHA {
+		// Ensure the pinned archive exists in cache even when upstream SHA is unchanged.
+		if h.cache != nil && existing.PluginCommitSHA != "" {
+			_, _ = plugins.ReadOrFetchVerifiedArchive(
+				r.Context(),
+				h.cache,
+				existing.PluginSourceRepo,
+				existing.PluginCommitSHA,
+				existing.PluginArchiveSHA256,
+				plugins.MaxCompressedBytes,
+				h.fetchOpts,
+			)
+		}
 		writeJSON(w, http.StatusOK, apiv1.SyncConnectorCatalogResponse{
 			Item:        catalogEntryToAPI(existing),
 			Updated:     false,
@@ -673,7 +688,7 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	}
 	defer func() { _ = rc.Close() }()
 
-	archiveBytes, err := io.ReadAll(io.LimitReader(rc, plugins.MaxCompressedBytes+1))
+	archiveBytes, err := plugins.StreamFilterAndRepackPluginArchive(rc)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

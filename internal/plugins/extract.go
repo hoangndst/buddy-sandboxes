@@ -23,8 +23,12 @@ const (
 	// MaxFiles is the maximum allowed file count inside an archive.
 	MaxFiles = 2048
 	// MaxDepth is the maximum allowed relative directory depth inside an archive.
-	MaxDepth      = 8
-	skillFileName = "SKILL.md"
+	MaxDepth = 8
+	// MaxScannedEntries is the maximum number of tar headers scanned during stream filtering.
+	MaxScannedEntries = 100_000
+	// MaxScannedStreamBytes is the maximum raw decompressed tar bytes scanned during stream filtering.
+	MaxScannedStreamBytes = 256 << 20
+	skillFileName         = "SKILL.md"
 )
 
 var (
@@ -167,6 +171,16 @@ func isSkippedPrefix(rel string) bool {
 	return false
 }
 
+func isSkippedPrefixPath(cleanPath string) bool {
+	if isSkippedPrefix(cleanPath) {
+		return true
+	}
+	if idx := strings.IndexByte(cleanPath, '/'); idx >= 0 {
+		return isSkippedPrefix(cleanPath[idx+1:])
+	}
+	return false
+}
+
 func isPluginFilePath(rel string) bool {
 	for _, p := range pluginManifestPaths {
 		if rel == p || strings.HasSuffix(rel, "/"+p) {
@@ -224,27 +238,33 @@ func detectSingleTopDir(entries []rawArchiveEntry) (string, bool) {
 			return "", false
 		}
 	}
+	if topPrefix == "skills" || strings.HasSuffix(topPrefix, "-plugin") || topPrefix == ".plugin" {
+		return "", false
+	}
 	return topPrefix, allShareTop
 }
 
-// extractSafeFiles reads and validates a gzipped tarball in memory, enforcing all size,
-// count, depth, entry-type, and path-traversal limits.
+// extractSafeFiles reads and validates a gzipped tarball, filtering non-plugin files before
+// applying MaxFiles/MaxFileBytes/MaxUncompressedBytes while still bounding total scanned stream
+// bytes and tar headers against zip bombs.
 func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) {
 	if int64(len(archiveBytes)) > MaxCompressedBytes {
 		return nil, nil, ErrArchiveTooLarge
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(archiveBytes))
+	return extractSafeFilesFromReader(bytes.NewReader(archiveBytes))
+}
+
+func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error) {
+	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open gzip archive: %w", err)
 	}
 	defer func() { _ = gz.Close() }()
 
-	tr := tar.NewReader(io.LimitReader(gz, MaxUncompressedBytes+1))
-	files := make(map[string][]byte)
-	seenPaths := make(map[string]struct{})
-	var skipped []string
+	tr := tar.NewReader(io.LimitReader(gz, MaxScannedStreamBytes+1))
 	var totalBytes int64
 	var fileCount int
+	var scannedEntries int
 
 	var entries []rawArchiveEntry
 
@@ -256,6 +276,10 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		if err != nil {
 			return nil, nil, fmt.Errorf("read tar entry: %w", err)
 		}
+		scannedEntries++
+		if scannedEntries > MaxScannedEntries {
+			return nil, nil, fmt.Errorf("%w: exceeds max scanned entries %d", ErrArchiveLimitExceeded, MaxScannedEntries)
+		}
 
 		// Reject special entry types (symlinks, hardlinks, FIFOs, devices).
 		switch hdr.Typeflag {
@@ -263,6 +287,11 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		case tar.TypeXHeader, tar.TypeXGlobalHeader:
 			continue
 		default:
+			cleanRaw, pErr := validateArchiveEntryPath(hdr.Name)
+			if pErr == nil && !isPluginFilePath(cleanRaw) && strings.Count(cleanRaw, "/") >= 2 {
+				// Ignore deep non-plugin symlinks/special entries in large monorepos.
+				continue
+			}
 			return nil, nil, fmt.Errorf("%w: unsupported entry type %q for %q", ErrUnsafeArchiveEntry, hdr.Typeflag, hdr.Name)
 		}
 
@@ -279,31 +308,43 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 		}
 
 		isDir := hdr.Typeflag == tar.TypeDir
-		if !isDir {
-			fileCount++
-			if fileCount > MaxFiles {
-				return nil, nil, fmt.Errorf("%w: exceeds max file count %d", ErrArchiveLimitExceeded, MaxFiles)
-			}
-			if hdr.Size > MaxFileBytes {
-				return nil, nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
-			}
-			data, err := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
-			if err != nil {
-				return nil, nil, fmt.Errorf("read tar file %q: %w", cleanPath, err)
-			}
-			if int64(len(data)) > MaxFileBytes {
-				return nil, nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
-			}
-			totalBytes += int64(len(data))
-			if totalBytes > MaxUncompressedBytes {
-				return nil, nil, fmt.Errorf("%w: total uncompressed size exceeds %d bytes", ErrArchiveLimitExceeded, MaxUncompressedBytes)
-			}
-			entries = append(entries, rawArchiveEntry{cleanPath: cleanPath, isDir: false, mode: hdr.Mode, data: data})
-		} else {
+		if isDir {
 			entries = append(entries, rawArchiveEntry{cleanPath: cleanPath, isDir: true, mode: hdr.Mode})
+			continue
 		}
+		// Skip non-plugin files before applying plugin file count/size limits,
+		// while still recording skipped prefixes (hooks/, .git/, node_modules/).
+		if !isPluginFilePath(cleanPath) && !isSkippedPrefixPath(cleanPath) {
+			continue
+		}
+		fileCount++
+		if fileCount > MaxFiles {
+			return nil, nil, fmt.Errorf("%w: exceeds max file count %d", ErrArchiveLimitExceeded, MaxFiles)
+		}
+		if hdr.Size > MaxFileBytes {
+			return nil, nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
+		if err != nil {
+			return nil, nil, fmt.Errorf("read tar file %q: %w", cleanPath, err)
+		}
+		if int64(len(data)) > MaxFileBytes {
+			return nil, nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > MaxUncompressedBytes {
+			return nil, nil, fmt.Errorf("%w: total uncompressed size exceeds %d bytes", ErrArchiveLimitExceeded, MaxUncompressedBytes)
+		}
+		entries = append(entries, rawArchiveEntry{cleanPath: cleanPath, isDir: false, mode: hdr.Mode, data: data})
 	}
 
+	return collectSafePluginFiles(entries)
+}
+
+func collectSafePluginFiles(entries []rawArchiveEntry) (map[string][]byte, []string, error) {
+	files := make(map[string][]byte)
+	seenPaths := make(map[string]struct{})
+	var skipped []string
 	topPrefix, allShareTop := detectSingleTopDir(entries)
 
 	for _, e := range entries {
@@ -345,6 +386,56 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 	return files, skipped, nil
 }
 
+// StreamFilterAndRepackPluginArchive streams a raw repository tarball, retains only validated
+// plugin files (manifest, mcp config, skills/**), and deterministically re-packs them into a
+// compact gzipped tarball whose SHA-256 is stable across cold re-fetches.
+func StreamFilterAndRepackPluginArchive(r io.Reader) ([]byte, error) {
+	files, _, err := extractSafeFilesFromReader(r)
+	if err != nil {
+		return nil, err
+	}
+	return RepackPluginArchiveDeterministic(files)
+}
+
+// RepackPluginArchiveDeterministic writes files into a deterministic gzipped tarball
+// (sorted paths, zeroed timestamps, fixed uid/gid and mode 0644).
+func RepackPluginArchiveDeterministic(files map[string][]byte) ([]byte, error) {
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	gz.Header.Name = ""
+	gz.Header.Comment = ""
+	gz.Header.Extra = nil
+	tw := tar.NewWriter(gz)
+	for _, k := range keys {
+		data := files[k]
+		hdr := &tar.Header{
+			Name:     k,
+			Mode:     0o644,
+			Size:     int64(len(data)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, fmt.Errorf("write tar header %q: %w", k, err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			return nil, fmt.Errorf("write tar body %q: %w", k, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, fmt.Errorf("close tar writer: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return nil, fmt.Errorf("close gzip writer: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
 // ParsePluginArchive validates a pinned tarball and parses plugin.json, optional mcp.json,
 // and skills/*/SKILL.md metadata without executing any code.
 func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, error) {
@@ -370,31 +461,32 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		}
 	}
 
-	manifestBytes, manifestPath, ok := findFirstMatchingFile(scoped, pluginManifestPaths)
-	if !ok {
-		return nil, ErrMissingPluginManifest
-	}
+	manifestBytes, manifestPath, hasManifest := findFirstMatchingFile(scoped, pluginManifestPaths)
 	var manifest PluginManifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", manifestPath, err)
-	}
-	manifest.Name = strings.TrimSpace(manifest.Name)
-	manifest.Version = strings.TrimSpace(manifest.Version)
-	manifest.Description = strings.TrimSpace(manifest.Description)
-	if manifest.Name == "" {
-		return nil, fmt.Errorf("%s: name is required", manifestPath)
-	}
-	if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
-		manifest.IconURL = manifest.Icon
+	if hasManifest {
+		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", manifestPath, err)
+		}
+		manifest.Name = strings.TrimSpace(manifest.Name)
+		manifest.Version = strings.TrimSpace(manifest.Version)
+		manifest.Description = strings.TrimSpace(manifest.Description)
+		if manifest.Name == "" {
+			return nil, fmt.Errorf("%s: name is required", manifestPath)
+		}
+		if manifest.IconURL == "" && manifest.Icon != "" && strings.HasPrefix(manifest.Icon, "https://") {
+			manifest.IconURL = manifest.Icon
+		}
 	}
 
 	var mcpServers []MCPServerDefinition
+	var skippedMCP []string
 	if mcpBytes, _, ok := findFirstMatchingFile(scoped, pluginMCPConfigPaths); ok {
-		servers, err := parseMCPJSON(mcpBytes)
+		servers, skippedStdio, err := parseMCPJSON(mcpBytes)
 		if err != nil {
 			return nil, err
 		}
 		mcpServers = servers
+		skippedMCP = skippedStdio
 	}
 
 	skills := make([]SkillMetadata, 0)
@@ -423,6 +515,9 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		})
 	}
 	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
+	if !hasManifest && len(skills) == 0 {
+		return nil, ErrMissingPluginManifest
+	}
 
 	var scopedSkipped []string
 	for _, s := range skipped {
@@ -432,6 +527,7 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 			scopedSkipped = append(scopedSkipped, strings.TrimPrefix(s, prefix))
 		}
 	}
+	scopedSkipped = append(scopedSkipped, skippedMCP...)
 
 	return &ParsedPlugin{
 		Manifest:         manifest,
@@ -441,24 +537,24 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 	}, nil
 }
 
-// parseMCPJSON validates declarative remote HTTPS MCP entries, rejects stdio command/args,
-// and strips any hardcoded secret header values while retaining header name hints.
-func parseMCPJSON(data []byte) ([]MCPServerDefinition, error) {
+// parseMCPJSON validates declarative remote HTTPS MCP entries, skips stdio command/args
+// entries (returning them in skipped), and strips hardcoded secret header values.
+func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidMCPConfig, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidMCPConfig, err)
 	}
 
 	entries := make(map[string]map[string]any)
 	if serversVal, ok := raw["mcpServers"]; ok {
 		serversMap, ok := serversVal.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("%w: mcpServers must be an object", ErrInvalidMCPConfig)
+			return nil, nil, fmt.Errorf("%w: mcpServers must be an object", ErrInvalidMCPConfig)
 		}
 		for name, v := range serversMap {
 			obj, ok := v.(map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("%w: mcpServers.%s must be an object", ErrInvalidMCPConfig, name)
+				return nil, nil, fmt.Errorf("%w: mcpServers.%s must be an object", ErrInvalidMCPConfig, name)
 			}
 			entries[name] = obj
 		}
@@ -477,18 +573,21 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, error) {
 	sort.Strings(names)
 
 	out := make([]MCPServerDefinition, 0, len(names))
+	var skipped []string
 	for _, name := range names {
 		obj := entries[name]
 		if _, hasCmd := obj["command"]; hasCmd {
-			return nil, fmt.Errorf("%w: server %q uses stdio command/args which are forbidden", ErrInvalidMCPConfig, name)
+			skipped = append(skipped, "mcp:"+name+" (stdio skipped)")
+			continue
 		}
 		if _, hasArgs := obj["args"]; hasArgs {
-			return nil, fmt.Errorf("%w: server %q uses stdio command/args which are forbidden", ErrInvalidMCPConfig, name)
+			skipped = append(skipped, "mcp:"+name+" (stdio skipped)")
+			continue
 		}
 		rawURL, _ := obj["url"].(string)
 		rawURL = strings.TrimSpace(rawURL)
 		if !strings.HasPrefix(strings.ToLower(rawURL), "https://") {
-			return nil, fmt.Errorf("%w: server %q url must start with https://", ErrInvalidMCPConfig, name)
+			return nil, nil, fmt.Errorf("%w: server %q url must start with https://", ErrInvalidMCPConfig, name)
 		}
 		def := MCPServerDefinition{
 			Name: name,
@@ -514,7 +613,7 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, error) {
 		}
 		out = append(out, def)
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
 // extractSkillDescription extracts a short description from YAML frontmatter if present.
@@ -574,4 +673,58 @@ func ReadSkillFilesFromArchive(archiveBytes []byte, subpath, skillName string) (
 		return nil, fmt.Errorf("skill %q not found in archive", cleanName)
 	}
 	return out, nil
+}
+
+// ReadAllSkillFilesFromArchive decompresses the archive once and returns all discovered
+// skill metadata alongside each skill's SKILL.md and references/* files.
+func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillMetadata, map[string][]SkillFile, error) {
+	sub, err := ValidateSubpath(subpath)
+	if err != nil {
+		return nil, nil, err
+	}
+	allFiles, _, err := extractSafeFiles(archiveBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	prefix := ""
+	if sub != "" {
+		prefix = sub + "/"
+	}
+	skillsPrefix := prefix + "skills/"
+	filesBySkill := make(map[string][]SkillFile)
+	descs := make(map[string]string)
+	for rel, data := range allFiles {
+		if !strings.HasPrefix(rel, skillsPrefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(rel, skillsPrefix)
+		slash := strings.IndexByte(rest, '/')
+		if slash <= 0 {
+			continue
+		}
+		skillName := strings.TrimSpace(rest[:slash])
+		if skillName == "" || skillName == "." || skillName == ".." {
+			continue
+		}
+		inner := rest[slash+1:]
+		if inner == skillFileName {
+			descs[skillName] = extractSkillDescription(data)
+			filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
+		} else if strings.HasPrefix(inner, "references/") {
+			filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
+		}
+	}
+	meta := make([]SkillMetadata, 0, len(descs))
+	for name, desc := range descs {
+		files := filesBySkill[name]
+		sort.Slice(files, func(i, j int) bool { return files[i].RelPath < files[j].RelPath })
+		filesBySkill[name] = files
+		meta = append(meta, SkillMetadata{
+			Name:        name,
+			Description: desc,
+			RelDir:      "skills/" + name,
+		})
+	}
+	sort.Slice(meta, func(i, j int) bool { return meta[i].Name < meta[j].Name })
+	return meta, filesBySkill, nil
 }

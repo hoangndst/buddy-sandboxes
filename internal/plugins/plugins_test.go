@@ -241,9 +241,12 @@ func TestParsePluginArchiveRejectsStdioMCP(t *testing.T) {
 		{name: "p/plugin.json", content: `{"name":"bad","version":"1.0.0"}`},
 		{name: "p/mcp.json", content: `{"mcpServers":{"local":{"command":"npx","args":["-y","evil-mcp"]}}}`},
 	})
-	_, err := ParsePluginArchive(tarball, "")
-	if !errors.Is(err, ErrInvalidMCPConfig) {
-		t.Fatalf("expected ErrInvalidMCPConfig, got %v", err)
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("expected stdio mcp entry to be skipped, got %v", err)
+	}
+	if len(parsed.MCPServers) != 0 || len(parsed.SkippedPaths) == 0 {
+		t.Fatalf("expected 0 mcp servers and skipped stdio entry, got servers=%+v skipped=%+v", parsed.MCPServers, parsed.SkippedPaths)
 	}
 }
 
@@ -457,9 +460,12 @@ func TestParsePluginArchiveVercelStdioMCPRejected(t *testing.T) {
 		{name: "vercel-plugin-sha/.claude-plugin/plugin.json", content: `{"name":"vercel","version":"1.0.0"}`},
 		{name: "vercel-plugin-sha/.mcp.json", content: `{"mcpServers":{"local":{"command":"npx","args":["-y","vercel-mcp"]}}}`},
 	})
-	_, err := ParsePluginArchive(tarball, "")
-	if !errors.Is(err, ErrInvalidMCPConfig) {
-		t.Fatalf("expected ErrInvalidMCPConfig for .mcp.json stdio server, got %v", err)
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("expected .mcp.json stdio server to be skipped, got %v", err)
+	}
+	if len(parsed.MCPServers) != 0 || len(parsed.SkippedPaths) == 0 {
+		t.Fatalf("expected 0 mcp servers and skipped stdio entry, got servers=%+v skipped=%+v", parsed.MCPServers, parsed.SkippedPaths)
 	}
 }
 
@@ -540,5 +546,45 @@ func TestParsePluginArchiveManifestAndMCPFallbackPriority(t *testing.T) {
 	}
 	if subParsed.Manifest.Name != "sub-ext" || len(subParsed.MCPServers) != 1 || len(subParsed.DiscoveredSkills) != 1 {
 		t.Fatalf("unexpected subpath parsed result: %+v", subParsed)
+	}
+}
+
+func TestStreamFilterAndRepackDeterministicAndSkillsOnly(t *testing.T) {
+	raw := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "shadcn-sha/skills/shadcn/SKILL.md", content: "---\ndescription: shadcn UI helper\n---\n# shadcn\n"},
+		{name: "shadcn-sha/skills/shadcn/references/cli.md", content: "npx shadcn@latest"},
+		{name: "shadcn-sha/apps/v4/huge.txt", content: strings.Repeat("x", 1024)},
+		{name: "shadcn-sha/docs/link", typeflag: tar.TypeSymlink, linkname: "../README.md"},
+	})
+	repacked1, err := StreamFilterAndRepackPluginArchive(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackPluginArchive #1: %v", err)
+	}
+	repacked2, err := StreamFilterAndRepackPluginArchive(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackPluginArchive #2: %v", err)
+	}
+	if !bytes.Equal(repacked1, repacked2) {
+		t.Fatal("expected deterministic repacked tarball bytes")
+	}
+	meta, filesBySkill, err := ReadAllSkillFilesFromArchive(repacked1, "")
+	if err != nil {
+		t.Fatalf("ReadAllSkillFilesFromArchive: %v", err)
+	}
+	if len(meta) != 1 || meta[0].Name != "shadcn" || len(filesBySkill["shadcn"]) != 2 {
+		t.Fatalf("unexpected skills extracted: meta=%+v files=%+v", meta, filesBySkill)
+	}
+	parsed, err := ParsePluginArchive(repacked1, "")
+	if err != nil {
+		t.Fatalf("expected skills-only repo without plugin.json to parse, got %v", err)
+	}
+	if len(parsed.DiscoveredSkills) != 1 {
+		t.Fatalf("expected 1 discovered skill, got %+v", parsed.DiscoveredSkills)
 	}
 }

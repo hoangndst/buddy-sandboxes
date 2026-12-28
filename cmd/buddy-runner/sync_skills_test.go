@@ -1,8 +1,12 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +75,59 @@ func TestInstallStagedSkillsRestoresManagedSkillsOnFailure(t *testing.T) {
 	content, err := os.ReadFile(file)
 	if err != nil || string(content) != "preserved" {
 		t.Fatalf("rollback content %q, err %v", content, err)
+	}
+}
+
+func TestUnpackSkillsTarGzAndDigest(t *testing.T) {
+	ws := t.TempDir()
+	gitInfo := filepath.Join(ws, ".git", "info")
+	if err := os.MkdirAll(gitInfo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(ws, ".agents", "skills")
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	content := []byte("# cloudflare\n")
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "buddy-cf/SKILL.md", Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+
+	if err := unpackSkillsTarGz(bytes.NewReader(buf.Bytes()), target, "abc123"); err != nil {
+		t.Fatalf("unpackSkillsTarGz: %v", err)
+	}
+	if got := readSkillsDigest(target); got != "abc123" {
+		t.Fatalf("digest = %q, want abc123", got)
+	}
+	if _, err := os.Stat(filepath.Join(target, "buddy-cf", "SKILL.md")); err != nil {
+		t.Fatalf("expected unpacked SKILL.md: %v", err)
+	}
+	excl, err := os.ReadFile(filepath.Join(gitInfo, "exclude"))
+	if err != nil || !strings.Contains(string(excl), skillsDigestFileName) {
+		t.Fatalf("expected %s in .git/info/exclude, got %q err=%v", skillsDigestFileName, excl, err)
+	}
+
+	// Reject traversal path.
+	var bad bytes.Buffer
+	bgz := gzip.NewWriter(&bad)
+	btw := tar.NewWriter(bgz)
+	if err := btw.WriteHeader(&tar.Header{
+		Name: "../escape/SKILL.md", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = btw.Write([]byte("x"))
+	_ = btw.Close()
+	_ = bgz.Close()
+	if err := unpackSkillsTarGz(bytes.NewReader(bad.Bytes()), target, "def"); err == nil {
+		t.Fatal("expected traversal path to be rejected")
 	}
 }
