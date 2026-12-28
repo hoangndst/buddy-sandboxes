@@ -1,41 +1,142 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { TableSkeleton } from "@/components/loading-content";
+import { FolderSimpleIcon, GlobeIcon, HashIcon, PencilSimpleIcon, PlusIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { BindingDialog, targetHref, targetLabel, useBindingTargets } from "@/components/connector-bindings";
+import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
+import { ConnectorIcon } from "@/components/connector-icon";
+import { OAuthActions } from "@/components/connector-oauth";
+import { DetailMeta } from "@/components/detail-meta";
 import { LoadError } from "@/components/load-error";
+import { TableSkeleton } from "@/components/loading-content";
+import { RelativeTime } from "@/components/local-time";
 import { StatusBadge } from "@/components/status-badge";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, connectorSend } from "@/lib/connector-client";
-import { connectorLabel, httpMethods, kindLabel, type Connector, type ConnectorBinding, type ConnectorCredential, type ConnectorRule, type DiscoveredTool, type ToolRule } from "@/lib/connector-types";
-import { inWorkspace, type Agent } from "@/app/(console)/agents/agent-types";
+import { connectorGet, connectorSend, errorMessage } from "@/lib/connector-client";
+import {
+  allowCount,
+  authTypeLabel,
+  connectorLabel,
+  credentialDetail,
+  kindLabel,
+  oauthReasonMessage,
+  policySummary,
+  targetTypeLabel,
+  upstreamError,
+  type Connector,
+  type ConnectorBinding,
+  type ConnectorCatalogItem,
+  type ConnectorCredential,
+} from "@/lib/connector-types";
+import { ConnectorAudit } from "../connector-audit";
+import { ConnectorPolicyTab } from "./connector-policy-tab";
 
-type TargetOption = { id: string; label: string };
+type Banner = { tone: "default" | "destructive"; title: string; description: string };
 
-function hintBadges(tool: DiscoveredTool) {
-  const annotations = tool.annotations ?? {};
-  const badges: string[] = [];
-  if (annotations.readOnlyHint) badges.push("Read only");
-  if (annotations.destructiveHint) badges.push("Destructive");
-  if (annotations.idempotentHint) badges.push("Idempotent");
-  if (annotations.openWorldHint) badges.push("Open world");
-  return badges;
+function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
+  return (
+    <dl className="flex flex-col gap-3 text-xs">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex items-start justify-between gap-3">
+          <dt className="shrink-0 text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 wrap-anywhere text-right">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { connector: Connector; credentials: ConnectorCredential[]; onClose: () => void; onSaved: (next: Connector) => void }) {
+  const [displayName, setDisplayName] = useState(connector.displayName ?? "");
+  const [description, setDescription] = useState(connector.description ?? "");
+  const [upstreamUrl, setUpstreamUrl] = useState(connector.upstreamUrl);
+  const [credentialId, setCredentialId] = useState(connector.credentialId);
+  const [rate, setRate] = useState(connector.rateLimitRps ? String(connector.rateLimitRps) : "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const options = credentials.filter((item) => connector.kind === "mcp" || item.authType !== "oauth2" || item.id === connector.credentialId);
+  const credential = credentials.find((item) => item.id === credentialId);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const urlError = upstreamError(upstreamUrl, credential?.authType);
+    const rateLimitRps = rate.trim() ? Number(rate) : 0;
+    if (urlError) return setError(urlError);
+    if (!Number.isInteger(rateLimitRps) || rateLimitRps < 0) return setError("Enter a whole number of 0 or more for the rate limit.");
+    setBusy(true);
+    setError("");
+    try {
+      const body: Record<string, unknown> = { displayName: displayName.trim(), description: description.trim(), rateLimitRps };
+      if (upstreamUrl.trim() !== connector.upstreamUrl) body.upstreamUrl = upstreamUrl.trim();
+      if (credentialId !== connector.credentialId) body.credentialId = credentialId;
+      const next = await connectorSend<Connector>(`connectors/${encodeURIComponent(connector.slug)}`, "PATCH", body);
+      if (next) onSaved(next);
+      toast.add({ title: "Connector updated", type: "success" });
+      onClose();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Edit connector</DialogTitle>
+          <DialogDescription>Changes apply to new requests through this connector.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="edit-name">Display name</FieldLabel>
+              <Input id="edit-name" value={displayName} disabled={busy} onChange={(event) => setDisplayName(event.target.value)} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="edit-description">Description</FieldLabel>
+              <Textarea id="edit-description" value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="edit-url">Upstream URL</FieldLabel>
+              <Input id="edit-url" className="font-mono" required value={upstreamUrl} disabled={busy} onChange={(event) => setUpstreamUrl(event.target.value)} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="edit-credential">Credential</FieldLabel>
+              <OptionSelect id="edit-credential" value={credentialId} disabled={busy} options={options.map((item) => ({ value: item.id, label: `${item.name} (${authTypeLabel(item.authType)})` }))} onChange={setCredentialId} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="edit-rate">Rate limit</FieldLabel>
+              <Input id="edit-rate" type="number" min="0" step="1" value={rate} disabled={busy} placeholder="Default" onChange={(event) => setRate(event.target.value)} />
+              <FieldDescription>Requests per second. Leave blank for the gateway default.</FieldDescription>
+            </Field>
+            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          </FieldGroup>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}Save changes</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug: string; namespace: string; canManageNamespace: boolean }) {
@@ -43,491 +144,355 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const [connector, setConnector] = useState<Connector>();
   const [credentials, setCredentials] = useState<ConnectorCredential[]>([]);
   const [bindings, setBindings] = useState<ConnectorBinding[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [tasks, setTasks] = useState<TargetOption[]>([]);
-  const [sandboxes, setSandboxes] = useState<TargetOption[]>([]);
-  const [threads, setThreads] = useState<TargetOption[]>([]);
+  const [template, setTemplate] = useState<ConnectorCatalogItem>();
   const [error, setError] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [description, setDescription] = useState("");
-  const [enabled, setEnabled] = useState(true);
-  const [rateLimitRps, setRateLimitRps] = useState("");
-  const [rules, setRules] = useState<ConnectorRule[]>([]);
-  const [allowedTools, setAllowedTools] = useState<ToolRule[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [tools, setTools] = useState<DiscoveredTool[]>();
-  const [discovering, setDiscovering] = useState(false);
-  const [previousDigests, setPreviousDigests] = useState<Record<string, string>>({});
-  const [selectedTools, setSelectedTools] = useState<string[]>([]);
-  const [targetType, setTargetType] = useState("agent");
-  const [targetId, setTargetId] = useState("");
-  const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
-  const [bindingBusy, setBindingBusy] = useState(false);
+  const [tab, setTab] = useState("policy");
+  const [banner, setBanner] = useState<Banner>();
+  const [setup, setSetup] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [binding, setBinding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const handledQuery = useRef(false);
+  const targets = useBindingTargets(namespace, Boolean(connector));
+  const path = `connectors/${encodeURIComponent(slug)}`;
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const [item, creds, binds, agentBody] = await Promise.all([
+    const [item, creds, binds] = await Promise.all([
       connectorGet<Connector>(`connectors/${encodeURIComponent(slug)}`, signal),
       connectorGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", signal),
       connectorGet<{ bindings: ConnectorBinding[] | null }>("connector-bindings", signal),
-      connectorGet<{ agents: Agent[] | null }>("agents", signal),
     ]);
     if (signal?.aborted) return;
     setConnector(item);
     setCredentials(creds.credentials ?? []);
-    setBindings((binds.bindings ?? []).filter((binding) => binding.connectorSlug === slug || binding.connectorId === item.id));
-    setAgents((agentBody.agents ?? []).filter((agent) => !namespace || inWorkspace(agent, namespace)));
-    setDisplayName(item.displayName ?? "");
-    setDescription(item.description ?? "");
-    setEnabled(item.enabled);
-    setRateLimitRps(item.rateLimitRps != null ? String(item.rateLimitRps) : "");
-    setRules(item.rules ?? []);
-    setAllowedTools(item.allowedTools ?? []);
-    setSelectedTools((item.allowedTools ?? []).filter((rule) => rule.effect === "allow").map((rule) => rule.name));
+    setBindings((binds.bindings ?? []).filter((entry) => entry.connectorId === item.id));
     setError("");
-  }, [slug, namespace]);
+  }, [slug]);
 
   useEffect(() => {
     const controller = new AbortController();
     void Promise.resolve()
-      .then(() => refresh(controller.signal))
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
-      });
+      .then(() => {
+        if (!handledQuery.current) {
+          handledQuery.current = true;
+          const params = new URLSearchParams(window.location.search);
+          const oauth = params.get("oauth");
+          if (oauth === "connected") {
+            setBanner({ tone: "default", title: "OAuth connected", description: "Choose the tools this connector may call, then bind the agents that should use it." });
+            setSetup(true);
+            toast.add({ title: "OAuth connected", type: "success" });
+          } else if (oauth === "error") {
+            const description = oauthReasonMessage(params.get("reason"));
+            setBanner({ tone: "destructive", title: "OAuth connection failed", description });
+            toast.add({ title: "OAuth connection failed", description, type: "error" });
+          } else if (params.get("setup")) {
+            setSetup(true);
+          }
+          if (oauth || params.has("setup")) {
+            params.delete("oauth");
+            params.delete("reason");
+            params.delete("setup");
+            const query = params.toString();
+            window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+          }
+        }
+        return refresh(controller.signal);
+      })
+      .catch((cause) => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
     return () => controller.abort();
   }, [refresh]);
 
+  const catalogSlug = connector?.catalogSlug;
   useEffect(() => {
+    if (!catalogSlug) return;
     const controller = new AbortController();
-    void Promise.all([
-      connectorGet<{ tasks?: { id: string; prompt?: string }[] | null }>("tasks?limit=50", controller.signal).catch(() => ({ tasks: [] })),
-      connectorGet<{ items?: { name: string }[] | null }>("sandboxes", controller.signal).catch(() => ({ items: [] })),
-      connectorGet<{ threads?: { id: string; title?: string }[] | null }>("threads", controller.signal).catch(() => ({ threads: [] })),
-    ]).then(([taskBody, sandboxBody, threadBody]) => {
-      if (controller.signal.aborted) return;
-      setTasks((taskBody.tasks ?? []).map((task) => ({ id: task.id, label: task.prompt?.slice(0, 48) || task.id })));
-      setSandboxes((sandboxBody.items ?? []).map((item) => ({ id: item.name, label: item.name })));
-      setThreads((threadBody.threads ?? []).map((thread) => ({ id: thread.id, label: thread.title || thread.id })));
-    });
+    void connectorGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(catalogSlug)}`, controller.signal)
+      .then((item) => { if (!controller.signal.aborted) setTemplate(item); })
+      .catch(() => undefined);
     return () => controller.abort();
-  }, []);
+  }, [catalogSlug]);
 
-  const credentialName = credentials.find((item) => item.id === connector?.credentialId)?.name || connector?.credentialId;
-  const boundAgentIds = useMemo(() => new Set(bindings.filter((binding) => binding.targetType === "agent").map((binding) => binding.targetId)), [bindings]);
-
-  async function saveSettings(event: React.FormEvent) {
-    event.preventDefault();
-    if (!canManageNamespace) return;
-    setSaving(true);
-    try {
-      const body: Record<string, unknown> = {
-        displayName: displayName.trim(),
-        description: description.trim(),
-        enabled,
-      };
-      if (rateLimitRps.trim()) body.rateLimitRps = Number(rateLimitRps);
-      if (connector?.kind === "http") body.rules = rules;
-      await connectorSend(`connectors/${encodeURIComponent(slug)}`, "PATCH", body);
-      toast.add({ title: "Connector updated", type: "success" });
-      await refresh();
-    } catch (cause) {
-      toast.add({ title: "Could not update connector", description: cause instanceof Error ? cause.message : undefined, type: "error" });
-    } finally {
-      setSaving(false);
-    }
+  if (!connector) {
+    return (
+      <div className="mx-auto w-full max-w-6xl">
+        {error
+          ? <LoadError title="Could not load connector" message={error} onRetry={() => { setError(""); void refresh().catch((cause) => setError(errorMessage(cause))); }} />
+          : <TableSkeleton label="Loading connector" />}
+      </div>
+    );
   }
 
-  async function saveTools() {
-    if (!canManageNamespace) return;
-    setSaving(true);
-    try {
-      const next: ToolRule[] = selectedTools.map((name) => ({ name, effect: "allow" }));
-      for (const rule of allowedTools) {
-        if (rule.effect === "deny" && !next.some((item) => item.name === rule.name)) next.push(rule);
-      }
-      await connectorSend(`connectors/${encodeURIComponent(slug)}`, "PATCH", { allowedTools: next });
-      toast.add({ title: "Allowed tools saved", type: "success" });
-      await refresh();
-    } catch (cause) {
-      toast.add({ title: "Could not save tools", description: cause instanceof Error ? cause.message : undefined, type: "error" });
-    } finally {
-      setSaving(false);
-    }
-  }
+  const credential = credentials.find((item) => item.id === connector.credentialId);
+  const oauth = credential?.authType === "oauth2";
+  const hasPolicy = allowCount(connector.kind, connector) > 0;
+  const discoveryBlocked = oauth && credential?.oauthStatus !== "connected" ? "Connect OAuth before discovering tools." : undefined;
 
-  async function discoverTools() {
-    if (!canManageNamespace) return;
-    setDiscovering(true);
+  async function toggleEnabled(enabled: boolean) {
+    setBusy(true);
     try {
-      if (tools) {
-        setPreviousDigests(Object.fromEntries(tools.map((tool) => [tool.name, tool.schemaDigest])));
-      }
-      const body = await connectorSend<{ tools: DiscoveredTool[] | null }>(`connectors/${encodeURIComponent(slug)}/discover-tools`, "POST");
-      setTools(body?.tools ?? []);
-      toast.add({ title: "Tools discovered", description: "Review the list, then save allowed tools.", type: "success" });
+      const next = await connectorSend<Connector>(path, "PATCH", { enabled });
+      if (next) setConnector(next);
+      toast.add({ title: enabled ? "Connector enabled" : "Connector disabled", type: "success" });
     } catch (cause) {
-      toast.add({ title: "Could not discover tools", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+      toast.add({ title: "Could not update connector", description: errorMessage(cause), type: "error" });
     } finally {
-      setDiscovering(false);
-    }
-  }
-
-  async function addBinding(nextType: string, nextId: string) {
-    await connectorSend("connector-bindings", "POST", { connectorSlug: slug, targetType: nextType, targetId: nextId });
-  }
-
-  async function bindSelectedAgents() {
-    setBindingBusy(true);
-    try {
-      for (const agentId of selectedAgents) {
-        if (!boundAgentIds.has(agentId)) await addBinding("agent", agentId);
-      }
-      setSelectedAgents([]);
-      toast.add({ title: "Agents bound", type: "success" });
-      await refresh();
-    } catch (cause) {
-      toast.add({ title: "Could not bind agents", description: cause instanceof Error ? cause.message : undefined, type: "error" });
-    } finally {
-      setBindingBusy(false);
-    }
-  }
-
-  async function bindTarget() {
-    if (!targetId) return;
-    setBindingBusy(true);
-    try {
-      await addBinding(targetType, targetId);
-      setTargetId("");
-      toast.add({ title: "Binding created", type: "success" });
-      await refresh();
-    } catch (cause) {
-      toast.add({ title: "Could not create binding", description: cause instanceof Error ? cause.message : undefined, type: "error" });
-    } finally {
-      setBindingBusy(false);
+      setBusy(false);
     }
   }
 
   async function removeBinding(id: string) {
-    setBindingBusy(true);
+    setBusy(true);
     try {
       await connectorSend(`connector-bindings/${encodeURIComponent(id)}`, "DELETE");
+      setBindings((current) => current.filter((entry) => entry.id !== id));
       toast.add({ title: "Binding removed", type: "success" });
-      await refresh();
     } catch (cause) {
-      toast.add({ title: "Could not remove binding", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+      toast.add({ title: "Could not remove binding", description: errorMessage(cause), type: "error" });
     } finally {
-      setBindingBusy(false);
+      setBusy(false);
     }
   }
 
   async function removeConnector() {
+    setBusy(true);
     try {
-      await connectorSend(`connectors/${encodeURIComponent(slug)}`, "DELETE");
+      await connectorSend(path, "DELETE");
       toast.add({ title: "Connector deleted", type: "success" });
       router.push("/connectors");
       router.refresh();
     } catch (cause) {
-      toast.add({ title: "Could not delete connector", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+      toast.add({ title: "Could not delete connector", description: errorMessage(cause), type: "error" });
+      setBusy(false);
     }
   }
 
-  const targetOptions = targetType === "agent" ? agents.map((agent) => ({ id: agent.id, label: agent.name }))
-    : targetType === "task" ? tasks
-    : targetType === "sandbox" ? sandboxes
-    : threads;
+  const connectionRows: [string, React.ReactNode][] = credential ? [
+    ["Credential", credential.name],
+    ["Auth type", authTypeLabel(credential.authType)],
+    ...(credentialDetail(credential) ? [[credential.authType === "header" ? "Header" : credential.authType === "query" ? "Query parameter" : "Username", <span key="d" className="font-mono">{credentialDetail(credential)}</span>] as [string, React.ReactNode]] : []),
+    ...(oauth ? [
+      ["Token expires", credential.oauthExpiresAt ? <RelativeTime key="e" value={credential.oauthExpiresAt} /> : "-"] as [string, React.ReactNode],
+      ["Scope", <span key="s" className="font-mono">{credential.oauthScope || "-"}</span>] as [string, React.ReactNode],
+    ] : []),
+    ["Last used", credential.lastUsedAt ? <RelativeTime key="u" value={credential.lastUsedAt} /> : "Never"],
+  ] : [["Credential", <span key="c" className="font-mono">{connector.credentialId || "-"}</span>]];
 
-  if (error && !connector) {
-    return <LoadError title="Could not load connector" message={error} onRetry={() => void refresh().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))} />;
-  }
-  if (!connector) return <TableSkeleton label="Loading connector" />;
+  const detailRows: [string, React.ReactNode][] = [
+    ["Kind", kindLabel(connector.kind)],
+    ["Catalog", connector.catalogSlug ? <span key="cat" className="font-mono">{connector.catalogSlug}</span> : "Custom"],
+    ["Policy", policySummary(connector.kind, connector)],
+    ["Bindings", <span key="b" className="font-mono tabular-nums">{bindings.length}</span>],
+    ["Rate limit", connector.rateLimitRps ? <span key="r" className="font-mono">{connector.rateLimitRps} rps</span> : "Default"],
+  ];
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+    <article className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            <ConnectorIcon iconKey={connector.iconKey} iconUrl={connector.iconUrl} size="sm" />
             <Badge variant="outline">{kindLabel(connector.kind)}</Badge>
-            <StatusBadge status={connector.enabled ? "enabled" : "disabled"} label={connector.enabled ? "Enabled" : "Disabled"} />
+            <StatusBadge status={connector.enabled ? "enabled" : "disabled"} />
           </div>
           <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{connectorLabel(connector)}</h1>
-          <p className="font-mono text-sm text-muted-foreground">{connector.slug}</p>
+          {connector.description && <p className="max-w-2xl text-sm text-muted-foreground">{connector.description}</p>}
+          <DetailMeta
+            items={[
+              { icon: HashIcon, label: "Slug", value: connector.slug, valueClassName: "wrap-anywhere" },
+              { icon: FolderSimpleIcon, label: "Namespace", value: connector.namespace },
+              { icon: GlobeIcon, label: "Upstream", value: connector.upstreamUrl, valueClassName: "wrap-anywhere" },
+            ]}
+          />
         </div>
         {canManageNamespace && (
-          <AlertDialog>
-            <AlertDialogTrigger render={<Button variant="destructive" />}>Delete connector</AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete {connectorLabel(connector)}?</AlertDialogTitle>
-                <AlertDialogDescription>Bindings for this connector stop working. This cannot be undone.</AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction variant="destructive" onClick={() => void removeConnector()}>Delete connector</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => setEditing(true)}><PencilSimpleIcon data-icon="inline-start" aria-hidden="true" />Edit</Button>
+          </div>
         )}
       </header>
+      <Separator />
 
-      {!canManageNamespace && (
-        <Alert>
-          <AlertDescription>You can view this connector. Ask a namespace owner or admin to change policy or bindings.</AlertDescription>
+      {banner && (
+        <Alert variant={banner.tone}>
+          <AlertTitle>{banner.title}</AlertTitle>
+          <AlertDescription>{banner.description}</AlertDescription>
+          <AlertAction>
+            <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setBanner(undefined)}><XIcon aria-hidden="true" /></Button>
+          </AlertAction>
         </Alert>
       )}
+      {!canManageNamespace && (
+        <Alert><AlertDescription>You have read-only access. A namespace owner or admin can change this connector.</AlertDescription></Alert>
+      )}
 
-      <form onSubmit={(event) => void saveSettings(event)} className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
-        <div className="flex min-w-0 flex-col gap-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
+        <section className="flex min-w-0 flex-col gap-6" aria-label="Connector configuration">
           <Card>
-            <CardHeader><CardTitle>Settings</CardTitle></CardHeader>
-            <CardContent>
-              <FieldGroup>
-                <Field>
-                  <FieldLabel htmlFor="detail-name">Display name</FieldLabel>
-                  <Input id="detail-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={!canManageNamespace || saving} />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="detail-description">Description</FieldLabel>
-                  <Textarea id="detail-description" value={description} onChange={(event) => setDescription(event.target.value)} disabled={!canManageNamespace || saving} />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="detail-rate">Rate limit (requests per second)</FieldLabel>
-                  <Input id="detail-rate" type="number" min="0" value={rateLimitRps} onChange={(event) => setRateLimitRps(event.target.value)} disabled={!canManageNamespace || saving} />
-                </Field>
-              </FieldGroup>
+            <CardHeader>
+              <CardTitle>Connection</CardTitle>
+              {oauth && credential && <CardAction><OAuthStatusBadge status={credential.oauthStatus} /></CardAction>}
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              <dl className="grid gap-3 text-xs sm:grid-cols-2">
+                {connectionRows.map(([label, value]) => (
+                  <div key={label} className="flex min-w-0 flex-col gap-0.5">
+                    <dt className="text-muted-foreground">{label}</dt>
+                    <dd className="min-w-0 wrap-anywhere">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {oauth && canManageNamespace && !connector.enabled && <p className="text-muted-foreground">Enable this connector to start OAuth.</p>}
             </CardContent>
             {canManageNamespace && (
-              <CardFooter>
-                <Button type="submit" disabled={saving}>{saving && <Spinner data-icon="inline-start" />}Save settings</Button>
+              <CardFooter className="flex-wrap gap-2">
+                {oauth && credential && <OAuthActions connector={connector} credential={credential} onChanged={() => refresh()} size="sm" />}
+                <Button variant="ghost" size="sm" nativeButton={false} render={<Link href="/credentials?tab=connectors" />}>Manage credentials</Button>
               </CardFooter>
             )}
           </Card>
 
-          {connector.kind === "http" && (
-            <Card>
-              <CardHeader><CardTitle>HTTP rules</CardTitle></CardHeader>
-              <CardContent className="flex flex-col gap-4">
-                <FieldDescription>Requests are denied unless an allow rule matches. A matching deny rule wins.</FieldDescription>
-                {rules.length === 0 ? (
-                  <Empty>
-                    <EmptyHeader>
-                      <EmptyTitle>No rules yet</EmptyTitle>
-                      <EmptyDescription>Add an allow rule before agents can call this connector.</EmptyDescription>
-                    </EmptyHeader>
-                  </Empty>
-                ) : rules.map((rule, index) => (
-                  <div key={`${rule.pathPattern}-${index}`} className="grid gap-3 border p-3 sm:grid-cols-[8rem_minmax(0,1fr)_7rem_auto]">
-                    <Select items={Object.fromEntries(httpMethods.map((method) => [method, method]))} value={rule.methods[0] || "*"} onValueChange={(next) => { if (!next || !canManageNamespace) return; setRules((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, methods: [next] } : item)); }} disabled={!canManageNamespace}>
-                      <SelectTrigger className="w-full" aria-label="HTTP method"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>{httpMethods.map((method) => <SelectItem key={method} value={method}>{method}</SelectItem>)}</SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <Input aria-label="Path pattern" value={rule.pathPattern} disabled={!canManageNamespace} onChange={(event) => setRules((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, pathPattern: event.target.value } : item))} />
-                    <Select items={{ allow: "Allow", deny: "Deny" }} value={rule.effect} onValueChange={(next) => { if (!next || !canManageNamespace) return; setRules((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, effect: next } : item)); }} disabled={!canManageNamespace}>
-                      <SelectTrigger className="w-full" aria-label="Rule effect"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value="allow">Allow</SelectItem>
-                          <SelectItem value="deny">Deny</SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    {canManageNamespace && <Button type="button" variant="ghost" onClick={() => setRules((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</Button>}
-                  </div>
-                ))}
-                {canManageNamespace && (
-                  <Button type="button" variant="outline" onClick={() => setRules((current) => [...current, { methods: ["GET"], pathPattern: "/**", effect: "allow" }])}>Add rule</Button>
-                )}
-              </CardContent>
-            </Card>
+          {setup && canManageNamespace && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border bg-muted/40 p-3 text-xs">
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">{hasPolicy ? "Next: bind this connector" : "Next: set up the policy"}</span>
+                <span className="text-muted-foreground">{hasPolicy ? "Choose which agents, threads, tasks, or sandboxes can use it." : "Save at least one allow rule before binding."}</span>
+              </div>
+              <div className="flex gap-2">
+                {hasPolicy && <Button size="sm" onClick={() => { setTab("bindings"); setBinding(true); }}>Add binding</Button>}
+                <Button size="sm" variant="ghost" onClick={() => setSetup(false)}>Dismiss</Button>
+              </div>
+            </div>
           )}
 
-          {connector.kind === "mcp" && (
-            <Card>
-              <CardHeader><CardTitle>MCP tools</CardTitle></CardHeader>
-              <CardContent className="flex flex-col gap-4">
-                <FieldDescription>Discovery lists tools and schema hints. It does not enable any tool. Save allowed tools after you choose them.</FieldDescription>
-                {canManageNamespace && (
-                  <Button type="button" variant="outline" disabled={discovering} onClick={() => void discoverTools()}>
-                    {discovering && <Spinner data-icon="inline-start" />}
-                    Discover tools
-                  </Button>
-                )}
-                {tools === undefined ? (
-                  allowedTools.length === 0 ? (
-                    <Empty>
+          <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>
+            <TabsList variant="line" className="no-scrollbar w-full max-w-full justify-start overflow-x-auto">
+              <TabsTrigger className="flex-none shrink-0" value="policy">Policy</TabsTrigger>
+              <TabsTrigger className="flex-none shrink-0" value="bindings">
+                Bindings <span className="font-mono tabular-nums text-muted-foreground">{bindings.length}</span>
+              </TabsTrigger>
+              <TabsTrigger className="flex-none shrink-0" value="audit">Audit log</TabsTrigger>
+            </TabsList>
+            <TabsContent value="policy" className="pt-5" keepMounted>
+              <ConnectorPolicyTab connector={connector} template={template} canManage={canManageNamespace} autoDiscover={setup} discoveryBlocked={discoveryBlocked} onSaved={setConnector} />
+            </TabsContent>
+            <TabsContent value="bindings" className="pt-5">
+              <Card>
+                <CardHeader className="max-sm:grid-cols-1">
+                  <CardTitle>Bindings</CardTitle>
+                  <CardDescription>Agents, threads, tasks, and sandboxes that can use this connector.</CardDescription>
+                  {canManageNamespace && bindings.length > 0 && (
+                    <CardAction className="max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:justify-self-start">
+                      <Button variant="outline" size="sm" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button>
+                    </CardAction>
+                  )}
+                </CardHeader>
+                <CardContent>
+                  {bindings.length === 0 ? (
+                    <Empty className="border">
                       <EmptyHeader>
-                        <EmptyTitle>No allowed tools</EmptyTitle>
-                        <EmptyDescription>Discover tools, then save the ones this connector may call.</EmptyDescription>
+                        <EmptyTitle>No bindings</EmptyTitle>
+                        <EmptyDescription>Nothing can use this connector until you add a binding.</EmptyDescription>
                       </EmptyHeader>
+                      {canManageNamespace && (
+                        <EmptyContent><Button variant="outline" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button></EmptyContent>
+                      )}
                     </Empty>
                   ) : (
-                    <ul className="flex flex-col gap-2">
-                      {allowedTools.map((rule) => (
-                        <li key={`${rule.effect}-${rule.name}`} className="flex items-center justify-between gap-2 text-sm">
-                          <span className="font-mono">{rule.name}</span>
-                          <Badge variant={rule.effect === "allow" ? "success" : "warning"}>{rule.effect}</Badge>
-                        </li>
-                      ))}
-                    </ul>
-                  )
-                ) : tools.length === 0 ? (
-                  <Empty>
-                    <EmptyHeader>
-                      <EmptyTitle>No tools returned</EmptyTitle>
-                    </EmptyHeader>
-                  </Empty>
-                ) : (
-                  <div className="flex flex-col gap-4">
-                    {tools.map((tool) => {
-                      const changed = Boolean(previousDigests[tool.name] && previousDigests[tool.name] !== tool.schemaDigest);
-                      return (
-                        <div key={tool.name} className="flex flex-col gap-2 border p-3">
-                          <Field orientation="horizontal">
-                            <Checkbox
-                              id={`tool-${tool.name}`}
-                              checked={selectedTools.includes(tool.name)}
-                              disabled={!canManageNamespace}
-                              onCheckedChange={(checked) => {
-                                setSelectedTools((current) => checked === true ? [...current, tool.name] : current.filter((name) => name !== tool.name));
-                              }}
-                            />
-                            <FieldContent>
-                              <FieldLabel htmlFor={`tool-${tool.name}`} className="font-mono">{tool.name}</FieldLabel>
-                            </FieldContent>
-                          </Field>
-                          <div className="flex flex-wrap gap-1">
-                            {hintBadges(tool).map((label) => <Badge key={label} variant="outline">{label}</Badge>)}
-                            {changed && <Badge variant="warning">Schema changed</Badge>}
-                          </div>
-                          {tool.description && <p className="whitespace-pre-wrap text-sm text-muted-foreground">{tool.description}</p>}
-                          <p className="font-mono text-xs text-muted-foreground wrap-anywhere">{tool.schemaDigest}</p>
-                          {tool.inputSchema && (
-                            <CodeBlock>
-                              <CodeBlockContent>{JSON.stringify(tool.inputSchema, null, 2)}</CodeBlockContent>
-                            </CodeBlock>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </CardContent>
-              {canManageNamespace && tools !== undefined && (
-                <CardFooter>
-                  <Button type="button" disabled={saving} onClick={() => void saveTools()}>
-                    {saving && <Spinner data-icon="inline-start" />}
-                    Save allowed tools
-                  </Button>
-                </CardFooter>
-              )}
-            </Card>
-          )}
-
-          <Card>
-            <CardHeader><CardTitle>Bindings</CardTitle></CardHeader>
-            <CardContent className="flex flex-col gap-4">
-              <FieldDescription>Connectors are default-deny. Bind an agent, task, thread, or sandbox before it can use this connector.</FieldDescription>
-              {bindings.length === 0 ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>No bindings</EmptyTitle>
-                  </EmptyHeader>
-                </Empty>
-              ) : (
-                <div className="min-w-0 overflow-x-auto border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Target</TableHead>
-                        <TableHead>ID</TableHead>
-                        {canManageNamespace && <TableHead className="w-24"><span className="sr-only">Actions</span></TableHead>}
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {bindings.map((binding) => (
-                        <TableRow key={binding.id}>
-                          <TableCell>{binding.targetType}</TableCell>
-                          <TableCell className="font-mono text-xs wrap-anywhere">{binding.targetId}</TableCell>
-                          {canManageNamespace && (
-                            <TableCell>
-                              <Button type="button" variant="ghost" size="sm" disabled={bindingBusy} onClick={() => void removeBinding(binding.id)}>Remove</Button>
-                            </TableCell>
-                          )}
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-              {canManageNamespace && (
-                <>
-                  <div className="flex flex-col gap-2">
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" variant="outline" size="sm" onClick={() => setSelectedAgents(agents.filter((agent) => !boundAgentIds.has(agent.id)).map((agent) => agent.id))}>Select all agents</Button>
-                      <Button type="button" size="sm" disabled={bindingBusy || selectedAgents.length === 0} onClick={() => void bindSelectedAgents()}>Bind selected agents</Button>
+                    <div className="min-w-0 overflow-x-auto border">
+                      <Table className="table-fixed" aria-label="Connector bindings">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="w-full min-w-0">Target</TableHead>
+                            <TableHead className="hidden w-40 sm:table-cell">Access</TableHead>
+                            {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {bindings.map((entry) => {
+                            const href = targetHref(entry.targetType, entry.targetId);
+                            const label = targetLabel(targets, entry);
+                            const access = policySummary(connector.kind, entry);
+                            return (
+                              <TableRow key={entry.id}>
+                                <TableCell className="min-w-0 whitespace-normal">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <Badge variant="outline">{targetTypeLabel(entry.targetType)}</Badge>
+                                    {href ? <Link className="min-w-0 truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="truncate">{label}</span>}
+                                  </div>
+                                  <span className="mt-1 block text-muted-foreground sm:hidden">{access}</span>
+                                </TableCell>
+                                <TableCell className="hidden truncate text-muted-foreground sm:table-cell">{access}</TableCell>
+                                {canManageNamespace && (
+                                  <TableCell className="text-right">
+                                    <Button variant="ghost" size="icon-sm" aria-label={`Remove binding for ${label}`} disabled={busy} onClick={() => void removeBinding(entry.id)}>
+                                      <TrashIcon aria-hidden="true" />
+                                    </Button>
+                                  </TableCell>
+                                )}
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
                     </div>
-                    {agents.map((agent) => (
-                      <Field key={agent.id} orientation="horizontal" data-disabled={boundAgentIds.has(agent.id) || undefined}>
-                        <Checkbox
-                          id={`bind-${agent.id}`}
-                          checked={boundAgentIds.has(agent.id) || selectedAgents.includes(agent.id)}
-                          disabled={boundAgentIds.has(agent.id) || bindingBusy}
-                          onCheckedChange={(checked) => setSelectedAgents((current) => checked === true ? [...current, agent.id] : current.filter((id) => id !== agent.id))}
-                        />
-                        <FieldContent>
-                          <FieldLabel htmlFor={`bind-${agent.id}`}>{agent.name}{boundAgentIds.has(agent.id) ? " (bound)" : ""}</FieldLabel>
-                        </FieldContent>
-                      </Field>
-                    ))}
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-[8rem_minmax(0,1fr)_auto]">
-                    <Select items={{ agent: "Agent", task: "Task", thread: "Thread", sandbox: "Sandbox" }} value={targetType} onValueChange={(next) => { if (next) { setTargetType(next); setTargetId(""); } }}>
-                      <SelectTrigger className="w-full" aria-label="Binding target type"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value="agent">Agent</SelectItem>
-                          <SelectItem value="task">Task</SelectItem>
-                          <SelectItem value="thread">Thread</SelectItem>
-                          <SelectItem value="sandbox">Sandbox</SelectItem>
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <Select items={Object.fromEntries(targetOptions.map((item) => [item.id, item.label]))} value={targetId} onValueChange={(next) => { if (next) setTargetId(next); }}>
-                      <SelectTrigger className="w-full" aria-label="Binding target"><SelectValue placeholder="Choose a target" /></SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {targetOptions.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <Button type="button" disabled={bindingBusy || !targetId} onClick={() => void bindTarget()}>Add binding</Button>
-                  </div>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+            <TabsContent value="audit" className="pt-5">
+              <ConnectorAudit fixedSlug={connector.slug} />
+            </TabsContent>
+          </Tabs>
+        </section>
 
-        <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4">
+        <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4" aria-label="Connector details">
           <Card>
             <CardHeader><CardTitle>Details</CardTitle></CardHeader>
             <CardContent className="flex flex-col gap-4">
               {canManageNamespace && (
-                <Field orientation="horizontal">
-                  <FieldLabel htmlFor="detail-enabled">Enabled</FieldLabel>
-                  <Switch id="detail-enabled" checked={enabled} disabled={saving} onCheckedChange={setEnabled} />
-                </Field>
+                <>
+                  <Field orientation="horizontal">
+                    <FieldLabel htmlFor="connector-detail-enabled">Enabled</FieldLabel>
+                    <Switch id="connector-detail-enabled" checked={connector.enabled} disabled={busy} onCheckedChange={(next) => void toggleEnabled(next)} />
+                  </Field>
+                  <Separator />
+                </>
               )}
-              <dl className="flex flex-col gap-3 text-xs">
-                <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Upstream</dt><dd className="min-w-0 wrap-anywhere text-right font-mono">{connector.upstreamUrl}</dd></div>
-                <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Credential</dt><dd className="min-w-0 wrap-anywhere text-right">{credentialName}</dd></div>
-                {connector.catalogSlug && <div className="flex items-start justify-between gap-3"><dt className="text-muted-foreground">Catalog</dt><dd className="font-mono">{connector.catalogSlug}</dd></div>}
-              </dl>
-              <Button variant="outline" nativeButton={false} render={<Link href="/credentials" />}>Manage credentials</Button>
+              <Rows rows={detailRows} />
+              <Separator />
+              <Rows rows={[
+                ["Created", <RelativeTime key="c" value={connector.createdAt} />],
+                ["Updated", <RelativeTime key="u" value={connector.updatedAt} />],
+              ]} />
             </CardContent>
+            {canManageNamespace && (
+              <CardFooter>
+                <AlertDialog>
+                  <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={busy} />}>
+                    <TrashIcon data-icon="inline-start" aria-hidden="true" />
+                    Delete connector
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Delete {connectorLabel(connector)}?</AlertDialogTitle>
+                      <AlertDialogDescription>Bound agents lose access to this connector. Its credential is kept.</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Keep connector</AlertDialogCancel>
+                      <AlertDialogAction variant="destructive" onClick={() => void removeConnector()}>Delete connector</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </CardFooter>
+            )}
           </Card>
         </aside>
-      </form>
-    </div>
+      </div>
+
+      {editing && <EditConnectorDialog connector={connector} credentials={credentials} onClose={() => setEditing(false)} onSaved={setConnector} />}
+      {binding && (
+        <BindingDialog open onOpenChange={setBinding} connectors={[connector]} fixedConnector={connector} targets={targets} existing={bindings} onCreated={() => refresh()} />
+      )}
+    </article>
   );
 }

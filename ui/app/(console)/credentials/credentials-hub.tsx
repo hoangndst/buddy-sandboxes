@@ -5,8 +5,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CredentialsConsole } from "./credentials-console";
 import { ConnectorCredentials } from "./connector-credentials";
 
-export function CredentialsHub({ canManageNamespace }: { canManageNamespace: boolean }) {
-  const [tab, setTab] = useState("keys");
+export function CredentialsHub({ canManageNamespace, initialTab = "keys" }: { canManageNamespace: boolean; initialTab?: "keys" | "connectors" }) {
+  const [tab, setTab] = useState<string>(initialTab);
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>

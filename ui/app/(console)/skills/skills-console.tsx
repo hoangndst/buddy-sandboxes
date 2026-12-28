@@ -9,6 +9,7 @@ import { formatRelativeTime } from "@/lib/relative-time";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -23,7 +24,7 @@ import { skillImportStorageKey, skillStats, starterSkills, type Skill, type Skil
 
 type StatusFilter = "all" | "enabled" | "disabled";
 
-export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
+export function SkillsConsole() {
   const router = useRouter();
   const [skills, setSkills] = useState<Skill[]>();
   const [error, setError] = useState("");
@@ -106,7 +107,6 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
           <h1 className="text-3xl font-medium tracking-tight">Skills</h1>
           <p className="text-sm text-muted-foreground">Reusable instructions for agents in this namespace.</p>
         </div>
-        {canManage && (
         <div className="flex flex-wrap gap-2">
           <ImportSkillButton onImport={openImported} />
           <Button nativeButton={false} render={<Link href="/skills/new" />}>
@@ -114,7 +114,6 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
             Create skill
           </Button>
         </div>
-        )}
       </header>
 
       {error ? (
@@ -128,7 +127,6 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
               <EmptyTitle>No skills yet</EmptyTitle>
               <EmptyDescription>Create a skill to share instructions across agents.</EmptyDescription>
             </EmptyHeader>
-            {canManage && (
             <EmptyContent className="flex-row flex-wrap justify-center">
               <Button nativeButton={false} render={<Link href="/skills/new" />}>
                 <PlusIcon data-icon="inline-start" aria-hidden="true" />
@@ -136,9 +134,8 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
               </Button>
               <ImportSkillButton onImport={openImported} />
             </EmptyContent>
-            )}
           </Empty>
-          {canManage && <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-3">
             {starterSkills.map((template) => (
               <Card key={template.name} size="sm">
                 <CardHeader>
@@ -152,7 +149,7 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
                 </CardFooter>
               </Card>
             ))}
-          </div>}
+          </div>
         </>
       ) : (
         <>
@@ -193,7 +190,6 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
                     <TableHead className="hidden w-64 lg:table-cell">Description</TableHead>
                     <TableHead className="hidden w-24 lg:table-cell">Size</TableHead>
                     <TableHead className="hidden w-24 sm:table-cell">Updated</TableHead>
-                    <TableHead className="hidden w-28 lg:table-cell">Source</TableHead>
                     <TableHead className="w-16">Enabled</TableHead>
                     <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
@@ -206,17 +202,19 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
                       <TableRow key={skill.id}>
                         <TableCell className="min-w-0 whitespace-normal">
                           <Link className="block wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
+                          {(skill.defaultForNamespace || skill.connectorSlug || skill.sourceType === "git_pointer") && (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {skill.defaultForNamespace && <Badge variant="secondary">Namespace default</Badge>}
+                              {skill.connectorSlug && <Badge variant="outline">Connector: {skill.connectorSlug}</Badge>}
+                              {skill.sourceType === "git_pointer" && <Badge variant="muted">Git pointer</Badge>}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
                         <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
-                        <TableCell className="hidden text-muted-foreground lg:table-cell">{skill.sourceType === "git_pointer" ? "Git pointer" : "Inline"}</TableCell>
                         <TableCell>
-                          {canManage ? (
-                            <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />
-                          ) : (
-                            <span className="text-muted-foreground">{skill.enabled ? "On" : "Off"}</span>
-                          )}
+                          <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />
                         </TableCell>
                         <TableCell className="text-right">
                           <DropdownMenu>
@@ -226,18 +224,14 @@ export function SkillsConsole({ canManage = false }: { canManage?: boolean }) {
                             <DropdownMenuContent align="end">
                               <DropdownMenuGroup>
                                 <DropdownMenuItem render={<Link href={href} />}>View</DropdownMenuItem>
-                                {canManage && <DropdownMenuItem render={<Link href={`${href}/edit`} />}>Edit</DropdownMenuItem>}
-                                {canManage && <DropdownMenuItem render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>}
+                                <DropdownMenuItem render={<Link href={`${href}/edit`} />}>Edit</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => void copySkillYaml(skill)}>Copy YAML</DropdownMenuItem>
                               </DropdownMenuGroup>
-                              {canManage && (
-                                <>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuGroup>
-                                    <DropdownMenuItem variant="destructive" onClick={() => setTarget(skill)}>Delete</DropdownMenuItem>
-                                  </DropdownMenuGroup>
-                                </>
-                              )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuGroup>
+                                <DropdownMenuItem variant="destructive" onClick={() => setTarget(skill)}>Delete</DropdownMenuItem>
+                              </DropdownMenuGroup>
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </TableCell>

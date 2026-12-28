@@ -4,9 +4,6 @@ import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Separator } from "@/components/ui/separator";
-import { canManageNamespace } from "@/lib/console-access";
-import { getConsoleIdentity } from "@/lib/console-identity";
-import { getSession } from "@/lib/session";
 import { gatewayGet } from "@/lib/gateway";
 import { SkillForm } from "../../skill-form";
 import type { Skill } from "../../skill-types";
@@ -21,14 +18,9 @@ export async function generateMetadata({ params }: { params: Promise<{ name: str
 export default async function EditSkillPage({ params }: { params: Promise<{ name: string }> }) {
   await connection();
   const { name } = await params;
-  const [skill, session, identity] = await Promise.all([
-    gatewayGet<Skill>(`skills/${encodeURIComponent(name)}`),
-    getSession(),
-    getConsoleIdentity(),
-  ]);
+  const skill = await gatewayGet<Skill>(`skills/${encodeURIComponent(name)}`);
   if (!skill) redirect("/login");
   if (!skill.id) notFound();
-  if (!canManageNamespace(identity ?? session.identity)) redirect(`/skills/${encodeURIComponent(skill.name)}`);
   const href = `/skills/${encodeURIComponent(skill.name)}`;
   const breadcrumb = (
     <Breadcrumb className="min-w-0">

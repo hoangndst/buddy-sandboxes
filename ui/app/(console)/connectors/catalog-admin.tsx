@@ -1,17 +1,39 @@
 "use client";
 
 import { useState } from "react";
-import { toast } from "@/components/ui/toast";
+import { OptionSelect } from "@/components/connector-controls";
+import { ConnectorIcon, connectorIconKeys } from "@/components/connector-icon";
+import { RulesEditor, ToolRulesEditor } from "@/components/connector-policy";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { connectorSend } from "@/lib/connector-client";
-import { authTypeLabel, catalogAuthTypes, kindLabel, slugPattern, type ConnectorCatalogItem } from "@/lib/connector-types";
+import { toast } from "@/components/ui/toast";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { connectorSend, errorMessage } from "@/lib/connector-client";
+import {
+  authTypeLabel,
+  catalogAuthTypes,
+  catalogKinds,
+  iconKeyPattern,
+  kindLabel,
+  ruleError,
+  shortSha,
+  slugPattern,
+  toolNameError,
+  type ConnectorCatalogItem,
+  type ConnectorRule,
+  type PluginImportResult,
+  type PluginSyncResult,
+  type ToolRule,
+} from "@/lib/connector-types";
 
 type CatalogDraft = {
   slug: string;
@@ -23,41 +45,33 @@ type CatalogDraft = {
   defaultUpstreamUrl: string;
   defaultHeaderName: string;
   defaultQueryParam: string;
+  iconKey: string;
   iconUrl: string;
+  suggestedRules: ConnectorRule[];
+  suggestedAllowedTools: ToolRule[];
   enabled: boolean;
 };
 
-const blankDraft: CatalogDraft = {
-  slug: "",
-  displayName: "",
-  description: "",
-  category: "general",
-  kind: "http",
-  defaultAuthType: "bearer",
-  defaultUpstreamUrl: "",
-  defaultHeaderName: "",
-  defaultQueryParam: "",
-  iconUrl: "",
-  enabled: true,
-};
-
-function draftFromItem(item: ConnectorCatalogItem): CatalogDraft {
+function draftFrom(item?: ConnectorCatalogItem): CatalogDraft {
   return {
-    slug: item.slug,
-    displayName: item.displayName,
-    description: item.description ?? "",
-    category: item.category,
-    kind: item.kind,
-    defaultAuthType: item.defaultAuthType,
-    defaultUpstreamUrl: item.defaultUpstreamUrl ?? "",
-    defaultHeaderName: item.defaultHeaderName ?? "",
-    defaultQueryParam: item.defaultQueryParam ?? "",
-    iconUrl: item.iconUrl ?? "",
-    enabled: item.enabled,
+    slug: item?.slug ?? "",
+    displayName: item?.displayName ?? "",
+    description: item?.description ?? "",
+    category: item?.category ?? "general",
+    kind: item?.kind ?? "mcp",
+    defaultAuthType: item?.defaultAuthType ?? "bearer",
+    defaultUpstreamUrl: item?.defaultUpstreamUrl ?? "",
+    defaultHeaderName: item?.defaultHeaderName ?? "",
+    defaultQueryParam: item?.defaultQueryParam ?? "",
+    iconKey: item?.iconKey ?? "",
+    iconUrl: item?.iconUrl ?? "",
+    suggestedRules: (item?.suggestedRules ?? []).map((rule) => ({ ...rule, methods: [...(rule.methods ?? [])] })),
+    suggestedAllowedTools: (item?.suggestedAllowedTools ?? []).map((rule) => ({ ...rule })),
+    enabled: item?.enabled ?? true,
   };
 }
 
-export function CatalogEditorDialog({
+export function CatalogEditorSheet({
   open,
   item,
   onOpenChange,
@@ -68,19 +82,23 @@ export function CatalogEditorDialog({
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
-  const [draft, setDraft] = useState<CatalogDraft>(item ? draftFromItem(item) : blankDraft);
+  const [draft, setDraft] = useState<CatalogDraft>(() => draftFrom(item));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  function reset(next?: ConnectorCatalogItem) {
-    setDraft(next ? draftFromItem(next) : blankDraft);
-    setError("");
-  }
+  const set = (patch: Partial<CatalogDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (!item && !slugPattern.test(draft.slug.trim())) {
-      setError("Use a lowercase slug with letters, numbers, and hyphens.");
+    const iconKey = draft.iconKey.trim();
+    const iconUrl = draft.iconUrl.trim();
+    const invalid =
+      (!item && !slugPattern.test(draft.slug.trim()) && "Use a lowercase slug with letters, numbers, and hyphens.") ||
+      (iconKey && !iconKeyPattern.test(iconKey) && "Icon key can use lowercase letters, numbers, hyphens, and underscores.") ||
+      (iconUrl && !iconUrl.startsWith("https://") && "Icon URL must use https://.") ||
+      draft.suggestedRules.map(ruleError).find(Boolean) ||
+      draft.suggestedAllowedTools.map((rule) => toolNameError(rule.name)).find(Boolean);
+    if (invalid) {
+      setError(invalid);
       return;
     }
     setBusy(true);
@@ -92,219 +110,314 @@ export function CatalogEditorDialog({
       kind: draft.kind,
       defaultAuthType: draft.defaultAuthType,
       defaultUpstreamUrl: draft.defaultUpstreamUrl.trim(),
-      defaultHeaderName: draft.defaultHeaderName.trim(),
-      defaultQueryParam: draft.defaultQueryParam.trim(),
-      iconUrl: draft.iconUrl.trim(),
+      defaultHeaderName: draft.defaultAuthType === "header" ? draft.defaultHeaderName.trim() : "",
+      defaultQueryParam: draft.defaultAuthType === "query" ? draft.defaultQueryParam.trim() : "",
+      iconKey,
+      iconUrl,
+      suggestedRules: draft.suggestedRules,
+      suggestedAllowedTools: draft.suggestedAllowedTools,
       enabled: draft.enabled,
     };
     try {
-      if (item) {
-        await connectorSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", body);
-        toast.add({ title: "Catalog template updated", type: "success" });
-      } else {
-        await connectorSend("admin/connector-catalog", "POST", { slug: draft.slug.trim(), ...body });
-        toast.add({ title: "Catalog template created", type: "success" });
-      }
+      if (item) await connectorSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", body);
+      else await connectorSend("admin/connector-catalog", "POST", { slug: draft.slug.trim(), ...body });
+      toast.add({
+        title: item ? "Catalog template updated" : "Catalog template created",
+        description: draft.enabled ? undefined : "Disabled templates are hidden from the catalog.",
+        type: "success",
+      });
       onSaved();
       onOpenChange(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { onOpenChange(next); if (next) reset(item); }}>
-      <DialogContent className="max-h-[min(90dvh,44rem)] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{item ? "Edit catalog template" : "Create catalog template"}</DialogTitle>
-          <DialogDescription>Templates store no secrets. Namespaces connect with their own credentials.</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={(event) => void save(event)}>
-          <FieldGroup>
-            {!item && (
-              <Field>
-                <FieldLabel htmlFor="catalog-slug">Slug</FieldLabel>
-                <Input id="catalog-slug" className="font-mono" value={draft.slug} onChange={(event) => setDraft({ ...draft, slug: event.target.value })} required />
+    <Sheet open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
+      <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
+        <SheetHeader className="border-b pr-12">
+          <SheetTitle>{item ? `Edit ${item.displayName}` : "Create catalog template"}</SheetTitle>
+          <SheetDescription>Catalog templates are visible to every namespace.</SheetDescription>
+        </SheetHeader>
+        <form onSubmit={(event) => void save(event)} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <FieldGroup>
+              <FieldSet>
+                <FieldLegend>Template</FieldLegend>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="catalog-name">Display name</FieldLabel>
+                    <Input id="catalog-name" value={draft.displayName} disabled={busy} required onChange={(event) => set({ displayName: event.target.value })} />
+                  </Field>
+                  <Field data-disabled={item ? true : undefined}>
+                    <FieldLabel htmlFor="catalog-slug">Slug</FieldLabel>
+                    <Input id="catalog-slug" className="font-mono" value={draft.slug} disabled={busy || Boolean(item)} required onChange={(event) => set({ slug: event.target.value })} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="catalog-kind">Kind</FieldLabel>
+                    <OptionSelect id="catalog-kind" value={draft.kind} disabled={busy} options={catalogKinds.map((value) => ({ value, label: kindLabel(value) }))} onChange={(kind) => set({ kind })} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="catalog-category">Category</FieldLabel>
+                    <Input id="catalog-category" value={draft.category} disabled={busy} onChange={(event) => set({ category: event.target.value })} />
+                  </Field>
+                </div>
+                <Field>
+                  <FieldLabel htmlFor="catalog-description">Description</FieldLabel>
+                  <Textarea id="catalog-description" value={draft.description} disabled={busy} onChange={(event) => set({ description: event.target.value })} />
+                </Field>
+              </FieldSet>
+              <Separator />
+              <FieldSet>
+                <FieldLegend>Icon</FieldLegend>
+                <div className="flex items-start gap-3">
+                  <ConnectorIcon iconKey={draft.iconKey} iconUrl={draft.iconUrl.trim()} size="lg" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-4">
+                    <Field>
+                      <FieldLabel htmlFor="catalog-icon-key">Icon key</FieldLabel>
+                      <Input id="catalog-icon-key" className="font-mono" list="catalog-icon-keys" value={draft.iconKey} disabled={busy} placeholder="github" onChange={(event) => set({ iconKey: event.target.value })} />
+                      <datalist id="catalog-icon-keys">{connectorIconKeys.map((key) => <option key={key} value={key} />)}</datalist>
+                      <FieldDescription>A bundled icon key is used before the icon URL.</FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="catalog-icon-url">Icon URL</FieldLabel>
+                      <Input id="catalog-icon-url" value={draft.iconUrl} disabled={busy} placeholder="https://example.com/icon.png" onChange={(event) => set({ iconUrl: event.target.value })} />
+                    </Field>
+                  </div>
+                </div>
+              </FieldSet>
+              <Separator />
+              <FieldSet>
+                <FieldLegend>Connection defaults</FieldLegend>
+                <Field>
+                  <FieldLabel htmlFor="catalog-url">Default upstream URL</FieldLabel>
+                  <Input id="catalog-url" className="font-mono" value={draft.defaultUpstreamUrl} disabled={busy} placeholder="https://mcp.example.com" onChange={(event) => set({ defaultUpstreamUrl: event.target.value })} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="catalog-auth">Default auth</FieldLabel>
+                  <OptionSelect id="catalog-auth" value={draft.defaultAuthType} disabled={busy} options={catalogAuthTypes.map((value) => ({ value, label: authTypeLabel(value) }))} onChange={(defaultAuthType) => set({ defaultAuthType })} />
+                </Field>
+                {draft.defaultAuthType === "header" && (
+                  <Field>
+                    <FieldLabel htmlFor="catalog-header">Default header name</FieldLabel>
+                    <Input id="catalog-header" className="font-mono" value={draft.defaultHeaderName} disabled={busy} onChange={(event) => set({ defaultHeaderName: event.target.value })} />
+                  </Field>
+                )}
+                {draft.defaultAuthType === "query" && (
+                  <Field>
+                    <FieldLabel htmlFor="catalog-query">Default query parameter</FieldLabel>
+                    <Input id="catalog-query" className="font-mono" value={draft.defaultQueryParam} disabled={busy} onChange={(event) => set({ defaultQueryParam: event.target.value })} />
+                  </Field>
+                )}
+              </FieldSet>
+              <Separator />
+              <FieldSet>
+                <FieldLegend>{draft.kind === "mcp" ? "Suggested tools" : "Suggested rules"}</FieldLegend>
+                <FieldDescription>Shown as suggestions. Admins choose whether to apply them.</FieldDescription>
+                {draft.kind === "mcp"
+                  ? <ToolRulesEditor rules={draft.suggestedAllowedTools} disabled={busy} onChange={(suggestedAllowedTools) => set({ suggestedAllowedTools })} />
+                  : <RulesEditor rules={draft.suggestedRules} disabled={busy} onChange={(suggestedRules) => set({ suggestedRules })} />}
+              </FieldSet>
+              <Separator />
+              <Field orientation="horizontal">
+                <FieldLabel htmlFor="catalog-enabled">Enabled</FieldLabel>
+                <Switch id="catalog-enabled" checked={draft.enabled} disabled={busy} onCheckedChange={(enabled) => set({ enabled })} />
               </Field>
-            )}
-            <Field>
-              <FieldLabel htmlFor="catalog-name">Display name</FieldLabel>
-              <Input id="catalog-name" value={draft.displayName} onChange={(event) => setDraft({ ...draft, displayName: event.target.value })} required />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="catalog-description">Description</FieldLabel>
-              <Textarea id="catalog-description" value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
-            </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="catalog-category">Category</FieldLabel>
-                <Input id="catalog-category" value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="catalog-kind">Kind</FieldLabel>
-                <Select items={{ http: "HTTP", mcp: "MCP" }} value={draft.kind} onValueChange={(next) => { if (next) setDraft({ ...draft, kind: next }); }}>
-                  <SelectTrigger id="catalog-kind" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="http">{kindLabel("http")}</SelectItem>
-                      <SelectItem value="mcp">{kindLabel("mcp")}</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
+              {!draft.enabled && <FieldDescription>Disabled templates are hidden from the catalog and cannot be reopened here.</FieldDescription>}
+            </FieldGroup>
+          </div>
+          <SheetFooter className="border-t">
+            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="submit" disabled={busy || !draft.displayName.trim() || !draft.slug.trim()}>
+                {busy && <Spinner data-icon="inline-start" />}
+                {item ? "Save template" : "Create template"}
+              </Button>
             </div>
-            <Field>
-              <FieldLabel htmlFor="catalog-auth">Default auth</FieldLabel>
-              <Select items={Object.fromEntries(catalogAuthTypes.map((value) => [value, authTypeLabel(value)]))} value={draft.defaultAuthType} onValueChange={(next) => { if (next) setDraft({ ...draft, defaultAuthType: next }); }}>
-                <SelectTrigger id="catalog-auth" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {catalogAuthTypes.map((value) => <SelectItem key={value} value={value}>{authTypeLabel(value)}</SelectItem>)}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="catalog-url">Default upstream URL</FieldLabel>
-              <Input id="catalog-url" value={draft.defaultUpstreamUrl} onChange={(event) => setDraft({ ...draft, defaultUpstreamUrl: event.target.value })} placeholder="https://api.example.com" />
-            </Field>
-            {draft.defaultAuthType === "header" && (
-              <Field>
-                <FieldLabel htmlFor="catalog-header">Default header name</FieldLabel>
-                <Input id="catalog-header" value={draft.defaultHeaderName} onChange={(event) => setDraft({ ...draft, defaultHeaderName: event.target.value })} />
-              </Field>
-            )}
-            {draft.defaultAuthType === "query" && (
-              <Field>
-                <FieldLabel htmlFor="catalog-query">Default query parameter</FieldLabel>
-                <Input id="catalog-query" value={draft.defaultQueryParam} onChange={(event) => setDraft({ ...draft, defaultQueryParam: event.target.value })} />
-              </Field>
-            )}
-            <Field>
-              <FieldLabel htmlFor="catalog-icon">Icon URL</FieldLabel>
-              <Input id="catalog-icon" value={draft.iconUrl} onChange={(event) => setDraft({ ...draft, iconUrl: event.target.value })} />
-            </Field>
-            <Field orientation="horizontal">
-              <FieldLabel htmlFor="catalog-enabled">Enabled</FieldLabel>
-              <Switch id="catalog-enabled" checked={draft.enabled} onCheckedChange={(enabled) => setDraft({ ...draft, enabled })} />
-            </Field>
-            {error && <FieldDescription className="text-destructive">{error}</FieldDescription>}
-          </FieldGroup>
-          <DialogFooter className="mt-4">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={busy || !draft.displayName.trim()}>
-              {busy && <Spinner data-icon="inline-start" />}
-              {item ? "Save template" : "Create template"}
-            </Button>
-          </DialogFooter>
+          </SheetFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </SheetContent>
+    </Sheet>
   );
 }
 
-export function CatalogImportDialog({
-  open,
-  onOpenChange,
-  onSaved,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSaved: () => void;
-}) {
+function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped?: string[] | null }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <p className="font-medium">Discovered skills ({skills?.length ?? 0})</p>
+        {skills?.length ? (
+          <div className="flex flex-wrap gap-1">{skills.map((skill) => <Badge key={skill} variant="outline" className="font-mono">{skill}</Badge>)}</div>
+        ) : <p className="text-muted-foreground">No skills were found in this plugin.</p>}
+      </div>
+      {skipped?.length ? (
+        <div className="flex flex-col gap-2">
+          <p className="font-medium">Skipped paths ({skipped.length})</p>
+          <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto border p-2 font-mono text-muted-foreground">
+            {skipped.map((path) => <li key={path} className="wrap-anywhere">{path}</li>)}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boolean; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
   const [slug, setSlug] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
+  const [pin, setPin] = useState<"ref" | "sha">("ref");
+  const [gitRef, setGitRef] = useState("main");
   const [commitSha, setCommitSha] = useState("");
-  const [gitRef, setGitRef] = useState("");
   const [category, setCategory] = useState("");
   const [subpath, setSubpath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [result, setResult] = useState<PluginImportResult>();
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const sha = commitSha.trim();
-    const ref = gitRef.trim();
-    if (!sha && !ref) {
-      setError("Enter a 40-character commit SHA or a branch or tag.");
-      return;
-    }
-    if (sha && !/^[0-9a-f]{40}$/.test(sha)) {
-      setError("Commit SHA must be 40 lowercase hex characters.");
-      return;
-    }
+    const sha = commitSha.trim().toLowerCase();
+    if (!slugPattern.test(slug.trim())) return setError("Use a lowercase slug with letters, numbers, and hyphens.");
+    if (pin === "sha" && !/^[0-9a-f]{40}$/.test(sha)) return setError("Commit SHA must be 40 hex characters.");
     setBusy(true);
     setError("");
     try {
-      await connectorSend("admin/connector-catalog/import", "POST", {
+      const body = await connectorSend<PluginImportResult>("admin/connector-catalog/import", "POST", {
         slug: slug.trim(),
         repoUrl: repoUrl.trim(),
-        ...(sha ? { commitSha: sha } : { ref }),
+        ...(pin === "sha" ? { commitSha: sha } : { ref: gitRef.trim() }),
         ...(category.trim() ? { category: category.trim() } : {}),
         ...(subpath.trim() ? { subpath: subpath.trim() } : {}),
       });
       toast.add({ title: "Plugin imported", type: "success" });
       onSaved();
-      onOpenChange(false);
-      setSlug("");
-      setRepoUrl("");
-      setCommitSha("");
-      setGitRef("");
-      setCategory("");
-      setSubpath("");
+      if (body) setResult(body);
+      else onOpenChange(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(90dvh,40rem)] overflow-y-auto sm:max-w-lg">
+    <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Import Git plugin</DialogTitle>
-          <DialogDescription>Pin an exact commit, or enter a branch or tag for the server to resolve.</DialogDescription>
+          <DialogTitle>{result ? `Imported ${result.item.displayName}` : "Import from Git"}</DialogTitle>
+          <DialogDescription>
+            {result ? `Pinned at ${shortSha(result.item.plugin?.commitSha) || "the resolved commit"}.` : "Create a catalog template from a plugin repository pinned to one commit."}
+          </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(event) => void save(event)}>
-          <FieldGroup>
+        {result ? (
+          <>
+            <PluginFindings skills={result.discoveredSkills} skipped={result.skippedPaths} />
+            <DialogFooter><Button onClick={() => onOpenChange(false)}>Done</Button></DialogFooter>
+          </>
+        ) : (
+          <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4">
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="import-slug">Slug</FieldLabel>
+                <Input id="import-slug" className="font-mono" value={slug} disabled={busy} required placeholder="vercel" onChange={(event) => setSlug(event.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="import-repo">Repository URL</FieldLabel>
+                <Input id="import-repo" value={repoUrl} disabled={busy} required placeholder="https://github.com/owner/plugin" onChange={(event) => setRepoUrl(event.target.value)} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="import-pin">Version</FieldLabel>
+                <ToggleGroup aria-label="Version source" variant="outline" size="sm" spacing={0} value={[pin]} onValueChange={(values) => { const next = values[0]; if (next === "ref" || next === "sha") setPin(next); }}>
+                  <ToggleGroupItem value="ref">Branch or tag</ToggleGroupItem>
+                  <ToggleGroupItem value="sha">Commit SHA</ToggleGroupItem>
+                </ToggleGroup>
+                {pin === "ref" ? (
+                  <Input id="import-pin" className="font-mono" value={gitRef} disabled={busy} required placeholder="main" onChange={(event) => setGitRef(event.target.value)} />
+                ) : (
+                  <Input id="import-pin" className="font-mono" value={commitSha} disabled={busy} required placeholder="40-character SHA" onChange={(event) => setCommitSha(event.target.value)} />
+                )}
+                {pin === "ref" && <FieldDescription>Resolved to an exact commit during import.</FieldDescription>}
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="import-subpath">Subpath (optional)</FieldLabel>
+                  <Input id="import-subpath" className="font-mono" value={subpath} disabled={busy} placeholder="plugins/app" onChange={(event) => setSubpath(event.target.value)} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="import-category">Category (optional)</FieldLabel>
+                  <Input id="import-category" value={category} disabled={busy} placeholder="cloud" onChange={(event) => setCategory(event.target.value)} />
+                </Field>
+              </div>
+              {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+            </FieldGroup>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="submit" disabled={busy || !slug.trim() || !repoUrl.trim()}>
+                {busy && <Spinner data-icon="inline-start" />}
+                Import plugin
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function CatalogSyncDialog({ item, onOpenChange, onSaved }: { item: ConnectorCatalogItem; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
+  const [gitRef, setGitRef] = useState("main");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<PluginSyncResult>();
+
+  async function sync(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const body = await connectorSend<PluginSyncResult>(`admin/connector-catalog/${encodeURIComponent(item.slug)}/sync`, "POST", gitRef.trim() ? { ref: gitRef.trim() } : {});
+      if (body) setResult(body);
+      onSaved();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{result ? (result.updated ? "Plugin synced" : "Plugin is up to date") : `Sync ${item.displayName}`}</DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {result
+              ? result.updated ? `Moved from ${shortSha(result.previousSha)} to ${shortSha(result.currentSha)}.` : `Still pinned at ${shortSha(result.currentSha)}.`
+              : item.plugin?.sourceRepo}
+          </DialogDescription>
+        </DialogHeader>
+        {result ? (
+          <>
+            {result.updated && <PluginFindings skills={result.discoveredSkills} skipped={result.skippedPaths} />}
+            <DialogFooter><Button onClick={() => onOpenChange(false)}>Done</Button></DialogFooter>
+          </>
+        ) : (
+          <form onSubmit={(event) => void sync(event)} className="flex flex-col gap-4">
             <Field>
-              <FieldLabel htmlFor="import-slug">Slug</FieldLabel>
-              <Input id="import-slug" className="font-mono" value={slug} onChange={(event) => setSlug(event.target.value)} required />
+              <FieldLabel htmlFor="sync-ref">Branch or tag</FieldLabel>
+              <Input id="sync-ref" className="font-mono" value={gitRef} disabled={busy} onChange={(event) => setGitRef(event.target.value)} />
             </Field>
-            <Field>
-              <FieldLabel htmlFor="import-repo">Repository URL</FieldLabel>
-              <Input id="import-repo" value={repoUrl} onChange={(event) => setRepoUrl(event.target.value)} placeholder="https://github.com/owner/plugin" required />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="import-sha">Commit SHA</FieldLabel>
-              <Input id="import-sha" className="font-mono" value={commitSha} onChange={(event) => setCommitSha(event.target.value)} placeholder="40-character SHA" />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="import-ref">Branch or tag</FieldLabel>
-              <Input id="import-ref" value={gitRef} onChange={(event) => setGitRef(event.target.value)} placeholder="main" />
-              <FieldDescription>Used only when commit SHA is empty.</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="import-category">Category</FieldLabel>
-              <Input id="import-category" value={category} onChange={(event) => setCategory(event.target.value)} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="import-subpath">Subpath</FieldLabel>
-              <Input id="import-subpath" value={subpath} onChange={(event) => setSubpath(event.target.value)} />
-            </Field>
-            {error && <FieldDescription className="text-destructive">{error}</FieldDescription>}
-          </FieldGroup>
-          <DialogFooter className="mt-4">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={busy || !slug.trim() || !repoUrl.trim()}>
-              {busy && <Spinner data-icon="inline-start" />}
-              Import plugin
-            </Button>
-          </DialogFooter>
-        </form>
+            {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="submit" disabled={busy}>{busy && <Spinner data-icon="inline-start" />}Sync plugin</Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

@@ -1,6 +1,8 @@
-export type ConnectorKind = "http" | "mcp";
+export type ConnectorKind = "http" | "mcp" | "git";
+export type CatalogKind = "http" | "mcp";
 export type ConnectorAuthType = "none" | "bearer" | "header" | "query" | "basic" | "path_token";
-export type CredentialAuthType = "bearer" | "header" | "query" | "basic" | "path_token";
+export type CredentialAuthType = "bearer" | "header" | "query" | "basic" | "path_token" | "oauth2";
+export type OAuthStatus = "pending" | "connected" | "expired" | "disconnected";
 export type RuleEffect = "allow" | "deny";
 export type BindingTargetType = "agent" | "task" | "sandbox" | "thread";
 export type AuditDecision = "allow" | "deny" | "error";
@@ -29,9 +31,10 @@ export type ConnectorCatalogItem = {
   slug: string;
   displayName: string;
   description?: string;
+  iconKey?: string;
   iconUrl?: string;
   category: string;
-  kind: ConnectorKind | string;
+  kind: CatalogKind | string;
   defaultUpstreamUrl?: string;
   defaultAuthType: ConnectorAuthType | string;
   defaultHeaderName?: string;
@@ -45,6 +48,21 @@ export type ConnectorCatalogItem = {
   updatedAt: string;
 };
 
+export type PluginImportResult = {
+  item: ConnectorCatalogItem;
+  discoveredSkills: string[] | null;
+  skippedPaths?: string[] | null;
+};
+
+export type PluginSyncResult = {
+  item: ConnectorCatalogItem;
+  updated: boolean;
+  previousSha?: string;
+  currentSha: string;
+  discoveredSkills?: string[] | null;
+  skippedPaths?: string[] | null;
+};
+
 export type ConnectorCredential = {
   id: string;
   namespace: string;
@@ -54,7 +72,12 @@ export type ConnectorCredential = {
   queryParam?: string;
   username?: string;
   keyVersion: number;
+  oauthStatus?: OAuthStatus | string;
+  oauthExpiresAt?: string;
+  oauthScope?: string;
   lastUsedAt?: string;
+  createdBy?: string;
+  updatedBy?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -65,6 +88,8 @@ export type Connector = {
   slug: string;
   displayName?: string;
   description?: string;
+  iconKey?: string;
+  iconUrl?: string;
   upstreamUrl: string;
   credentialId: string;
   catalogSlug?: string;
@@ -73,6 +98,8 @@ export type Connector = {
   allowedTools: ToolRule[] | null;
   enabled: boolean;
   rateLimitRps?: number;
+  createdBy?: string;
+  updatedBy?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -86,6 +113,7 @@ export type ConnectorBinding = {
   targetId: string;
   rules: ConnectorRule[] | null;
   allowedTools: ToolRule[] | null;
+  createdBy?: string;
   createdAt: string;
 };
 
@@ -116,16 +144,45 @@ export type DiscoveredTool = {
   };
 };
 
+export type StartOAuthRequest = {
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
+  returnTo?: string;
+};
+
+export type StartOAuthResponse = {
+  authorizationUrl: string;
+  state: string;
+  expiresAt: string;
+};
+
+export type ConnectorPolicy = {
+  rules: ConnectorRule[];
+  allowedTools: ToolRule[];
+};
+
 export const slugPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const iconKeyPattern = /^[a-z0-9_-]{1,64}$/;
 
 export const httpMethods = ["*", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 
-export const credentialAuthTypes: CredentialAuthType[] = ["bearer", "header", "query", "basic", "path_token"];
+export const connectorKinds: ConnectorKind[] = ["mcp", "http", "git"];
+export const catalogKinds: CatalogKind[] = ["mcp", "http"];
+
+export const staticAuthTypes: CredentialAuthType[] = ["bearer", "header", "query", "basic", "path_token"];
+export const credentialAuthTypes: CredentialAuthType[] = [...staticAuthTypes, "oauth2"];
 
 export const catalogAuthTypes: ConnectorAuthType[] = ["none", "bearer", "header", "query", "basic", "path_token"];
 
+export const bindingTargetTypes: BindingTargetType[] = ["agent", "thread", "task", "sandbox"];
+
 export function connectorLabel(connector: Pick<Connector, "displayName" | "slug">) {
   return connector.displayName?.trim() || connector.slug;
+}
+
+export function connectorHref(slug: string) {
+  return `/connectors/${encodeURIComponent(slug)}`;
 }
 
 export function authTypeLabel(authType: string) {
@@ -142,11 +199,148 @@ export function authTypeLabel(authType: string) {
       return "Basic";
     case "path_token":
       return "Path token";
+    case "oauth2":
+      return "OAuth 2.1";
     default:
       return authType;
   }
 }
 
 export function kindLabel(kind: string) {
-  return kind === "mcp" ? "MCP" : "HTTP";
+  if (kind === "mcp") return "MCP";
+  if (kind === "git") return "Git";
+  return "HTTP";
+}
+
+export function targetTypeLabel(type: string) {
+  switch (type) {
+    case "agent":
+      return "Agent";
+    case "thread":
+      return "Thread";
+    case "task":
+      return "Task";
+    case "sandbox":
+      return "Sandbox";
+    default:
+      return type;
+  }
+}
+
+export function shortSha(sha?: string) {
+  return sha ? sha.slice(0, 7) : "";
+}
+
+export function credentialDetail(credential: ConnectorCredential) {
+  if (credential.authType === "header") return credential.headerName ?? "";
+  if (credential.authType === "query") return credential.queryParam ?? "";
+  if (credential.authType === "basic") return credential.username ?? "";
+  return "";
+}
+
+export function upstreamError(raw: string, authType?: string) {
+  const value = raw.trim();
+  if (!value) return "Enter an upstream URL.";
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return "Enter a valid HTTPS URL.";
+  }
+  if (url.protocol !== "https:") return "Upstream URL must use https://.";
+  if (url.username || url.password) return "Upstream URL cannot include credentials.";
+  if (url.port && url.port !== "443") return "Upstream URL must use port 443.";
+  if (value.includes("?") || value.includes("#")) return "Upstream URL cannot include a query or fragment.";
+  const tokens = value.split("{token}").length - 1;
+  if (authType === "path_token" && tokens !== 1) return "Path token auth needs exactly one {token} in the upstream path.";
+  if (authType && authType !== "path_token" && tokens > 0) return "Remove {token} from the upstream URL or choose path token auth.";
+  return "";
+}
+
+export function ruleError(rule: ConnectorRule) {
+  if (!rule.methods?.length) return "Choose at least one method.";
+  if (!rule.pathPattern.startsWith("/")) return "Path must start with /.";
+  if (rule.effect !== "allow" && rule.effect !== "deny") return "Choose allow or deny.";
+  return "";
+}
+
+export function toolNameError(name: string) {
+  if (!name) return "Enter a tool name.";
+  if (/[\s\x00-\x20\x7f]/.test(name)) return "Tool names cannot contain spaces.";
+  const star = name.indexOf("*");
+  if (star >= 0 && star !== name.length - 1) return "A wildcard * is only allowed at the end.";
+  return "";
+}
+
+export function matchTool(pattern: string, name: string) {
+  if (pattern === "*") return true;
+  if (pattern.endsWith("*")) return name.startsWith(pattern.slice(0, -1));
+  return pattern === name;
+}
+
+export function toolAllowed(rules: ToolRule[], name: string) {
+  let allowed = false;
+  for (const rule of rules) {
+    if (!matchTool(rule.name, name)) continue;
+    if (rule.effect === "deny") return false;
+    if (rule.effect === "allow") allowed = true;
+  }
+  return allowed;
+}
+
+export function setToolAllowed(rules: ToolRule[], name: string, allow: boolean): ToolRule[] {
+  const rest = rules.filter((rule) => rule.name !== name);
+  if (allow) return toolAllowed(rest, name) ? rest : [...rest, { name, effect: "allow" }];
+  return toolAllowed(rest, name) ? [...rest, { name, effect: "deny" }] : rest;
+}
+
+export function policyOf(source: { kind?: string; rules?: ConnectorRule[] | null; allowedTools?: ToolRule[] | null }): ConnectorPolicy {
+  return {
+    rules: (source.rules ?? []).map((rule) => ({ ...rule, methods: [...(rule.methods ?? [])] })),
+    allowedTools: (source.allowedTools ?? []).map((rule) => ({ ...rule })),
+  };
+}
+
+export function allowCount(kind: string, policy: { rules?: ConnectorRule[] | null; allowedTools?: ToolRule[] | null }) {
+  const list: { effect: string }[] = kind === "mcp" ? policy.allowedTools ?? [] : policy.rules ?? [];
+  return list.filter((rule) => rule.effect === "allow").length;
+}
+
+export function policySummary(kind: string, policy: { rules?: ConnectorRule[] | null; allowedTools?: ToolRule[] | null }) {
+  const count = allowCount(kind, policy);
+  if (count === 0) return kind === "mcp" ? "No tools allowed" : "No requests allowed";
+  const noun = kind === "mcp" ? (count === 1 ? "tool rule" : "tool rules") : count === 1 ? "rule" : "rules";
+  return `${count} allow ${noun}`;
+}
+
+export function bindingPolicyBody(kind: string, policy: ConnectorPolicy) {
+  return kind === "mcp" ? { rules: [], allowedTools: policy.allowedTools } : { rules: policy.rules, allowedTools: [] };
+}
+
+// The gateway copies catalog suggestions into an empty create policy, so a
+// deny-all placeholder keeps a new connector closed until the admin opts in.
+export const denyAllRules: ConnectorRule[] = [{ methods: ["*"], pathPattern: "/**", effect: "deny" }];
+export const denyAllTools: ToolRule[] = [{ name: "*", effect: "deny" }];
+
+export function gitReadOnlyRules(repo: string): ConnectorRule[] {
+  const base = `/${repo.replace(/^\/+|\/+$/g, "")}`;
+  return [
+    { methods: ["GET"], pathPattern: `${base}/info/refs`, effect: "allow" },
+    { methods: ["POST"], pathPattern: `${base}/git-upload-pack`, effect: "allow" },
+  ];
+}
+
+export function oauthReasonMessage(reason?: string | null) {
+  switch (reason) {
+    case "access_denied":
+      return "Access was denied on the provider's authorization page.";
+    case "missing_code":
+      return "The provider did not return an authorization code.";
+    case "token_exchange_failed":
+      return "The provider rejected the token exchange.";
+    case "token_save_failed":
+      return "The OAuth token could not be saved.";
+    default:
+      return "The OAuth connection did not finish.";
+  }
 }

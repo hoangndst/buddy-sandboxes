@@ -37,10 +37,10 @@ export default async function NewConnectorPage({ searchParams }: { searchParams:
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
           <h1 className="text-3xl font-medium tracking-tight">{catalog ? "Connect app" : "Custom connector"}</h1>
-          <p className="text-sm text-muted-foreground">Create the namespace connector, then bind the agents that should use it.</p>
+          <p className="text-sm text-muted-foreground">{catalog ? "Set up this catalog app for your namespace." : "Connect an MCP server, HTTP API, or Git host."}</p>
         </header>
         <Separator />
-        <ConnectForm catalogSlug={catalog} namespace={namespace} />
+        <ConnectForm key={`${namespace}:${catalog ?? ""}`} catalogSlug={catalog} />
       </div>
     </ConsoleLayout>
   );

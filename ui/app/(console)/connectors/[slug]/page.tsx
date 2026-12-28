@@ -30,7 +30,7 @@ export default async function ConnectorDetailPage({ params }: { params: Promise<
   );
   return (
     <ConsoleLayout breadcrumb={breadcrumb}>
-      <ConnectorDetail slug={slug} namespace={namespace} canManageNamespace={canManageNamespace(currentIdentity)} />
+      <ConnectorDetail key={`${namespace}:${slug}`} slug={slug} namespace={namespace} canManageNamespace={canManageNamespace(currentIdentity)} />
     </ConsoleLayout>
   );
 }
