@@ -862,9 +862,15 @@ func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillM
 		prefix = sub + "/"
 	}
 	skillsPrefix := prefix + "skills/"
+	allPaths := make([]string, 0, len(allFiles))
+	for rel := range allFiles {
+		allPaths = append(allPaths, rel)
+	}
+	sort.Strings(allPaths)
 	skillDirs := make(map[string]string) // skillName -> full dir (with subpath prefix)
 	descs := make(map[string]string)
-	for rel, data := range allFiles {
+	for _, rel := range allPaths {
+		data := allFiles[rel]
 		if !strings.HasPrefix(rel, skillsPrefix) || path.Base(rel) != skillFileName {
 			continue
 		}

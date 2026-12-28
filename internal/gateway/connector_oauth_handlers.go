@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
@@ -87,19 +86,40 @@ func isAllowedOAuthUIOrigin(origin string, allowlist []string) bool {
 	if err != nil || (u.Scheme != httpScheme && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
-	normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	originScheme := strings.ToLower(u.Scheme)
+	originHost := strings.ToLower(u.Hostname())
+	originPort := u.Port()
+	normalized := originScheme + "://" + strings.ToLower(u.Host)
 	for _, pattern := range allowlist {
 		pattern = strings.ToLower(strings.TrimRight(strings.TrimSpace(pattern), "/"))
 		if normalized == pattern {
 			return true
 		}
 		if strings.Contains(pattern, "*") {
-			if matched, matchErr := path.Match(pattern, normalized); matchErr == nil && matched && !strings.Contains(pattern, "?") && !strings.Contains(pattern, "[") {
+			pu, pErr := url.Parse(pattern)
+			if pErr != nil || pu.Scheme != originScheme || pu.Port() != originPort || pu.Path != "" || pu.RawQuery != "" || pu.Fragment != "" {
+				continue
+			}
+			if matchSingleLabelWildcard(strings.ToLower(pu.Hostname()), originHost) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// matchSingleLabelWildcard matches a host pattern containing a single '*' against host,
+// requiring the wildcard capture to be non-empty and contain no '.' (single DNS label).
+func matchSingleLabelWildcard(patternHost, host string) bool {
+	prefix, suffix, ok := strings.Cut(patternHost, "*")
+	if !ok || strings.Contains(suffix, "*") {
+		return false
+	}
+	if !strings.HasPrefix(host, prefix) || !strings.HasSuffix(host, suffix) || len(host) <= len(prefix)+len(suffix) {
+		return false
+	}
+	captured := host[len(prefix) : len(host)-len(suffix)]
+	return !strings.Contains(captured, ".")
 }
 
 // SetOAuthClientOptions overrides the outbound SSRF-pinned HTTP client options (primarily for tests).

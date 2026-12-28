@@ -2946,9 +2946,6 @@ func packStagedSkillsTarGz(files []stagedSkillFile) ([]byte, error) {
 }
 
 func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerInstance, targetDir string, files []stagedSkillFile) error {
-	if len(files) == 0 {
-		return nil
-	}
 	if strings.TrimSpace(targetDir) != "" {
 		digest := computeStagedSkillsDigest(files)
 		var outBuf bytes.Buffer

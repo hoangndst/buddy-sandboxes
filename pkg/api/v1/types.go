@@ -1077,15 +1077,15 @@ type ListConnectorCatalogResponse struct {
 
 // UpsertConnectorCatalogRequest defines the payload to create a catalog template.
 type UpsertConnectorCatalogRequest struct {
-	Slug                        string                     `json:"slug"`
-	DisplayName                 string                     `json:"displayName"`
-	Description                 string                     `json:"description,omitempty"`
-	IconKey                     string                     `json:"iconKey,omitempty"`
-	IconURL                     string                     `json:"iconUrl,omitempty"`
-	Category                    string                     `json:"category,omitempty"`
-	Kind                        string                     `json:"kind"`
-	DefaultUpstreamURL          string                     `json:"defaultUpstreamUrl,omitempty"`
-	DefaultAuthType             string                     `json:"defaultAuthType,omitempty"`
+	Slug                  string                     `json:"slug"`
+	DisplayName           string                     `json:"displayName"`
+	Description           string                     `json:"description,omitempty"`
+	IconKey               string                     `json:"iconKey,omitempty"`
+	IconURL               string                     `json:"iconUrl,omitempty"`
+	Category              string                     `json:"category,omitempty"`
+	Kind                  string                     `json:"kind"`
+	DefaultUpstreamURL    string                     `json:"defaultUpstreamUrl,omitempty"`
+	DefaultAuthType       string                     `json:"defaultAuthType,omitempty"`
 	DefaultHeaderName     string                     `json:"defaultHeaderName,omitempty"`
 	DefaultQueryParam     string                     `json:"defaultQueryParam,omitempty"`
 	SuggestedRules        []CatalogConnectorRule     `json:"suggestedRules,omitempty"`
