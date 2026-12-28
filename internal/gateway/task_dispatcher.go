@@ -313,6 +313,18 @@ type resolvedConnectorBindings struct {
 	slugs        []string
 	catalogSlugs []string
 	entries      []ConnectorIndexEntry
+	digest       string
+}
+
+func computeConnectorsDigest(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	sorted := make([]string, len(parts))
+	copy(sorted, parts)
+	slices.Sort(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 func (d *TaskDispatcher) resolveConnectorBindings(
@@ -358,9 +370,20 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 	if err != nil {
 		return resolvedConnectorBindings{}, fmt.Errorf("list connectors for namespace %s: %w", namespace, err)
 	}
+	credsByID := make(map[string]connectors.Credential)
+	if cl, ok := cs.(interface {
+		ListCredentials(ctx context.Context, namespace string) ([]connectors.Credential, error)
+	}); ok {
+		if creds, cErr := cl.ListCredentials(ctx, namespace); cErr == nil {
+			for _, cr := range creds {
+				credsByID[cr.ID] = cr
+			}
+		}
+	}
 	var ids []string
 	var slugs []string
 	var catalogSlugs []string
+	var digestParts []string
 	seenCatalog := make(map[string]struct{})
 	var entries []ConnectorIndexEntry
 	baseURL := connectorGatewayURL()
@@ -371,6 +394,13 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 		if _, ok := boundConnIDs[c.ID]; ok {
 			ids = append(ids, c.ID)
 			slugs = append(slugs, c.Slug)
+			authType := ""
+			oauthStatus := ""
+			if cr, ok := credsByID[c.CredentialID]; ok {
+				authType = cr.AuthType
+				oauthStatus = cr.OAuthStatus
+			}
+			digestParts = append(digestParts, c.Slug+"|"+c.Kind+"|"+authType+"|"+oauthStatus)
 			if catSlug := strings.TrimSpace(c.CatalogSlug); catSlug != "" {
 				if _, exists := seenCatalog[catSlug]; !exists {
 					seenCatalog[catSlug] = struct{}{}
@@ -408,6 +438,7 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 		slugs:        slugs,
 		catalogSlugs: catalogSlugs,
 		entries:      entries,
+		digest:       computeConnectorsDigest(digestParts),
 	}, nil
 }
 
@@ -1993,6 +2024,15 @@ func (d *TaskDispatcher) executeHarness(ctx context.Context, task *store.Task, e
 	return d.executeHarnessWithResume(ctx, task, exec, profile, nil)
 }
 
+func (d *TaskDispatcher) populateConnectorsDigest(ctx context.Context, task *store.Task, agentID string, agent *agents.Agent) {
+	if task == nil || agent == nil || task.ThreadID == nil || *task.ThreadID == "" {
+		return
+	}
+	if resolved, rErr := d.resolveConnectorBindings(ctx, task.Namespace, agentID, task.ID, *task.ThreadID, ""); rErr == nil {
+		agent.ConnectorsDigest = resolved.digest
+	}
+}
+
 func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, resume *resumeSpec) (result store.ExecutionResult, retErr error) {
 	if profile == nil {
 		exitCode := 1
@@ -2053,6 +2093,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	}
 	planTask := applyResumeSpec(task, agent, resume)
 	planTask, scheduleTimezone := d.prepareScheduleRuntimeContext(ctx, task.Namespace, planTask, resume)
+	d.populateConnectorsDigest(ctx, task, profile.ID, agent)
 	plan, err := agents.PlanWithExecution(planTask, exec, agent, harness)
 	if err != nil {
 		exitCode := 1
