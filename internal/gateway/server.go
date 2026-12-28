@@ -312,6 +312,11 @@ func NewServer(cfg Config) *Server {
 		} else if os, ok := s.connectorStore.(ConnectorOAuthStore); ok {
 			s.connectorHandlers.SetOAuthStore(os)
 		}
+		if s.catalogHandlers != nil {
+			if cos, ok := s.connectorStore.(CatalogOAuthClientStore); ok {
+				s.catalogHandlers.SetOAuthClientStore(cos)
+			}
+		}
 		s.connectorHandlers.SetOAuthConfig(cfg.OAuthCallbackURL, cfg.OAuthUIRedirectURL)
 		s.connectorHandlers.SetOAuthUIRedirectAllowlist(cfg.OAuthUIRedirectAllowlist)
 	}

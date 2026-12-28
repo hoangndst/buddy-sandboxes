@@ -194,25 +194,10 @@ func (h *ConnectorHandlers) StartConnectorOAuthHandler(w http.ResponseWriter, r 
 		return
 	}
 
-	clientID := strings.TrimSpace(req.ClientID)
-	clientSecret := req.ClientSecret
-	if clientID == "" {
-		if discovery.RegistrationEndpoint == "" {
-			writeJSONError(w, http.StatusBadRequest, "clientId is required when authorization server does not support dynamic client registration")
-			return
-		}
-		reg, regErr := connectors.RegisterOAuthClient(r.Context(), discovery.RegistrationEndpoint, h.oauthCallbackURL, h.oauthClientOpts)
-		if regErr != nil {
-			writeJSONError(w, http.StatusBadGateway, "Dynamic client registration failed")
-			return
-		}
-		clientID = reg.ClientID
-		clientSecret = reg.ClientSecret
-	}
-
-	scope := strings.TrimSpace(req.Scope)
-	if scope == "" && len(discovery.ScopesSupported) > 0 {
-		scope = strings.Join(discovery.ScopesSupported, " ")
+	clientID, clientSecret, scope, statusCode, errMsg := h.resolveOAuthClientCredentials(r.Context(), req, conn.CatalogSlug, discovery)
+	if statusCode != 0 {
+		writeJSONError(w, statusCode, errMsg)
+		return
 	}
 
 	rawState, stateHash, err := connectors.GenerateOAuthState()
@@ -378,6 +363,47 @@ func (h *ConnectorHandlers) DisconnectConnectorOAuthHandler(w http.ResponseWrite
 	}
 	SetAuditResource(r.Context(), id, "oauth_disconnect")
 	writeJSON(w, http.StatusOK, DisconnectConnectorOAuthResponse{Status: connectors.OAuthStatusDisconnected})
+}
+
+func (h *ConnectorHandlers) resolveOAuthClientCredentials(
+	ctx context.Context,
+	req StartConnectorOAuthRequest,
+	catalogSlug string,
+	discovery *connectors.OAuthDiscoveryResult,
+) (string, string, string, int, string) {
+	clientID := strings.TrimSpace(req.ClientID)
+	clientSecret := req.ClientSecret
+	scope := strings.TrimSpace(req.Scope)
+	if clientID == "" && catalogSlug != "" {
+		if catOAuth, ok := h.oauthStore.(CatalogOAuthClientStore); ok {
+			defID, defSecret, defScope, defErr := catOAuth.GetCatalogOAuthClient(ctx, catalogSlug)
+			if defErr != nil {
+				return "", "", "", http.StatusInternalServerError, msgInternalServerError
+			}
+			if defID != "" {
+				clientID = defID
+				clientSecret = defSecret
+				if scope == "" && defScope != "" {
+					scope = defScope
+				}
+			}
+		}
+	}
+	if clientID == "" {
+		if discovery.RegistrationEndpoint == "" {
+			return "", "", "", http.StatusBadRequest, "clientId is required when authorization server does not support dynamic client registration"
+		}
+		reg, regErr := connectors.RegisterOAuthClient(ctx, discovery.RegistrationEndpoint, h.oauthCallbackURL, h.oauthClientOpts)
+		if regErr != nil {
+			return "", "", "", http.StatusBadGateway, "Dynamic client registration failed"
+		}
+		clientID = reg.ClientID
+		clientSecret = reg.ClientSecret
+	}
+	if scope == "" && len(discovery.ScopesSupported) > 0 {
+		scope = strings.Join(discovery.ScopesSupported, " ")
+	}
+	return clientID, clientSecret, scope, 0, ""
 }
 
 func (h *ConnectorHandlers) resolveOAuthReturnTo(r *http.Request, returnTo string) string {

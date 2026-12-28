@@ -14,33 +14,36 @@ import (
 
 // ConnectorCatalogEntry represents a platform-wide connector template (zero secrets).
 type ConnectorCatalogEntry struct {
-	ID                    string
-	Slug                  string
-	DisplayName           string
-	Description           string
-	IconKey               string
-	IconURL               string
-	Category              string
-	Kind                  string
-	DefaultUpstreamURL    string
-	DefaultAuthType       string
-	DefaultHeaderName     string
-	DefaultQueryParam     string
-	SuggestedRules        json.RawMessage
-	SuggestedAllowedTools json.RawMessage
-	PluginSourceRepo      string
-	PluginCommitSHA       string
-	PluginSubpath         string
-	PluginVersion         string
-	PluginETag            string
-	PluginArchiveSHA256   string
-	PluginImportedAt      *time.Time
-	Enabled               bool
-	BuiltIn               bool
-	CreatedBy             *string
-	UpdatedBy             *string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	ID                          string
+	Slug                        string
+	DisplayName                 string
+	Description                 string
+	IconKey                     string
+	IconURL                     string
+	Category                    string
+	Kind                        string
+	DefaultUpstreamURL          string
+	DefaultAuthType             string
+	DefaultHeaderName           string
+	DefaultQueryParam           string
+	DefaultOAuthClientID        string
+	DefaultOAuthScope           string
+	HasDefaultOAuthClientSecret bool
+	SuggestedRules              json.RawMessage
+	SuggestedAllowedTools       json.RawMessage
+	PluginSourceRepo            string
+	PluginCommitSHA             string
+	PluginSubpath               string
+	PluginVersion               string
+	PluginETag                  string
+	PluginArchiveSHA256         string
+	PluginImportedAt            *time.Time
+	Enabled                     bool
+	BuiltIn                     bool
+	CreatedBy                   *string
+	UpdatedBy                   *string
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
 }
 
 // ConnectorCatalogPatch holds partial updates to a connector catalog template.
@@ -55,6 +58,8 @@ type ConnectorCatalogPatch struct {
 	DefaultAuthType       *string
 	DefaultHeaderName     *string
 	DefaultQueryParam     *string
+	DefaultOAuthClientID  *string
+	DefaultOAuthScope     *string
 	SuggestedRules        json.RawMessage
 	SuggestedAllowedTools json.RawMessage
 	PluginSourceRepo      *string
@@ -75,6 +80,7 @@ const (
 	connectorCatalogColumns = `
 	id, slug, display_name, description, icon_key, icon_url, category, kind,
 	default_upstream_url, default_auth_type, default_header_name, default_query_param,
+	default_oauth_client_id, default_oauth_scope, (default_oauth_client_secret_ciphertext IS NOT NULL),
 	suggested_rules, suggested_allowed_tools,
 	plugin_source_repo, plugin_commit_sha, plugin_subpath, plugin_version,
 	plugin_etag, plugin_archive_sha256, plugin_imported_at,
@@ -86,6 +92,7 @@ func scanConnectorCatalog(row pgx.Row) (ConnectorCatalogEntry, error) {
 	err := row.Scan(
 		&e.ID, &e.Slug, &e.DisplayName, &e.Description, &e.IconKey, &e.IconURL, &e.Category, &e.Kind,
 		&e.DefaultUpstreamURL, &e.DefaultAuthType, &e.DefaultHeaderName, &e.DefaultQueryParam,
+		&e.DefaultOAuthClientID, &e.DefaultOAuthScope, &e.HasDefaultOAuthClientSecret,
 		&e.SuggestedRules, &e.SuggestedAllowedTools,
 		&e.PluginSourceRepo, &e.PluginCommitSHA, &e.PluginSubpath, &e.PluginVersion,
 		&e.PluginETag, &e.PluginArchiveSHA256, &e.PluginImportedAt,
@@ -323,6 +330,8 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 		    default_auth_type       = COALESCE($9, default_auth_type),
 		    default_header_name     = COALESCE($10, default_header_name),
 		    default_query_param     = COALESCE($11, default_query_param),
+		    default_oauth_client_id = COALESCE($23, default_oauth_client_id),
+		    default_oauth_scope     = COALESCE($24, default_oauth_scope),
 		    suggested_rules         = COALESCE($12::jsonb, suggested_rules),
 		    suggested_allowed_tools = COALESCE($13::jsonb, suggested_allowed_tools),
 		    plugin_source_repo      = COALESCE($14, plugin_source_repo),
@@ -344,6 +353,7 @@ func (p *Postgres) UpdateConnectorCatalog(ctx context.Context, slug string, patc
 		patch.PluginSourceRepo, commitSHA, patch.PluginSubpath, patch.PluginVersion,
 		patch.PluginETag, archiveSHA, patch.PluginImportedAt,
 		patch.Enabled, nullableUserID(patch.UpdatedBy),
+		patch.DefaultOAuthClientID, patch.DefaultOAuthScope,
 	)
 	updated, err := scanConnectorCatalog(row)
 	if err != nil {
