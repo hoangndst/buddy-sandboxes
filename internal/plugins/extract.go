@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -64,12 +65,16 @@ var (
 
 // PluginManifest represents the declarative metadata parsed from plugin.json.
 type PluginManifest struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description"`
-	Category    string `json:"category,omitempty"`
-	Icon        string `json:"icon,omitempty"`
-	IconURL     string `json:"iconUrl,omitempty"`
+	Schema      string   `json:"$schema,omitempty"`
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Description string   `json:"description"`
+	Category    string   `json:"category,omitempty"`
+	Homepage    string   `json:"homepage,omitempty"`
+	License     string   `json:"license,omitempty"`
+	Keywords    []string `json:"keywords,omitempty"`
+	Icon        string   `json:"icon,omitempty"`
+	IconURL     string   `json:"iconUrl,omitempty"`
 }
 
 // MCPServerDefinition holds sanitized declarative MCP endpoint settings extracted from mcp.json.
@@ -77,6 +82,7 @@ type PluginManifest struct {
 type MCPServerDefinition struct {
 	Name       string `json:"name"`
 	URL        string `json:"url"`
+	Transport  string `json:"transport,omitempty"`
 	AuthType   string `json:"authType,omitempty"`
 	HeaderName string `json:"headerName,omitempty"`
 }
@@ -301,12 +307,12 @@ func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error
 			continue
 		default:
 			cleanRaw, pErr := validateArchiveEntryPath(hdr.Name)
-			if pErr == nil && !isPluginFilePath(cleanRaw) {
-				if hdr.Typeflag == tar.TypeSymlink && isSafeRelativeLinkTarget(hdr.Linkname) {
+			if pErr == nil && !isPluginFilePath(cleanRaw) && hdr.Typeflag == tar.TypeSymlink {
+				if isSafeRelativeLinkTarget(hdr.Linkname) {
 					continue
 				}
 				if strings.Count(cleanRaw, "/") >= 2 {
-					// Ignore deep non-plugin symlinks/special entries in large monorepos.
+					// Ignore deep non-plugin symlinks in large monorepos; symlinks are never extracted.
 					continue
 				}
 			}
@@ -592,7 +598,8 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 			_, hasURL := obj["url"]
 			_, hasCmd := obj["command"]
 			_, hasArgs := obj["args"]
-			if hasURL || hasCmd || hasArgs {
+			_, hasType := obj["type"]
+			if hasURL || hasCmd || hasArgs || hasType {
 				entries[name] = obj
 			}
 		}
@@ -608,6 +615,12 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 	var skipped []string
 	for _, name := range names {
 		obj := entries[name]
+		transport, _ := obj["type"].(string)
+		transport = strings.ToLower(strings.TrimSpace(transport))
+		if transport == "stdio" {
+			skipped = append(skipped, "mcp:"+name+" (stdio skipped)")
+			continue
+		}
 		if _, hasCmd := obj["command"]; hasCmd {
 			skipped = append(skipped, "mcp:"+name+" (stdio skipped)")
 			continue
@@ -616,14 +629,24 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 			skipped = append(skipped, "mcp:"+name+" (stdio skipped)")
 			continue
 		}
+		switch transport {
+		case "", "http", "streamable-http", "sse":
+		default:
+			return nil, nil, fmt.Errorf("%w: server %q unsupported transport %q", ErrInvalidMCPConfig, name, transport)
+		}
 		rawURL, _ := obj["url"].(string)
 		rawURL = strings.TrimSpace(rawURL)
-		if !strings.HasPrefix(strings.ToLower(rawURL), "https://") {
-			return nil, nil, fmt.Errorf("%w: server %q url must start with https://", ErrInvalidMCPConfig, name)
+		if strings.Contains(rawURL, "${") {
+			skipped = append(skipped, "mcp:"+name+" (templated url skipped)")
+			continue
+		}
+		if err := validateRemoteMCPURL(rawURL); err != nil {
+			return nil, nil, fmt.Errorf("%w: server %q %v", ErrInvalidMCPConfig, name, err)
 		}
 		def := MCPServerDefinition{
-			Name: name,
-			URL:  rawURL,
+			Name:      name,
+			URL:       rawURL,
+			Transport: transport,
 		}
 		if hdrs, ok := obj["headers"].(map[string]any); ok && len(hdrs) > 0 {
 			hdrNames := make([]string, 0, len(hdrs))
@@ -671,36 +694,46 @@ func extractSkillDescription(data []byte) string {
 	return ""
 }
 
-// ReadSkillFilesFromArchive extracts SKILL.md and any references/* files for a single skill
-// from a verified plugin archive.
-func ReadSkillFilesFromArchive(archiveBytes []byte, subpath, skillName string) ([]SkillFile, error) {
-	sub, err := ValidateSubpath(subpath)
-	if err != nil {
-		return nil, err
+func validateRemoteMCPURL(rawURL string) error {
+	if rawURL == "" {
+		return errors.New("url is required")
 	}
+	for _, r := range rawURL {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("url contains control characters")
+		}
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("url must start with https://")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return errors.New("url host is required")
+	}
+	if u.User != nil {
+		return errors.New("url must not contain userinfo")
+	}
+	if u.Fragment != "" {
+		return errors.New("url must not contain a fragment")
+	}
+	return nil
+}
+
+// ReadSkillFilesFromArchive extracts SKILL.md and any references/* or reference/* files
+// for a single skill from a verified plugin archive.
+func ReadSkillFilesFromArchive(archiveBytes []byte, subpath, skillName string) ([]SkillFile, error) {
 	cleanName := path.Base(strings.TrimSpace(skillName))
 	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.ContainsAny(cleanName, `/\`) {
 		return nil, fmt.Errorf("invalid skill name %q", skillName)
 	}
-	allFiles, _, err := extractSafeFiles(archiveBytes)
+	_, filesBySkill, err := ReadAllSkillFilesFromArchive(archiveBytes, subpath)
 	if err != nil {
 		return nil, err
 	}
-	prefix := "skills/" + cleanName + "/"
-	if sub != "" {
-		prefix = sub + "/" + prefix
-	}
-	var out []SkillFile
-	for rel, data := range allFiles {
-		if !strings.HasPrefix(rel, prefix) {
-			continue
-		}
-		inner := strings.TrimPrefix(rel, prefix)
-		if inner == skillFileName || strings.HasPrefix(inner, "references/") {
-			out = append(out, SkillFile{RelPath: inner, Data: data})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
+	out := filesBySkill[cleanName]
 	if len(out) == 0 {
 		return nil, fmt.Errorf("skill %q not found in archive", cleanName)
 	}

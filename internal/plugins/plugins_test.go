@@ -655,4 +655,145 @@ func TestParsePluginArchiveNestedSkillsDirectory(t *testing.T) {
 	if len(meta) != 1 || len(filesBySkill["meeting-prep"]) != 2 {
 		t.Fatalf("unexpected nested files: meta=%+v files=%+v", meta, filesBySkill)
 	}
+	single, err := ReadSkillFilesFromArchive(tarball, "", "meeting-prep")
+	if err != nil {
+		t.Fatalf("ReadSkillFilesFromArchive nested skill: %v", err)
+	}
+	if len(single) != 2 {
+		t.Fatalf("expected 2 files from ReadSkillFilesFromArchive, got %+v", single)
+	}
+}
+
+func TestParsePluginArchiveAgentPluginsSpecFieldsAndTransports(t *testing.T) {
+	manifest := `{
+		"$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+		"name": "acme-tools",
+		"version": "1.2.0",
+		"description": "Portable tools plugin",
+		"homepage": "https://acme.example/plugin",
+		"repository": "https://github.com/acme/plugin",
+		"license": "Apache-2.0",
+		"keywords": ["acme", "mcp"]
+	}`
+	mcp := `{
+		"$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+		"mcpServers": {
+			"primary": {"type": "streamable-http", "url": "https://mcp.acme.example/mcp"},
+			"events": {"type": "sse", "url": "https://mcp.acme.example/sse"},
+			"local": {"type": "stdio"}
+		}
+	}`
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "acme/plugin.json", content: manifest},
+		{name: "acme/mcp.json", content: mcp},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if parsed.Manifest.Schema != "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json" ||
+		parsed.Manifest.License != "Apache-2.0" ||
+		parsed.Manifest.Homepage != "https://acme.example/plugin" ||
+		len(parsed.Manifest.Keywords) != 2 {
+		t.Fatalf("unexpected manifest metadata: %+v", parsed.Manifest)
+	}
+	if len(parsed.MCPServers) != 2 {
+		t.Fatalf("expected 2 remote MCP servers, got %+v", parsed.MCPServers)
+	}
+	if parsed.MCPServers[0].Name != "events" || parsed.MCPServers[0].Transport != "sse" {
+		t.Fatalf("unexpected events server: %+v", parsed.MCPServers[0])
+	}
+	if parsed.MCPServers[1].Name != "primary" || parsed.MCPServers[1].Transport != "streamable-http" {
+		t.Fatalf("unexpected primary server: %+v", parsed.MCPServers[1])
+	}
+	if len(parsed.SkippedPaths) != 1 || !strings.Contains(parsed.SkippedPaths[0], "local") {
+		t.Fatalf("expected stdio server to be skipped, got %+v", parsed.SkippedPaths)
+	}
+}
+
+func TestParsePluginArchiveRejectsUnsupportedMCPTransport(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "acme/plugin.json", content: `{"name":"acme"}`},
+		{name: "acme/mcp.json", content: `{"mcpServers":{"bad":{"type":"websocket","url":"https://mcp.acme.example/ws"}}}`},
+	})
+	if _, err := ParsePluginArchive(tarball, ""); !errors.Is(err, ErrInvalidMCPConfig) {
+		t.Fatalf("expected ErrInvalidMCPConfig for unsupported transport, got %v", err)
+	}
+}
+
+func TestParsePluginArchiveMCPURLValidationAndTemplatedSkip(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+	}{
+		{name: "userinfo", url: "https://user:pass@mcp.acme.example/mcp"},
+		{name: "empty-host", url: "https:///mcp"},
+		{name: "fragment", url: "https://mcp.acme.example/mcp#frag"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarball := buildTestTarGz(t, []struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{
+				{name: "acme/plugin.json", content: `{"name":"acme"}`},
+				{name: "acme/mcp.json", content: fmt.Sprintf(`{"mcpServers":{"bad":{"type":"streamable-http","url":%q}}}`, tc.url)},
+			})
+			if _, err := ParsePluginArchive(tarball, ""); !errors.Is(err, ErrInvalidMCPConfig) {
+				t.Fatalf("expected ErrInvalidMCPConfig for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	templated := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "dd/plugin.json", content: `{"name":"datadog","repository":{"type":"git","url":"https://github.com/datadog/plugin"}}`},
+		{name: "dd/mcp.json", content: `{"mcpServers":{"datadog":{"type":"streamable-http","url":"https://${DD_MCP_DOMAIN}/v1/mcp"}}}`},
+	})
+	parsed, err := ParsePluginArchive(templated, "")
+	if err != nil {
+		t.Fatalf("expected templated mcp url and object repository to succeed, got %v", err)
+	}
+	if len(parsed.MCPServers) != 0 {
+		t.Fatalf("expected templated url not to enter MCPServers, got %+v", parsed.MCPServers)
+	}
+	if len(parsed.SkippedPaths) != 1 || !strings.Contains(parsed.SkippedPaths[0], "templated url skipped") {
+		t.Fatalf("expected templated url skipped path, got %+v", parsed.SkippedPaths)
+	}
+}
+
+func TestParsePluginArchiveRejectsDeepHardlink(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "repo/a/b/c/evil", typeflag: tar.TypeLink, linkname: "other"},
+		{name: "repo/plugin.json", content: `{"name":"repo"}`},
+	})
+	if _, err := ParsePluginArchive(tarball, ""); !errors.Is(err, ErrUnsafeArchiveEntry) {
+		t.Fatalf("expected ErrUnsafeArchiveEntry for deep hardlink, got %v", err)
+	}
 }
