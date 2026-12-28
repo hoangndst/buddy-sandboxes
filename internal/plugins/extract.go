@@ -274,6 +274,9 @@ func isMCPConfigFileName(rel string) bool {
 }
 
 func isPluginFilePath(rel string) bool {
+	if path.Base(rel) == ".gitmodules" {
+		return true
+	}
 	for _, p := range pluginManifestPaths {
 		if rel == p || strings.HasSuffix(rel, "/"+p) {
 			return true
@@ -283,6 +286,22 @@ func isPluginFilePath(rel string) bool {
 		return true
 	}
 	return isPluginSkillContentPath(rel)
+}
+
+func isUnderSubpathCandidate(cleanPath, sub string) bool {
+	if sub == "" {
+		return true
+	}
+	if cleanPath == sub || strings.HasPrefix(cleanPath, sub+"/") {
+		return true
+	}
+	if idx := strings.IndexByte(cleanPath, '/'); idx >= 0 {
+		rest := cleanPath[idx+1:]
+		if rest == sub || strings.HasPrefix(rest, sub+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func findFirstMatchingFile(files map[string][]byte, candidates []string) ([]byte, string, bool) {
@@ -331,6 +350,20 @@ func detectSingleTopDir(entries []rawArchiveEntry) (string, bool) {
 	return topPrefix, allShareTop
 }
 
+func detectSingleTopDirForSubpath(entries []rawArchiveEntry, sub string) (string, bool) {
+	topPrefix, ok := detectSingleTopDir(entries)
+	if !ok || sub == "" {
+		return topPrefix, ok
+	}
+	wantPrefix := topPrefix + "/" + sub
+	for _, e := range entries {
+		if e.cleanPath == wantPrefix || strings.HasPrefix(e.cleanPath, wantPrefix+"/") {
+			return topPrefix, true
+		}
+	}
+	return "", false
+}
+
 // extractSafeFiles reads and validates a gzipped tarball, filtering non-plugin files before
 // applying MaxFiles/MaxFileBytes/MaxUncompressedBytes while still bounding total scanned stream
 // bytes and tar headers against zip bombs.
@@ -338,10 +371,10 @@ func extractSafeFiles(archiveBytes []byte) (map[string][]byte, []string, error) 
 	if int64(len(archiveBytes)) > MaxCompressedBytes {
 		return nil, nil, ErrArchiveTooLarge
 	}
-	return extractSafeFilesFromReader(bytes.NewReader(archiveBytes))
+	return extractSafeFilesFromReader(bytes.NewReader(archiveBytes), "")
 }
 
-func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error) {
+func extractSafeFilesFromReader(r io.Reader, subpath string) (map[string][]byte, []string, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open gzip archive: %w", err)
@@ -375,7 +408,7 @@ func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error
 			continue
 		default:
 			cleanRaw, pErr := validateArchiveEntryPath(hdr.Name)
-			if pErr == nil && !isPluginFilePath(cleanRaw) && hdr.Typeflag == tar.TypeSymlink {
+			if pErr == nil && (!isUnderSubpathCandidate(cleanRaw, subpath) || !isPluginFilePath(cleanRaw)) && hdr.Typeflag == tar.TypeSymlink {
 				if isSafeRelativeLinkTarget(hdr.Linkname) {
 					continue
 				}
@@ -401,7 +434,14 @@ func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error
 
 		isDir := hdr.Typeflag == tar.TypeDir
 		if isDir {
+			if subpath != "" && !isUnderSubpathCandidate(cleanPath, subpath) {
+				continue
+			}
 			entries = append(entries, rawArchiveEntry{cleanPath: cleanPath, isDir: true, mode: hdr.Mode})
+			continue
+		}
+		// Skip files outside the normalized subpath before applying count/size limits.
+		if subpath != "" && !isUnderSubpathCandidate(cleanPath, subpath) {
 			continue
 		}
 		// Skip non-plugin files before applying plugin file count/size limits,
@@ -430,14 +470,14 @@ func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error
 		entries = append(entries, rawArchiveEntry{cleanPath: cleanPath, isDir: false, mode: hdr.Mode, data: data})
 	}
 
-	return collectSafePluginFiles(entries)
+	return collectSafePluginFiles(entries, subpath)
 }
 
-func collectSafePluginFiles(entries []rawArchiveEntry) (map[string][]byte, []string, error) {
+func collectSafePluginFiles(entries []rawArchiveEntry, subpath string) (map[string][]byte, []string, error) {
 	files := make(map[string][]byte)
 	seenPaths := make(map[string]struct{})
 	var skipped []string
-	topPrefix, allShareTop := detectSingleTopDir(entries)
+	topPrefix, allShareTop := detectSingleTopDirForSubpath(entries, subpath)
 
 	for _, e := range entries {
 		rel := e.cleanPath
@@ -448,6 +488,9 @@ func collectSafePluginFiles(entries []rawArchiveEntry) (map[string][]byte, []str
 			rel = strings.TrimPrefix(rel, topPrefix+"/")
 		}
 		if rel == "" || rel == "." {
+			continue
+		}
+		if subpath != "" && rel != subpath && !strings.HasPrefix(rel, subpath+"/") {
 			continue
 		}
 		if _, dup := seenPaths[rel]; dup {
@@ -482,7 +525,17 @@ func collectSafePluginFiles(entries []rawArchiveEntry) (map[string][]byte, []str
 // plugin files (manifest, mcp config, skills/**), and deterministically re-packs them into a
 // compact gzipped tarball whose SHA-256 is stable across cold re-fetches.
 func StreamFilterAndRepackPluginArchive(r io.Reader) ([]byte, error) {
-	files, _, err := extractSafeFilesFromReader(r)
+	return StreamFilterAndRepackPluginArchiveWithSubpath(r, "")
+}
+
+// StreamFilterAndRepackPluginArchiveWithSubpath streams a raw repository tarball and skips
+// files outside the normalized subpath before applying MaxFiles and MaxUncompressedBytes.
+func StreamFilterAndRepackPluginArchiveWithSubpath(r io.Reader, subpath string) ([]byte, error) {
+	sub, err := ValidateSubpath(subpath)
+	if err != nil {
+		return nil, err
+	}
+	files, _, err := extractSafeFilesFromReader(r, sub)
 	if err != nil {
 		return nil, err
 	}

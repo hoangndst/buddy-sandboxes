@@ -1220,3 +1220,277 @@ func TestResolveManifestIconURL(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamFilterAndRepackWithSubpathSkipsOverMaxFiles(t *testing.T) {
+	entries := make([]struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}, 0, MaxFiles+110)
+
+	// Add >2048 plugin-like files outside the target subpath (simulating a monorepo).
+	for i := 0; i < MaxFiles+100; i++ {
+		entries = append(entries, struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{
+			name:    fmt.Sprintf("mono-sha/plugins/other-%04d/skills/s/SKILL.md", i),
+			content: "---\ndescription: unrelated\n---\n",
+		})
+	}
+	entries = append(entries,
+		struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{name: "mono-sha/plugins/target/plugin.json", content: `{"name":"target","version":"1.0.0"}`},
+		struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{name: "mono-sha/plugins/target/skills/hello/SKILL.md", content: "---\ndescription: Target skill\n---\n# Hello\n"},
+	)
+
+	raw := buildTestTarGz(t, entries)
+	if _, err := StreamFilterAndRepackPluginArchive(bytes.NewReader(raw)); !errors.Is(err, ErrArchiveLimitExceeded) {
+		t.Fatalf("expected unscoped filter to exceed MaxFiles, got %v", err)
+	}
+
+	repacked, err := StreamFilterAndRepackPluginArchiveWithSubpath(bytes.NewReader(raw), "plugins/target")
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackPluginArchiveWithSubpath: %v", err)
+	}
+	parsed, err := ParsePluginArchive(repacked, "plugins/target")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if parsed.Manifest.Name != "target" || len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "hello" {
+		t.Fatalf("unexpected parsed result: %+v", parsed)
+	}
+
+	if _, err := StreamFilterAndRepackPluginArchiveWithSubpath(bytes.NewReader(raw), "../escape"); !errors.Is(err, ErrInvalidSubpath) {
+		t.Fatalf("expected ErrInvalidSubpath, got %v", err)
+	}
+}
+
+func TestDiscoverMarketplacePluginsVariantsAndFallback(t *testing.T) {
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	repoURL := "https://github.com/acme/marketplace"
+	allowed := []string{"github.com", "gitlab.com"}
+
+	t.Run("marketplace json source variants", func(t *testing.T) {
+		manifest := `{
+			"plugins": [
+				{
+					"name": "gdrive",
+					"displayName": "Google Drive",
+					"description": "Drive integration",
+					"category": "productivity",
+					"source": "./third_party/google-drive",
+					"icon": "./assets/icon.svg"
+				},
+				{
+					"name": "slack",
+					"source": {"path": "plugins/slack"},
+					"logo": "logo.png"
+				},
+				{
+					"name": "ext",
+					"source": {"repo": "https://github.com/other/ext-plugin", "ref": "v1.2.0", "path": "pkg"},
+					"iconUrl": "https://cdn.example.com/ext.svg"
+				},
+				{
+					"name": "shorthand",
+					"source": {"repo": "other/short-plugin"}
+				}
+			]
+		}`
+		tarball := buildTestTarGz(t, []struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{
+			{name: "mkt-sha/.cursor-plugin/marketplace.json", content: manifest},
+		})
+		got, err := DiscoverMarketplacePlugins(tarball, repoURL, sha, allowed)
+		if err != nil {
+			t.Fatalf("DiscoverMarketplacePlugins: %v", err)
+		}
+		if len(got) != 4 {
+			t.Fatalf("expected 4 plugins, got %d: %+v", len(got), got)
+		}
+		if got[0].Slug != "gdrive" || got[0].Subpath != "third_party/google-drive" || got[0].SourceRepo != repoURL ||
+			got[0].IconURL != "https://raw.githubusercontent.com/acme/marketplace/"+sha+"/third_party/google-drive/assets/icon.svg" {
+			t.Fatalf("unexpected plugin[0]: %+v", got[0])
+		}
+		if got[1].Slug != "slack" || got[1].Subpath != "plugins/slack" ||
+			got[1].IconURL != "https://raw.githubusercontent.com/acme/marketplace/"+sha+"/plugins/slack/logo.png" {
+			t.Fatalf("unexpected plugin[1]: %+v", got[1])
+		}
+		if got[2].Slug != "ext" || got[2].SourceRepo != "https://github.com/other/ext-plugin" || got[2].Ref != "v1.2.0" ||
+			got[2].Subpath != "pkg" || got[2].IconURL != "https://cdn.example.com/ext.svg" {
+			t.Fatalf("unexpected plugin[2]: %+v", got[2])
+		}
+		if got[3].Slug != "shorthand" || got[3].SourceRepo != "https://github.com/other/short-plugin" {
+			t.Fatalf("unexpected plugin[3]: %+v", got[3])
+		}
+	})
+
+	t.Run("rejects disallowed external repo host", func(t *testing.T) {
+		tarball := buildTestTarGz(t, []struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{
+			{name: "mkt-sha/marketplace.json", content: `{"plugins":[{"name":"evil","source":{"repo":"https://evil.example/a/b"}}]}`},
+		})
+		if _, err := DiscoverMarketplacePlugins(tarball, repoURL, sha, allowed); !errors.Is(err, ErrHostNotAllowed) {
+			t.Fatalf("expected ErrHostNotAllowed, got %v", err)
+		}
+	})
+
+	t.Run("fallback to plugin.json scan", func(t *testing.T) {
+		tarball := buildTestTarGz(t, []struct {
+			name     string
+			content  string
+			typeflag byte
+			mode     int64
+			linkname string
+		}{
+			{name: "mono-sha/plugins/alpha/.claude-plugin/plugin.json", content: `{"name":"alpha","displayName":"Alpha","description":"A","icon":"./a.svg"}`},
+			{name: "mono-sha/plugins/beta/plugin.json", content: `{"name":"beta","category":"ops"}`},
+		})
+		got, err := DiscoverMarketplacePlugins(tarball, repoURL, sha, allowed)
+		if err != nil {
+			t.Fatalf("DiscoverMarketplacePlugins fallback: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("expected 2 plugins, got %+v", got)
+		}
+		if got[0].Slug != "alpha" || got[0].Subpath != "plugins/alpha" ||
+			got[0].IconURL != "https://raw.githubusercontent.com/acme/marketplace/"+sha+"/plugins/alpha/a.svg" {
+			t.Fatalf("unexpected alpha: %+v", got[0])
+		}
+		if got[1].Slug != "beta" || got[1].Subpath != "plugins/beta" || got[1].Category != "ops" {
+			t.Fatalf("unexpected beta: %+v", got[1])
+		}
+	})
+}
+
+type rewriteRoundTripper struct {
+	base   http.RoundTripper
+	target string
+}
+
+func (rt rewriteRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = "https"
+	clone.URL.Host = rt.target
+	return rt.base.RoundTrip(clone)
+}
+
+func TestParseGitmodulesAndResolveSubmodules(t *testing.T) {
+	allowed := []string{"api.github.com", "github.com", "codeload.github.com"}
+	parentSHA := "1111111111111111111111111111111111111111"
+	subSHA := "2222222222222222222222222222222222222222"
+
+	gitmodules := []byte(`
+# comment
+[submodule "third_party/helper"]
+	path = third_party/helper
+	url = https://github.com/acme/helper.git
+`)
+	refs, err := ParseGitmodules(gitmodules, allowed)
+	if err != nil {
+		t.Fatalf("ParseGitmodules: %v", err)
+	}
+	if len(refs) != 1 || refs[0].Path != "third_party/helper" || refs[0].RepoURL != "https://github.com/acme/helper.git" {
+		t.Fatalf("unexpected refs: %+v", refs)
+	}
+
+	if _, err := ParseGitmodules([]byte("[submodule \"bad\"]\npath = ../evil\nurl = https://github.com/acme/x\n"), allowed); !errors.Is(err, ErrInvalidSubpath) {
+		t.Fatalf("expected ErrInvalidSubpath, got %v", err)
+	}
+	if _, err := ParseGitmodules([]byte("[submodule \"bad\"]\npath = ok\nurl = https://evil.example/a/b\n"), allowed); !errors.Is(err, ErrHostNotAllowed) {
+		t.Fatalf("expected ErrHostNotAllowed, got %v", err)
+	}
+
+	subTarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "helper-sha/plugin.json", content: `{"name":"helper","version":"1.0.0"}`},
+		{name: "helper-sha/skills/help/SKILL.md", content: "---\ndescription: Helper skill\n---\n# Help\n"},
+		{name: "helper-sha/.gitmodules", content: "[submodule \"nested\"]\npath = nested\nurl = https://github.com/acme/nested\n"},
+	})
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/parent/contents/third_party/helper":
+			if r.URL.Query().Get("ref") != parentSHA {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"type":"submodule","sha":%q}`, subSHA)
+		case "/repos/acme/helper/tarball/" + subSHA:
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(subTarball)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := srv.Client()
+	client.Transport = rewriteRoundTripper{
+		base:   srv.Client().Transport,
+		target: strings.TrimPrefix(srv.URL, "https://"),
+	}
+
+	archiveFiles := map[string][]byte{
+		"plugin.json": []byte(`{"name":"parent","version":"1.0.0"}`),
+		".gitmodules": gitmodules,
+	}
+	opts := FetchOptions{AllowedHosts: allowed}
+	merged, resolved, err := resolveAndFetchSubmodulesWithClient(context.Background(), client, "https://github.com/acme/parent", parentSHA, archiveFiles, opts)
+	if err != nil {
+		t.Fatalf("resolveAndFetchSubmodulesWithClient: %v", err)
+	}
+	if len(resolved) != 1 || resolved[0].CommitSHA != subSHA {
+		t.Fatalf("unexpected resolved refs: %+v", resolved)
+	}
+	if _, ok := merged["third_party/helper/plugin.json"]; !ok {
+		t.Fatalf("expected mounted submodule plugin.json, got keys %v", merged)
+	}
+	if _, ok := merged["third_party/helper/skills/help/SKILL.md"]; !ok {
+		t.Fatalf("expected mounted submodule SKILL.md")
+	}
+	if _, ok := merged["third_party/helper/.gitmodules"]; ok {
+		t.Fatalf("expected nested .gitmodules to be excluded for depth 1")
+	}
+
+	// Non-GitHub parent host fails softly and preserves original archiveFiles.
+	untouched, res2, err := ResolveAndFetchSubmodules(context.Background(), "https://gitlab.com/acme/parent", parentSHA, archiveFiles, FetchOptions{AllowedHosts: []string{"gitlab.com"}})
+	if err == nil {
+		t.Fatal("expected wrapped error for non-GitHub host")
+	}
+	if len(res2) != 0 || len(untouched) != len(archiveFiles) {
+		t.Fatalf("expected untouched archiveFiles on soft failure, got %d files and %d resolved", len(untouched), len(res2))
+	}
+}
