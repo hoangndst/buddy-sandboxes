@@ -582,6 +582,20 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 		entries["default"] = raw
 	} else if _, hasArgs := raw["args"]; hasArgs {
 		entries["default"] = raw
+	} else {
+		// Support flat map format used by some plugins: { "<name>": { "type": "http", "url": "https://..." } }.
+		for name, v := range raw {
+			obj, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			_, hasURL := obj["url"]
+			_, hasCmd := obj["command"]
+			_, hasArgs := obj["args"]
+			if hasURL || hasCmd || hasArgs {
+				entries[name] = obj
+			}
+		}
 	}
 
 	names := make([]string, 0, len(entries))

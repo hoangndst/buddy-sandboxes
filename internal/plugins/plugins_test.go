@@ -608,3 +608,23 @@ func TestParsePluginArchiveSkipsSafeNonPluginRootSymlink(t *testing.T) {
 		t.Fatalf("unexpected discovered skills: %+v", parsed.DiscoveredSkills)
 	}
 }
+
+func TestParsePluginArchiveFlatMCPMap(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "notion-sha/.cursor-plugin/plugin.json", content: `{"name":"notion-workspace","version":"0.1.1"}`},
+		{name: "notion-sha/mcp.json", content: `{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"}}`},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("expected flat mcp.json map to parse, got %v", err)
+	}
+	if len(parsed.MCPServers) != 1 || parsed.MCPServers[0].Name != "notion" || parsed.MCPServers[0].URL != "https://mcp.notion.com/mcp" {
+		t.Fatalf("unexpected MCP servers: %+v", parsed.MCPServers)
+	}
+}
