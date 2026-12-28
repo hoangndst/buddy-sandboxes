@@ -1064,3 +1064,159 @@ func TestExtractSkillDescription_BlockScalars(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePluginManifestMetadataAndAuthor(t *testing.T) {
+	t.Run("author object and metadata fields", func(t *testing.T) {
+		raw := `{
+			"name": "acme-plugin",
+			"displayName": " Acme Plugin ",
+			"version": "1.2.0",
+			"description": "Demo",
+			"author": { "name": " Acme Corp ", "email": "ops@acme.example", "url": "https://acme.example" },
+			"homepage": "https://acme.example/plugin",
+			"license": " Apache-2.0 "
+		}`
+		manifest, _, ok, err := parseManifestFromScoped(map[string][]byte{"plugin.json": []byte(raw)})
+		if err != nil || !ok {
+			t.Fatalf("parseManifestFromScoped failed: ok=%v err=%v", ok, err)
+		}
+		if manifest.DisplayName != "Acme Plugin" {
+			t.Fatalf("displayName = %q, want %q", manifest.DisplayName, "Acme Plugin")
+		}
+		if manifest.Author == nil || manifest.Author.Name != "Acme Corp" || manifest.Author.Email != "ops@acme.example" || manifest.Author.URL != "https://acme.example" {
+			t.Fatalf("unexpected author: %+v", manifest.Author)
+		}
+		if manifest.Homepage != "https://acme.example/plugin" {
+			t.Fatalf("homepage = %q", manifest.Homepage)
+		}
+		if manifest.License != "Apache-2.0" {
+			t.Fatalf("license = %q", manifest.License)
+		}
+	})
+
+	t.Run("author plain string", func(t *testing.T) {
+		raw := `{"name": "p", "author": "Jane Doe", "homepage": "https://example.com", "license": "MIT"}`
+		manifest, _, ok, err := parseManifestFromScoped(map[string][]byte{"plugin.json": []byte(raw)})
+		if err != nil || !ok {
+			t.Fatalf("parseManifestFromScoped failed: ok=%v err=%v", ok, err)
+		}
+		if manifest.Author == nil || manifest.Author.Name != "Jane Doe" || manifest.Author.Email != "" || manifest.Author.URL != "" {
+			t.Fatalf("unexpected author: %+v", manifest.Author)
+		}
+	})
+
+	t.Run("author null", func(t *testing.T) {
+		raw := `{"name": "p", "author": null}`
+		manifest, _, ok, err := parseManifestFromScoped(map[string][]byte{"plugin.json": []byte(raw)})
+		if err != nil || !ok {
+			t.Fatalf("parseManifestFromScoped failed: ok=%v err=%v", ok, err)
+		}
+		if manifest.Author != nil && manifest.Author.Name != "" {
+			t.Fatalf("expected empty author, got %+v", manifest.Author)
+		}
+	})
+
+	t.Run("author invalid type", func(t *testing.T) {
+		raw := `{"name": "p", "author": 42}`
+		if _, _, _, err := parseManifestFromScoped(map[string][]byte{"plugin.json": []byte(raw)}); err == nil {
+			t.Fatal("expected error for non-string/non-object author")
+		}
+	})
+}
+
+func TestResolveManifestIconURL(t *testing.T) {
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	allowed := []string{"github.com", "gitlab.com"}
+
+	cases := []struct {
+		name     string
+		manifest PluginManifest
+		repoURL  string
+		sha      string
+		subpath  string
+		want     string
+	}{
+		{
+			name:     "github relative icon with subpath",
+			manifest: PluginManifest{Icon: "./assets/logo.svg"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      sha,
+			subpath:  "plugins/figma",
+			want:     "https://raw.githubusercontent.com/acme/plugins/" + sha + "/plugins/figma/assets/logo.svg",
+		},
+		{
+			name:     "github relative logo at root",
+			manifest: PluginManifest{Logo: "logo.png"},
+			repoURL:  "https://github.com/acme/plugins.git",
+			sha:      sha,
+			want:     "https://raw.githubusercontent.com/acme/plugins/" + sha + "/logo.png",
+		},
+		{
+			name:     "gitlab relative iconUrl with subpath",
+			manifest: PluginManifest{IconURL: "./img/icon.svg"},
+			repoURL:  "https://gitlab.com/group/sub/repo",
+			sha:      sha,
+			subpath:  "pkg",
+			want:     "https://gitlab.com/group/sub/repo/-/raw/" + sha + "/pkg/img/icon.svg",
+		},
+		{
+			name:     "absolute https preserved",
+			manifest: PluginManifest{IconURL: "https://cdn.example.com/icon.svg"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      sha,
+			want:     "https://cdn.example.com/icon.svg",
+		},
+		{
+			name:     "rejects traversal",
+			manifest: PluginManifest{Icon: "../secret/icon.svg"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      sha,
+			subpath:  "plugins/a",
+			want:     "",
+		},
+		{
+			name:     "rejects absolute path",
+			manifest: PluginManifest{Icon: "/assets/icon.svg"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      sha,
+			want:     "",
+		},
+		{
+			name:     "rejects query and fragment",
+			manifest: PluginManifest{Icon: "assets/icon.svg?raw=1"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      sha,
+			want:     "",
+		},
+		{
+			name:     "rejects non-40-char sha",
+			manifest: PluginManifest{Icon: "./assets/logo.svg"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      "main",
+			want:     "",
+		},
+		{
+			name:     "rejects unallowlisted host",
+			manifest: PluginManifest{Icon: "./assets/logo.svg"},
+			repoURL:  "https://evil.example/acme/plugins",
+			sha:      sha,
+			want:     "",
+		},
+		{
+			name:     "rejects http and data schemes falls through to safe logo",
+			manifest: PluginManifest{IconURL: "http://example.com/a.svg", Icon: "data:image/svg+xml;base64,AAA", Logo: "./logo.svg"},
+			repoURL:  "https://github.com/acme/plugins",
+			sha:      sha,
+			want:     "https://raw.githubusercontent.com/acme/plugins/" + sha + "/logo.svg",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveManifestIconURL(tc.manifest, tc.repoURL, tc.sha, tc.subpath, allowed)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

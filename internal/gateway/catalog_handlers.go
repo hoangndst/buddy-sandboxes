@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -158,6 +159,10 @@ func catalogEntryToAPI(e *store.ConnectorCatalogEntry) apiv1.ConnectorCatalogIte
 		Description:                 e.Description,
 		IconKey:                     e.IconKey,
 		IconURL:                     e.IconURL,
+		AuthorName:                  e.AuthorName,
+		AuthorURL:                   e.AuthorURL,
+		HomepageURL:                 e.HomepageURL,
+		License:                     e.License,
 		Category:                    e.Category,
 		Kind:                        e.Kind,
 		DefaultUpstreamURL:          e.DefaultUpstreamURL,
@@ -201,6 +206,61 @@ func marshalCatalogJSON(v any) json.RawMessage {
 	return b
 }
 
+func sanitizeCatalogHTTPSURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 2048 {
+		return ""
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	if strings.ContainsAny(trimmed, `\<>"'`) {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || strings.TrimSpace(u.Hostname()) == "" {
+		return ""
+	}
+	return trimmed
+}
+
+func extractManifestMetadata(m plugins.PluginManifest) (authorName, authorURL, homepageURL, license string) {
+	if m.Author != nil {
+		authorName = strings.TrimSpace(m.Author.Name)
+		authorURL = sanitizeCatalogHTTPSURL(m.Author.URL)
+	}
+	homepageURL = sanitizeCatalogHTTPSURL(m.Homepage)
+	license = strings.TrimSpace(m.License)
+	return authorName, authorURL, homepageURL, license
+}
+
+func marshalSkillsSummary(skills []plugins.SkillMetadata) json.RawMessage {
+	if len(skills) == 0 {
+		return json.RawMessage("[]")
+	}
+	out := make([]apiv1.CatalogSkillSummary, 0, len(skills))
+	for _, sk := range skills {
+		out = append(out, apiv1.CatalogSkillSummary{
+			Name:        sk.Name,
+			Description: sk.Description,
+		})
+	}
+	return marshalCatalogJSON(out)
+}
+
+func unmarshalCatalogSkills(raw json.RawMessage) []apiv1.CatalogSkillSummary {
+	if len(raw) == 0 {
+		return nil
+	}
+	var skills []apiv1.CatalogSkillSummary
+	if err := json.Unmarshal(raw, &skills); err != nil || len(skills) == 0 {
+		return nil
+	}
+	return skills
+}
+
 // ListCatalogHandler handles GET /api/v1/connector-catalog.
 func (h *CatalogHandlers) ListCatalogHandler(w http.ResponseWriter, r *http.Request) {
 	cs, ok := h.storeOrError(w)
@@ -236,7 +296,11 @@ func (h *CatalogHandlers) GetCatalogHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	item := catalogEntryToAPI(entry)
-	item.DiscoveredSkills = h.loadCachedPluginSkills(r.Context(), entry)
+	if skills := unmarshalCatalogSkills(entry.SkillsSummary); len(skills) > 0 {
+		item.DiscoveredSkills = skills
+	} else {
+		item.DiscoveredSkills = h.loadCachedPluginSkills(r.Context(), entry)
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -654,24 +718,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		archiveSHA = digest
 	}
 
-	kind := connectors.KindHTTP
-	defaultUpstreamURL := ""
-	defaultAuthType := providerAuthTypeBearer
-	defaultHeaderName := ""
-	if len(parsed.MCPServers) > 0 {
-		kind = connectors.KindMCP
-		defaultUpstreamURL = parsed.MCPServers[0].URL
-		if parsed.MCPServers[0].AuthType != "" {
-			defaultAuthType = parsed.MCPServers[0].AuthType
-		} else {
-			probeCtx, cancel := context.WithTimeout(r.Context(), catalogOAuthProbeLimit)
-			if _, discErr := connectors.DiscoverOAuthMetadata(probeCtx, defaultUpstreamURL, h.oauthClientOpts); discErr == nil {
-				defaultAuthType = connectors.AuthOAuth2
-			}
-			cancel()
-		}
-		defaultHeaderName = parsed.MCPServers[0].HeaderName
-	}
+	kind, defaultUpstreamURL, defaultAuthType, defaultHeaderName := h.deriveImportMCPDefaults(r.Context(), parsed.MCPServers)
 	category := req.Category
 	if category == "" {
 		category = parsed.Manifest.Category
@@ -682,15 +729,20 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 
 	iconURL := req.IconURL
 	if iconURL == "" {
-		candidate := strings.TrimSpace(parsed.Manifest.IconURL)
+		candidate := plugins.ResolveManifestIconURL(parsed.Manifest, req.RepoURL, resolvedSHA, subpath, h.fetchOpts.AllowedHosts)
 		if connectors.ValidateIconURL(candidate) == nil {
 			iconURL = candidate
 		}
 	}
-	displayName := parsed.Manifest.Name
+	displayName := strings.TrimSpace(parsed.Manifest.DisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(parsed.Manifest.Name)
+	}
 	if displayName == "" {
 		displayName = req.Slug
 	}
+	authorName, authorURL, homepageURL, license := extractManifestMetadata(parsed.Manifest)
+	skillsSummary := marshalSkillsSummary(parsed.DiscoveredSkills)
 	now := time.Now().UTC()
 	actorID := principal.ID
 	entry := store.ConnectorCatalogEntry{
@@ -700,6 +752,11 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		Description:         parsed.Manifest.Description,
 		IconKey:             req.IconKey,
 		IconURL:             iconURL,
+		AuthorName:          authorName,
+		AuthorURL:           authorURL,
+		HomepageURL:         homepageURL,
+		License:             license,
+		SkillsSummary:       skillsSummary,
 		Category:            category,
 		Kind:                kind,
 		DefaultUpstreamURL:  defaultUpstreamURL,
@@ -731,6 +788,26 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		DiscoveredSkills: skillNames,
 		SkippedPaths:     parsed.SkippedPaths,
 	})
+}
+
+func (h *CatalogHandlers) deriveImportMCPDefaults(ctx context.Context, servers []plugins.MCPServerDefinition) (kind, upstreamURL, authType, headerName string) {
+	kind = connectors.KindHTTP
+	authType = providerAuthTypeBearer
+	if len(servers) == 0 {
+		return kind, "", authType, ""
+	}
+	kind = connectors.KindMCP
+	upstreamURL = servers[0].URL
+	if servers[0].AuthType != "" {
+		authType = servers[0].AuthType
+	} else {
+		probeCtx, cancel := context.WithTimeout(ctx, catalogOAuthProbeLimit)
+		if _, discErr := connectors.DiscoverOAuthMetadata(probeCtx, upstreamURL, h.oauthClientOpts); discErr == nil {
+			authType = connectors.AuthOAuth2
+		}
+		cancel()
+	}
+	return kind, upstreamURL, authType, servers[0].HeaderName
 }
 
 // SyncPluginHandler handles POST /api/v1/admin/connector-catalog/{slug}/sync.
@@ -833,13 +910,28 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 	now := time.Now().UTC()
 	actorID := principal.ID
 	prevSHA := existing.PluginCommitSHA
+	authorName, authorURL, homepageURL, license := extractManifestMetadata(parsed.Manifest)
+	skillsSummary := marshalSkillsSummary(parsed.DiscoveredSkills)
 	patch := store.ConnectorCatalogPatch{
+		AuthorName:          &authorName,
+		AuthorURL:           &authorURL,
+		HomepageURL:         &homepageURL,
+		License:             &license,
+		SkillsSummary:       skillsSummary,
 		PluginCommitSHA:     &res.CommitSHA,
 		PluginVersion:       &parsed.Manifest.Version,
 		PluginETag:          &res.ETag,
 		PluginArchiveSHA256: &archiveSHA,
 		PluginImportedAt:    &now,
 		UpdatedBy:           &actorID,
+	}
+	fillEmptyCatalogMetadata(&patch, existing, parsed.Manifest)
+	resolvedIcon := plugins.ResolveManifestIconURL(parsed.Manifest, existing.PluginSourceRepo, res.CommitSHA, existing.PluginSubpath, h.fetchOpts.AllowedHosts)
+	if connectors.ValidateIconURL(resolvedIcon) == nil && resolvedIcon != "" {
+		oldResolved := plugins.ResolveManifestIconURL(parsed.Manifest, existing.PluginSourceRepo, prevSHA, existing.PluginSubpath, h.fetchOpts.AllowedHosts)
+		if existing.IconURL == "" || existing.IconURL == oldResolved {
+			patch.IconURL = &resolvedIcon
+		}
 	}
 	updated, err := cs.UpdateConnectorCatalog(r.Context(), existing.Slug, patch)
 	if err != nil {
@@ -859,4 +951,30 @@ func (h *CatalogHandlers) SyncPluginHandler(w http.ResponseWriter, r *http.Reque
 		DiscoveredSkills: skillNames,
 		SkippedPaths:     parsed.SkippedPaths,
 	})
+}
+
+func fillEmptyCatalogMetadata(patch *store.ConnectorCatalogPatch, existing *store.ConnectorCatalogEntry, manifest plugins.PluginManifest) {
+	if patch == nil || existing == nil {
+		return
+	}
+	curDisplay := strings.TrimSpace(existing.DisplayName)
+	if curDisplay == "" || curDisplay == existing.Slug {
+		candidate := strings.TrimSpace(manifest.DisplayName)
+		if candidate == "" {
+			candidate = strings.TrimSpace(manifest.Name)
+		}
+		if candidate != "" && candidate != existing.Slug {
+			patch.DisplayName = &candidate
+		}
+	}
+	if strings.TrimSpace(existing.Description) == "" {
+		if desc := strings.TrimSpace(manifest.Description); desc != "" {
+			patch.Description = &desc
+		}
+	}
+	if strings.TrimSpace(existing.Category) == "" {
+		if cat := strings.TrimSpace(manifest.Category); cat != "" {
+			patch.Category = &cat
+		}
+	}
 }

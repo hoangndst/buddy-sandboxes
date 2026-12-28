@@ -327,6 +327,34 @@ func computeConnectorsDigest(parts []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type connectorBindingsCacheKey struct{}
+
+type connectorBindingsCacheEntry struct {
+	resolved resolvedConnectorBindings
+}
+
+type connectorBindingsCache struct {
+	mu      sync.Mutex
+	entries map[string]connectorBindingsCacheEntry
+}
+
+func withConnectorBindingsCache(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(connectorBindingsCacheKey{}).(*connectorBindingsCache); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, connectorBindingsCacheKey{}, &connectorBindingsCache{
+		entries: make(map[string]connectorBindingsCacheEntry),
+	})
+}
+
+func connectorBindingsCacheLookupKey(namespace, agentID, taskID, threadID, sandboxName string) string {
+	return strings.TrimSpace(namespace) + "\x00" +
+		strings.TrimSpace(agentID) + "\x00" +
+		strings.TrimSpace(taskID) + "\x00" +
+		strings.TrimSpace(threadID) + "\x00" +
+		strings.TrimSpace(sandboxName)
+}
+
 func (d *TaskDispatcher) resolveConnectorBindings(
 	ctx context.Context,
 	namespace, agentID, taskID, threadID, sandboxName string,
@@ -336,6 +364,19 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 	d.mu.Unlock()
 	if cs == nil || strings.TrimSpace(namespace) == "" {
 		return resolvedConnectorBindings{}, nil
+	}
+
+	var cache *connectorBindingsCache
+	var cacheKey string
+	if c, ok := ctx.Value(connectorBindingsCacheKey{}).(*connectorBindingsCache); ok && c != nil {
+		cache = c
+		cacheKey = connectorBindingsCacheLookupKey(namespace, agentID, taskID, threadID, sandboxName)
+		cache.mu.Lock()
+		if entry, hit := cache.entries[cacheKey]; hit {
+			cache.mu.Unlock()
+			return entry.resolved, nil
+		}
+		cache.mu.Unlock()
 	}
 
 	targets := []struct {
@@ -363,6 +404,11 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 		}
 	}
 	if len(boundConnIDs) == 0 {
+		if cache != nil {
+			cache.mu.Lock()
+			cache.entries[cacheKey] = connectorBindingsCacheEntry{}
+			cache.mu.Unlock()
+		}
 		return resolvedConnectorBindings{}, nil
 	}
 
@@ -378,6 +424,11 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 			for _, cr := range creds {
 				credsByID[cr.ID] = cr
 			}
+		} else {
+			slog.Warn("failed to list connector credentials for bindings digest",
+				"namespace", namespace,
+				"err", cErr,
+			)
 		}
 	}
 	var ids []string
@@ -433,13 +484,19 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 	slices.SortFunc(entries, func(a, b ConnectorIndexEntry) int {
 		return strings.Compare(a.Slug, b.Slug)
 	})
-	return resolvedConnectorBindings{
+	result := resolvedConnectorBindings{
 		connectorIDs: ids,
 		slugs:        slugs,
 		catalogSlugs: catalogSlugs,
 		entries:      entries,
 		digest:       computeConnectorsDigest(digestParts),
-	}, nil
+	}
+	if cache != nil {
+		cache.mu.Lock()
+		cache.entries[cacheKey] = connectorBindingsCacheEntry{resolved: result}
+		cache.mu.Unlock()
+	}
+	return result, nil
 }
 
 func (d *TaskDispatcher) issueConnectorCapabilityForSandbox(
@@ -2102,6 +2159,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 			warmSandboxName = th.WarmSandboxName
 		}
 	}
+	ctx = withConnectorBindingsCache(ctx)
 	planTask := applyResumeSpec(task, agent, resume)
 	planTask, scheduleTimezone := d.prepareScheduleRuntimeContext(ctx, task.Namespace, planTask, resume)
 	d.populateConnectorsDigest(ctx, task, profile.ID, warmSandboxName, agent)
@@ -2676,12 +2734,16 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 	ctx context.Context,
 	namespace string,
 	catalogSlugs []string,
+	manifestBaseDir string,
 	seenSkills map[string]bool,
 	manifestEntries *[]stagedSkillManifestEntry,
 	skillFiles *[]stagedSkillFile,
 ) {
 	if len(catalogSlugs) == 0 {
 		return
+	}
+	if manifestBaseDir == "" {
+		manifestBaseDir = "/run/buddy/skills"
 	}
 	d.mu.Lock()
 	catStore := d.catalogStore
@@ -2692,7 +2754,12 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 	}
 	for _, catSlug := range catalogSlugs {
 		entry, err := catStore.GetConnectorCatalogBySlug(ctx, catSlug, true)
-		if err != nil || entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
+		if err != nil {
+			slog.Warn("skipping catalog plugin skills due to catalog lookup error",
+				"namespace", namespace, "catalogSlug", catSlug, "err", err)
+			continue
+		}
+		if entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
 			continue
 		}
 		archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
@@ -2729,7 +2796,7 @@ func (d *TaskDispatcher) appendCatalogPluginSkills(
 			*manifestEntries = append(*manifestEntries, stagedSkillManifestEntry{
 				Name:        rawName,
 				Description: sk.Description,
-				Path:        skillBase + "/SKILL.md",
+				Path:        manifestBaseDir + "/" + dirName + "/SKILL.md",
 			})
 			seenSkills[rawName] = true
 			for _, ef := range extracted {
@@ -2777,21 +2844,145 @@ func rawSafeSkillName(name string) string {
 	return clean
 }
 
+type controlFileInput struct {
+	path    string
+	data    []byte
+	label   string
+	require bool
+}
+
+func validateControlFileRelPath(fullPath string) (string, error) {
+	if !strings.HasPrefix(fullPath, "/run/buddy/") {
+		return "", fmt.Errorf("control file path %q outside /run/buddy/", fullPath)
+	}
+	rel := strings.TrimPrefix(fullPath, "/run/buddy/")
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "-") || strings.Contains(rel, "\\") {
+		return "", fmt.Errorf("invalid control file relative path %q", rel)
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid control file path segment in %q", rel)
+		}
+	}
+	for i := 0; i < len(rel); i++ {
+		c := rel[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/') {
+			return "", fmt.Errorf("disallowed character %q in control file path %q", c, rel)
+		}
+	}
+	return rel, nil
+}
+
+func packControlFilesTar(files []controlFileInput) ([]byte, []string, error) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	relPaths := make([]string, 0, len(files))
+	for _, f := range files {
+		rel, err := validateControlFileRelPath(f.path)
+		if err != nil {
+			return nil, nil, err
+		}
+		hdr := &tar.Header{
+			Name:     rel,
+			Mode:     0o600,
+			Size:     int64(len(f.data)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, nil, fmt.Errorf("pack control file header %s: %w", rel, err)
+		}
+		if _, err := tw.Write(f.data); err != nil {
+			return nil, nil, fmt.Errorf("pack control file body %s: %w", rel, err)
+		}
+		relPaths = append(relPaths, rel)
+	}
+	if err := tw.Close(); err != nil {
+		return nil, nil, err
+	}
+	return buf.Bytes(), relPaths, nil
+}
+
+func buildBatchControlFilesCmd(relPaths []string) string {
+	var b strings.Builder
+	b.WriteString("set -eu\numask 077\n")
+	b.WriteString("if [ -L /run/buddy ]; then echo 'symlink forbidden: /run/buddy' >&2; exit 1; fi\n")
+	b.WriteString("mkdir -p /run/buddy /run/buddy/skills\n")
+	b.WriteString("if [ -L /run/buddy/skills ]; then echo 'symlink forbidden: /run/buddy/skills' >&2; exit 1; fi\n")
+	for _, rel := range relPaths {
+		fmt.Fprintf(&b, "if [ -L '/run/buddy/%s' ]; then echo 'symlink forbidden: /run/buddy/%s' >&2; exit 1; fi\n", rel, rel)
+	}
+	b.WriteString("exec tar -xf - -C /run/buddy")
+	return b.String()
+}
+
+func (d *TaskDispatcher) deliverControlFiles(ctx context.Context, runner RunnerInstance, inputs []controlFileInput) (store.ExecutionResult, error) {
+	toWrite := make([]controlFileInput, 0, len(inputs))
+	for _, in := range inputs {
+		if !in.require && len(in.data) == 0 {
+			continue
+		}
+		toWrite = append(toWrite, in)
+	}
+	if len(toWrite) == 0 {
+		return store.ExecutionResult{}, nil
+	}
+	tarBytes, relPaths, packErr := packControlFilesTar(toWrite)
+	if packErr != nil {
+		slog.Warn("failed to pack control files tar, falling back to per-file write-file", "err", packErr)
+	} else {
+		var errBuf bytes.Buffer
+		cmd := []string{"/bin/sh", "-c", buildBatchControlFilesCmd(relPaths)}
+		if _, err := d.executor.StreamExec(
+			ctx,
+			runner.Namespace(),
+			runner.PodName(),
+			cmd,
+			false,
+			bytes.NewReader(tarBytes),
+			nil,
+			&errBuf,
+			nil,
+		); err == nil {
+			return store.ExecutionResult{}, nil
+		} else {
+			slog.Warn("batched control file write failed, falling back to per-file write-file",
+				"err", err,
+				"stderr", strings.TrimSpace(errBuf.String()),
+			)
+		}
+	}
+	for _, in := range toWrite {
+		cmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", in.path}
+		_, err := d.executor.StreamExec(
+			ctx,
+			runner.Namespace(),
+			runner.PodName(),
+			cmd,
+			false,
+			bytes.NewReader(in.data),
+			nil,
+			nil,
+			nil,
+		)
+		if err != nil {
+			exitCode := 1
+			return store.ExecutionResult{
+				Status:       statusFailed,
+				ExitCode:     &exitCode,
+				ErrorMessage: fmt.Sprintf("write %s: %v", in.label, err),
+			}, err
+		}
+	}
+	return store.ExecutionResult{}, nil
+}
+
 func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string, runner RunnerInstance, plan agents.RunPlan) (store.ExecutionResult, error) {
 	writeCtx, writeCancel := context.WithTimeout(ctx, 120*time.Second)
 	defer writeCancel()
 
-	var resetErrBuf bytes.Buffer
-	if _, err := d.executor.StreamExec(writeCtx, runner.Namespace(), runner.PodName(),
-		[]string{"/bin/sh", "-c", "rm -rf /run/buddy/skills && mkdir -p /run/buddy/skills"},
-		false, nil, nil, &resetErrBuf, nil); err != nil {
-		exitCode := 1
-		detail := strings.TrimSpace(resetErrBuf.String())
-		if detail != "" {
-			err = fmt.Errorf("%w: %s", err, detail)
-		}
-		return store.ExecutionResult{Status: statusFailed, ExitCode: &exitCode,
-			ErrorMessage: fmt.Sprintf("reset skills staging: %v", err)}, err
+	manifestBaseDir := "/run/buddy/skills"
+	if target := strings.TrimRight(strings.TrimSpace(plan.SkillsTargetDir), "/"); target != "" {
+		manifestBaseDir = target
 	}
 
 	manifestEntries := make([]stagedSkillManifestEntry, 0)
@@ -2803,10 +2994,27 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		TaskID   string `json:"task_id"`
 		ThreadID string `json:"thread_id"`
 	}
-	_ = json.Unmarshal(plan.TaskJSON, &taskMeta)
+	if len(plan.TaskJSON) > 0 {
+		if uErr := json.Unmarshal(plan.TaskJSON, &taskMeta); uErr != nil {
+			slog.Warn("failed to unmarshal task metadata during input delivery",
+				"namespace", namespace,
+				"agentId", plan.AgentID,
+				"err", uErr,
+			)
+		}
+	}
 	if resolved, rErr := d.resolveConnectorBindings(writeCtx, namespace, plan.AgentID, taskMeta.TaskID, taskMeta.ThreadID, runner.SandboxName()); rErr == nil {
 		connectorsEntries = resolved.entries
 		boundCatalogSlugs = resolved.catalogSlugs
+	} else {
+		slog.Warn("failed to resolve connector bindings during task input delivery",
+			"namespace", namespace,
+			"agentId", plan.AgentID,
+			"taskId", taskMeta.TaskID,
+			"threadId", taskMeta.ThreadID,
+			"sandbox", runner.SandboxName(),
+			"err", rErr,
+		)
 	}
 	if connectorsEntries == nil {
 		connectorsEntries = []ConnectorIndexEntry{}
@@ -2841,6 +3049,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 					continue
 				}
 				skillBase := "/run/buddy/skills/" + dirName
+				manifestPath := manifestBaseDir + "/" + dirName + "/SKILL.md"
 				if sk.SourceType == "git_pointer" {
 					key := plugins.ArchiveKey(sk.SourceRepo, sk.PinnedCommitSHA)
 					archiveBytes, err := plugins.VerifyAndReadArchive(writeCtx, cache, key, sk.ArchiveSHA256, plugins.MaxCompressedBytes)
@@ -2855,11 +3064,10 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 							"namespace", namespace, "skill", rawName, "err", err)
 						continue
 					}
-					skillPath := skillBase + "/SKILL.md"
 					manifestEntries = append(manifestEntries, stagedSkillManifestEntry{
 						Name:        rawName,
 						Description: sk.Description,
-						Path:        skillPath,
+						Path:        manifestPath,
 					})
 					seenSkills[rawName] = true
 					for _, ef := range extracted {
@@ -2871,39 +3079,35 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 					}
 					continue
 				}
-				skillPath := skillBase + "/SKILL.md"
 				manifestEntries = append(manifestEntries, stagedSkillManifestEntry{
 					Name:        rawName,
 					Description: sk.Description,
-					Path:        skillPath,
+					Path:        manifestPath,
 				})
 				seenSkills[rawName] = true
 				skillFiles = append(skillFiles, stagedSkillFile{
-					path:  skillPath,
+					path:  skillBase + "/SKILL.md",
 					data:  []byte(sk.Content),
 					label: "skill " + rawName,
 				})
 			}
 		}
-		d.appendCatalogPluginSkills(writeCtx, namespace, boundCatalogSlugs, seenSkills, &manifestEntries, &skillFiles)
+		d.appendCatalogPluginSkills(writeCtx, namespace, boundCatalogSlugs, manifestBaseDir, seenSkills, &manifestEntries, &skillFiles)
 	}
 	manifestJSON, err := json.Marshal(manifestEntries)
 	if err != nil {
+		slog.Warn("failed to marshal skills manifest", "namespace", namespace, "err", err)
 		manifestJSON = []byte("[]")
 	}
 	connectorsJSON, err := json.Marshal(connectorsEntries)
 	if err != nil {
+		slog.Warn("failed to marshal connectors index", "namespace", namespace, "err", err)
 		connectorsJSON = []byte("[]")
 	}
 	// Append <buddy_connectors> after agents.PlanWithExecution so SessionFingerprint stays invariant.
 	systemPromptText := AppendBuddyConnectorsIndex(plan.SystemPromptText, connectorsEntries)
 
-	inputs := []struct {
-		path    string
-		data    []byte
-		label   string
-		require bool
-	}{
+	inputs := []controlFileInput{
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
 		{path: agents.DefaultPromptFile, data: plan.PromptText, label: "prompt file", require: true},
 		{path: "/run/buddy/prompt-with-history.txt", data: plan.HistoryPrompt, label: "history prompt"},
@@ -2912,30 +3116,8 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		{path: agents.DefaultSystemPromptFile, require: true, data: systemPromptText, label: "system prompt file"},
 		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
 	}
-	for _, in := range inputs {
-		if !in.require && len(in.data) == 0 {
-			continue
-		}
-		cmd := []string{"/opt/buddy/bin/buddy-runner", "write-file", in.path}
-		_, err := d.executor.StreamExec(
-			writeCtx,
-			runner.Namespace(),
-			runner.PodName(),
-			cmd,
-			false,
-			bytes.NewReader(in.data),
-			nil,
-			nil,
-			nil,
-		)
-		if err != nil {
-			exitCode := 1
-			return store.ExecutionResult{
-				Status:       statusFailed,
-				ExitCode:     &exitCode,
-				ErrorMessage: fmt.Sprintf("write %s: %v", in.label, err),
-			}, err
-		}
+	if res, err := d.deliverControlFiles(writeCtx, runner, inputs); err != nil {
+		return res, err
 	}
 	if err := d.deliverSkillFiles(writeCtx, runner, plan.SkillsTargetDir, skillFiles); err != nil {
 		exitCode := 1
@@ -3016,12 +3198,24 @@ func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerIns
 			} else {
 				slog.Warn("unpack-skills failed, falling back to write-file staging", "err", unpackErr)
 			}
+		} else {
+			slog.Warn("unpack-skills check-digest failed, falling back to write-file staging", "target", targetDir, "err", err)
 		}
 	}
 	return d.writeStagedSkillFiles(ctx, runner, files)
 }
 
 func (d *TaskDispatcher) writeStagedSkillFiles(ctx context.Context, runner RunnerInstance, files []stagedSkillFile) error {
+	var cleanErrBuf bytes.Buffer
+	if _, err := d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(),
+		[]string{"/bin/sh", "-c", "rm -rf /run/buddy/skills/buddy-* && mkdir -p /run/buddy/skills"},
+		false, nil, nil, &cleanErrBuf, nil); err != nil {
+		detail := strings.TrimSpace(cleanErrBuf.String())
+		if detail != "" {
+			err = fmt.Errorf("%w: %s", err, detail)
+		}
+		return fmt.Errorf("reset staged skill dirs: %w", err)
+	}
 	if len(files) == 0 {
 		return nil
 	}
@@ -3140,7 +3334,13 @@ func (w *liveLogWriter) flush() {
 			flushCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 		}
-		_ = w.store.AppendExecutionLog(flushCtx, w.execID, chunk)
+		if err := w.store.AppendExecutionLog(flushCtx, w.execID, chunk); err != nil {
+			slog.Warn("failed to append execution log chunk",
+				"executionId", w.execID,
+				"bytes", len(chunk),
+				"err", err,
+			)
+		}
 	}
 }
 

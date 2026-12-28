@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -746,5 +748,370 @@ func TestAcquireThreadWarmRunnerRecordsSandboxBeforeBindFailures(t *testing.T) {
 				t.Fatalf("expected warm_state %q recorded before failure, got %q", store.ThreadWarmStateRunningTurn, got.WarmState)
 			}
 		})
+	}
+}
+
+func TestWaitForSandboxRunningFastPoll(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+
+	sbx := &sandboxesv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sbx-fast-poll",
+			Namespace: "team-a",
+		},
+		Spec: sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1},
+	}
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(sbx).
+		WithStatusSubresource(&sandboxesv1alpha1.Sandbox{}).
+		Build()
+
+	d := NewTaskDispatcher(newMemWarmThreadStore(), k8sClient, nil, "worker-test")
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cur := &sandboxesv1alpha1.Sandbox{}
+		if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: sbx.Name}, cur); err == nil {
+			cur.Status.Phase = sandboxesv1alpha1.SandboxPhaseRunning
+			cur.Status.PodName = "pod-fast"
+			_ = k8sClient.Status().Update(context.Background(), cur)
+		}
+	}()
+
+	start := time.Now()
+	got, err := d.waitForSandboxRunning(context.Background(), "team-a", sbx.Name)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("waitForSandboxRunning: %v", err)
+	}
+	if got.Status.PodName != "pod-fast" {
+		t.Fatalf("expected pod-fast, got %q", got.Status.PodName)
+	}
+	if elapsed >= 600*time.Millisecond {
+		t.Fatalf("expected fast poll under 600ms, took %v", elapsed)
+	}
+}
+
+func TestSweepWarmThreadsParallelBoundedConcurrency(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+
+	const numThreads = 8
+	objects := make([]client.Object, 0, numThreads)
+	st := newMemWarmThreadStore()
+	past := time.Now().Add(-1 * time.Minute)
+	for i := 0; i < numThreads; i++ {
+		thID := fmt.Sprintf("thr-par-%d", i)
+		sbxName := fmt.Sprintf("sbx-par-%d", i)
+		objects = append(objects, &sandboxesv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      sbxName,
+				Namespace: "team-a",
+				Labels:    map[string]string{labelThreadID: thID},
+			},
+			Spec: sandboxesv1alpha1.SandboxSpec{
+				Image:   testWarmImgV1,
+				Suspend: false,
+			},
+			Status: sandboxesv1alpha1.SandboxStatus{
+				SuspensionPhase: sandboxesv1alpha1.SuspensionPhaseSuspended,
+			},
+		})
+		st.threads[thID] = &store.Thread{
+			ID:              thID,
+			Namespace:       "team-a",
+			WarmSandboxName: sbxName,
+			WarmState:       store.ThreadWarmStateIdleWarm,
+			IdleExpiresAt:   &past,
+		}
+	}
+
+	var active int64
+	var maxActive int64
+	var missingDeadline int64
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objects...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+					atomic.AddInt64(&missingDeadline, 1)
+				}
+				cur := atomic.AddInt64(&active, 1)
+				for {
+					prev := atomic.LoadInt64(&maxActive)
+					if cur <= prev || atomic.CompareAndSwapInt64(&maxActive, prev, cur) {
+						break
+					}
+				}
+				time.Sleep(60 * time.Millisecond)
+				atomic.AddInt64(&active, -1)
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+
+	d := NewTaskDispatcher(st, k8sClient, nil, "worker-test")
+	d.sweepWarmThreads(context.Background())
+
+	if missingDeadline > 0 {
+		t.Fatalf("expected all sweep cleanup patches to carry a bounded deadline, %d lacked one", missingDeadline)
+	}
+	if maxActive < 2 {
+		t.Fatalf("expected parallel sweep execution (maxActive >= 2), got %d", maxActive)
+	}
+	if maxActive > warmThreadSweepWorkers {
+		t.Fatalf("expected concurrency bounded to %d workers, got %d", warmThreadSweepWorkers, maxActive)
+	}
+	for i := 0; i < numThreads; i++ {
+		thID := fmt.Sprintf("thr-par-%d", i)
+		if got := st.threads[thID].WarmState; got != store.ThreadWarmStateSleeping {
+			t.Fatalf("thread %s expected sleeping, got %q", thID, got)
+		}
+	}
+}
+
+func TestSweepOrphanedThreadRetainPVCsSafety(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+
+	now := time.Now().UTC()
+	oldTime := metav1.NewTime(now.Add(-8 * 24 * time.Hour))
+	newTime := metav1.NewTime(now.Add(-1 * time.Hour))
+	ttl := 7 * 24 * time.Hour
+
+	objects := []client.Object{
+		// Keep: suspended unnamed thread sandbox whose Sandbox CR still exists.
+		&sandboxesv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "sbx-thr-expired",
+				Namespace: "team-a",
+				Labels:    map[string]string{labelThreadID: "thr-expired"},
+			},
+			Spec:   sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1, Suspend: true},
+			Status: sandboxesv1alpha1.SandboxStatus{SuspensionPhase: sandboxesv1alpha1.SuspensionPhaseSuspended},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-expired",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-expired",
+				},
+			},
+		},
+		// Eligible: orphaned expired Retain PVC with thread-id label whose sandbox no longer exists -> delete.
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-orphan",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-deleted",
+					labelThreadID:      "thr-deleted",
+				},
+			},
+		},
+		// Keep: orphaned expired Retain PVC without thread-id label (regular non-thread sandbox).
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-nonthread-orphan",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-nonthread-deleted",
+				},
+			},
+		},
+		// Keep: old PVC for thread sandbox suspended recently (ConditionSuspensionReady within TTL).
+		&sandboxesv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "sbx-thr-recent-suspend",
+				Namespace: "team-a",
+				Labels:    map[string]string{labelThreadID: "thr-recent-suspend"},
+			},
+			Spec: sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1, Suspend: true},
+			Status: sandboxesv1alpha1.SandboxStatus{
+				SuspensionPhase: sandboxesv1alpha1.SuspensionPhaseSuspended,
+				Conditions: []metav1.Condition{
+					{
+						Type:               sandboxesv1alpha1.ConditionSuspensionReady,
+						Status:             metav1.ConditionTrue,
+						Reason:             "Suspended",
+						LastTransitionTime: newTime,
+					},
+				},
+			},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-recent-suspend",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-recent-suspend",
+				},
+			},
+		},
+		// Keep: young Retain PVC for suspended unnamed thread sandbox.
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-young",
+				Namespace:         "team-a",
+				CreationTimestamp: newTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-expired",
+				},
+			},
+		},
+		// Keep: expired Retain PVC for active/running thread sandbox.
+		&sandboxesv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "sbx-thr-running",
+				Namespace: "team-a",
+				Labels:    map[string]string{labelThreadID: "thr-running"},
+			},
+			Spec:   sandboxesv1alpha1.SandboxSpec{Image: testWarmImgV1, Suspend: false},
+			Status: sandboxesv1alpha1.SandboxStatus{Phase: sandboxesv1alpha1.SandboxPhaseRunning},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-running",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-running",
+				},
+			},
+		},
+		// Keep: expired Retain PVC for suspended thread sandbox with named WorkspaceRef.
+		&sandboxesv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "sbx-thr-named-ws",
+				Namespace: "team-a",
+				Labels:    map[string]string{labelThreadID: "thr-named-ws"},
+			},
+			Spec: sandboxesv1alpha1.SandboxSpec{
+				Image:        testWarmImgV1,
+				Suspend:      true,
+				WorkspaceRef: &corev1.LocalObjectReference{Name: "my-ws"},
+			},
+			Status: sandboxesv1alpha1.SandboxStatus{SuspensionPhase: sandboxesv1alpha1.SuspensionPhaseSuspended},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-thr-named-ws",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-named-ws",
+				},
+			},
+		},
+		// Keep: named user workspace PVC (labeled sandboxes.buddy.io/workspace).
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "pvc-user-ws",
+				Namespace:         "team-a",
+				CreationTimestamp: oldTime,
+				Labels: map[string]string{
+					labelManagedBy:     managedByControllerValue,
+					labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+					labelSandbox:       "sbx-thr-deleted",
+					labelWorkspace:     "user-ws",
+				},
+			},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	d := NewTaskDispatcher(newMemWarmThreadStore(), k8sClient, nil, "worker-test")
+	d.sweepOrphanedThreadRetainPVCs(context.Background(), now, ttl)
+
+	for _, name := range []string{"pvc-thr-orphan"} {
+		err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: name}, &corev1.PersistentVolumeClaim{})
+		if !k8serrors.IsNotFound(err) {
+			t.Fatalf("expected PVC %s to be deleted, got err=%v", name, err)
+		}
+	}
+	for _, name := range []string{"pvc-thr-expired", "pvc-thr-young", "pvc-thr-running", "pvc-thr-named-ws", "pvc-user-ws", "pvc-nonthread-orphan", "pvc-thr-recent-suspend"} {
+		err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: name}, &corev1.PersistentVolumeClaim{})
+		if err != nil {
+			t.Fatalf("expected PVC %s to be preserved, got err=%v", name, err)
+		}
+	}
+}
+
+type fakePruningConnectorStore struct {
+	pruned      int64
+	hadDeadline bool
+}
+
+func (f *fakePruningConnectorStore) ListConnectors(context.Context, string) ([]connectors.Connector, error) {
+	return nil, nil
+}
+func (f *fakePruningConnectorStore) ListBindings(context.Context, string, string, string) ([]connectors.Binding, error) {
+	return nil, nil
+}
+func (f *fakePruningConnectorStore) IssueCapability(context.Context, connectors.IssueCapabilityInput) (string, *connectors.Capability, error) {
+	return "", nil, nil
+}
+func (f *fakePruningConnectorStore) ActivateCapability(context.Context, []byte, string) error {
+	return nil
+}
+func (f *fakePruningConnectorStore) RevokeCapability(context.Context, []byte) error {
+	return nil
+}
+func (f *fakePruningConnectorStore) RevokeSandboxCapabilities(context.Context, string, string, string) error {
+	return nil
+}
+func (f *fakePruningConnectorStore) SweepExpiredCapabilities(context.Context) (int64, error) {
+	return 0, nil
+}
+func (f *fakePruningConnectorStore) SweepExpiredMCPSessions(context.Context) (int64, error) {
+	return 0, nil
+}
+func (f *fakePruningConnectorStore) PruneExpiredCapabilities(ctx context.Context) (int64, error) {
+	_, f.hadDeadline = ctx.Deadline()
+	f.pruned++
+	return 3, nil
+}
+
+func TestSweepWarmThreadsPrunesConnectorCapabilitiesIfSupported(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = sandboxesv1alpha1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	cs := &fakePruningConnectorStore{}
+	d := NewTaskDispatcher(newMemWarmThreadStore(), k8sClient, nil, "worker-test")
+	d.SetConnectorStore(cs)
+
+	d.sweepWarmThreads(context.Background())
+
+	if cs.pruned != 1 {
+		t.Fatalf("expected PruneExpiredCapabilities to be called once, got %d", cs.pruned)
+	}
+	if !cs.hadDeadline {
+		t.Fatalf("expected PruneExpiredCapabilities to receive a bounded deadline context")
 	}
 }

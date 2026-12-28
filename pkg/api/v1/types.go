@@ -1051,6 +1051,10 @@ type ConnectorCatalogItem struct {
 	Description                 string                     `json:"description,omitempty"`
 	IconKey                     string                     `json:"iconKey,omitempty"`
 	IconURL                     string                     `json:"iconUrl,omitempty"`
+	AuthorName                  string                     `json:"authorName,omitempty"`
+	AuthorURL                   string                     `json:"authorUrl,omitempty"`
+	HomepageURL                 string                     `json:"homepageUrl,omitempty"`
+	License                     string                     `json:"license,omitempty"`
 	Category                    string                     `json:"category"`
 	Kind                        string                     `json:"kind"`
 	DefaultUpstreamURL          string                     `json:"defaultUpstreamUrl,omitempty"`

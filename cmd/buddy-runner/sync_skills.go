@@ -217,10 +217,18 @@ func readSkillsDigest(target string) string {
 }
 
 func ensureGitExcludeDigest(target string) {
-	gitInfoDir := filepath.Join(filepath.Dir(filepath.Dir(target)), ".git", "info")
-	info, err := os.Stat(gitInfoDir)
-	if err != nil || !info.IsDir() {
-		return
+	var gitInfoDir string
+	for dir := filepath.Clean(target); ; {
+		candidate := filepath.Join(dir, ".git", "info")
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			gitInfoDir = candidate
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return
+		}
+		dir = parent
 	}
 	excludePath := filepath.Join(gitInfoDir, "exclude")
 	existing, _ := os.ReadFile(excludePath)
@@ -302,7 +310,8 @@ func unpackSkillsTarGz(r io.Reader, target, digest string) error {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
+		mode := (os.FileMode(hdr.Mode) & 0o755) | 0o600
+		if err := os.WriteFile(dest, data, mode); err != nil {
 			return err
 		}
 	}

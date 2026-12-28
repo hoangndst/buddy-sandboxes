@@ -480,6 +480,12 @@
       "ConnectorCatalogItem": {
         "additionalProperties": false,
         "properties": {
+          "authorName": {
+            "type": "string"
+          },
+          "authorUrl": {
+            "type": "string"
+          },
           "builtIn": {
             "type": "boolean"
           },
@@ -529,6 +535,9 @@
           "hasDefaultOAuthClientSecret": {
             "type": "boolean"
           },
+          "homepageUrl": {
+            "type": "string"
+          },
           "iconKey": {
             "type": "string"
           },
@@ -539,6 +548,9 @@
             "type": "string"
           },
           "kind": {
+            "type": "string"
+          },
+          "license": {
             "type": "string"
           },
           "plugin": {

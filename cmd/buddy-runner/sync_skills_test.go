@@ -131,3 +131,118 @@ func TestUnpackSkillsTarGzAndDigest(t *testing.T) {
 		t.Fatal("expected traversal path to be rejected")
 	}
 }
+
+func makeSkillsTarGz(t *testing.T, entries []struct {
+	name string
+	mode int64
+	body string
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{
+			Name: e.name, Mode: e.mode, Size: int64(len(e.body)), Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestUnpackSkillsTarGzPreservesSafeExecutableModes(t *testing.T) {
+	target := filepath.Join(t.TempDir(), ".agents", "skills")
+	archive := makeSkillsTarGz(t, []struct {
+		name string
+		mode int64
+		body string
+	}{
+		{name: "buddy-exec/scripts/run.sh", mode: 0o755, body: "#!/bin/sh\necho ok\n"},
+		{name: "buddy-exec/scripts/wide.sh", mode: 0o777, body: "#!/bin/sh\necho wide\n"},
+		{name: "buddy-exec/SKILL.md", mode: 0o666, body: "# doc\n"},
+		{name: "buddy-exec/zero.txt", mode: 0o000, body: "default\n"},
+		{name: "buddy-exec/ro.txt", mode: 0o444, body: "readonly\n"},
+		{name: "buddy-exec/priv.sh", mode: 0o700, body: "#!/bin/sh\n"},
+	})
+	if err := unpackSkillsTarGz(bytes.NewReader(archive), target, "execdigest"); err != nil {
+		t.Fatalf("unpackSkillsTarGz: %v", err)
+	}
+
+	wantModes := map[string]os.FileMode{
+		"buddy-exec/scripts/run.sh":  0o755,
+		"buddy-exec/scripts/wide.sh": 0o755,
+		"buddy-exec/SKILL.md":        0o644,
+		"buddy-exec/zero.txt":        0o600,
+		"buddy-exec/ro.txt":          0o644,
+		"buddy-exec/priv.sh":         0o700,
+	}
+	for rel, want := range wantModes {
+		info, err := os.Stat(filepath.Join(target, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Fatalf("%s perm = %o, want %o", rel, got, want)
+		}
+	}
+
+	dirInfo, err := os.Stat(filepath.Join(target, "buddy-exec", "scripts"))
+	if err != nil {
+		t.Fatalf("stat scripts dir: %v", err)
+	}
+	if dirInfo.Mode().Perm()&0o111 != 0o111 {
+		t.Fatalf("scripts dir not navigable: %o", dirInfo.Mode().Perm())
+	}
+
+	for _, badMode := range []int64{0o4755, 0o2755} {
+		badArchive := makeSkillsTarGz(t, []struct {
+			name string
+			mode int64
+			body string
+		}{
+			{name: "buddy-bad/scripts/suid.sh", mode: badMode, body: "#!/bin/sh\n"},
+		})
+		if err := unpackSkillsTarGz(bytes.NewReader(badArchive), target, "baddigest"); err == nil {
+			t.Fatalf("expected mode %o to be rejected", badMode)
+		}
+	}
+}
+
+func TestEnsureGitExcludeDigestWalksUpward(t *testing.T) {
+	ws := t.TempDir()
+	gitInfo := filepath.Join(ws, ".git", "info")
+	if err := os.MkdirAll(gitInfo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	excludePath := filepath.Join(gitInfo, "exclude")
+	if err := os.WriteFile(excludePath, []byte("*.log"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	deepTarget := filepath.Join(ws, "apps", "web", ".agents", "skills")
+	ensureGitExcludeDigest(deepTarget)
+	ensureGitExcludeDigest(deepTarget) // idempotent
+
+	raw, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatalf("read exclude: %v", err)
+	}
+	got := string(raw)
+	want := "*.log\n" + skillsDigestFileName + "\n"
+	if got != want {
+		t.Fatalf("exclude = %q, want %q", got, want)
+	}
+
+	// No .git ancestor should be a safe no-op.
+	ensureGitExcludeDigest(filepath.Join(t.TempDir(), "a", "b", "c", "skills"))
+}

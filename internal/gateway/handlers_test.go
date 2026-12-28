@@ -1159,7 +1159,7 @@ func TestWhoAmIHandler(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&linkedResp); err != nil {
 		t.Fatalf("failed to decode WhoAmIResponse: %v", err)
 	}
-	if len(linkedResp.ExternalIdentities) != 1 || linkedResp.ExternalIdentities[0].Provider != "github" || linkedResp.ExternalIdentities[0].Login != "octocat" {
+	if len(linkedResp.ExternalIdentities) != 1 || linkedResp.ExternalIdentities[0].Provider != testCatalogSlug || linkedResp.ExternalIdentities[0].Login != "octocat" {
 		t.Fatalf("unexpected externalIdentities: %+v", linkedResp.ExternalIdentities)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,8 +24,17 @@ import (
 )
 
 const (
-	statusWaitingForInput = "waiting_for_input"
-	labelThreadID         = "sandboxes.buddy.io/thread-id"
+	statusWaitingForInput         = "waiting_for_input"
+	labelThreadID                 = "sandboxes.buddy.io/thread-id"
+	labelSandbox                  = "sandboxes.buddy.io/sandbox"
+	labelManagedBy                = "sandboxes.buddy.io/managed-by"
+	labelReclaimPolicy            = "sandboxes.buddy.io/reclaim-policy"
+	labelWorkspace                = "sandboxes.buddy.io/workspace"
+	managedByControllerValue      = "buddy-sandbox-controller"
+	sandboxRunningPollInterval    = 200 * time.Millisecond
+	warmThreadSweepWorkers        = 4
+	warmThreadCleanupTimeout      = 15 * time.Second
+	defaultWarmThreadRetainPVCTTL = 7 * 24 * time.Hour
 )
 
 type warmThreadStore interface {
@@ -190,9 +200,7 @@ func (d *TaskDispatcher) acquireThreadWarmRunner(
 	}
 
 	if err := d.store.BindExecutionRunner(ctx, exec.ID, "", sbx.Name); err != nil {
-		if len(capHash) > 0 && d.brokerCapabilities != nil {
-			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
-		}
+		revokeBrokerCapabilityDetached(ctx, d.brokerCapabilities, capHash)
 		revokeConnectorCapabilityDetached(ctx, connectorStore, connectorCapHash, sbx.Namespace, sbx.Name)
 		revokePlatformMCPCapabilityDetached(ctx, platformMCPStore, platformMCPCapHash, sbx.Namespace, sbx.Name)
 		return nil, fmt.Errorf("bind execution runner: %w", err)
@@ -438,12 +446,32 @@ func (d *TaskDispatcher) cleanupFailedThreadSandbox(ws warmThreadStore, threadID
 	if sbx == nil || d.client == nil {
 		return
 	}
-	delCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	delCtx, cancel := context.WithTimeout(context.Background(), warmThreadCleanupTimeout)
 	defer cancel()
 	_ = d.client.Delete(delCtx, sbx)
 	if ws != nil {
 		_ = ws.ClearThreadWarmSandbox(delCtx, threadID)
 	}
+}
+
+func revokeBrokerCapabilityDetached(ctx context.Context, caps credentials.ProviderCapabilityLifecycle, hash []byte) {
+	if caps == nil || len(hash) == 0 {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), warmThreadCleanupTimeout)
+	defer cancel()
+	_ = caps.Revoke(cleanupCtx, hash)
+}
+
+func (d *TaskDispatcher) releasePoolLeaseDetached(ctx context.Context, lease *sandboxesv1alpha1.SandboxLease) {
+	if d.client == nil || lease == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), warmThreadCleanupTimeout)
+	defer cancel()
+	patch := client.MergeFrom(lease.DeepCopy())
+	lease.Spec.Released = true
+	_ = d.client.Patch(cleanupCtx, lease, patch)
 }
 
 func (d *TaskDispatcher) createOrReuseThreadSandbox(
@@ -535,7 +563,7 @@ func (d *TaskDispatcher) waitForSandboxDeleted(ctx context.Context, namespace, n
 func (d *TaskDispatcher) waitForSandboxRunning(ctx context.Context, namespace, name string) (*sandboxesv1alpha1.Sandbox, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(1 * time.Second)
+	ticker := time.NewTicker(sandboxRunningPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -592,9 +620,12 @@ func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namesp
 		return true, fmt.Errorf("get thread sandbox %s for suspend: %w", sbxName, err)
 	}
 	if !sbx.Spec.Suspend {
+		patchCtx, cancel := context.WithTimeout(ctx, warmThreadCleanupTimeout)
 		patch := client.MergeFrom(sbx.DeepCopy())
 		sbx.Spec.Suspend = true
-		if err := d.client.Patch(ctx, sbx, patch); err != nil {
+		err := d.client.Patch(patchCtx, sbx, patch)
+		cancel()
+		if err != nil {
 			return true, fmt.Errorf("patch thread sandbox %s suspend: %w", sbxName, err)
 		}
 	}
@@ -621,22 +652,126 @@ func (d *TaskDispatcher) suspendThreadSandboxAndWait(ctx context.Context, namesp
 	}
 }
 
+type connectorCapabilityPruner interface {
+	PruneExpiredCapabilities(ctx context.Context) (int64, error)
+}
+
 func (d *TaskDispatcher) sweepWarmThreads(ctx context.Context) {
 	ws, ok := d.store.(warmThreadStore)
 	if !ok || d.client == nil {
 		return
 	}
-	expired, err := ws.ClaimExpiredWarmThreads(ctx, 20)
-	if err == nil {
-		for _, th := range expired {
-			d.suspendAndCompleteThread(ctx, ws, th.Namespace, th.ID, th.WarmSandboxName)
-		}
+	var targets []store.Thread
+	if expired, err := ws.ClaimExpiredWarmThreads(ctx, 20); err == nil {
+		targets = append(targets, expired...)
 	}
-	stuck, err := ws.RecoverStuckSuspendingThreads(ctx, 30*time.Second)
-	if err == nil {
-		for _, th := range stuck {
-			d.suspendAndCompleteThread(ctx, ws, th.Namespace, th.ID, th.WarmSandboxName)
+	if stuck, err := ws.RecoverStuckSuspendingThreads(ctx, 30*time.Second); err == nil {
+		targets = append(targets, stuck...)
+	}
+	if len(targets) > 0 {
+		sem := make(chan struct{}, warmThreadSweepWorkers)
+		var wg sync.WaitGroup
+		for _, th := range targets {
+			if ctx.Err() != nil {
+				break
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(thread store.Thread) {
+				defer func() {
+					<-sem
+					wg.Done()
+				}()
+				d.suspendAndCompleteThread(ctx, ws, thread.Namespace, thread.ID, thread.WarmSandboxName)
+			}(th)
 		}
+		wg.Wait()
+	}
+	d.sweepOrphanedThreadRetainPVCs(ctx, time.Now().UTC(), defaultWarmThreadRetainPVCTTL)
+	d.pruneConnectorCapabilitiesIfSupported(ctx)
+}
+
+func (d *TaskDispatcher) sweepOrphanedThreadRetainPVCs(ctx context.Context, now time.Time, retentionTTL time.Duration) {
+	if d.client == nil || retentionTTL <= 0 {
+		return
+	}
+	listCtx, cancel := context.WithTimeout(ctx, warmThreadCleanupTimeout)
+	defer cancel()
+
+	pvcs := &corev1.PersistentVolumeClaimList{}
+	if err := d.client.List(listCtx, pvcs, client.MatchingLabels{
+		labelManagedBy:     managedByControllerValue,
+		labelReclaimPolicy: string(sandboxesv1alpha1.WorkspaceReclaimRetain),
+	}); err != nil {
+		slog.Warn("failed to list retain pvcs for retention cleanup", "error", err)
+		return
+	}
+
+	for i := range pvcs.Items {
+		pvc := &pvcs.Items[i]
+		if pvc.DeletionTimestamp != nil || pvc.Labels == nil {
+			continue
+		}
+		if strings.TrimSpace(pvc.Labels[labelWorkspace]) != "" {
+			continue
+		}
+		sbxName := strings.TrimSpace(pvc.Labels[labelSandbox])
+		if sbxName == "" {
+			continue
+		}
+		if pvc.CreationTimestamp.IsZero() || now.Sub(pvc.CreationTimestamp.Time) < retentionTTL {
+			continue
+		}
+
+		sbx := &sandboxesv1alpha1.Sandbox{}
+		getCtx, getCancel := context.WithTimeout(ctx, warmThreadCleanupTimeout)
+		err := d.client.Get(getCtx, client.ObjectKey{Namespace: pvc.Namespace, Name: sbxName}, sbx)
+		getCancel()
+		if !k8serrors.IsNotFound(err) {
+			continue
+		}
+		// Only prune truly orphaned PVCs that carry the thread-id label so
+		// existing sandboxes (including suspended ones) and regular non-thread
+		// Retain sandboxes never have their PVC deleted.
+		if strings.TrimSpace(pvc.Labels[labelThreadID]) == "" {
+			continue
+		}
+
+		delCtx, delCancel := context.WithTimeout(ctx, warmThreadCleanupTimeout)
+		delErr := d.client.Delete(delCtx, pvc)
+		delCancel()
+		if delErr != nil && !k8serrors.IsNotFound(delErr) {
+			slog.Warn("failed to delete expired orphaned thread retain pvc",
+				"namespace", pvc.Namespace,
+				"pvc", pvc.Name,
+				"sandbox", sbxName,
+				"error", delErr,
+			)
+			continue
+		}
+		slog.Info("deleted expired orphaned thread retain pvc",
+			"namespace", pvc.Namespace,
+			"pvc", pvc.Name,
+			"sandbox", sbxName,
+		)
+	}
+}
+
+func (d *TaskDispatcher) pruneConnectorCapabilitiesIfSupported(ctx context.Context) {
+	cs := d.getConnectorStore()
+	if cs == nil {
+		return
+	}
+	pruner, ok := cs.(connectorCapabilityPruner)
+	if !ok {
+		return
+	}
+	pruneCtx, cancel := context.WithTimeout(ctx, warmThreadCleanupTimeout)
+	defer cancel()
+	if pruned, err := pruner.PruneExpiredCapabilities(pruneCtx); err != nil {
+		slog.Warn("failed to prune expired connector capabilities", "error", err)
+	} else if pruned > 0 {
+		slog.Info("pruned expired connector capabilities", "count", pruned)
 	}
 }
 
@@ -689,17 +824,13 @@ func (d *TaskDispatcher) acquirePoolScratchRunner(
 
 	boundLease, err := d.waitForBoundLease(ctx, task.Namespace, leaseName)
 	if err != nil {
-		patch := client.MergeFrom(lease.DeepCopy())
-		lease.Spec.Released = true
-		_ = d.client.Patch(context.Background(), lease, patch)
+		d.releasePoolLeaseDetached(ctx, lease)
 		return nil, false, nil
 	}
 
 	sbx := &sandboxesv1alpha1.Sandbox{}
 	if err := d.client.Get(ctx, client.ObjectKey{Namespace: task.Namespace, Name: boundLease.Status.BoundSandboxRef.Name}, sbx); err != nil {
-		patch := client.MergeFrom(boundLease.DeepCopy())
-		boundLease.Spec.Released = true
-		_ = d.client.Patch(context.Background(), boundLease, patch)
+		d.releasePoolLeaseDetached(ctx, boundLease)
 		return nil, false, nil
 	}
 
@@ -710,17 +841,13 @@ func (d *TaskDispatcher) acquirePoolScratchRunner(
 	}
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
 	if err := d.client.Patch(ctx, sbx, patch); err != nil {
-		leasePatch := client.MergeFrom(boundLease.DeepCopy())
-		boundLease.Spec.Released = true
-		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		d.releasePoolLeaseDetached(ctx, boundLease)
 		return nil, true, fmt.Errorf("annotate pooled sandbox: %w", err)
 	}
 
 	capHash, err := d.bindTurnProviderEnv(ctx, task, exec, profile, plan, sbx)
 	if err != nil {
-		leasePatch := client.MergeFrom(boundLease.DeepCopy())
-		boundLease.Spec.Released = true
-		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		d.releasePoolLeaseDetached(ctx, boundLease)
 		return nil, true, err
 	}
 
@@ -728,24 +855,16 @@ func (d *TaskDispatcher) acquirePoolScratchRunner(
 		ctx, task, exec, profile, plan, sbx, creationID, "pooled",
 	)
 	if err != nil {
-		if len(capHash) > 0 && d.brokerCapabilities != nil {
-			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
-		}
-		leasePatch := client.MergeFrom(boundLease.DeepCopy())
-		boundLease.Spec.Released = true
-		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		revokeBrokerCapabilityDetached(ctx, d.brokerCapabilities, capHash)
+		d.releasePoolLeaseDetached(ctx, boundLease)
 		return nil, true, err
 	}
 
 	if err := d.store.BindExecutionRunner(ctx, exec.ID, boundLease.Name, sbx.Name); err != nil {
-		if len(capHash) > 0 && d.brokerCapabilities != nil {
-			_ = d.brokerCapabilities.Revoke(context.Background(), capHash)
-		}
+		revokeBrokerCapabilityDetached(ctx, d.brokerCapabilities, capHash)
 		revokeConnectorCapabilityDetached(ctx, connectorStore, connectorCapHash, sbx.Namespace, sbx.Name)
 		revokePlatformMCPCapabilityDetached(ctx, platformMCPStore, platformMCPCapHash, sbx.Namespace, sbx.Name)
-		leasePatch := client.MergeFrom(boundLease.DeepCopy())
-		boundLease.Spec.Released = true
-		_ = d.client.Patch(context.Background(), boundLease, leasePatch)
+		d.releasePoolLeaseDetached(ctx, boundLease)
 		return nil, true, fmt.Errorf("bind pooled execution runner: %w", err)
 	}
 

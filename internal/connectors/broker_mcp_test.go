@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -839,5 +840,209 @@ func TestBrokerMCPGetAndDeleteErrorBodiesScrubbed(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestBrokerMCPGet405CacheHitAndAudit(t *testing.T) {
+	sessions := newFakeMCPSessionStore()
+	upstreamCalls := 0
+	broker, audit := newTestMCPBroker(
+		t,
+		KindMCP,
+		[]ToolRule{{Name: "*", Effect: EffectAllow}},
+		[]ToolRule{{Name: "*", Effect: EffectAllow}},
+		sessions,
+		nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			upstreamCalls++
+			if r.Method != http.MethodGet {
+				t.Fatalf("expected GET, got %s", r.Method)
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		},
+	)
+
+	for i := 1; i <= 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/mcp/linear-mcp", nil)
+		req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+		rr := httptest.NewRecorder()
+		broker.ServeHTTP(rr, req)
+		if rr.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("request %d: expected 405, got %d body=%s", i, rr.Code, rr.Body.String())
+		}
+		if i == 2 {
+			if got := rr.Header().Get("Allow"); got != "POST, DELETE" {
+				t.Fatalf("request %d: expected Allow=POST, DELETE on cached 405, got %q", i, got)
+			}
+		}
+	}
+
+	if upstreamCalls != 1 {
+		t.Fatalf("expected 1 upstream call, got %d", upstreamCalls)
+	}
+	if len(audit.events) != 2 {
+		t.Fatalf("expected 2 audit events, got %d", len(audit.events))
+	}
+	for i, ev := range audit.events {
+		if ev.Decision != DecisionAllow || ev.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("audit %d: unexpected event %+v", i, ev)
+		}
+	}
+
+	// Expire entry and confirm upstream is called again.
+	broker.mcpGet405Mu.Lock()
+	for k, entry := range broker.mcpGet405Cache {
+		if strings.Contains(k, "://") {
+			broker.mcpGet405Mu.Unlock()
+			t.Fatalf("expected connector ID cache key, got URL %q", k)
+		}
+		entry.expiresAt = time.Now().Add(-time.Second)
+	}
+	broker.mcpGet405Mu.Unlock()
+
+	req3 := httptest.NewRequest(http.MethodGet, "/mcp/linear-mcp", nil)
+	req3.Header.Set("X-Buddy-Connector-Token", "tok-a")
+	rr3 := httptest.NewRecorder()
+	broker.ServeHTTP(rr3, req3)
+	if rr3.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("request 3: expected 405, got %d", rr3.Code)
+	}
+	if upstreamCalls != 2 {
+		t.Fatalf("expected 2 upstream calls after expiry, got %d", upstreamCalls)
+	}
+}
+
+func TestBrokerMCPGet405CacheTTLExpiry(t *testing.T) {
+	b := NewBroker(BrokerConfig{})
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	u := "https://mcp.example.com/v1/mcp"
+
+	b.cacheMCPGet405(u, base)
+	if !b.isMCPGet405Cached(u, base.Add(mcpGet405CacheTTL-time.Second)) {
+		t.Fatal("expected cache hit before TTL expiry")
+	}
+	if b.isMCPGet405Cached(u, base.Add(mcpGet405CacheTTL)) {
+		t.Fatal("expected cache miss at TTL expiry")
+	}
+	b.mcpGet405Mu.Lock()
+	if len(b.mcpGet405Cache) != 0 {
+		t.Fatalf("expected expired entry deleted, got %d entries", len(b.mcpGet405Cache))
+	}
+	b.mcpGet405Mu.Unlock()
+}
+
+func TestBrokerMCPGet405CacheLRUCap(t *testing.T) {
+	b := NewBroker(BrokerConfig{})
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < maxCachedMCPGet405; i++ {
+		u := "https://mcp.example.com/" + strconv.Itoa(i)
+		b.cacheMCPGet405(u, base.Add(time.Duration(i)*time.Millisecond))
+	}
+
+	// Touch entry 0 so entry 1 becomes the least recently used.
+	u0 := "https://mcp.example.com/0"
+	u1 := "https://mcp.example.com/1"
+	touchTime := base.Add(time.Duration(maxCachedMCPGet405) * time.Millisecond)
+	if !b.isMCPGet405Cached(u0, touchTime) {
+		t.Fatal("expected entry 0 cached")
+	}
+
+	uNew := "https://mcp.example.com/new"
+	b.cacheMCPGet405(uNew, touchTime.Add(time.Millisecond))
+
+	b.mcpGet405Mu.Lock()
+	size := len(b.mcpGet405Cache)
+	b.mcpGet405Mu.Unlock()
+	if size != maxCachedMCPGet405 {
+		t.Fatalf("expected cache size %d, got %d", maxCachedMCPGet405, size)
+	}
+	if !b.isMCPGet405Cached(u0, touchTime.Add(2*time.Millisecond)) {
+		t.Fatal("expected recently touched entry 0 retained")
+	}
+	if b.isMCPGet405Cached(u1, touchTime.Add(2*time.Millisecond)) {
+		t.Fatal("expected least recently used entry 1 evicted")
+	}
+	if !b.isMCPGet405Cached(uNew, touchTime.Add(2*time.Millisecond)) {
+		t.Fatal("expected new entry cached")
+	}
+}
+
+func TestBrokerMCPGet405CacheBypassesNon405(t *testing.T) {
+	statuses := []int{
+		http.StatusOK,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+	}
+	for _, status := range statuses {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			sessions := newFakeMCPSessionStore()
+			upstreamCalls := 0
+			broker, _ := newTestMCPBroker(
+				t,
+				KindMCP,
+				[]ToolRule{{Name: "*", Effect: EffectAllow}},
+				[]ToolRule{{Name: "*", Effect: EffectAllow}},
+				sessions,
+				nil,
+				func(w http.ResponseWriter, _ *http.Request) {
+					upstreamCalls++
+					if status == http.StatusOK {
+						w.Header().Set("Content-Type", "text/event-stream")
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte("data: ok\n\n"))
+						return
+					}
+					w.WriteHeader(status)
+				},
+			)
+
+			for i := 1; i <= 2; i++ {
+				req := httptest.NewRequest(http.MethodGet, "/mcp/linear-mcp", nil)
+				req.Header.Set("X-Buddy-Connector-Token", "tok-a")
+				rr := httptest.NewRecorder()
+				broker.ServeHTTP(rr, req)
+				if rr.Code != status {
+					t.Fatalf("request %d: expected %d, got %d", i, status, rr.Code)
+				}
+			}
+
+			if upstreamCalls != 2 {
+				t.Fatalf("expected 2 upstream calls for status %d, got %d", status, upstreamCalls)
+			}
+			broker.mcpGet405Mu.Lock()
+			size := len(broker.mcpGet405Cache)
+			broker.mcpGet405Mu.Unlock()
+			if size != 0 {
+				t.Fatalf("expected empty 405 cache for status %d, got %d", status, size)
+			}
+		})
+	}
+}
+
+func TestBrokerMCPGet405CacheConcurrent(t *testing.T) {
+	b := NewBroker(BrokerConfig{})
+	base := time.Now()
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				u := "https://mcp.example.com/" + strconv.Itoa((id*13+i)%300)
+				b.cacheMCPGet405(u, base.Add(time.Duration(i)*time.Millisecond))
+				_ = b.isMCPGet405Cached(u, base.Add(time.Duration(i)*time.Millisecond))
+			}
+		}(g)
+	}
+	wg.Wait()
+	b.mcpGet405Mu.Lock()
+	size := len(b.mcpGet405Cache)
+	b.mcpGet405Mu.Unlock()
+	if size > maxCachedMCPGet405 {
+		t.Fatalf("cache exceeded cap: got %d > %d", size, maxCachedMCPGet405)
 	}
 }
