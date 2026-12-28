@@ -438,3 +438,25 @@ func (p *Postgres) ListSchedulesForCapability(
 	}
 	return out, nil
 }
+
+// ErrPlatformMCPMutationLimit indicates a capability has exhausted its max_mutations budget.
+var ErrPlatformMCPMutationLimit = errors.New("platform mcp mutation limit exceeded")
+
+// ConsumePlatformMCPMutation atomically increments mutation_count for an active capability
+// when within max_mutations (max_mutations = 0 means unlimited).
+func (p *Postgres) ConsumePlatformMCPMutation(ctx context.Context, capID string) error {
+	tag, err := p.Pool.Exec(ctx, `
+		UPDATE platform_mcp_capabilities
+		SET mutation_count = mutation_count + 1, updated_at = NOW()
+		WHERE id = $1
+		  AND state = 'active'
+		  AND (max_mutations = 0 OR mutation_count < max_mutations)
+	`, strings.TrimSpace(capID))
+	if err != nil {
+		return fmt.Errorf("consume platform mcp mutation: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrPlatformMCPMutationLimit
+	}
+	return nil
+}

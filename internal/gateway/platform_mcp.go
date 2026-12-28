@@ -25,12 +25,19 @@ const (
 	// PlatformMCPPath is the sole HTTP path served on the internal Platform MCP listener.
 	PlatformMCPPath = "/mcp"
 
+	toolCallConnector = "call_connector"
+	defaultTimezone   = "UTC"
+
 	// PlatformMCPProtocolVersion is the default MCP protocol version returned by initialize.
 	PlatformMCPProtocolVersion = "2025-03-26"
 
 	maxPlatformMCPBodyBytes        = 1 << 20 // 1 MiB
 	maxConnectorsIndexBytes        = 4096    // 4 KiB
 	maxConnectorIndexDescChars     = 120
+	maxCallConnectorResponseBytes  = 32 << 10 // 32 KiB
+	callConnectorCapTTL            = 30 * time.Second
+	callConnectorTimeout           = 30 * time.Second
+	callConnectorRevokeTimeout     = 5 * time.Second
 	defaultPlatformMCPScheduleCap  = 100
 	platformMCPRequestTimeout      = 10 * time.Second
 	jsonRPCErrorInvalidRequest     = -32600
@@ -38,6 +45,7 @@ const (
 	jsonRPCErrorInvalidParams      = -32602
 	jsonRPCErrorForbidden          = -32003
 	jsonRPCErrorNotFoundOrNotBound = -32004
+	jsonRPCErrorRateLimited        = -32029
 )
 
 var (
@@ -83,18 +91,41 @@ type PlatformMCPConnectorReader interface {
 	ListBindings(ctx context.Context, namespace, targetType, targetID string) ([]connectors.Binding, error)
 }
 
-// PlatformMCPHandlerConfig configures the internal read-only Platform MCP HTTP handler.
-type PlatformMCPHandlerConfig struct {
-	Store         PlatformMCPStore
-	Connectors    PlatformMCPConnectorReader
-	BrokerBaseURL string
+// PlatformMCPConnectorCaller mints and revokes short-lived single-connector capabilities
+// so call_connector routes strictly through the connector gateway.
+type PlatformMCPConnectorCaller interface {
+	IssueCapability(ctx context.Context, in connectors.IssueCapabilityInput) (string, *connectors.Capability, error)
+	ActivateCapability(ctx context.Context, tokenHash []byte, sandboxUID string) error
+	RevokeCapability(ctx context.Context, tokenHash []byte) error
 }
 
-// PlatformMCPHandler serves the internal read-only Platform MCP JSON-RPC 2.0 endpoint on :8082.
+// PlatformMCPScheduleWriter supports capability-scoped schedule mutations gated by schedules:write.
+type PlatformMCPScheduleWriter interface {
+	ConsumePlatformMCPMutation(ctx context.Context, capID string) error
+	CreateSchedule(ctx context.Context, s store.Schedule) (*store.Schedule, error)
+	GetSchedule(ctx context.Context, namespace, id string) (*store.Schedule, error)
+	UpdateSchedule(ctx context.Context, namespace, id string, patch store.SchedulePatch) (*store.Schedule, error)
+	DeleteSchedule(ctx context.Context, namespace, id string) error
+}
+
+// PlatformMCPHandlerConfig configures the internal Platform MCP HTTP handler.
+type PlatformMCPHandlerConfig struct {
+	Store           PlatformMCPStore
+	Connectors      PlatformMCPConnectorReader
+	ConnectorCaller PlatformMCPConnectorCaller
+	ScheduleWriter  PlatformMCPScheduleWriter
+	HTTPClient      *http.Client
+	BrokerBaseURL   string
+}
+
+// PlatformMCPHandler serves the internal Platform MCP JSON-RPC 2.0 endpoint on :8082.
 type PlatformMCPHandler struct {
-	store         PlatformMCPStore
-	connectors    PlatformMCPConnectorReader
-	brokerBaseURL string
+	store           PlatformMCPStore
+	connectors      PlatformMCPConnectorReader
+	connectorCaller PlatformMCPConnectorCaller
+	scheduleWriter  PlatformMCPScheduleWriter
+	httpClient      *http.Client
+	brokerBaseURL   string
 }
 
 // NewPlatformMCPHandler constructs a new PlatformMCPHandler.
@@ -103,10 +134,29 @@ func NewPlatformMCPHandler(cfg PlatformMCPHandlerConfig) *PlatformMCPHandler {
 	if base == "" {
 		base = connectorGatewayURL()
 	}
+	caller := cfg.ConnectorCaller
+	if caller == nil && cfg.Connectors != nil {
+		if c, ok := cfg.Connectors.(PlatformMCPConnectorCaller); ok {
+			caller = c
+		}
+	}
+	schedWriter := cfg.ScheduleWriter
+	if schedWriter == nil && cfg.Store != nil {
+		if sw, ok := cfg.Store.(PlatformMCPScheduleWriter); ok {
+			schedWriter = sw
+		}
+	}
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: callConnectorTimeout}
+	}
 	return &PlatformMCPHandler{
-		store:         cfg.Store,
-		connectors:    cfg.Connectors,
-		brokerBaseURL: base,
+		store:           cfg.Store,
+		connectors:      cfg.Connectors,
+		connectorCaller: caller,
+		scheduleWriter:  schedWriter,
+		httpClient:      httpClient,
+		brokerBaseURL:   base,
 	}
 }
 
@@ -346,7 +396,7 @@ func (h *PlatformMCPHandler) dispatch(
 		writeJSONRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
 		writeJSONRPCResult(w, req.ID, map[string]any{
-			"tools": h.authorizedTools(capRow),
+			"tools": h.authorizedTools(ctx, capRow),
 		})
 	case "tools/call":
 		h.handleToolCall(ctx, w, capRow, req, reqID)
@@ -355,13 +405,36 @@ func (h *PlatformMCPHandler) dispatch(
 	}
 }
 
-func (h *PlatformMCPHandler) authorizedTools(capRow *store.PlatformMCPCapability) []map[string]any {
-	tools := make([]map[string]any, 0, 3)
+func mcpToolAnnotations(readOnly, destructive, idempotent, openWorld bool) map[string]any {
+	return map[string]any{
+		"readOnlyHint":    readOnly,
+		"destructiveHint": destructive,
+		"idempotentHint":  idempotent,
+		"openWorldHint":   openWorld,
+	}
+}
+
+func (h *PlatformMCPHandler) hasBoundHTTPConnector(ctx context.Context, capRow *store.PlatformMCPCapability) bool {
+	entries, err := h.resolveBoundConnectors(ctx, capRow)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.kind == connectors.KindHTTP {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *PlatformMCPHandler) authorizedTools(ctx context.Context, capRow *store.PlatformMCPCapability) []map[string]any {
+	tools := make([]map[string]any, 0, 7)
 	if capRow.HasScope(store.PlatformMCPScopeConnectorsRead) {
 		tools = append(tools,
 			map[string]any{
 				"name":        "list_connectors",
 				"description": "List external connectors explicitly bound to this execution.",
+				"annotations": mcpToolAnnotations(true, false, true, false),
 				"inputSchema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -376,6 +449,7 @@ func (h *PlatformMCPHandler) authorizedTools(capRow *store.PlatformMCPCapability
 			map[string]any{
 				"name":        "describe_connector",
 				"description": "Return effective narrowed rules and proxy URL for a bound connector.",
+				"annotations": mcpToolAnnotations(true, false, true, false),
 				"inputSchema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -388,11 +462,31 @@ func (h *PlatformMCPHandler) authorizedTools(capRow *store.PlatformMCPCapability
 				},
 			},
 		)
+		if h.connectorCaller != nil && h.hasBoundHTTPConnector(ctx, capRow) {
+			tools = append(tools, map[string]any{
+				"name":        toolCallConnector,
+				"description": "Call a bound HTTP connector through the gateway.",
+				"annotations": mcpToolAnnotations(false, true, false, true),
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"slug":   map[string]any{"type": "string"},
+						"method": map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE"}},
+						"path":   map[string]any{"type": "string"},
+						"query":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+						"body":   map[string]any{},
+					},
+					"required":             []string{"slug", "method", "path"},
+					"additionalProperties": false,
+				},
+			})
+		}
 	}
 	if capRow.HasScope(store.PlatformMCPScopeSchedulesRead) {
 		tools = append(tools, map[string]any{
 			"name":        "list_schedules",
 			"description": "List recurring schedules owned by this user and agent in the current namespace.",
+			"annotations": mcpToolAnnotations(true, false, true, false),
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -403,6 +497,60 @@ func (h *PlatformMCPHandler) authorizedTools(capRow *store.PlatformMCPCapability
 				"additionalProperties": false,
 			},
 		})
+	}
+	if h.scheduleWriter != nil && capRow.HasScope(store.PlatformMCPScopeSchedulesWrite) {
+		tools = append(tools,
+			map[string]any{
+				"name":        "create_schedule",
+				"description": "Create a recurring schedule owned by this user and agent.",
+				"annotations": mcpToolAnnotations(false, false, false, false),
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":              map[string]any{"type": "string"},
+						"cronExpr":          map[string]any{"type": "string"},
+						"timezone":          map[string]any{"type": "string"},
+						"prompt":            map[string]any{"type": "string"},
+						"concurrencyPolicy": map[string]any{"type": "string", "enum": []string{store.ConcurrencyAllow, store.ConcurrencyForbid, store.ConcurrencyReplace}},
+						"suspended":         map[string]any{"type": "boolean"},
+					},
+					"required":             []string{"name", "cronExpr", "prompt"},
+					"additionalProperties": false,
+				},
+			},
+			map[string]any{
+				"name":        "update_schedule",
+				"description": "Pause, resume, or update a schedule owned by this user and agent.",
+				"annotations": mcpToolAnnotations(false, false, true, false),
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":                map[string]any{"type": "string"},
+						"name":              map[string]any{"type": "string"},
+						"cronExpr":          map[string]any{"type": "string"},
+						"timezone":          map[string]any{"type": "string"},
+						"prompt":            map[string]any{"type": "string"},
+						"concurrencyPolicy": map[string]any{"type": "string", "enum": []string{store.ConcurrencyAllow, store.ConcurrencyForbid, store.ConcurrencyReplace}},
+						"suspended":         map[string]any{"type": "boolean"},
+					},
+					"required":             []string{"id"},
+					"additionalProperties": false,
+				},
+			},
+			map[string]any{
+				"name":        "delete_schedule",
+				"description": "Delete a schedule owned by this user and agent.",
+				"annotations": mcpToolAnnotations(false, true, true, false),
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id": map[string]any{"type": "string"},
+					},
+					"required":             []string{"id"},
+					"additionalProperties": false,
+				},
+			},
+		)
 	}
 	return tools
 }
@@ -467,8 +615,16 @@ func (h *PlatformMCPHandler) handleToolCall(
 		h.callListConnectors(ctx, w, capRow, req.ID, args, writeAudit)
 	case "describe_connector":
 		h.callDescribeConnector(ctx, w, capRow, req.ID, args, writeAudit)
+	case toolCallConnector:
+		h.callCallConnector(ctx, w, capRow, req.ID, args, writeAudit)
 	case "list_schedules":
 		h.callListSchedules(ctx, w, capRow, req.ID, args, writeAudit)
+	case "create_schedule":
+		h.callCreateSchedule(ctx, w, capRow, req.ID, args, writeAudit)
+	case "update_schedule":
+		h.callUpdateSchedule(ctx, w, capRow, req.ID, args, writeAudit)
+	case "delete_schedule":
+		h.callDeleteSchedule(ctx, w, capRow, req.ID, args, writeAudit)
 	default:
 		if writeAudit(toolName, store.PlatformMCPDecisionDeny, "unknown_tool") {
 			writeJSONRPCError(w, req.ID, jsonRPCErrorMethodNotFound, "unknown tool")
@@ -1042,13 +1198,25 @@ func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 		return nil
 	}
 	const (
-		header = "<buddy_connectors>\nBound external connectors (authenticated via BUDDY_BROKER_TOKEN):\n"
-		footer = "Use platform MCP tools (list_connectors, describe_connector, list_schedules) when available for effective rules and schedule inspection.\n</buddy_connectors>"
-		trunc  = "- ... (truncated; call list_connectors for full list)\n"
+		header   = "<buddy_connectors>\nBound external connectors (authenticated via BUDDY_BROKER_TOKEN):\n"
+		httpHint = "For http connectors without call_connector, use bash + curl (not webfetch) with header -H \"X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN\" (never print the token).\n"
+		footer   = "Use platform MCP tools (list_connectors, describe_connector, list_schedules) when available for effective rules and schedule inspection.\n</buddy_connectors>"
+		trunc    = "- ... (truncated; call list_connectors for full list)\n"
 	)
+	hasHTTP := false
+	for _, e := range entries {
+		if e.Kind == "" || e.Kind == connectors.KindHTTP {
+			hasHTTP = true
+			break
+		}
+	}
+	tail := footer
+	if hasHTTP {
+		tail = httpHint + footer
+	}
 	var b strings.Builder
 	b.WriteString(header)
-	budget := maxConnectorsIndexBytes - len(footer) - len(trunc)
+	budget := maxConnectorsIndexBytes - len(tail) - len(trunc)
 	for _, e := range entries {
 		kind := e.Kind
 		if kind == "" {
@@ -1077,7 +1245,7 @@ func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 		}
 		b.WriteString(line)
 	}
-	b.WriteString(footer)
+	b.WriteString(tail)
 	return []byte(b.String())
 }
 
