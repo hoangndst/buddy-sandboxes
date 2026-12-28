@@ -313,7 +313,9 @@ func NewServer(cfg Config) *Server {
 			s.connectorHandlers.SetOAuthStore(os)
 		}
 		if s.catalogHandlers != nil {
-			if cos, ok := s.connectorStore.(CatalogOAuthClientStore); ok {
+			if cos, ok := cfg.ConnectorOAuthStore.(CatalogOAuthClientStore); ok {
+				s.catalogHandlers.SetOAuthClientStore(cos)
+			} else if cos, ok := s.connectorStore.(CatalogOAuthClientStore); ok {
 				s.catalogHandlers.SetOAuthClientStore(cos)
 			}
 		}
