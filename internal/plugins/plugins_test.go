@@ -588,3 +588,23 @@ func TestStreamFilterAndRepackDeterministicAndSkillsOnly(t *testing.T) {
 		t.Fatalf("expected 1 discovered skill, got %+v", parsed.DiscoveredSkills)
 	}
 }
+
+func TestParsePluginArchiveSkipsSafeNonPluginRootSymlink(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "redis-agent-skills-sha/CLAUDE.md", typeflag: tar.TypeSymlink, linkname: "AGENTS.md"},
+		{name: "redis-agent-skills-sha/skills/redis/SKILL.md", content: "---\ndescription: Redis helper\n---\n# Redis\n"},
+	})
+	parsed, err := ParsePluginArchive(tarball, "")
+	if err != nil {
+		t.Fatalf("expected safe root non-plugin symlink to be skipped, got %v", err)
+	}
+	if len(parsed.DiscoveredSkills) != 1 || parsed.DiscoveredSkills[0].Name != "redis" {
+		t.Fatalf("unexpected discovered skills: %+v", parsed.DiscoveredSkills)
+	}
+}

@@ -158,6 +158,19 @@ func validateArchiveEntryPath(name string) (string, error) {
 	return cleaned, nil
 }
 
+func isSafeRelativeLinkTarget(linkname string) bool {
+	trimmed := strings.TrimSpace(linkname)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.ContainsAny(trimmed, "\\\x00") {
+		return false
+	}
+	for _, p := range strings.Split(trimmed, "/") {
+		if p == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func isSkippedPrefix(rel string) bool {
 	if rel == "hooks" || strings.HasPrefix(rel, "hooks/") {
 		return true
@@ -288,9 +301,14 @@ func extractSafeFilesFromReader(r io.Reader) (map[string][]byte, []string, error
 			continue
 		default:
 			cleanRaw, pErr := validateArchiveEntryPath(hdr.Name)
-			if pErr == nil && !isPluginFilePath(cleanRaw) && strings.Count(cleanRaw, "/") >= 2 {
-				// Ignore deep non-plugin symlinks/special entries in large monorepos.
-				continue
+			if pErr == nil && !isPluginFilePath(cleanRaw) {
+				if hdr.Typeflag == tar.TypeSymlink && isSafeRelativeLinkTarget(hdr.Linkname) {
+					continue
+				}
+				if strings.Count(cleanRaw, "/") >= 2 {
+					// Ignore deep non-plugin symlinks/special entries in large monorepos.
+					continue
+				}
 			}
 			return nil, nil, fmt.Errorf("%w: unsupported entry type %q for %q", ErrUnsafeArchiveEntry, hdr.Typeflag, hdr.Name)
 		}
