@@ -696,26 +696,53 @@ func parseMCPJSON(data []byte) ([]MCPServerDefinition, []string, error) {
 			Transport: transport,
 		}
 		if hdrs, ok := obj["headers"].(map[string]any); ok && len(hdrs) > 0 {
-			hdrNames := make([]string, 0, len(hdrs))
-			for h := range hdrs {
-				hdrNames = append(hdrNames, strings.TrimSpace(h))
-			}
-			sort.Strings(hdrNames)
-			for _, h := range hdrNames {
-				if strings.EqualFold(h, "authorization") {
-					def.AuthType = "bearer"
-					def.HeaderName = ""
-					break
-				}
-				if h != "" && def.HeaderName == "" {
-					def.AuthType = "header"
-					def.HeaderName = h
-				}
-			}
+			def.AuthType, def.HeaderName = inferMCPAuthFromHeaders(hdrs)
 		}
 		out = append(out, def)
 	}
 	return out, skipped, nil
+}
+
+// inferMCPAuthFromHeaders inspects header names (never values) to distinguish real auth
+// headers from non-secret client/telemetry headers such as X-Source-Name or X-Figma-Plugin-Bundle.
+// Returning ("", "") lets the caller probe OAuth 2.1 metadata before defaulting to bearer.
+func inferMCPAuthFromHeaders(hdrs map[string]any) (string, string) {
+	hdrNames := make([]string, 0, len(hdrs))
+	for h := range hdrs {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			hdrNames = append(hdrNames, trimmed)
+		}
+	}
+	sort.Strings(hdrNames)
+	for _, h := range hdrNames {
+		if strings.EqualFold(h, "authorization") {
+			return "bearer", ""
+		}
+	}
+	for _, h := range hdrNames {
+		if isLikelyAuthHeaderName(h) {
+			return "header", h
+		}
+	}
+	return "", ""
+}
+
+func isLikelyAuthHeaderName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "cookie" || lower == "proxy-authorization" {
+		return true
+	}
+	// Match common auth header tokens (x-api-key, api-key, dd-api-key, x-auth-token, private-token, etc.).
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '-' || r == '_'
+	})
+	for _, tok := range tokens {
+		switch tok {
+		case "auth", "apikey", "key", "token", "secret", "credential", "credentials", "signature":
+			return true
+		}
+	}
+	return false
 }
 
 // extractSkillDescription extracts a short description from YAML frontmatter if present.

@@ -861,3 +861,66 @@ func TestParsePluginArchiveManifestMCPPointerAndServerURLFallback(t *testing.T) 
 		t.Fatalf("expected standard root plugin.json to use root mcp.json, got %+v", parsedStd.MCPServers)
 	}
 }
+
+func TestParsePluginArchiveHeaderAuthInference(t *testing.T) {
+	cases := []struct {
+		name           string
+		headersJSON    string
+		wantAuthType   string
+		wantHeaderName string
+	}{
+		{
+			name:        "figma tracking header ignored",
+			headersJSON: `{"X-Figma-Plugin-Bundle": "figma_prod@2_2_211"}`,
+		},
+		{
+			name:        "supabase source headers ignored",
+			headersJSON: `{"X-Source-Name": "open-plugin", "X-Source-Version": "0.1.17"}`,
+		},
+		{
+			name:         "authorization wins over tracking header",
+			headersJSON:  `{"X-Client-Name": "acme", "Authorization": "Bearer secret"}`,
+			wantAuthType: "bearer",
+		},
+		{
+			name:           "api key wins over tracking header",
+			headersJSON:    `{"Accept": "application/json", "X-API-Key": "secret"}`,
+			wantAuthType:   "header",
+			wantHeaderName: "X-API-Key",
+		},
+		{
+			name:           "datadog api key detected",
+			headersJSON:    `{"DD-API-KEY": "secret"}`,
+			wantAuthType:   "header",
+			wantHeaderName: "DD-API-KEY",
+		},
+		{
+			name:           "private token detected",
+			headersJSON:    `{"PRIVATE-TOKEN": "secret"}`,
+			wantAuthType:   "header",
+			wantHeaderName: "PRIVATE-TOKEN",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarball := buildTestTarGz(t, []struct {
+				name     string
+				content  string
+				typeflag byte
+				mode     int64
+				linkname string
+			}{
+				{name: "p/plugin.json", content: `{"name":"p"}`},
+				{name: "p/mcp.json", content: fmt.Sprintf(`{"mcpServers":{"s":{"type":"http","url":"https://mcp.example.com/mcp","headers":%s}}}`, tc.headersJSON)},
+			})
+			parsed, err := ParsePluginArchive(tarball, "")
+			if err != nil {
+				t.Fatalf("ParsePluginArchive: %v", err)
+			}
+			got := parsed.MCPServers[0]
+			if got.AuthType != tc.wantAuthType || got.HeaderName != tc.wantHeaderName {
+				t.Fatalf("got authType=%q headerName=%q, want authType=%q headerName=%q", got.AuthType, got.HeaderName, tc.wantAuthType, tc.wantHeaderName)
+			}
+		})
+	}
+}
