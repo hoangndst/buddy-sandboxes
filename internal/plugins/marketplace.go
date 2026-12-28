@@ -105,7 +105,12 @@ func extractDiscoveryFiles(archiveBytes []byte) (map[string][]byte, error) {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeReg, tar.TypeDir:
-		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeSymlink:
+		case tar.TypeXHeader, tar.TypeXGlobalHeader:
+			continue
+		case tar.TypeSymlink:
+			if _, err := validateArchiveEntryPath(hdr.Name); err != nil {
+				return nil, err
+			}
 			continue
 		default:
 			continue

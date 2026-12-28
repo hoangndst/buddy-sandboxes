@@ -45,6 +45,21 @@ func ArchiveKey(repoURL, commitSHA string) string {
 	return repoHash + "/" + strings.ToLower(strings.TrimSpace(commitSHA)) + ".tar.gz"
 }
 
+// ArchiveKeyWithSubpath returns the canonical cache key for a repository URL, 40-char commit SHA,
+// and optional plugin subpath. When normalized subpath is empty, it returns ArchiveKey.
+func ArchiveKeyWithSubpath(repoURL, commitSHA, subpath string) string {
+	sub, err := ValidateSubpath(subpath)
+	if err != nil {
+		sub = strings.TrimSpace(subpath)
+	}
+	if sub == "" {
+		return ArchiveKey(repoURL, commitSHA)
+	}
+	repoSum := sha256.Sum256([]byte(strings.TrimSpace(strings.TrimSuffix(repoURL, ".git"))))
+	subSum := sha256.Sum256([]byte(sub))
+	return hex.EncodeToString(repoSum[:16]) + "/" + strings.ToLower(strings.TrimSpace(commitSHA)) + "-" + hex.EncodeToString(subSum[:8]) + ".tar.gz"
+}
+
 // DiskCache stores plugin archives on the local filesystem using atomic temp-file renames.
 type DiskCache struct {
 	root string

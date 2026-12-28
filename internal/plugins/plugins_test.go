@@ -110,6 +110,21 @@ func TestDiskCachePutGetAndVerify(t *testing.T) {
 	if _, err := cache.Get(context.Background(), "missing/abc.tar.gz"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected os.ErrNotExist, got %v", err)
 	}
+	if got := ArchiveKeyWithSubpath("https://github.com/acme/plugin", "0123456789abcdef0123456789abcdef01234567", ""); got != key {
+		t.Fatalf("empty subpath key = %q, want %q", got, key)
+	}
+	if got := ArchiveKeyWithSubpath("https://github.com/acme/plugin", "0123456789abcdef0123456789abcdef01234567", "./"); got != key {
+		t.Fatalf("dot subpath key = %q, want %q", got, key)
+	}
+	keyA := ArchiveKeyWithSubpath("https://github.com/acme/plugin", "0123456789abcdef0123456789abcdef01234567", "./plugins/a")
+	keyANorm := ArchiveKeyWithSubpath("https://github.com/acme/plugin", "0123456789abcdef0123456789abcdef01234567", "plugins/a")
+	keyB := ArchiveKeyWithSubpath("https://github.com/acme/plugin", "0123456789abcdef0123456789abcdef01234567", "plugins/b")
+	if keyA != keyANorm {
+		t.Fatalf("expected normalized subpath keys to match: %q vs %q", keyA, keyANorm)
+	}
+	if keyA == key || keyA == keyB {
+		t.Fatalf("expected distinct cache keys for different subpaths: root=%q a=%q b=%q", key, keyA, keyB)
+	}
 }
 
 func TestValidateFetchURL(t *testing.T) {
