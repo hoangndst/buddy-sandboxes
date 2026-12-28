@@ -593,3 +593,50 @@ func TestOAuthTokenMinter_NoRefreshTokenLifecycle(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractResourceMetadataURLAndFallback(t *testing.T) {
+	hdr := http.Header{}
+	hdr.Add(
+		"WWW-Authenticate",
+		`Bearer realm="mcp", resource_metadata="https://auth.example.com/custom-prm", scope="read"`,
+	)
+	if got := ExtractResourceMetadataURL(hdr); got != "https://auth.example.com/custom-prm" {
+		t.Fatalf("ExtractResourceMetadataURL = %q, want custom PRM URL", got)
+	}
+
+	mockSrv := postOAuthTokenFormForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set(
+				"WWW-Authenticate",
+				`Bearer resource_metadata="https://mcp.example.com/custom/prm"`,
+			)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/custom/prm":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              "https://mcp.example.com/mcp",
+				"authorization_servers": []string{"https://auth.example.com"},
+			})
+		case oauthWellKnownAS:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                           "https://auth.example.com",
+				"authorization_endpoint":           "https://auth.example.com/authorize",
+				"token_endpoint":                   "https://auth.example.com/token",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer mockSrv.Close()
+
+	res, err := DiscoverOAuthMetadata(context.Background(), "https://mcp.example.com/mcp", mockSrv.opts)
+	if err != nil {
+		t.Fatalf("expected 401 WWW-Authenticate PRM fallback to succeed, got %v", err)
+	}
+	if res.TokenEndpoint != "https://auth.example.com/token" {
+		t.Fatalf("unexpected token endpoint: %q", res.TokenEndpoint)
+	}
+}

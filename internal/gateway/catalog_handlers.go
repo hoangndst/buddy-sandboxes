@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	catalogMaxBodyBytes = 256 * 1024
-	defaultSyncRef      = "main"
+	catalogMaxBodyBytes    = 256 * 1024
+	defaultSyncRef         = "main"
+	catalogOAuthProbeLimit = 5 * time.Second
 )
 
 // ConnectorCatalogStore defines persistence operations for platform connector catalog templates.
@@ -35,9 +36,10 @@ type ConnectorCatalogStore interface {
 
 // CatalogHandlers serves public catalog read endpoints and admin catalog/plugin import endpoints.
 type CatalogHandlers struct {
-	store     ConnectorCatalogStore
-	cache     plugins.ArchiveCache
-	fetchOpts plugins.FetchOptions
+	store           ConnectorCatalogStore
+	cache           plugins.ArchiveCache
+	fetchOpts       plugins.FetchOptions
+	oauthClientOpts connectors.OAuthClientOptions
 }
 
 // NewCatalogHandlers constructs CatalogHandlers with optional archive cache (defaults to DiskCache).
@@ -57,6 +59,13 @@ func NewCatalogHandlers(cs ConnectorCatalogStore, cache plugins.ArchiveCache) *C
 func (h *CatalogHandlers) SetFetchOptions(opts plugins.FetchOptions) {
 	if h != nil {
 		h.fetchOpts = opts
+	}
+}
+
+// SetOAuthClientOptions overrides outbound OAuth discovery client options (primarily for unit tests).
+func (h *CatalogHandlers) SetOAuthClientOptions(opts connectors.OAuthClientOptions) {
+	if h != nil {
+		h.oauthClientOpts = opts
 	}
 }
 
@@ -158,7 +167,7 @@ func validCatalogKind(kind string) bool {
 
 func validCatalogAuthType(authType string) bool {
 	switch authType {
-	case platformMCPAuthTypeNone, providerAuthTypeBearer, "header", "query", "basic", "path_token":
+	case platformMCPAuthTypeNone, providerAuthTypeBearer, "header", "query", "basic", "path_token", connectors.AuthOAuth2:
 		return true
 	default:
 		return false
@@ -210,7 +219,41 @@ func (h *CatalogHandlers) GetCatalogHandler(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusInternalServerError, msgInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, catalogEntryToAPI(entry))
+	item := catalogEntryToAPI(entry)
+	item.DiscoveredSkills = h.loadCachedPluginSkills(r.Context(), entry)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (h *CatalogHandlers) loadCachedPluginSkills(ctx context.Context, entry *store.ConnectorCatalogEntry) []apiv1.CatalogSkillSummary {
+	if h.cache == nil || entry == nil || entry.PluginSourceRepo == "" || entry.PluginCommitSHA == "" {
+		return nil
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, catalogOAuthProbeLimit)
+	defer cancel()
+	archiveBytes, err := plugins.ReadOrFetchVerifiedArchive(
+		fetchCtx,
+		h.cache,
+		entry.PluginSourceRepo,
+		entry.PluginCommitSHA,
+		entry.PluginArchiveSHA256,
+		plugins.MaxCompressedBytes,
+		h.fetchOpts,
+	)
+	if err != nil {
+		return nil
+	}
+	parsed, err := plugins.ParsePluginArchive(archiveBytes, entry.PluginSubpath)
+	if err != nil || len(parsed.DiscoveredSkills) == 0 {
+		return nil
+	}
+	out := make([]apiv1.CatalogSkillSummary, 0, len(parsed.DiscoveredSkills))
+	for _, sk := range parsed.DiscoveredSkills {
+		out = append(out, apiv1.CatalogSkillSummary{
+			Name:        sk.Name,
+			Description: sk.Description,
+		})
+	}
+	return out
 }
 
 // CreateCatalogHandler handles POST /api/v1/admin/connector-catalog.
@@ -422,6 +465,8 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 	req.CommitSHA = strings.ToLower(strings.TrimSpace(req.CommitSHA))
 	req.Ref = strings.TrimSpace(req.Ref)
 	req.Category = strings.TrimSpace(req.Category)
+	req.IconKey = strings.TrimSpace(req.IconKey)
+	req.IconURL = strings.TrimSpace(req.IconURL)
 
 	if req.Slug == "" || req.RepoURL == "" {
 		writeJSONError(w, http.StatusBadRequest, "slug and repoUrl are required")
@@ -429,6 +474,14 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 	}
 	if req.CommitSHA == "" && req.Ref == "" {
 		writeJSONError(w, http.StatusBadRequest, "either commitSha or ref is required")
+		return
+	}
+	if err := connectors.ValidateIconKey(req.IconKey); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := connectors.ValidateIconURL(req.IconURL); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	subpath, err := plugins.ValidateSubpath(req.Subpath)
@@ -495,6 +548,12 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		defaultUpstreamURL = parsed.MCPServers[0].URL
 		if parsed.MCPServers[0].AuthType != "" {
 			defaultAuthType = parsed.MCPServers[0].AuthType
+		} else {
+			probeCtx, cancel := context.WithTimeout(r.Context(), catalogOAuthProbeLimit)
+			if _, discErr := connectors.DiscoverOAuthMetadata(probeCtx, defaultUpstreamURL, h.oauthClientOpts); discErr == nil {
+				defaultAuthType = connectors.AuthOAuth2
+			}
+			cancel()
 		}
 		defaultHeaderName = parsed.MCPServers[0].HeaderName
 	}
@@ -506,9 +565,12 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		category = "general"
 	}
 
-	iconURL := strings.TrimSpace(parsed.Manifest.IconURL)
-	if connectors.ValidateIconURL(iconURL) != nil {
-		iconURL = ""
+	iconURL := req.IconURL
+	if iconURL == "" {
+		candidate := strings.TrimSpace(parsed.Manifest.IconURL)
+		if connectors.ValidateIconURL(candidate) == nil {
+			iconURL = candidate
+		}
 	}
 	now := time.Now().UTC()
 	actorID := principal.ID
@@ -517,6 +579,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		Slug:                req.Slug,
 		DisplayName:         parsed.Manifest.Name,
 		Description:         parsed.Manifest.Description,
+		IconKey:             req.IconKey,
 		IconURL:             iconURL,
 		Category:            category,
 		Kind:                kind,

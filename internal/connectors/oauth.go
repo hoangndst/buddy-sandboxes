@@ -263,6 +263,22 @@ func DiscoverOAuthMetadata(ctx context.Context, upstreamURL string, opts OAuthCl
 		lastErr = fmt.Errorf("%w: protected resource metadata missing authorization_servers", ErrOAuthDiscovery)
 	}
 
+	// RFC 9728 fallback: probe upstreamURL for a 401 WWW-Authenticate resource_metadata hint.
+	if prm == nil {
+		if hintURL := probeResourceMetadataHeader(ctx, client, parsedUpstream.String()); hintURL != "" {
+			if _, vErr := ValidateUpstreamURL(hintURL); vErr == nil {
+				var doc OAuthProtectedResourceMetadata
+				if fetchErr := fetchOAuthJSON(ctx, client, hintURL, &doc); fetchErr != nil {
+					lastErr = fetchErr
+				} else if len(doc.AuthorizationServers) > 0 {
+					prm = &doc
+				} else {
+					lastErr = fmt.Errorf("%w: protected resource metadata missing authorization_servers", ErrOAuthDiscovery)
+				}
+			}
+		}
+	}
+
 	var issuerURL *url.URL
 	var resource string
 	var scopes []string
@@ -533,6 +549,74 @@ func validateOAuthIssuerMatch(expected, actual string) error {
 		return fmt.Errorf("%w: authorization server issuer mismatch", ErrOAuthDiscovery)
 	}
 	return nil
+}
+
+// ExtractResourceMetadataURL extracts the RFC 9728 resource_metadata URL from
+// HTTP WWW-Authenticate response headers (case-insensitive parameter matching).
+func ExtractResourceMetadataURL(hdr http.Header) string {
+	for _, raw := range hdr.Values("WWW-Authenticate") {
+		parts := strings.Split(raw, ",")
+		for _, part := range parts {
+			p := strings.TrimSpace(part)
+			// Handle "Bearer resource_metadata=..." prefix on the first segment.
+			if idx := strings.Index(strings.ToLower(p), "resource_metadata="); idx >= 0 {
+				val := strings.TrimSpace(p[idx+len("resource_metadata="):])
+				if strings.HasPrefix(val, `"`) {
+					val = strings.TrimPrefix(val, `"`)
+					if end := strings.Index(val, `"`); end >= 0 {
+						return strings.TrimSpace(val[:end])
+					}
+					return ""
+				}
+				if sp := strings.IndexAny(val, " \t;"); sp >= 0 {
+					val = val[:sp]
+				}
+				return strings.TrimSpace(val)
+			}
+		}
+	}
+	return ""
+}
+
+func probeResourceMetadataHeader(ctx context.Context, client *http.Client, upstreamURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstreamURL, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	status := resp.StatusCode
+	hint := ExtractResourceMetadataURL(resp.Header)
+	_ = resp.Body.Close()
+	if status == http.StatusUnauthorized {
+		return hint
+	}
+	if status != http.StatusMethodNotAllowed {
+		return ""
+	}
+	// Some Streamable HTTP MCP servers return 405 on GET and emit the OAuth challenge on POST.
+	postReq, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		upstreamURL,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`),
+	)
+	if err != nil {
+		return ""
+	}
+	postReq.Header.Set("Content-Type", "application/json")
+	postReq.Header.Set("Accept", "application/json, text/event-stream")
+	postResp, err := client.Do(postReq)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = postResp.Body.Close() }()
+	if postResp.StatusCode != http.StatusUnauthorized {
+		return ""
+	}
+	return ExtractResourceMetadataURL(postResp.Header)
 }
 
 func normalizeOAuthIssuer(raw string) (string, error) {
