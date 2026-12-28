@@ -35,19 +35,24 @@ func readTarEntries(r io.Reader) map[string][]byte {
 	return out
 }
 
+const (
+	testBinShCmd     = "/bin/sh"
+	testWriteFileCmd = "write-file"
+)
+
 func extractControlFilesFromMock(t *testing.T, mock *mockTaskRemoteExec) map[string][]byte {
 	t.Helper()
 	out := make(map[string][]byte)
 	for _, cmd := range mock.commands {
 		joined := strings.Join(cmd, " ")
 		data := mock.stdins[joined]
-		if len(cmd) >= 3 && cmd[0] == "/bin/sh" && cmd[1] == "-c" && strings.Contains(cmd[2], "tar -xf - -C /run/buddy") {
+		if len(cmd) >= 3 && cmd[0] == testBinShCmd && cmd[1] == "-c" && strings.Contains(cmd[2], "tar -xf - -C /run/buddy") {
 			for k, v := range readTarEntries(bytes.NewReader(data)) {
 				out[k] = v
 			}
 			continue
 		}
-		if len(cmd) >= 3 && cmd[1] == "write-file" && strings.HasPrefix(cmd[2], "/run/buddy/") {
+		if len(cmd) >= 3 && cmd[1] == testWriteFileCmd && strings.HasPrefix(cmd[2], "/run/buddy/") {
 			out[strings.TrimPrefix(cmd[2], "/run/buddy/")] = data
 		}
 	}
@@ -166,7 +171,7 @@ func TestDeliverTaskInputsSkillDigestHitManifestPaths(t *testing.T) {
 		if strings.Contains(joined, "unpack-skills") && !strings.Contains(joined, "--check-digest") {
 			t.Fatalf("unexpected unpack-skills upload on HIT: %q", joined)
 		}
-		if strings.Contains(joined, "write-file") {
+		if strings.Contains(joined, testWriteFileCmd) {
 			t.Fatalf("unexpected write-file call on HIT: %q", joined)
 		}
 	}
@@ -206,13 +211,13 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 		writeFileCalls := 0
 		for _, cmd := range mockExec.commands {
 			joined := strings.Join(cmd, " ")
-			if len(cmd) >= 3 && cmd[0] == "/bin/sh" && cmd[1] == "-c" && strings.Contains(cmd[2], "tar -xf - -C /run/buddy") {
+			if len(cmd) >= 3 && cmd[0] == testBinShCmd && cmd[1] == "-c" && strings.Contains(cmd[2], "tar -xf - -C /run/buddy") {
 				tarCalls++
 				if !strings.Contains(cmd[2], "[ -L '/run/buddy/task.json' ]") {
 					t.Fatalf("expected symlink guard in tar command: %s", cmd[2])
 				}
 			}
-			if strings.Contains(joined, "write-file") {
+			if strings.Contains(joined, testWriteFileCmd) {
 				writeFileCalls++
 			}
 		}
@@ -261,7 +266,7 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 
 		writeFileCount := 0
 		for _, cmd := range mockExec.commands {
-			if len(cmd) >= 3 && cmd[1] == "write-file" {
+			if len(cmd) >= 3 && cmd[1] == testWriteFileCmd {
 				writeFileCount++
 			}
 		}

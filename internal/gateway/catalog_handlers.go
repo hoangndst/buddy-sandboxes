@@ -718,24 +718,7 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		archiveSHA = digest
 	}
 
-	kind := connectors.KindHTTP
-	defaultUpstreamURL := ""
-	defaultAuthType := providerAuthTypeBearer
-	defaultHeaderName := ""
-	if len(parsed.MCPServers) > 0 {
-		kind = connectors.KindMCP
-		defaultUpstreamURL = parsed.MCPServers[0].URL
-		if parsed.MCPServers[0].AuthType != "" {
-			defaultAuthType = parsed.MCPServers[0].AuthType
-		} else {
-			probeCtx, cancel := context.WithTimeout(r.Context(), catalogOAuthProbeLimit)
-			if _, discErr := connectors.DiscoverOAuthMetadata(probeCtx, defaultUpstreamURL, h.oauthClientOpts); discErr == nil {
-				defaultAuthType = connectors.AuthOAuth2
-			}
-			cancel()
-		}
-		defaultHeaderName = parsed.MCPServers[0].HeaderName
-	}
+	kind, defaultUpstreamURL, defaultAuthType, defaultHeaderName := h.deriveImportMCPDefaults(r.Context(), parsed.MCPServers)
 	category := req.Category
 	if category == "" {
 		category = parsed.Manifest.Category
@@ -805,6 +788,26 @@ func (h *CatalogHandlers) ImportPluginHandler(w http.ResponseWriter, r *http.Req
 		DiscoveredSkills: skillNames,
 		SkippedPaths:     parsed.SkippedPaths,
 	})
+}
+
+func (h *CatalogHandlers) deriveImportMCPDefaults(ctx context.Context, servers []plugins.MCPServerDefinition) (kind, upstreamURL, authType, headerName string) {
+	kind = connectors.KindHTTP
+	authType = providerAuthTypeBearer
+	if len(servers) == 0 {
+		return kind, "", authType, ""
+	}
+	kind = connectors.KindMCP
+	upstreamURL = servers[0].URL
+	if servers[0].AuthType != "" {
+		authType = servers[0].AuthType
+	} else {
+		probeCtx, cancel := context.WithTimeout(ctx, catalogOAuthProbeLimit)
+		if _, discErr := connectors.DiscoverOAuthMetadata(probeCtx, upstreamURL, h.oauthClientOpts); discErr == nil {
+			authType = connectors.AuthOAuth2
+		}
+		cancel()
+	}
+	return kind, upstreamURL, authType, servers[0].HeaderName
 }
 
 // SyncPluginHandler handles POST /api/v1/admin/connector-catalog/{slug}/sync.
