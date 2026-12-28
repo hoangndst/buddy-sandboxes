@@ -963,8 +963,8 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 		t.Fatal("expected commands to be recorded")
 	}
 	var taskSpecCodex agents.TaskSpec
-	writeKeyCodex := "/opt/buddy/bin/buddy-runner write-file /run/buddy/task.json"
-	if err := json.Unmarshal(mockExec.stdins[writeKeyCodex], &taskSpecCodex); err != nil {
+	codexFiles := extractControlFilesFromMock(t, mockExec)
+	if err := json.Unmarshal(codexFiles["task.json"], &taskSpecCodex); err != nil {
 		t.Fatalf("failed to unmarshal task spec: %v", err)
 	}
 	if taskSpecCodex.Prompt != "Fix all unit tests" {
@@ -974,9 +974,8 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 		t.Fatalf("unexpected model: %+v", taskSpecCodex.Model)
 	}
 
-	writeKeyPrompt := "/opt/buddy/bin/buddy-runner write-file /run/buddy/prompt.txt"
-	if string(mockExec.stdins[writeKeyPrompt]) != "Fix all unit tests" {
-		t.Fatalf("unexpected prompt file content: %q", string(mockExec.stdins[writeKeyPrompt]))
+	if string(codexFiles["prompt.txt"]) != "Fix all unit tests" {
+		t.Fatalf("unexpected prompt file content: %q", string(codexFiles["prompt.txt"]))
 	}
 
 	startFoundCodex := false
@@ -1017,8 +1016,8 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 
 	mockExec.mu.Lock()
 	var taskSpecClaude agents.TaskSpec
-	writeKeyClaude := "/opt/buddy/bin/buddy-runner write-file /run/buddy/task.json"
-	if err := json.Unmarshal(mockExec.stdins[writeKeyClaude], &taskSpecClaude); err != nil {
+	claudeFiles := extractControlFilesFromMock(t, mockExec)
+	if err := json.Unmarshal(claudeFiles["task.json"], &taskSpecClaude); err != nil {
 		t.Fatalf("failed to unmarshal claude task spec: %v", err)
 	}
 	if taskSpecClaude.Model != "claude-3-7-sonnet" {
@@ -1994,6 +1993,12 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 			if len(cmd) >= 3 && cmd[1] == "write-file" && cmd[2] == agents.DefaultMemoryFile {
 				raw, _ := io.ReadAll(stdin)
 				if strings.Contains(string(raw), "Always run go test before finishing.") {
+					wroteMemoryMD = true
+				}
+			}
+			if len(cmd) >= 3 && cmd[0] == "/bin/sh" && cmd[1] == "-c" && strings.Contains(cmd[2], "tar -xf - -C /run/buddy") && stdin != nil {
+				files := readTarEntries(stdin)
+				if strings.Contains(string(files["memory.md"]), "Always run go test before finishing.") {
 					wroteMemoryMD = true
 				}
 			}
