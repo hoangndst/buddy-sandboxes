@@ -21,6 +21,9 @@ spec:
       podSelector:
         matchLabels:
           sandboxes.buddy.io/api-broker: "true"
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: buddy-api
     ports:
     - protocol: TCP
       port: 8080
