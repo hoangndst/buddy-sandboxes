@@ -59,6 +59,13 @@ spec:
   - to:
     - podSelector:
         matchLabels:
+          app.kubernetes.io/name: buddy-connector-gateway
+    ports:
+    - protocol: TCP
+      port: 8080
+  - to:
+    - podSelector:
+        matchLabels:
           app.kubernetes.io/name: buddy-postgres
     ports:
     - protocol: TCP
