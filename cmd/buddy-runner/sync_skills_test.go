@@ -238,7 +238,7 @@ func TestEnsureGitExcludeDigestWalksUpward(t *testing.T) {
 		t.Fatalf("read exclude: %v", err)
 	}
 	got := string(raw)
-	want := "*.log\n" + skillsDigestFileName + "\n"
+	want := "*.log\n" + skillsDigestFileName + "\n" + skillsManifestFileName + "\n"
 	if got != want {
 		t.Fatalf("exclude = %q, want %q", got, want)
 	}

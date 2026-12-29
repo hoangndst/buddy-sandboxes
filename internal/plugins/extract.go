@@ -1210,8 +1210,8 @@ func validateRemoteMCPURL(rawURL string) error {
 	return nil
 }
 
-// ReadSkillFilesFromArchive extracts SKILL.md and any references/* or reference/* files
-// for a single skill from a verified plugin archive.
+// ReadSkillFilesFromArchive returns all safe non-executable regular files
+// under the named skill root from a verified plugin archive.
 func ReadSkillFilesFromArchive(archiveBytes []byte, subpath, skillName string) ([]SkillFile, error) {
 	cleanName := path.Base(strings.TrimSpace(skillName))
 	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.ContainsAny(cleanName, `/\`) {
@@ -1273,11 +1273,21 @@ func discoverSkillRoots(allPaths []string, skillsPrefix string) map[string]strin
 		if skillName == "" || skillName == "." || skillName == ".." || strings.HasPrefix(skillName, ".") {
 			continue
 		}
+		invalidChar := false
+		for _, r := range skillName {
+			if r < 0x20 || r == 0x7f {
+				invalidChar = true
+				break
+			}
+		}
+		if invalidChar {
+			continue
+		}
+		rootPrefixes = append(rootPrefixes, relDir+"/")
 		if _, dup := skillDirs[skillName]; dup {
 			continue
 		}
 		skillDirs[skillName] = relDir
-		rootPrefixes = append(rootPrefixes, relDir+"/")
 	}
 	return skillDirs
 }

@@ -67,11 +67,33 @@ func writeSkillsManifest(target string, names []string) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmpPath := filepath.Join(target, skillsManifestFileName+".tmp")
-	if err := os.WriteFile(tmpPath, raw, 0o644); err != nil {
+	tmp, err := os.CreateTemp(target, ".buddy-skills-manifest-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, filepath.Join(target, skillsManifestFileName))
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(target, skillsManifestFileName)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func dispatchSkillsCommand(cmd string, args []string) error {
@@ -309,17 +331,26 @@ func ensureGitExcludeDigest(target string) {
 	}
 	excludePath := filepath.Join(gitInfoDir, "exclude")
 	existing, _ := os.ReadFile(excludePath)
-	line := skillsDigestFileName
+	present := make(map[string]bool)
 	for _, l := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(l) == line {
-			return
+		present[strings.TrimSpace(l)] = true
+	}
+	var missing []string
+	for _, name := range []string{skillsDigestFileName, skillsManifestFileName} {
+		if !present[name] {
+			missing = append(missing, name)
 		}
+	}
+	if len(missing) == 0 {
+		return
 	}
 	var out string
 	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
 		out = "\n"
 	}
-	out += line + "\n"
+	for _, name := range missing {
+		out += name + "\n"
+	}
 	f, err := os.OpenFile(excludePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return

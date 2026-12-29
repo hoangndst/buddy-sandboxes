@@ -575,6 +575,8 @@ func TestSanitizeSkillDirName(t *testing.T) {
 		"..":           "",
 		".":            "",
 		"":             "",
+		"bad\nname":    "",
+		"bad\x7fname":  "",
 	}
 	for in, want := range cases {
 		if got := sanitizeSkillDirName(in); got != want {

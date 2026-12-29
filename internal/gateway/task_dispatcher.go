@@ -3002,6 +3002,11 @@ func sanitizeSkillDirName(name string) string {
 	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, ".") || strings.ContainsAny(clean, `/\`) {
 		return ""
 	}
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
 	return clean
 }
 
