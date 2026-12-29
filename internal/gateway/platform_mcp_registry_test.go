@@ -305,6 +305,12 @@ func TestPlatformMCPCapabilityDerivedHints(t *testing.T) {
 	if strings.Contains(rendered, "create_schedule") || strings.Contains(rendered, "not webfetch") || strings.Contains(rendered, "without call_connector") {
 		t.Fatalf("unexpected inactive tool or defensive wording in index:\n%s", rendered)
 	}
+	if strings.Contains(rendered, "$BUDDY_BROKER_URL/c/api") {
+		t.Fatalf("expected broker url to be omitted for http connector when call_connector is active:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "public URLs can be accessed directly") {
+		t.Fatalf("expected public URL note in index footer:\n%s", rendered)
+	}
 }
 
 func TestPlatformMCPNonAgentCapabilityHidesScheduleWriteTools(t *testing.T) {

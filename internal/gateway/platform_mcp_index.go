@@ -99,7 +99,7 @@ func RenderBuddyConnectorsIndexWithCaps(entries []ConnectorIndexEntry, caps Plat
 	b.WriteString(header)
 	budget := maxConnectorsIndexBytes - len(tail) - len(trunc)
 	for _, e := range entries {
-		line := formatConnectorIndexLine(e)
+		line := formatConnectorIndexLine(e, caps)
 		if b.Len()+len(line) > budget {
 			b.WriteString(trunc)
 			break
@@ -146,11 +146,12 @@ func renderConnectorsIndexFooter(hasHTTP, hasMCP, hasGit bool, caps PlatformMCPC
 		tailBuf.WriteString(strings.Join(activeTools, ", "))
 		tailBuf.WriteString(".\n")
 	}
+	tailBuf.WriteString("Connectors are for configured external services; public URLs can be accessed directly.\n")
 	tailBuf.WriteString("</buddy_connectors>")
 	return tailBuf.String()
 }
 
-func formatConnectorIndexLine(e ConnectorIndexEntry) string {
+func formatConnectorIndexLine(e ConnectorIndexEntry, caps PlatformMCPCapabilities) string {
 	kind := e.Kind
 	if kind == "" {
 		kind = connectors.KindHTTP
@@ -165,12 +166,22 @@ func formatConnectorIndexLine(e ConnectorIndexEntry) string {
 		}
 		return fmt.Sprintf("- %s (mcp, lazy)\n", e.Slug)
 	}
+	includeURL := true
 	urlPart := "$BUDDY_BROKER_URL/c/" + e.Slug
 	switch kind {
+	case connectors.KindHTTP:
+		includeURL = !caps.HasCallConnector
 	case connectors.KindMCP:
+		includeURL = !(caps.HasSearchTools && caps.HasCallTool)
 		urlPart = "$BUDDY_BROKER_URL/mcp/" + e.Slug
 	case connectors.KindGit:
 		urlPart = "$BUDDY_BROKER_URL/git/" + e.Slug
+	}
+	if !includeURL {
+		if label != "" {
+			return fmt.Sprintf("- %s (%s): %s\n", e.Slug, kind, label)
+		}
+		return fmt.Sprintf("- %s (%s)\n", e.Slug, kind)
 	}
 	if label != "" {
 		return fmt.Sprintf("- %s (%s): %s | url=%s\n", e.Slug, kind, label, urlPart)

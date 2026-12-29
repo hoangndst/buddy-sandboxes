@@ -62,8 +62,18 @@ func TestRenderBuddyConnectorsIndexLazyMCP(t *testing.T) {
 	if !strings.Contains(rendered, "search_tools") || !strings.Contains(rendered, "call_tool") {
 		t.Fatalf("expected lazy mcp hint, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "$BUDDY_BROKER_URL/mcp/cloudflare") {
-		t.Fatalf("expected direct mcp url for cloudflare, got:\n%s", rendered)
+	if strings.Contains(rendered, "$BUDDY_BROKER_URL/mcp/cloudflare") {
+		t.Fatalf("direct mcp line must not print raw /mcp/cloudflare url when search_tools+call_tool are active, got:\n%s", rendered)
+	}
+	withDisabled := string(RenderBuddyConnectorsIndexWithCaps([]ConnectorIndexEntry{
+		{Slug: "cloudflare", Description: "Cloudflare MCP", Kind: connectors.KindMCP, Lazy: false},
+		{Slug: "repo", Description: "Git Repo", Kind: connectors.KindGit},
+	}, PlatformMCPCapabilities{}))
+	if !strings.Contains(withDisabled, "$BUDDY_BROKER_URL/mcp/cloudflare") {
+		t.Fatalf("expected direct mcp url when Platform MCP tools are disabled, got:\n%s", withDisabled)
+	}
+	if !strings.Contains(withDisabled, "$BUDDY_BROKER_URL/git/repo") {
+		t.Fatalf("expected git url, got:\n%s", withDisabled)
 	}
 }
 
