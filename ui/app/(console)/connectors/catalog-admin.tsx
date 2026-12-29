@@ -314,8 +314,8 @@ function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped
       {skipped?.length ? (
         <div className="flex min-w-0 flex-col gap-2">
           <p className="flex items-center gap-2 font-medium">Skipped paths <span className="font-mono font-normal tabular-nums text-muted-foreground">{skipped.length}</span></p>
-          <ul className="flex max-h-40 flex-col divide-y overflow-y-auto border font-mono text-muted-foreground">
-            {skipped.map((path) => <li key={path} className="px-3 py-1.5 wrap-anywhere">{path}</li>)}
+          <ul className="flex max-h-40 min-w-0 flex-col divide-y overflow-y-auto border font-mono text-muted-foreground">
+            {skipped.map((path) => <li key={path} className="block min-w-0 truncate px-3 py-1.5" title={path}>{path}</li>)}
           </ul>
         </div>
       ) : null}
@@ -551,7 +551,11 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
                                 {item.item.category ? `, ${item.item.category}` : ""}
                               </span>
                             )}
-                            {item.status === "failed" && item.error && <span className="wrap-anywhere text-destructive">{item.error}</span>}
+                            {item.status === "failed" && item.error && (
+                              <span className="block min-w-0 truncate text-destructive" title={item.error}>
+                                {item.error}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </TableCell>

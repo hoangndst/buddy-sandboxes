@@ -76,12 +76,14 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
   const homepageUrl = item.homepageUrl?.trim() ?? "";
   const license = item.license?.trim() ?? "";
   if (authorName) {
-    rows.push(["Created by", authorUrl
+    rows.push(["Created by", authorUrl.startsWith("https://")
       ? <a key="author" href={authorUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-start gap-1 hover:underline"><span className="min-w-0">{authorName}</span><ArrowSquareOutIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" /></a>
       : authorName]);
   }
   if (homepageUrl) {
-    rows.push(["Homepage", <a key="home" href={homepageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-start gap-1 font-mono hover:underline"><span className="min-w-0"><SlashWrap value={homepageUrl} /></span><ArrowSquareOutIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" /></a>]);
+    rows.push(["Homepage", homepageUrl.startsWith("https://")
+      ? <a key="home" href={homepageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-start gap-1 font-mono hover:underline"><span className="min-w-0"><SlashWrap value={homepageUrl} /></span><ArrowSquareOutIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" /></a>
+      : <span key="home" className="font-mono"><SlashWrap value={homepageUrl} /></span>]);
   }
   if (license) rows.push(["License", license]);
   const rules = item.suggestedRules ?? [];

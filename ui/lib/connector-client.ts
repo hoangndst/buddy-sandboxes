@@ -56,8 +56,14 @@ export function needsOAuthClient(cause: unknown) {
 export async function startOAuth(slug: string, options: Omit<StartOAuthRequest, "returnTo"> = {}) {
   const body = oauthStartBody(slug, options);
   const result = await connectorSend<StartOAuthResponse>(`connectors/${encodeURIComponent(slug)}/oauth/start`, "POST", body);
-  const target = result?.authorizationUrl ? new URL(result.authorizationUrl) : undefined;
-  if (!target || target.protocol !== "https:") throw new Error("The gateway returned an invalid authorization URL.");
+  let target: URL | undefined;
+  try {
+    target = result?.authorizationUrl ? new URL(result.authorizationUrl) : undefined;
+  } catch {
+    target = undefined;
+  }
+  const localHttp = target?.protocol === "http:" && (target.hostname === "localhost" || target.hostname === "127.0.0.1");
+  if (!target || (target.protocol !== "https:" && !localHttp)) throw new Error("The gateway returned an invalid authorization URL.");
   window.location.assign(target.toString());
 }
 

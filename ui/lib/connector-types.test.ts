@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { catalogOAuthDefaultsPatch, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { bulkImportPin, catalogOAuthDefaultsPatch, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
@@ -83,4 +83,12 @@ test("catalog OAuth defaults only send a secret when it changes", () => {
 test("OAuth start omits blank client credentials", () => {
   assert.deepEqual(oauthStartBody("notion", { clientId: " ", clientSecret: "", scope: "" }), { returnTo: "/connectors/notion" });
   assert.deepEqual(oauthStartBody("notion", { clientId: "app", clientSecret: "s", scope: "read" }), { returnTo: "/connectors/notion", clientId: "app", clientSecret: "s", scope: "read" });
+});
+
+test("bulk import pin follows the discovered repo and foreign refs", () => {
+  const discovered = { repoUrl: "https://github.com/acme/plugins", commitSha: "a".repeat(40) };
+  assert.deepEqual(bulkImportPin({ sourceRepo: "https://github.com/acme/plugins", ref: "main" }, discovered), { commitSha: discovered.commitSha });
+  assert.deepEqual(bulkImportPin({ sourceRepo: "https://github.com/other/plugin", ref: "v1.2.3" }, discovered), { ref: "v1.2.3" });
+  assert.deepEqual(bulkImportPin({ sourceRepo: "https://github.com/other/plugin", ref: "B".repeat(40) }, discovered), { commitSha: "b".repeat(40) });
+  assert.deepEqual(bulkImportPin({ sourceRepo: "https://github.com/other/plugin" }, discovered), {});
 });

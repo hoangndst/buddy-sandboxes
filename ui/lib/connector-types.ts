@@ -139,7 +139,7 @@ export function bulkImportPin(item: Pick<DiscoveredConnectorPlugin, "sourceRepo"
   const ref = item.ref?.trim() ?? "";
   if (/^[0-9a-f]{40}$/i.test(ref)) return { commitSha: ref.toLowerCase() };
   if (ref) return { ref };
-  return { commitSha: discovered.commitSha };
+  return {};
 }
 
 export type ConnectorCredential = {

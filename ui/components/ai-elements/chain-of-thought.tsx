@@ -7,14 +7,21 @@ export function ChainOfThought({
   title,
   children,
   status,
+  defaultOpen,
 }: {
   title: string;
   children: ReactNode;
   status?: string;
+  defaultOpen?: boolean;
 }) {
   return (
     <Trace>
-      <ActivityStep title={title} status={status} icon={BrainIcon}>
+      <ActivityStep
+        title={title}
+        status={status}
+        icon={BrainIcon}
+        defaultOpen={defaultOpen}
+      >
         <Trace>{children}</Trace>
       </ActivityStep>
     </Trace>

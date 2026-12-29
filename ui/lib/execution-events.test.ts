@@ -367,6 +367,26 @@ test("preserves whitespace-only text chunks instead of stringifying JSON", () =>
   assert.equal(msgs[0].data.text, "Checks run\n\npassed for 18 posts");
 });
 
+test("keeps the first event timestamp and latest end timestamp while folding", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, {
+    seq: 1,
+    type: "reasoning",
+    data: { text: "Look " },
+    ts: "2026-12-28T18:00:00.000Z",
+  });
+  foldEvent(rows, {
+    seq: 2,
+    type: "reasoning",
+    data: { text: "closer" },
+    ts: "2026-12-28T18:00:07.000Z",
+  });
+  const reasoning = [...rows.values()].find((frame) => frame.type === "reasoning");
+  assert.equal(reasoning?.ts, "2026-12-28T18:00:00.000Z");
+  assert.equal(reasoning?.endedTs, "2026-12-28T18:00:07.000Z");
+  assert.equal(reasoning?.data.text, "Look closer");
+});
+
 test("treats empty-string tool_result status as completed unless delta is set", () => {
   const rows = new Map<string, Frame>();
   foldEvent(rows, { seq: 1, type: "tool_call", data: { id: "w1", name: "write", status: "in_progress" } });
