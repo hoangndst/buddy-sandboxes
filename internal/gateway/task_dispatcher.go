@@ -625,6 +625,18 @@ func (d *TaskDispatcher) issuePlatformMCPCapabilityForSandbox(
 	}
 	sbx.Annotations[sandboxCreationIDAnnotation] = creationID
 
+	scopes := []string{
+		store.PlatformMCPScopeConnectorsRead,
+		store.PlatformMCPScopeSchedulesRead,
+	}
+	maxMutations := 0
+	// Grant schedule write tools only to interactive agent-scoped runs (never to
+	// schedule-triggered runs, to prevent recursive self-scheduling loops).
+	if parentScheduleID == "" && strings.TrimSpace(agentID) != "" {
+		scopes = append(scopes, store.PlatformMCPScopeSchedulesWrite)
+		maxMutations = 10
+	}
+
 	rawToken, capRow, err := ps.IssuePlatformMCPCapability(ctx, store.IssuePlatformMCPCapabilityInput{
 		Namespace:        task.Namespace,
 		UserID:           userID,
@@ -635,12 +647,9 @@ func (d *TaskDispatcher) issuePlatformMCPCapabilityForSandbox(
 		ParentScheduleID: parentScheduleID,
 		SandboxName:      sbx.Name,
 		CreationID:       creationID,
-		Scopes: []string{
-			store.PlatformMCPScopeConnectorsRead,
-			store.PlatformMCPScopeSchedulesRead,
-		},
-		MaxMutations: 0,
-		ExpiresAt:    executionConnectorExpiry(*plan),
+		Scopes:           scopes,
+		MaxMutations:     maxMutations,
+		ExpiresAt:        executionConnectorExpiry(*plan),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("issue platform mcp capability: %w", err)
