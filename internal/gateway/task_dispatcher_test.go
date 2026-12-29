@@ -2919,11 +2919,12 @@ func TestTaskDispatcherSkipsStopOnCleanExit(t *testing.T) {
 
 			_, _ = dispatcher.executeHarness(ctx, task, exec, profile)
 
+			const runnerStopSubcommand = "stop"
 			var gotStop bool
 			wantStopArg := fmt.Sprintf("harness-%s", cleanResourceID(execID))
 			mockExec.mu.Lock()
 			for _, cmd := range mockExec.commands {
-				if len(cmd) == 3 && cmd[0] == "/opt/buddy/bin/buddy-runner" && cmd[1] == "stop" && cmd[2] == wantStopArg {
+				if len(cmd) == 3 && cmd[0] == buddyRunnerBinary && cmd[1] == runnerStopSubcommand && cmd[2] == wantStopArg {
 					gotStop = true
 					break
 				}

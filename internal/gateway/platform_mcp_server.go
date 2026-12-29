@@ -29,6 +29,10 @@ const (
 	// PlatformMCPProtocolVersion is the default MCP protocol version returned by initialize.
 	PlatformMCPProtocolVersion = "2025-03-26"
 
+	mcpMethodInitialize               = "initialize"
+	mcpMethodNotificationsInitialized = "notifications/initialized"
+	mcpMethodToolsCall                = "tools/call"
+
 	maxPlatformMCPBodyBytes        = 1 << 20 // 1 MiB
 	defaultPlatformMCPScheduleCap  = 100
 	platformMCPRequestTimeout      = 10 * time.Second
@@ -407,7 +411,7 @@ func (h *PlatformMCPHandler) dispatch(
 	reqID string,
 ) {
 	switch req.Method {
-	case "initialize":
+	case mcpMethodInitialize:
 		requested, _ := req.Params["protocolVersion"].(string)
 		negotiated := negotiatePlatformMCPProtocolVersion(requested)
 		w.Header().Set("Mcp-Protocol-Version", negotiated)
@@ -421,7 +425,7 @@ func (h *PlatformMCPHandler) dispatch(
 				"tools": map[string]any{},
 			},
 		})
-	case "notifications/initialized":
+	case mcpMethodNotificationsInitialized:
 		w.WriteHeader(http.StatusAccepted)
 	case "ping":
 		writeJSONRPCResult(w, req.ID, map[string]any{})
@@ -429,7 +433,7 @@ func (h *PlatformMCPHandler) dispatch(
 		writeJSONRPCResult(w, req.ID, map[string]any{
 			"tools": h.authorizedTools(ctx, capRow),
 		})
-	case "tools/call":
+	case mcpMethodToolsCall:
 		h.handleToolCall(ctx, w, capRow, req, reqID)
 	default:
 		writeJSONRPCError(w, req.ID, jsonRPCErrorMethodNotFound, "method not found")

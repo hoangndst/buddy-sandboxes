@@ -274,13 +274,13 @@ func TestPlatformMCPCallToolSSEBinaryAndTruncation(t *testing.T) {
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req["method"] {
-		case "initialize":
+		case mcpMethodInitialize:
 			w.Header().Set("Mcp-Session-Id", "sess-123")
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
-		case "notifications/initialized":
+		case mcpMethodNotificationsInitialized:
 			w.WriteHeader(http.StatusAccepted)
-		case "tools/call":
+		case mcpMethodToolsCall:
 			big := strings.Repeat("x", callToolMaxTextBytes+500)
 			payload, _ := json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
@@ -595,7 +595,7 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req["method"] {
-		case "initialize":
+		case mcpMethodInitialize:
 			mu.Lock()
 			initCount++
 			sid := fmt.Sprintf("sess-%d", initCount)
@@ -603,12 +603,12 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 			w.Header().Set(mcpSessionIDHeader, sid)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
-		case "notifications/initialized":
+		case mcpMethodNotificationsInitialized:
 			mu.Lock()
 			notifCount++
 			mu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
-		case "tools/call":
+		case mcpMethodToolsCall:
 			sid := r.Header.Get(mcpSessionIDHeader)
 			pv := r.Header.Get(mcpProtocolVersionHeader)
 			mu.Lock()
@@ -659,11 +659,14 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 		HTTPClient:      broker.Client(),
 	})
 
-	callBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"list_projects","arguments":{}}}}`
+	const (
+		testSessionID1               = "sess-1"
+		testCallNeonListProjectsBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"list_projects","arguments":{}}}}`
+	)
 
 	// First two calls for exec-1 should initialize once and reuse sess-1 without DELETE.
 	for i := 0; i < 2; i++ {
-		rr := postPlatformMCPBody(h, callBody)
+		rr := postPlatformMCPBody(h, testCallNeonListProjectsBody)
 		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"ok"`) {
 			t.Fatalf("call %d failed: status=%d body=%s", i+1, rr.Code, rr.Body.String())
 		}
@@ -672,7 +675,7 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 	if initCount != 1 || notifCount != 1 || deleteCount != 0 {
 		t.Fatalf("expected 1 init, 1 notif, 0 delete; got init=%d notif=%d delete=%d", initCount, notifCount, deleteCount)
 	}
-	if len(callSessions) != 2 || callSessions[0] != "sess-1" || callSessions[1] != "sess-1" {
+	if len(callSessions) != 2 || callSessions[0] != testSessionID1 || callSessions[1] != testSessionID1 {
 		t.Fatalf("expected reused sess-1, got %v", callSessions)
 	}
 	if callProtoVers[0] != "2025-03-26" || callProtoVers[1] != "2025-03-26" {
@@ -685,9 +688,9 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 
 	// Simulate 404 on sess-1: should evict, re-initialize once (sess-2), and succeed.
 	mu.Lock()
-	staleSessionID = "sess-1"
+	staleSessionID = testSessionID1
 	mu.Unlock()
-	rr3 := postPlatformMCPBody(h, callBody)
+	rr3 := postPlatformMCPBody(h, testCallNeonListProjectsBody)
 	if rr3.Code != http.StatusOK || !strings.Contains(rr3.Body.String(), `"ok"`) {
 		t.Fatalf("call 3 after 404 failed: status=%d body=%s", rr3.Code, rr3.Body.String())
 	}
@@ -695,7 +698,7 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 	if initCount != 2 || notifCount != 2 || deleteCount != 0 {
 		t.Fatalf("after 404 expected 2 inits, 2 notifs, 0 deletes; got init=%d notif=%d delete=%d", initCount, notifCount, deleteCount)
 	}
-	if len(callSessions) != 4 || callSessions[2] != "sess-1" || callSessions[3] != "sess-2" {
+	if len(callSessions) != 4 || callSessions[2] != testSessionID1 || callSessions[3] != "sess-2" {
 		t.Fatalf("expected stale sess-1 then retry sess-2, got %v", callSessions)
 	}
 	mu.Unlock()
@@ -711,7 +714,7 @@ func TestPlatformMCPCallToolSessionIsolationAcrossExecutions(t *testing.T) {
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req["method"] {
-		case "initialize":
+		case mcpMethodInitialize:
 			mu.Lock()
 			initCount++
 			sid := fmt.Sprintf("exec-sess-%d", initCount)
@@ -719,9 +722,9 @@ func TestPlatformMCPCallToolSessionIsolationAcrossExecutions(t *testing.T) {
 			w.Header().Set(mcpSessionIDHeader, sid)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
-		case "notifications/initialized":
+		case mcpMethodNotificationsInitialized:
 			w.WriteHeader(http.StatusAccepted)
-		case "tools/call":
+		case mcpMethodToolsCall:
 			mu.Lock()
 			callSessions = append(callSessions, r.Header.Get(mcpSessionIDHeader))
 			mu.Unlock()
@@ -847,7 +850,7 @@ func TestPlatformMCPCallTool404RetriesOnceAnd200ErrorDoesNotRetry(t *testing.T) 
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req["method"] {
-		case "initialize":
+		case mcpMethodInitialize:
 			mu.Lock()
 			initCount++
 			sid := fmt.Sprintf("sess-%d", initCount)
@@ -855,9 +858,9 @@ func TestPlatformMCPCallTool404RetriesOnceAnd200ErrorDoesNotRetry(t *testing.T) 
 			w.Header().Set(mcpSessionIDHeader, sid)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
-		case "notifications/initialized":
+		case mcpMethodNotificationsInitialized:
 			w.WriteHeader(http.StatusAccepted)
-		case "tools/call":
+		case mcpMethodToolsCall:
 			mu.Lock()
 			callCount++
 			send404 := always404
@@ -950,7 +953,7 @@ func TestPlatformMCPCallToolSameExecutionDifferentConnectors(t *testing.T) {
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req["method"] {
-		case "initialize":
+		case mcpMethodInitialize:
 			mu.Lock()
 			seq++
 			sid := fmt.Sprintf("%s-sess-%d", r.URL.Path, seq)
@@ -958,9 +961,9 @@ func TestPlatformMCPCallToolSameExecutionDifferentConnectors(t *testing.T) {
 			w.Header().Set(mcpSessionIDHeader, sid)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
-		case "notifications/initialized":
+		case mcpMethodNotificationsInitialized:
 			w.WriteHeader(http.StatusAccepted)
-		case "tools/call":
+		case mcpMethodToolsCall:
 			mu.Lock()
 			sessions[r.URL.Path] = append(sessions[r.URL.Path], r.Header.Get(mcpSessionIDHeader))
 			mu.Unlock()

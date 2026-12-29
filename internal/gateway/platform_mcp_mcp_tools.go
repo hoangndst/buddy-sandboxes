@@ -37,8 +37,9 @@ const (
 	searchToolsSchemaDescMax = 600
 	callToolMaxEnvelopeBytes = 1 << 20  // 1 MiB
 	callToolMaxTextBytes     = 32 << 10 // 32 KiB
-	mcpProtocolVersionHeader  = "Mcp-Protocol-Version"
-	mcpSessionIDHeader        = "Mcp-Session-Id"
+	mcpProtocolVersionHeader = "Mcp-Protocol-Version"
+	mcpSessionIDHeader       = "Mcp-Session-Id"
+	// Keep strictly below minMCPSessionTTL (11m) in internal/connectors/broker_mcp.go.
 	mcpSessionCacheTTL        = 10 * time.Minute
 	mcpSessionCacheMaxEntries = 256
 )
@@ -747,7 +748,7 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 	callBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
-		"method":  "tools/call",
+		"method":  mcpMethodToolsCall,
 		"params": map[string]any{
 			"name":      toolName,
 			"arguments": arguments,
@@ -779,7 +780,7 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 	initBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
-		"method":  "initialize",
+		"method":  mcpMethodInitialize,
 		"params": map[string]any{
 			"protocolVersion": PlatformMCPProtocolVersion,
 			"capabilities":    map[string]any{},
@@ -805,7 +806,7 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 	}
 
 	// 2. notifications/initialized (best-effort; some servers return 202 or 204).
-	notifBody := []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	notifBody := []byte(`{"jsonrpc":"2.0","method":"` + mcpMethodNotificationsInitialized + `"}`)
 	_, _, _, notifErr := h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, sessionID, protocolVersion, "", notifBody)
 	cachedNewSession := false
 	if cacheable && sessionID != "" {
