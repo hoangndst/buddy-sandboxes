@@ -395,8 +395,13 @@ func TestPlatformMCPSearchToolsCacheUsesOuterContextAfterExpiry(t *testing.T) {
 	expiredCtx, cancel := context.WithCancel(context.WithValue(outerCtx, platformMCPOuterCtxKey{}, outerCtx))
 	cancel()
 
-	rr := httptest.NewRecorder()
-	h.callSearchTools(expiredCtx, rr, capRow, json.RawMessage(`1`), map[string]any{"query": "projects"}, func(_, _, _ string) bool { return true })
+	res := execSearchTools(&mcpToolRequest{
+		handler: h,
+		ctx:     expiredCtx,
+		env:     newMCPExecEnv(h, expiredCtx, capRow),
+		capRow:  capRow,
+		args:    map[string]any{"query": "projects"},
+	})
 
 	cache.mu.Lock()
 	seenErr := cache.seenErr
@@ -404,8 +409,12 @@ func TestPlatformMCPSearchToolsCacheUsesOuterContextAfterExpiry(t *testing.T) {
 	if seenErr != nil {
 		t.Fatalf("expected non-expired cache context derived from outerRequestContext, got: %v", seenErr)
 	}
-	if !strings.Contains(rr.Body.String(), "list_projects") {
-		t.Fatalf("expected cached tool returned, got: %s", rr.Body.String())
+	encoded, err := json.Marshal(res.payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if !strings.Contains(string(encoded), "list_projects") {
+		t.Fatalf("expected cached tool returned, got: %s", string(encoded))
 	}
 }
 

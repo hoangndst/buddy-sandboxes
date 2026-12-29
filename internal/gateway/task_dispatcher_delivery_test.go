@@ -159,7 +159,7 @@ func TestDeliverTaskInputsSkillDigestHitManifestPaths(t *testing.T) {
 		SkillsTargetDir:  "/workspace/.claude/skills",
 	}
 
-	res, err := d.deliverTaskInputs(context.Background(), "default", runner, plan)
+	res, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false)
 	if err != nil {
 		t.Fatalf("deliverTaskInputs failed: %v (res=%+v)", err, res)
 	}
@@ -204,7 +204,7 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 	t.Run("single exec tar batch", func(t *testing.T) {
 		mockExec := &mockTaskRemoteExec{}
 		d := NewTaskDispatcher(newMemTaskStore(), nil, mockExec, "worker-batch")
-		if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan); err != nil {
+		if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false); err != nil {
 			t.Fatalf("deliverTaskInputs failed: %v", err)
 		}
 
@@ -270,7 +270,7 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 			},
 		}
 		d := NewTaskDispatcher(newMemTaskStore(), nil, mockExec, "worker-fallback")
-		if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan); err != nil {
+		if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false); err != nil {
 			t.Fatalf("deliverTaskInputs fallback failed: %v", err)
 		}
 
@@ -337,7 +337,7 @@ func TestDeliverTaskInputsFallbackWriteStagedSkillsPreservesManifest(t *testing.
 		SystemPromptText: []byte("sys"),
 		SkillsTargetDir:  "/workspace/.claude/skills",
 	}
-	if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan); err != nil {
+	if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false); err != nil {
 		t.Fatalf("deliverTaskInputs failed: %v", err)
 	}
 
@@ -479,7 +479,7 @@ func TestTaskDispatcherLogsSwallowedErrors(t *testing.T) {
 		SystemPromptText: []byte("s"),
 		SkillsTargetDir:  "/workspace/.claude/skills",
 	}
-	_, _ = d.deliverTaskInputs(context.Background(), "default", runner, plan)
+	_, _ = d.deliverTaskInputs(context.Background(), "default", runner, plan, false)
 
 	logged := logBuf.String()
 	for _, want := range []string{
