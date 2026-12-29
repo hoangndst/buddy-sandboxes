@@ -37,9 +37,165 @@ const (
 	searchToolsSchemaDescMax = 600
 	callToolMaxEnvelopeBytes = 1 << 20  // 1 MiB
 	callToolMaxTextBytes     = 32 << 10 // 32 KiB
-	mcpProtocolVersionHeader = "Mcp-Protocol-Version"
-	mcpSessionIDHeader       = "Mcp-Session-Id"
+	mcpProtocolVersionHeader  = "Mcp-Protocol-Version"
+	mcpSessionIDHeader        = "Mcp-Session-Id"
+	mcpSessionCacheTTL        = 10 * time.Minute
+	mcpSessionCacheMaxEntries = 256
 )
+
+type mcpSessionCacheKey struct {
+	namespace   string
+	executionID string
+	connectorID string
+}
+
+type mcpSessionEntry struct {
+	sessionID       string
+	protocolVersion string
+	expiresAt       time.Time
+	lastUsedAt      time.Time
+}
+
+type mcpSessionCache struct {
+	mu         sync.Mutex
+	sessions   map[mcpSessionCacheKey]mcpSessionEntry
+	noDelete   map[string]time.Time
+	maxEntries int
+	ttl        time.Duration
+	now        func() time.Time
+}
+
+func newMCPSessionCache(maxEntries int, ttl time.Duration) *mcpSessionCache {
+	return &mcpSessionCache{
+		sessions:   make(map[mcpSessionCacheKey]mcpSessionEntry),
+		noDelete:   make(map[string]time.Time),
+		maxEntries: maxEntries,
+		ttl:        ttl,
+		now:        time.Now,
+	}
+}
+
+func (c *mcpSessionCache) get(key mcpSessionCacheKey) (mcpSessionEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.sessions[key]
+	if !ok {
+		return mcpSessionEntry{}, false
+	}
+	now := c.now()
+	if !now.Before(entry.expiresAt) {
+		delete(c.sessions, key)
+		return mcpSessionEntry{}, false
+	}
+	entry.lastUsedAt = now
+	c.sessions[key] = entry
+	return entry, true
+}
+
+func (c *mcpSessionCache) put(key mcpSessionCacheKey, sessionID, protocolVersion string) {
+	if key.executionID == "" || key.connectorID == "" || sessionID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	for k, v := range c.sessions {
+		if !now.Before(v.expiresAt) {
+			delete(c.sessions, k)
+		}
+	}
+	if _, exists := c.sessions[key]; !exists && len(c.sessions) >= c.maxEntries {
+		var (
+			evictKey   mcpSessionCacheKey
+			evictEntry mcpSessionEntry
+			haveEvict  bool
+		)
+		for k, v := range c.sessions {
+			if !haveEvict || v.lastUsedAt.Before(evictEntry.lastUsedAt) ||
+				(v.lastUsedAt.Equal(evictEntry.lastUsedAt) && v.expiresAt.Before(evictEntry.expiresAt)) {
+				evictKey = k
+				evictEntry = v
+				haveEvict = true
+			}
+		}
+		if haveEvict {
+			delete(c.sessions, evictKey)
+		}
+	}
+	c.sessions[key] = mcpSessionEntry{
+		sessionID:       sessionID,
+		protocolVersion: protocolVersion,
+		expiresAt:       now.Add(c.ttl),
+		lastUsedAt:      now,
+	}
+}
+
+func (c *mcpSessionCache) delete(key mcpSessionCacheKey, expectedSessionID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if expectedSessionID != "" {
+		if cur, ok := c.sessions[key]; !ok || cur.sessionID != expectedSessionID {
+			return
+		}
+	}
+	delete(c.sessions, key)
+}
+
+func (c *mcpSessionCache) isNoDelete(connectorID string) bool {
+	if connectorID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	exp, ok := c.noDelete[connectorID]
+	if !ok {
+		return false
+	}
+	if !c.now().Before(exp) {
+		delete(c.noDelete, connectorID)
+		return false
+	}
+	return true
+}
+
+func (c *mcpSessionCache) markNoDelete(connectorID string) {
+	if connectorID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	for k, exp := range c.noDelete {
+		if !now.Before(exp) {
+			delete(c.noDelete, k)
+		}
+	}
+	if _, exists := c.noDelete[connectorID]; !exists && len(c.noDelete) >= c.maxEntries {
+		var (
+			evictKey string
+			evictExp time.Time
+			have     bool
+		)
+		for k, exp := range c.noDelete {
+			if !have || exp.Before(evictExp) {
+				evictKey = k
+				evictExp = exp
+				have = true
+			}
+		}
+		if have {
+			delete(c.noDelete, evictKey)
+		}
+	}
+	c.noDelete[connectorID] = now.Add(c.ttl)
+}
+
+func mcpSessionExecutionKey(capRow *store.PlatformMCPCapability) string {
+	if capRow == nil {
+		return ""
+	}
+	return strings.TrimSpace(capRow.ExecutionID)
+}
 
 type effectiveMCPBinding struct {
 	connector connectors.Connector
@@ -564,12 +720,22 @@ func execCallTool(r *mcpToolRequest) mcpToolResult {
 		return mcpToolErrResult(targetAudit, "capability_activate_failed", "failed to activate connector capability")
 	}
 
-	return r.handler.executeCallToolMCP(r.ctx, eb.connector.Slug, toolName, parsed.arguments, rawToken, r.xReqID)
+	return r.handler.executeCallToolMCP(
+		r.ctx,
+		r.capRow.Namespace,
+		mcpSessionExecutionKey(r.capRow),
+		eb.connector.ID,
+		eb.connector.Slug,
+		toolName,
+		parsed.arguments,
+		rawToken,
+		r.xReqID,
+	)
 }
 
 func (h *PlatformMCPHandler) executeCallToolMCP(
 	ctx context.Context,
-	slug, toolName string,
+	namespace, execID, connectorID, slug, toolName string,
 	arguments map[string]any,
 	rawToken, xReqID string,
 ) mcpToolResult {
@@ -577,6 +743,37 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 	endpointURL := h.connectorProxyURL(connectors.KindMCP, slug)
 	callCtx, cancel := context.WithTimeout(outerRequestContext(ctx), callToolTimeout)
 	defer cancel()
+
+	callBody, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      toolName,
+			"arguments": arguments,
+		},
+	})
+	if err != nil {
+		return mcpToolErrResult(targetAudit, "marshal_failed", "failed to encode tools/call request")
+	}
+
+	cache := h.sessions
+	cacheKey := mcpSessionCacheKey{namespace: namespace, executionID: execID, connectorID: connectorID}
+	cacheable := cache != nil && cacheKey.executionID != "" && cacheKey.connectorID != ""
+
+	// Reuse a cached session when available; evict and re-initialize once strictly on HTTP 404.
+	if cacheable {
+		if cached, ok := cache.get(cacheKey); ok {
+			status, rawResp, _, err := h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, cached.sessionID, cached.protocolVersion, "2", callBody)
+			if err != nil {
+				return mcpToolErrResult(targetAudit, "call_failed", err.Error())
+			}
+			if status != http.StatusNotFound {
+				return buildCallToolResult(slug, toolName, status, rawResp)
+			}
+			cache.delete(cacheKey, cached.sessionID)
+		}
+	}
 
 	// 1. initialize
 	initBody, err := json.Marshal(map[string]any{
@@ -603,31 +800,36 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 		return mcpToolErrResult(targetAudit, fmt.Sprintf("init_http_%d", initStatus), fmt.Sprintf("upstream MCP initialize failed with HTTP %d", initStatus))
 	}
 	protocolVersion := extractProtocolVersion(initResp)
-	if sessionID != "" {
-		defer h.cleanupBrokerMCPSession(ctx, endpointURL, rawToken, xReqID, sessionID, protocolVersion)
+	if sessionID != "" && !cacheable {
+		defer h.cleanupBrokerMCPSession(ctx, connectorID, endpointURL, rawToken, xReqID, sessionID, protocolVersion)
 	}
 
 	// 2. notifications/initialized (best-effort; some servers return 202 or 204).
 	notifBody := []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-	_, _, _, _ = h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, sessionID, protocolVersion, "", notifBody)
+	_, _, _, notifErr := h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, sessionID, protocolVersion, "", notifBody)
+	cachedNewSession := false
+	if cacheable && sessionID != "" {
+		if notifErr == nil {
+			cache.put(cacheKey, sessionID, protocolVersion)
+			cachedNewSession = true
+		} else {
+			defer h.cleanupBrokerMCPSession(ctx, connectorID, endpointURL, rawToken, xReqID, sessionID, protocolVersion)
+		}
+	}
 
 	// 3. tools/call
-	callBody, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      toolName,
-			"arguments": arguments,
-		},
-	})
-	if err != nil {
-		return mcpToolErrResult(targetAudit, "marshal_failed", "failed to encode tools/call request")
-	}
 	status, rawResp, _, err := h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, sessionID, protocolVersion, "2", callBody)
 	if err != nil {
 		return mcpToolErrResult(targetAudit, "call_failed", err.Error())
 	}
+	if cachedNewSession && status == http.StatusNotFound {
+		cache.delete(cacheKey, sessionID)
+	}
+	return buildCallToolResult(slug, toolName, status, rawResp)
+}
+
+func buildCallToolResult(slug, toolName string, status int, rawResp []byte) mcpToolResult {
+	targetAudit := slug + ":" + toolName
 	if status == http.StatusForbidden {
 		return mcpRPCErrorResult(targetAudit, store.PlatformMCPDecisionDeny, "broker_forbidden", jsonRPCErrorForbidden, fmt.Sprintf("tool %q denied by connector policy", toolName))
 	}
@@ -701,8 +903,12 @@ func (h *PlatformMCPHandler) doBrokerMCPPost(
 
 func (h *PlatformMCPHandler) cleanupBrokerMCPSession(
 	parentCtx context.Context,
-	endpointURL, rawToken, xReqID, sessionID, protocolVersion string,
+	connectorID, endpointURL, rawToken, xReqID, sessionID, protocolVersion string,
 ) {
+	cache := h.sessions
+	if cache != nil && cache.isNoDelete(connectorID) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(outerRequestContext(parentCtx)), callToolCleanupTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpointURL, nil)
@@ -721,7 +927,11 @@ func (h *PlatformMCPHandler) cleanupBrokerMCPSession(
 	if err != nil {
 		return
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusMethodNotAllowed && cache != nil {
+		cache.markNoDelete(connectorID)
+	}
 }
 
 func extractProtocolVersion(initResp []byte) string {

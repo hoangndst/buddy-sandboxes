@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -338,7 +339,7 @@ func TestPlatformMCPCallToolSSEBinaryAndTruncation(t *testing.T) {
 		t.Fatalf("expected X-Request-Id propagated, got %q", seenReqID)
 	}
 	if !seenDelete {
-		t.Fatalf("expected DELETE session cleanup")
+		t.Fatalf("expected DELETE session cleanup when ExecutionID is empty")
 	}
 	if caller.issued != 1 || caller.activated != 1 || caller.revoked != 1 {
 		t.Fatalf("unexpected capability lifecycle: %+v", caller)
@@ -570,5 +571,536 @@ func TestDiscoverAndCacheConnectorSingleflightDetachedContext(t *testing.T) {
 	}
 	if gotCalls != 1 {
 		t.Fatalf("expected exactly 1 upstream dial call, got %d", gotCalls)
+	}
+}
+
+func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		initCount      int
+		notifCount     int
+		deleteCount    int
+		callSessions   []string
+		callProtoVers  []string
+		staleSessionID string
+	)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			deleteCount++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req["method"] {
+		case "initialize":
+			mu.Lock()
+			initCount++
+			sid := fmt.Sprintf("sess-%d", initCount)
+			mu.Unlock()
+			w.Header().Set(mcpSessionIDHeader, sid)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+		case "notifications/initialized":
+			mu.Lock()
+			notifCount++
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			sid := r.Header.Get(mcpSessionIDHeader)
+			pv := r.Header.Get(mcpProtocolVersionHeader)
+			mu.Lock()
+			callSessions = append(callSessions, sid)
+			callProtoVers = append(callProtoVers, pv)
+			isStale := staleSessionID != "" && sid == staleSessionID
+			if isStale {
+				staleSessionID = ""
+			}
+			mu.Unlock()
+			if isStale {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Session not found"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+		}
+	}))
+	defer broker.Close()
+
+	capRow := &store.PlatformMCPCapability{
+		ID:          "pmcp_1",
+		ExecutionID: "exec-1",
+		Namespace:   "ns-a",
+		AgentID:     "agent-1",
+		Scopes:      []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	caller := &fakePlatformMCPCaller{}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store: &fakePlatformMCPStoreSimple{capRow: capRow},
+		Connectors: &fakePlatformMCPConnectorReaderSimple{
+			conns: []connectors.Connector{{
+				ID:           "c1",
+				Slug:         "neon",
+				Kind:         connectors.KindMCP,
+				Enabled:      true,
+				AllowedTools: []connectors.ToolRule{{Name: "list_projects", Effect: connectors.EffectAllow}},
+			}},
+			bindings: []connectors.Binding{{
+				ConnectorID:  "c1",
+				Enabled:      true,
+				AllowedTools: []connectors.ToolRule{{Name: "list_projects", Effect: connectors.EffectAllow}},
+			}},
+		},
+		ConnectorCaller: caller,
+		BrokerBaseURL:   broker.URL,
+		HTTPClient:      broker.Client(),
+	})
+
+	callBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"list_projects","arguments":{}}}}`
+
+	// First two calls for exec-1 should initialize once and reuse sess-1 without DELETE.
+	for i := 0; i < 2; i++ {
+		rr := postPlatformMCPBody(h, callBody)
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"ok"`) {
+			t.Fatalf("call %d failed: status=%d body=%s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+	mu.Lock()
+	if initCount != 1 || notifCount != 1 || deleteCount != 0 {
+		t.Fatalf("expected 1 init, 1 notif, 0 delete; got init=%d notif=%d delete=%d", initCount, notifCount, deleteCount)
+	}
+	if len(callSessions) != 2 || callSessions[0] != "sess-1" || callSessions[1] != "sess-1" {
+		t.Fatalf("expected reused sess-1, got %v", callSessions)
+	}
+	if callProtoVers[0] != "2025-03-26" || callProtoVers[1] != "2025-03-26" {
+		t.Fatalf("expected protocol version header 2025-03-26, got %v", callProtoVers)
+	}
+	mu.Unlock()
+	if caller.issued != 2 || caller.activated != 2 || caller.revoked != 2 {
+		t.Fatalf("expected fresh capability token per call, got %+v", caller)
+	}
+
+	// Simulate 404 on sess-1: should evict, re-initialize once (sess-2), and succeed.
+	mu.Lock()
+	staleSessionID = "sess-1"
+	mu.Unlock()
+	rr3 := postPlatformMCPBody(h, callBody)
+	if rr3.Code != http.StatusOK || !strings.Contains(rr3.Body.String(), `"ok"`) {
+		t.Fatalf("call 3 after 404 failed: status=%d body=%s", rr3.Code, rr3.Body.String())
+	}
+	mu.Lock()
+	if initCount != 2 || notifCount != 2 || deleteCount != 0 {
+		t.Fatalf("after 404 expected 2 inits, 2 notifs, 0 deletes; got init=%d notif=%d delete=%d", initCount, notifCount, deleteCount)
+	}
+	if len(callSessions) != 4 || callSessions[2] != "sess-1" || callSessions[3] != "sess-2" {
+		t.Fatalf("expected stale sess-1 then retry sess-2, got %v", callSessions)
+	}
+	mu.Unlock()
+}
+
+func TestPlatformMCPCallToolSessionIsolationAcrossExecutions(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		initCount    int
+		callSessions []string
+	)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req["method"] {
+		case "initialize":
+			mu.Lock()
+			initCount++
+			sid := fmt.Sprintf("exec-sess-%d", initCount)
+			mu.Unlock()
+			w.Header().Set(mcpSessionIDHeader, sid)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			mu.Lock()
+			callSessions = append(callSessions, r.Header.Get(mcpSessionIDHeader))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+		}
+	}))
+	defer broker.Close()
+
+	capA := &store.PlatformMCPCapability{
+		ID:          "pmcp_a",
+		ExecutionID: "exec-a",
+		Namespace:   "ns-a",
+		AgentID:     "agent-1",
+		Scopes:      []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	capB := &store.PlatformMCPCapability{
+		ID:          "pmcp_b",
+		ExecutionID: "exec-b",
+		Namespace:   "ns-a",
+		AgentID:     "agent-1",
+		Scopes:      []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	storeStub := &fakePlatformMCPStoreSimple{capRow: capA}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store: storeStub,
+		Connectors: &fakePlatformMCPConnectorReaderSimple{
+			conns: []connectors.Connector{{
+				ID:           "c1",
+				Slug:         "neon",
+				Kind:         connectors.KindMCP,
+				Enabled:      true,
+				AllowedTools: []connectors.ToolRule{{Name: "list_projects", Effect: connectors.EffectAllow}},
+			}},
+			bindings: []connectors.Binding{{
+				ConnectorID:  "c1",
+				Enabled:      true,
+				AllowedTools: []connectors.ToolRule{{Name: "list_projects", Effect: connectors.EffectAllow}},
+			}},
+		},
+		ConnectorCaller: &fakePlatformMCPCaller{},
+		BrokerBaseURL:   broker.URL,
+		HTTPClient:      broker.Client(),
+	})
+
+	callBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"list_projects","arguments":{}}}}`
+	rrA := postPlatformMCPBody(h, callBody)
+	if rrA.Code != http.StatusOK {
+		t.Fatalf("exec-a failed: %d %s", rrA.Code, rrA.Body.String())
+	}
+	storeStub.capRow = capB
+	rrB := postPlatformMCPBody(h, callBody)
+	if rrB.Code != http.StatusOK {
+		t.Fatalf("exec-b failed: %d %s", rrB.Code, rrB.Body.String())
+	}
+	storeStub.capRow = capA
+	rrA2 := postPlatformMCPBody(h, callBody)
+	if rrA2.Code != http.StatusOK {
+		t.Fatalf("exec-a second call failed: %d %s", rrA2.Code, rrA2.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if initCount != 2 {
+		t.Fatalf("expected 2 initializations (one per execution), got %d", initCount)
+	}
+	if len(callSessions) != 3 || callSessions[0] != "exec-sess-1" || callSessions[1] != "exec-sess-2" || callSessions[2] != "exec-sess-1" {
+		t.Fatalf("unexpected session isolation sequence: %v", callSessions)
+	}
+}
+
+func TestPlatformMCPCleanupDelete405CachesNoDelete(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		deleteCalls int
+	)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			deleteCalls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer broker.Close()
+
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		BrokerBaseURL: broker.URL,
+		HTTPClient:    broker.Client(),
+	})
+
+	h.cleanupBrokerMCPSession(context.Background(), "conn-neon-1", broker.URL+"/mcp/neon", "tok", "req-1", "sess-1", "2025-03-26")
+	h.cleanupBrokerMCPSession(context.Background(), "conn-neon-1", broker.URL+"/mcp/neon", "tok", "req-2", "sess-2", "2025-03-26")
+
+	mu.Lock()
+	got := deleteCalls
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("expected 405 on first DELETE to suppress second DELETE, got %d DELETE calls", got)
+	}
+
+	// Different connector ID sharing the same slug/endpoint URL must remain isolated.
+	h.cleanupBrokerMCPSession(context.Background(), "conn-neon-2", broker.URL+"/mcp/neon", "tok", "req-3", "sess-3", "2025-03-26")
+	mu.Lock()
+	got = deleteCalls
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("expected different connectorID to attempt DELETE independently, got %d DELETE calls", got)
+	}
+}
+
+func TestPlatformMCPCallTool404RetriesOnceAnd200ErrorDoesNotRetry(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		initCount   int
+		callCount   int
+		always404   bool
+		return200Er bool
+	)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req["method"] {
+		case "initialize":
+			mu.Lock()
+			initCount++
+			sid := fmt.Sprintf("sess-%d", initCount)
+			mu.Unlock()
+			w.Header().Set(mcpSessionIDHeader, sid)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			mu.Lock()
+			callCount++
+			send404 := always404
+			send200Er := return200Er
+			mu.Unlock()
+			if send404 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if send200Er {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"downstream session not found in remote API"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+		}
+	}))
+	defer broker.Close()
+
+	capRow := &store.PlatformMCPCapability{
+		ID:          "pmcp_retry",
+		ExecutionID: "exec-retry",
+		Namespace:   "ns-a",
+		AgentID:     "agent-1",
+		Scopes:      []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store: &fakePlatformMCPStoreSimple{capRow: capRow},
+		Connectors: &fakePlatformMCPConnectorReaderSimple{
+			conns: []connectors.Connector{{
+				ID:           "c1",
+				Slug:         "neon",
+				Kind:         connectors.KindMCP,
+				Enabled:      true,
+				AllowedTools: []connectors.ToolRule{{Name: "list_projects", Effect: connectors.EffectAllow}},
+			}},
+			bindings: []connectors.Binding{{
+				ConnectorID:  "c1",
+				Enabled:      true,
+				AllowedTools: []connectors.ToolRule{{Name: "list_projects", Effect: connectors.EffectAllow}},
+			}},
+		},
+		ConnectorCaller: &fakePlatformMCPCaller{},
+		BrokerBaseURL:   broker.URL,
+		HTTPClient:      broker.Client(),
+	})
+
+	callBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"list_projects","arguments":{}}}}`
+
+	// Seed session cache.
+	rr := postPlatformMCPBody(h, callBody)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"ok"`) {
+		t.Fatalf("seed call failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// HTTP 200 JSON-RPC error mentioning "session" and "not found" must NOT retry.
+	mu.Lock()
+	return200Er = true
+	initCount = 0
+	callCount = 0
+	mu.Unlock()
+	_ = postPlatformMCPBody(h, callBody)
+	mu.Lock()
+	if initCount != 0 || callCount != 1 {
+		t.Fatalf("expected 200 JSON-RPC error not to retry; got init=%d call=%d", initCount, callCount)
+	}
+	return200Er = false
+	always404 = true
+	initCount = 0
+	callCount = 0
+	mu.Unlock()
+
+	// Empty HTTP 404 evicts and retries exactly once (stops after 2nd 404).
+	_ = postPlatformMCPBody(h, callBody)
+	mu.Lock()
+	if initCount != 1 || callCount != 2 {
+		t.Fatalf("expected empty 404 to retry exactly once; got init=%d call=%d", initCount, callCount)
+	}
+	mu.Unlock()
+}
+
+func TestPlatformMCPCallToolSameExecutionDifferentConnectors(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		sessions = make(map[string][]string)
+		seq      int
+	)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req["method"] {
+		case "initialize":
+			mu.Lock()
+			seq++
+			sid := fmt.Sprintf("%s-sess-%d", r.URL.Path, seq)
+			mu.Unlock()
+			w.Header().Set(mcpSessionIDHeader, sid)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			mu.Lock()
+			sessions[r.URL.Path] = append(sessions[r.URL.Path], r.Header.Get(mcpSessionIDHeader))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+		}
+	}))
+	defer broker.Close()
+
+	capRow := &store.PlatformMCPCapability{
+		ID:          "pmcp_multi",
+		ExecutionID: "exec-shared",
+		Namespace:   "ns-a",
+		AgentID:     "agent-1",
+		Scopes:      []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store: &fakePlatformMCPStoreSimple{capRow: capRow},
+		Connectors: &fakePlatformMCPConnectorReaderSimple{
+			conns: []connectors.Connector{
+				{ID: "c1", Slug: "neon", Kind: connectors.KindMCP, Enabled: true, AllowedTools: []connectors.ToolRule{{Name: "ping", Effect: connectors.EffectAllow}}},
+				{ID: "c2", Slug: "cf", Kind: connectors.KindMCP, Enabled: true, AllowedTools: []connectors.ToolRule{{Name: "ping", Effect: connectors.EffectAllow}}},
+			},
+			bindings: []connectors.Binding{
+				{ConnectorID: "c1", Enabled: true, AllowedTools: []connectors.ToolRule{{Name: "ping", Effect: connectors.EffectAllow}}},
+				{ConnectorID: "c2", Enabled: true, AllowedTools: []connectors.ToolRule{{Name: "ping", Effect: connectors.EffectAllow}}},
+			},
+		},
+		ConnectorCaller: &fakePlatformMCPCaller{},
+		BrokerBaseURL:   broker.URL,
+		HTTPClient:      broker.Client(),
+	})
+
+	_ = postPlatformMCPBody(h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"ping","arguments":{}}}}`)
+	_ = postPlatformMCPBody(h, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"cf","tool":"ping","arguments":{}}}}`)
+	_ = postPlatformMCPBody(h, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_tool","arguments":{"slug":"neon","tool":"ping","arguments":{}}}}`)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := sessions["/mcp/neon"]; len(got) != 2 || got[0] != got[1] {
+		t.Fatalf("expected neon to reuse its own session, got %v", got)
+	}
+	if got := sessions["/mcp/cf"]; len(got) != 1 || got[0] == sessions["/mcp/neon"][0] {
+		t.Fatalf("expected cf to use distinct session, got cf=%v neon=%v", got, sessions["/mcp/neon"])
+	}
+}
+
+func TestMCPSessionCacheEdgeCasesAndConcurrency(t *testing.T) {
+	now := time.Now()
+	c := newMCPSessionCache(4, time.Minute)
+	c.now = func() time.Time { return now }
+
+	// Empty-key guards.
+	c.put(mcpSessionCacheKey{namespace: "ns", executionID: "", connectorID: "c1"}, "s0", "2025-03-26")
+	c.put(mcpSessionCacheKey{namespace: "ns", executionID: "e1", connectorID: ""}, "s0", "2025-03-26")
+	c.markNoDelete("")
+	if c.isNoDelete("") {
+		t.Fatal("expected empty connectorID never marked noDelete")
+	}
+
+	// Compare-and-delete mismatch must keep the newer entry.
+	k := mcpSessionCacheKey{namespace: "ns", executionID: "e1", connectorID: "c1"}
+	c.put(k, "s-new", "2025-03-26")
+	c.delete(k, "s-stale")
+	if got, ok := c.get(k); !ok || got.sessionID != "s-new" {
+		t.Fatalf("expected s-new preserved on CAS mismatch, got ok=%v entry=%+v", ok, got)
+	}
+	c.delete(k, "s-new")
+	if _, ok := c.get(k); ok {
+		t.Fatal("expected entry deleted on matching sessionID")
+	}
+
+	// noDelete TTL expiry and namespace/connectorID isolation.
+	c.markNoDelete("conn-1")
+	if !c.isNoDelete("conn-1") {
+		t.Fatal("expected conn-1 marked noDelete")
+	}
+	if c.isNoDelete("conn-2") {
+		t.Fatal("expected conn-2 not marked noDelete")
+	}
+	now = now.Add(2 * time.Minute)
+	if c.isNoDelete("conn-1") {
+		t.Fatal("expected conn-1 noDelete entry expired after TTL")
+	}
+
+	// Concurrent race check.
+	conc := newMCPSessionCache(16, time.Minute)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			key := mcpSessionCacheKey{namespace: "ns", executionID: fmt.Sprintf("e-%d", id%3), connectorID: fmt.Sprintf("c-%d", id%2)}
+			for i := 0; i < 50; i++ {
+				sid := fmt.Sprintf("s-%d-%d", id, i)
+				conc.put(key, sid, "2025-03-26")
+				_, _ = conc.get(key)
+				if i%5 == 0 {
+					conc.delete(key, sid)
+				}
+				conc.markNoDelete(key.connectorID)
+				_ = conc.isNoDelete(key.connectorID)
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestMCPSessionCacheExpiryAndEviction(t *testing.T) {
+	now := time.Now()
+	c := newMCPSessionCache(2, time.Minute)
+	c.now = func() time.Time { return now }
+
+	k1 := mcpSessionCacheKey{executionID: "e1", connectorID: "c1"}
+	k2 := mcpSessionCacheKey{executionID: "e2", connectorID: "c1"}
+	k3 := mcpSessionCacheKey{executionID: "e3", connectorID: "c1"}
+
+	c.put(k1, "s1", "2025-03-26")
+	now = now.Add(time.Second)
+	c.put(k2, "s2", "2025-03-26")
+	now = now.Add(time.Second)
+	// Touch k1 so k2 is now least-recently-used.
+	if _, ok := c.get(k1); !ok {
+		t.Fatal("expected k1 hit")
+	}
+	now = now.Add(time.Second)
+	c.put(k3, "s3", "2025-03-26")
+
+	if _, ok := c.get(k2); ok {
+		t.Fatal("expected LRU entry k2 to be evicted")
+	}
+	if _, ok := c.get(k1); !ok {
+		t.Fatal("expected k1 retained")
+	}
+	if _, ok := c.get(k3); !ok {
+		t.Fatal("expected k3 retained")
+	}
+
+	now = now.Add(2 * time.Minute)
+	if _, ok := c.get(k1); ok {
+		t.Fatal("expected k1 expired after TTL")
 	}
 }

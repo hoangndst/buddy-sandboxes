@@ -886,7 +886,14 @@ func (b *Broker) captureUpstreamMCPSession(
 		writeJSONError(w, http.StatusServiceUnavailable, "session store unavailable")
 		return false
 	}
-	if err := b.mcpSessions.UpsertMCPSession(ctx, capRow.Namespace, connectorID, sessionID, executionKey, capRow.ExpiresAt); err != nil {
+	// Keep session ownership alive long enough for gateway session reuse even when
+	// individual per-call capability tokens are short-lived (each request still
+	// requires an active, unrevoked bconn_ token).
+	sessionExpiresAt := capRow.ExpiresAt
+	if minExpiry := time.Now().UTC().Add(11 * time.Minute); sessionExpiresAt.Before(minExpiry) {
+		sessionExpiresAt = minExpiry
+	}
+	if err := b.mcpSessions.UpsertMCPSession(ctx, capRow.Namespace, connectorID, sessionID, executionKey, sessionExpiresAt); err != nil {
 		reason := "session_persist_failed"
 		if errors.Is(err, ErrMCPSessionCollision) {
 			reason = "session_collision"

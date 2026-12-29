@@ -130,6 +130,7 @@ type PlatformMCPHandler struct {
 	toolDiscoverer  PlatformMCPToolDiscoverer
 	httpClient      *http.Client
 	brokerBaseURL   string
+	sessions        *mcpSessionCache
 }
 
 // NewPlatformMCPHandler constructs a new PlatformMCPHandler.
@@ -176,6 +177,7 @@ func NewPlatformMCPHandler(cfg PlatformMCPHandlerConfig) *PlatformMCPHandler {
 		toolDiscoverer:  cfg.ToolDiscoverer,
 		httpClient:      &httpClient,
 		brokerBaseURL:   base,
+		sessions:        newMCPSessionCache(mcpSessionCacheMaxEntries, mcpSessionCacheTTL),
 	}
 }
 
