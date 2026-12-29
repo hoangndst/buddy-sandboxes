@@ -41,22 +41,14 @@ const (
 	mcpSessionIDHeader       = "Mcp-Session-Id"
 )
 
-// PlatformMCPToolCache reads persisted unfiltered MCP tool definitions.
-type PlatformMCPToolCache interface {
-	ListDiscoveredToolsForConnectors(ctx context.Context, namespace string, connectorIDs []string) ([]connectors.StoredDiscoveredTool, error)
-}
-
-// PlatformMCPToolDiscoverer fetches and persists unfiltered MCP tools for a single connector.
-type PlatformMCPToolDiscoverer func(ctx context.Context, namespace, connectorID string) ([]connectors.DiscoveredTool, error)
-
 type effectiveMCPBinding struct {
 	connector connectors.Connector
 	binding   connectors.Binding
 }
 
-// resolveEffectiveMCPBindings returns enabled MCP connectors bound to capRow, selecting the
-// single most-specific enabled binding per connector (task > sandbox > thread > agent)
-// to match connectors.Store.ResolveConnectorAndBinding policy evaluation.
+// resolveEffectiveMCPBindings returns enabled MCP connectors bound to capRow using single
+// highest-priority semantics per connector (task > sandbox > thread > agent) to match
+// connectors.Store.ResolveConnectorAndBinding policy evaluation.
 func (h *PlatformMCPHandler) resolveEffectiveMCPBindings(
 	ctx context.Context,
 	capRow *store.PlatformMCPCapability,
@@ -116,14 +108,6 @@ func (h *PlatformMCPHandler) resolveEffectiveMCPBindings(
 		out = append(out, effectiveMCPBinding{connector: c, binding: b})
 	}
 	return out, nil
-}
-
-func (h *PlatformMCPHandler) hasBoundMCPConnector(ctx context.Context, capRow *store.PlatformMCPCapability) bool {
-	entries, err := h.resolveEffectiveMCPBindings(ctx, capRow, "")
-	if err != nil {
-		return false
-	}
-	return len(entries) > 0
 }
 
 type searchToolsArgs struct {
@@ -191,57 +175,28 @@ type searchToolResultItem struct {
 	InputSchema map[string]any                        `json:"inputSchema,omitempty"`
 }
 
-func (h *PlatformMCPHandler) callSearchTools(
-	ctx context.Context,
-	w http.ResponseWriter,
-	capRow *store.PlatformMCPCapability,
-	reqID json.RawMessage,
-	args map[string]any,
-	writeAudit platformMCPAuditFn,
-) {
-	if !capRow.HasScope(store.PlatformMCPScopeConnectorsRead) {
-		if writeAudit("", store.PlatformMCPDecisionDeny, "scope_denied") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, "scope connectors:read required")
-		}
-		return
-	}
-	parsed, err := parseSearchToolsArgs(args)
+func execSearchTools(r *mcpToolRequest) mcpToolResult {
+	parsed, err := parseSearchToolsArgs(r.args)
 	if err != nil {
-		if writeAudit(parsed.slug, store.PlatformMCPDecisionDeny, "invalid_params") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
-		}
-		return
+		return mcpRPCErrorResult(parsed.slug, store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, err.Error())
 	}
-	if h.connectors == nil {
-		if writeAudit(parsed.slug, store.PlatformMCPDecisionError, "connectors_unavailable") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorNotFoundOrNotBound, "connectors unavailable")
-		}
-		return
+	if r.handler.connectors == nil {
+		return mcpRPCErrorResult(parsed.slug, store.PlatformMCPDecisionError, "connectors_unavailable", jsonRPCErrorNotFoundOrNotBound, "connectors unavailable")
 	}
 
-	effBindings, err := h.resolveEffectiveMCPBindings(ctx, capRow, parsed.slug)
+	effBindings, err := r.handler.resolveEffectiveMCPBindings(r.ctx, r.capRow, parsed.slug)
 	if err != nil {
-		if writeAudit(parsed.slug, store.PlatformMCPDecisionError, "resolve_failed") {
-			writeMCPToolError(w, reqID, "failed to resolve bound MCP connectors")
-		}
-		return
+		return mcpToolErrResult(parsed.slug, "resolve_failed", "failed to resolve bound MCP connectors")
 	}
 	if parsed.slug != "" && len(effBindings) == 0 {
-		if writeAudit(parsed.slug, store.PlatformMCPDecisionDeny, "connector_not_bound") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorNotFoundOrNotBound, fmt.Sprintf("MCP connector %q is not bound to this execution", parsed.slug))
-		}
-		return
+		return mcpRPCErrorResult(parsed.slug, store.PlatformMCPDecisionDeny, "connector_not_bound", jsonRPCErrorNotFoundOrNotBound, fmt.Sprintf("MCP connector %q is not bound to this execution", parsed.slug))
 	}
 	if len(effBindings) == 0 {
-		payload := map[string]any{
+		return mcpAllowResult("", "empty", map[string]any{
 			"tools":        []searchToolResultItem{},
 			"totalMatched": 0,
 			"truncated":    false,
-		}
-		if writeAudit("", store.PlatformMCPDecisionAllow, "empty") {
-			writeMCPToolResult(w, reqID, payload)
-		}
-		return
+		})
 	}
 
 	warnings := make([]string, 0)
@@ -258,22 +213,22 @@ func (h *PlatformMCPHandler) callSearchTools(
 
 	// Best-effort parallel discovery for uncached connectors with a bounded 15s budget.
 	freshByConn := make(map[string][]connectors.StoredDiscoveredTool)
-	if len(missing) > 0 && h.toolDiscoverer != nil {
-		freshByConn, warnings = h.discoverMissingMCPTools(ctx, capRow.Namespace, missing)
+	if len(missing) > 0 && r.handler.toolDiscoverer != nil {
+		freshByConn, warnings = r.handler.discoverMissingMCPTools(r.ctx, r.capRow.Namespace, missing)
 	}
 
 	candidates := make([]connectors.StoredDiscoveredTool, 0)
-	if h.toolCache != nil {
-		cacheCtx, cacheCancel := context.WithTimeout(outerRequestContext(ctx), platformMCPRequestTimeout)
+	if r.handler.toolCache != nil {
+		cacheCtx, cacheCancel := context.WithTimeout(outerRequestContext(r.ctx), platformMCPRequestTimeout)
 		defer cacheCancel()
-		cached, cErr := h.toolCache.ListDiscoveredToolsForConnectors(cacheCtx, capRow.Namespace, connIDs)
+		cached, cErr := r.handler.toolCache.ListDiscoveredToolsForConnectors(cacheCtx, r.capRow.Namespace, connIDs)
 		if cErr != nil {
 			warnings = append(warnings, "failed to read cached tool index")
 		} else {
 			candidates = append(candidates, cached...)
 		}
 	}
-	// Include freshly discovered results for connectors that were not yet persisted or cache is nil.
+	// Include freshly discovered results for connectors that were not yet persisted or when cache is nil.
 	cachedSeen := make(map[string]struct{}, len(candidates))
 	for _, t := range candidates {
 		cachedSeen[t.ConnectorID] = struct{}{}
@@ -293,9 +248,7 @@ func (h *PlatformMCPHandler) callSearchTools(
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings
 	}
-	if writeAudit(parsed.slug, store.PlatformMCPDecisionAllow, fmt.Sprintf("matched=%d", len(items))) {
-		writeMCPToolResult(w, reqID, resp)
-	}
+	return mcpAllowResult(parsed.slug, fmt.Sprintf("matched=%d", len(items)), resp)
 }
 
 func rankAndFormatSearchTools(
@@ -557,47 +510,18 @@ func parseCallToolArgs(args map[string]any) (callToolArgs, error) {
 	return callToolArgs{slug: slug, tool: tool, arguments: arguments}, nil
 }
 
-func (h *PlatformMCPHandler) callCallTool(
-	ctx context.Context,
-	w http.ResponseWriter,
-	capRow *store.PlatformMCPCapability,
-	reqID json.RawMessage,
-	args map[string]any,
-	xReqID string,
-	writeAudit platformMCPAuditFn,
-) {
-	if !capRow.HasScope(store.PlatformMCPScopeConnectorsRead) {
-		if writeAudit("", store.PlatformMCPDecisionDeny, "scope_denied") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, "scope connectors:read required")
-		}
-		return
-	}
-	parsed, err := parseCallToolArgs(args)
+func execCallTool(r *mcpToolRequest) mcpToolResult {
+	parsed, err := parseCallToolArgs(r.args)
 	if err != nil {
-		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
-		}
-		return
+		return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, err.Error())
 	}
 	targetAudit := parsed.slug + ":" + parsed.tool
-	if h.connectorCaller == nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "connector_caller_unavailable") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorNotFoundOrNotBound, "call_tool is not enabled")
-		}
-		return
-	}
-	effBindings, err := h.resolveEffectiveMCPBindings(ctx, capRow, parsed.slug)
+	effBindings, err := r.handler.resolveEffectiveMCPBindings(r.ctx, r.capRow, parsed.slug)
 	if err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "resolve_failed") {
-			writeMCPToolError(w, reqID, "failed to resolve bound MCP connector")
-		}
-		return
+		return mcpToolErrResult(targetAudit, "resolve_failed", "failed to resolve bound MCP connector")
 	}
 	if len(effBindings) == 0 {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionDeny, "connector_not_bound") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorNotFoundOrNotBound, fmt.Sprintf("MCP connector %q is not bound to this execution", parsed.slug))
-		}
-		return
+		return mcpRPCErrorResult(targetAudit, store.PlatformMCPDecisionDeny, "connector_not_bound", jsonRPCErrorNotFoundOrNotBound, fmt.Sprintf("MCP connector %q is not bound to this execution", parsed.slug))
 	}
 	eb := effBindings[0]
 	toolName := parsed.tool
@@ -610,60 +534,45 @@ func (h *PlatformMCPHandler) callCallTool(
 				toolName = stripped
 				targetAudit = parsed.slug + ":" + toolName
 			} else {
-				if writeAudit(targetAudit, store.PlatformMCPDecisionDeny, "tool_not_allowed") {
-					writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, fmt.Sprintf("tool %q is not allowed on connector %q", parsed.tool, parsed.slug))
-				}
-				return
+				return mcpRPCErrorResult(targetAudit, store.PlatformMCPDecisionDeny, "tool_not_allowed", jsonRPCErrorForbidden, fmt.Sprintf("tool %q is not allowed on connector %q", parsed.tool, parsed.slug))
 			}
 		} else {
-			if writeAudit(targetAudit, store.PlatformMCPDecisionDeny, "tool_not_allowed") {
-				writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, fmt.Sprintf("tool %q is not allowed on connector %q", parsed.tool, parsed.slug))
-			}
-			return
+			return mcpRPCErrorResult(targetAudit, store.PlatformMCPDecisionDeny, "tool_not_allowed", jsonRPCErrorForbidden, fmt.Sprintf("tool %q is not allowed on connector %q", parsed.tool, parsed.slug))
 		}
 	}
 
-	rawToken, issuedCap, err := h.connectorCaller.IssueCapability(ctx, connectors.IssueCapabilityInput{
-		Namespace:    capRow.Namespace,
-		SandboxName:  capRow.SandboxName,
-		CreationID:   fmt.Sprintf("calltool-%d", time.Now().UnixNano()),
-		TaskID:       capRow.TaskID,
-		ExecutionID:  capRow.ExecutionID,
-		AgentID:      capRow.AgentID,
-		ThreadID:     capRow.ThreadID,
+	rawToken, issuedCap, err := r.handler.connectorCaller.IssueCapability(r.ctx, connectors.IssueCapabilityInput{
+		Namespace:    r.capRow.Namespace,
+		SandboxName:  r.capRow.SandboxName,
+		CreationID:   r.capRow.CreationID,
+		TaskID:       r.capRow.TaskID,
+		ExecutionID:  r.capRow.ExecutionID,
+		AgentID:      r.capRow.AgentID,
+		ThreadID:     r.capRow.ThreadID,
 		ConnectorIDs: []string{eb.connector.ID},
 		ExpiresAt:    time.Now().UTC().Add(callToolCapTTL),
 	})
 	if err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "capability_issue_failed") {
-			writeMCPToolError(w, reqID, "failed to issue connector capability")
-		}
-		return
+		return mcpToolErrResult(targetAudit, "capability_issue_failed", "failed to issue connector capability")
 	}
 	defer func() {
-		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callConnectorRevokeTimeout)
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), callConnectorRevokeTimeout)
 		defer cancel()
-		_ = h.connectorCaller.RevokeCapability(revokeCtx, issuedCap.TokenHash)
+		_ = r.handler.connectorCaller.RevokeCapability(revokeCtx, issuedCap.TokenHash)
 	}()
-	if err := h.connectorCaller.ActivateCapability(ctx, issuedCap.TokenHash, capRow.SandboxUID); err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "capability_activate_failed") {
-			writeMCPToolError(w, reqID, "failed to activate connector capability")
-		}
-		return
+	if err := r.handler.connectorCaller.ActivateCapability(r.ctx, issuedCap.TokenHash, r.capRow.SandboxUID); err != nil {
+		return mcpToolErrResult(targetAudit, "capability_activate_failed", "failed to activate connector capability")
 	}
 
-	h.executeCallToolMCP(ctx, w, reqID, eb.connector.Slug, toolName, parsed.arguments, rawToken, xReqID, writeAudit)
+	return r.handler.executeCallToolMCP(r.ctx, eb.connector.Slug, toolName, parsed.arguments, rawToken, r.xReqID)
 }
 
 func (h *PlatformMCPHandler) executeCallToolMCP(
 	ctx context.Context,
-	w http.ResponseWriter,
-	reqID json.RawMessage,
 	slug, toolName string,
 	arguments map[string]any,
 	rawToken, xReqID string,
-	writeAudit platformMCPAuditFn,
-) {
+) mcpToolResult {
 	targetAudit := slug + ":" + toolName
 	endpointURL := h.connectorProxyURL(connectors.KindMCP, slug)
 	callCtx, cancel := context.WithTimeout(outerRequestContext(ctx), callToolTimeout)
@@ -684,23 +593,14 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 		},
 	})
 	if err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "marshal_failed") {
-			writeMCPToolError(w, reqID, "failed to encode initialize request")
-		}
-		return
+		return mcpToolErrResult(targetAudit, "marshal_failed", "failed to encode initialize request")
 	}
 	initStatus, initResp, sessionID, err := h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, "", "", "1", initBody)
 	if err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "initialize_failed") {
-			writeMCPToolError(w, reqID, err.Error())
-		}
-		return
+		return mcpToolErrResult(targetAudit, "initialize_failed", err.Error())
 	}
 	if initStatus >= 300 {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, fmt.Sprintf("init_http_%d", initStatus)) {
-			writeMCPToolError(w, reqID, fmt.Sprintf("upstream MCP initialize failed with HTTP %d", initStatus))
-		}
-		return
+		return mcpToolErrResult(targetAudit, fmt.Sprintf("init_http_%d", initStatus), fmt.Sprintf("upstream MCP initialize failed with HTTP %d", initStatus))
 	}
 	protocolVersion := extractProtocolVersion(initResp)
 	if sessionID != "" {
@@ -722,35 +622,20 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 		},
 	})
 	if err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "marshal_failed") {
-			writeMCPToolError(w, reqID, "failed to encode tools/call request")
-		}
-		return
+		return mcpToolErrResult(targetAudit, "marshal_failed", "failed to encode tools/call request")
 	}
 	status, rawResp, _, err := h.doBrokerMCPPost(callCtx, endpointURL, rawToken, xReqID, sessionID, protocolVersion, "2", callBody)
 	if err != nil {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, "call_failed") {
-			writeMCPToolError(w, reqID, err.Error())
-		}
-		return
+		return mcpToolErrResult(targetAudit, "call_failed", err.Error())
 	}
 	if status == http.StatusForbidden {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionDeny, "broker_forbidden") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, fmt.Sprintf("tool %q denied by connector policy", toolName))
-		}
-		return
+		return mcpRPCErrorResult(targetAudit, store.PlatformMCPDecisionDeny, "broker_forbidden", jsonRPCErrorForbidden, fmt.Sprintf("tool %q denied by connector policy", toolName))
 	}
 	if status == http.StatusTooManyRequests {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionDeny, "rate_limited") {
-			writeJSONRPCError(w, reqID, jsonRPCErrorRateLimited, "connector rate limit exceeded")
-		}
-		return
+		return mcpRPCErrorResult(targetAudit, store.PlatformMCPDecisionDeny, "rate_limited", jsonRPCErrorRateLimited, "connector rate limit exceeded")
 	}
 	if status >= 300 {
-		if writeAudit(targetAudit, store.PlatformMCPDecisionError, fmt.Sprintf("http_%d", status)) {
-			writeMCPToolError(w, reqID, fmt.Sprintf("upstream MCP tools/call failed with HTTP %d", status))
-		}
-		return
+		return mcpToolErrResult(targetAudit, fmt.Sprintf("http_%d", status), fmt.Sprintf("upstream MCP tools/call failed with HTTP %d", status))
 	}
 
 	payload, isErr := formatCallToolResult(slug, toolName, rawResp)
@@ -758,9 +643,7 @@ func (h *PlatformMCPHandler) executeCallToolMCP(
 	if isErr {
 		reason = "tool_error"
 	}
-	if writeAudit(targetAudit, store.PlatformMCPDecisionAllow, reason) {
-		writeMCPToolResult(w, reqID, payload)
-	}
+	return mcpAllowResult(targetAudit, reason, payload)
 }
 
 func (h *PlatformMCPHandler) doBrokerMCPPost(

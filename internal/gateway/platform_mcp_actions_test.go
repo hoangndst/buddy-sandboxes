@@ -286,14 +286,24 @@ func TestRenderBuddyConnectorsIndexConditionalHTTPHint(t *testing.T) {
 		{Slug: "vercel", Kind: connectors.KindMCP, Description: "Vercel"},
 	}))
 	if strings.Contains(mcpOnly, "X-Buddy-Connector-Token") {
-		t.Fatalf("MCP-only index must not include HTTP curl hint: %s", mcpOnly)
+		t.Fatalf("MCP-only index must not include HTTP direct header hint: %s", mcpOnly)
 	}
 
 	withHTTP := string(RenderBuddyConnectorsIndex([]ConnectorIndexEntry{
 		{Slug: "telegram", Kind: connectors.KindHTTP, Description: "Telegram"},
 	}))
-	if !strings.Contains(withHTTP, "X-Buddy-Connector-Token") {
-		t.Fatalf("HTTP index must include X-Buddy-Connector-Token hint: %s", withHTTP)
+	if !strings.Contains(withHTTP, "call_connector") {
+		t.Fatalf("HTTP index with call_connector active must list call_connector: %s", withHTTP)
+	}
+	if strings.Contains(withHTTP, "X-Buddy-Connector-Token") || strings.Contains(withHTTP, "curl") || strings.Contains(withHTTP, "webfetch") {
+		t.Fatalf("HTTP index with call_connector active must not steer to raw curl/webfetch: %s", withHTTP)
+	}
+
+	withHTTPNoProxy := string(RenderBuddyConnectorsIndexWithCaps([]ConnectorIndexEntry{
+		{Slug: "telegram", Kind: connectors.KindHTTP, Description: "Telegram"},
+	}, PlatformMCPCapabilities{HasConnectorsRead: true}))
+	if !strings.Contains(withHTTPNoProxy, "X-Buddy-Connector-Token") {
+		t.Fatalf("HTTP index without call_connector must include X-Buddy-Connector-Token hint: %s", withHTTPNoProxy)
 	}
 }
 
