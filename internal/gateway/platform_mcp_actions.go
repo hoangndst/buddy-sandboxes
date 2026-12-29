@@ -135,6 +135,15 @@ func isBinaryContentType(contentType string) bool {
 	}
 }
 
+type platformMCPOuterCtxKey struct{}
+
+func outerRequestContext(ctx context.Context) context.Context {
+	if outer, ok := ctx.Value(platformMCPOuterCtxKey{}).(context.Context); ok && outer != nil {
+		return outer
+	}
+	return ctx
+}
+
 func (h *PlatformMCPHandler) executeCallConnectorHTTP(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -155,7 +164,9 @@ func (h *PlatformMCPHandler) executeCallConnectorHTTP(
 	if len(parsed.body) > 0 {
 		bodyReader = bytes.NewReader(parsed.body)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, parsed.method, targetURL, bodyReader)
+	reqCtx, cancel := context.WithTimeout(outerRequestContext(ctx), callConnectorTimeout)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(reqCtx, parsed.method, targetURL, bodyReader)
 	if err != nil {
 		if writeAudit(parsed.slug, store.PlatformMCPDecisionError, "request_build_failed") {
 			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, "failed to build request")
@@ -201,13 +212,19 @@ func (h *PlatformMCPHandler) executeCallConnectorHTTP(
 	if truncated {
 		limited = limited[:maxCallConnectorResponseBytes]
 	}
+	result := map[string]any{
+		"status":      resp.StatusCode,
+		"contentType": contentType,
+		"body":        string(limited),
+		"truncated":   truncated,
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if loc := resp.Header.Get("Location"); loc != "" {
+			result["location"] = loc
+		}
+	}
 	if writeAudit(parsed.slug, store.PlatformMCPDecisionAllow, "") {
-		writeMCPToolResult(w, reqID, map[string]any{
-			"status":      resp.StatusCode,
-			"contentType": contentType,
-			"body":        string(limited),
-			"truncated":   truncated,
-		})
+		writeMCPToolResult(w, reqID, result)
 	}
 }
 
@@ -316,6 +333,12 @@ func (h *PlatformMCPHandler) ensureScheduleWriteAllowed(
 		}
 		return false
 	}
+	if strings.TrimSpace(capRow.AgentID) == "" {
+		if writeAudit(targetID, store.PlatformMCPDecisionDeny, "agent_scope_required") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorForbidden, "agent-scoped capability required for schedule mutations")
+		}
+		return false
+	}
 	if err := h.scheduleWriter.ConsumePlatformMCPMutation(ctx, capRow.ID); err != nil {
 		if errors.Is(err, store.ErrPlatformMCPMutationLimit) {
 			if writeAudit(targetID, store.PlatformMCPDecisionDeny, "mutation_limit_exceeded") {
@@ -341,10 +364,7 @@ func scheduleOwnedByCapability(s *store.Schedule, capRow *store.PlatformMCPCapab
 	if s.UserID == nil || *s.UserID != capRow.UserID {
 		return false
 	}
-	if capRow.AgentID != "" && s.AgentID != capRow.AgentID {
-		return false
-	}
-	return true
+	return strings.TrimSpace(capRow.AgentID) != "" && s.AgentID == capRow.AgentID
 }
 
 func (h *PlatformMCPHandler) callCreateSchedule(
@@ -384,6 +404,22 @@ func (h *PlatformMCPHandler) callCreateSchedule(
 		policy = store.ConcurrencyForbid
 	}
 	suspended, _ := args["suspended"].(bool)
+	if rawSusp, exists := args["suspended"]; exists {
+		b, ok := rawSusp.(bool)
+		if !ok {
+			if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+				writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, "suspended must be a boolean")
+			}
+			return
+		}
+		suspended = b
+	}
+	if err := store.ValidateScheduleFields(cronExpr, tz, policy, nil, 0); err != nil {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
+	}
 	if !h.ensureScheduleWriteAllowed(ctx, w, capRow, reqID, "", writeAudit) {
 		return
 	}
@@ -432,7 +468,7 @@ func (h *PlatformMCPHandler) callUpdateSchedule(
 		}
 		return
 	}
-	if !capRow.HasScope(store.PlatformMCPScopeSchedulesWrite) || h.scheduleWriter == nil {
+	if !capRow.HasScope(store.PlatformMCPScopeSchedulesWrite) || h.scheduleWriter == nil || strings.TrimSpace(capRow.AgentID) == "" {
 		h.ensureScheduleWriteAllowed(ctx, w, capRow, reqID, id, writeAudit)
 		return
 	}
@@ -443,32 +479,33 @@ func (h *PlatformMCPHandler) callUpdateSchedule(
 		}
 		return
 	}
-	if !h.ensureScheduleWriteAllowed(ctx, w, capRow, reqID, id, writeAudit) {
+	patch, err := parseUpdateSchedulePatch(args)
+	if err != nil {
+		if writeAudit(id, store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
 		return
 	}
-	patch := store.SchedulePatch{}
-	if v, ok := args["name"].(string); ok {
-		s := strings.TrimSpace(v)
-		patch.Name = &s
+	mergedCron := existing.CronExpr
+	if patch.CronExpr != nil {
+		mergedCron = *patch.CronExpr
 	}
-	if v, ok := args["cronExpr"].(string); ok {
-		s := strings.TrimSpace(v)
-		patch.CronExpr = &s
+	mergedTZ := existing.Timezone
+	if patch.Timezone != nil {
+		mergedTZ = *patch.Timezone
 	}
-	if v, ok := args["timezone"].(string); ok {
-		s := strings.TrimSpace(v)
-		patch.Timezone = &s
+	mergedPolicy := existing.ConcurrencyPolicy
+	if patch.ConcurrencyPolicy != nil {
+		mergedPolicy = *patch.ConcurrencyPolicy
 	}
-	if v, ok := args["prompt"].(string); ok {
-		s := strings.TrimSpace(v)
-		patch.Prompt = &s
+	if err := store.ValidateScheduleFields(mergedCron, mergedTZ, mergedPolicy, existing.StartingDeadlineSeconds, existing.PreWakeSeconds); err != nil {
+		if writeAudit(id, store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
 	}
-	if v, ok := args["concurrencyPolicy"].(string); ok {
-		s := strings.TrimSpace(v)
-		patch.ConcurrencyPolicy = &s
-	}
-	if v, ok := args["suspended"].(bool); ok {
-		patch.Suspended = &v
+	if !h.ensureScheduleWriteAllowed(ctx, w, capRow, reqID, id, writeAudit) {
+		return
 	}
 	updated, err := h.scheduleWriter.UpdateSchedule(ctx, capRow.Namespace, id, patch)
 	if err != nil {
@@ -527,6 +564,55 @@ func (h *PlatformMCPHandler) callDeleteSchedule(
 	if writeAudit(id, store.PlatformMCPDecisionAllow, "") {
 		writeMCPToolResult(w, reqID, map[string]any{"deleted": true, "id": id})
 	}
+}
+
+func parseUpdateSchedulePatch(args map[string]any) (store.SchedulePatch, error) {
+	var patch store.SchedulePatch
+	fields := 0
+	strField := func(key string, dst **string) error {
+		raw, exists := args[key]
+		if !exists {
+			return nil
+		}
+		v, ok := raw.(string)
+		if !ok {
+			return fmt.Errorf("%s must be a string", key)
+		}
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return fmt.Errorf("%s must not be empty", key)
+		}
+		*dst = &s
+		fields++
+		return nil
+	}
+	if err := strField("name", &patch.Name); err != nil {
+		return patch, err
+	}
+	if err := strField("cronExpr", &patch.CronExpr); err != nil {
+		return patch, err
+	}
+	if err := strField("timezone", &patch.Timezone); err != nil {
+		return patch, err
+	}
+	if err := strField("prompt", &patch.Prompt); err != nil {
+		return patch, err
+	}
+	if err := strField("concurrencyPolicy", &patch.ConcurrencyPolicy); err != nil {
+		return patch, err
+	}
+	if raw, exists := args["suspended"]; exists {
+		b, ok := raw.(bool)
+		if !ok {
+			return patch, errors.New("suspended must be a boolean")
+		}
+		patch.Suspended = &b
+		fields++
+	}
+	if fields == 0 {
+		return patch, errors.New("at least one schedule field must be provided")
+	}
+	return patch, nil
 }
 
 func checkAllowedKeys(args map[string]any, allowed ...string) error {

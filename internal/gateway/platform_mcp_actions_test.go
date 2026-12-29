@@ -296,3 +296,105 @@ func TestRenderBuddyConnectorsIndexConditionalHTTPHint(t *testing.T) {
 		t.Fatalf("HTTP index must include X-Buddy-Connector-Token hint: %s", withHTTP)
 	}
 }
+
+func TestPlatformMCPCallConnectorDoesNotFollowRedirects(t *testing.T) {
+	var redirectHit bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/leak", http.StatusFound)
+	}))
+	defer broker.Close()
+
+	capRow := &store.PlatformMCPCapability{
+		ID:          "pmcp_r",
+		Namespace:   "ns-a",
+		UserID:      "u-1",
+		AgentID:     "ag-1",
+		SandboxName: "sbx-1",
+		CreationID:  "cr-1",
+		SandboxUID:  "uid-1",
+		Scopes:      []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store: &fakePlatformMCPStoreSimple{capRow: capRow},
+		Connectors: &fakePlatformMCPConnectorReaderSimple{
+			conns:    []connectors.Connector{{ID: "c-tg", Slug: "telegram", Kind: connectors.KindHTTP, Enabled: true}},
+			bindings: []connectors.Binding{{ConnectorID: "c-tg", Enabled: true}},
+		},
+		ConnectorCaller: &fakePlatformMCPCaller{},
+		BrokerBaseURL:   broker.URL,
+	})
+
+	resp := postPlatformMCPJSON(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_connector","arguments":{"slug":"telegram","method":"GET","path":"/redir"}}}`)
+	if redirectHit {
+		t.Fatal("call_connector must not follow 3xx redirects")
+	}
+	text := resp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	var body map[string]any
+	if err := json.Unmarshal([]byte(text), &body); err != nil {
+		t.Fatalf("decode tool body: %v", err)
+	}
+	if body["status"] != float64(http.StatusFound) || body["location"] != target.URL+"/leak" {
+		t.Fatalf("expected 302 with location, got %+v", body)
+	}
+}
+
+func TestPlatformMCPScheduleValidationBeforeBudget(t *testing.T) {
+	uid := "u-1"
+	sw := &fakePlatformMCPScheduleWriter{
+		schedules: map[string]store.Schedule{
+			"sched_1": {
+				ID:                "sched_1",
+				Namespace:         "ns-a",
+				UserID:            &uid,
+				AgentID:           "ag-1",
+				CronExpr:          "0 9 * * *",
+				Timezone:          "UTC",
+				ConcurrencyPolicy: store.ConcurrencyForbid,
+			},
+		},
+		maxMut: 1,
+	}
+	capRow := &store.PlatformMCPCapability{
+		ID:        "pmcp_1",
+		Namespace: "ns-a",
+		UserID:    uid,
+		AgentID:   "ag-1",
+		Scopes:    []string{store.PlatformMCPScopeSchedulesRead, store.PlatformMCPScopeSchedulesWrite},
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:          &fakePlatformMCPStoreSimple{capRow: capRow},
+		ScheduleWriter: sw,
+	})
+
+	// Bad cron must return -32602 without consuming mutation budget.
+	badCron := postPlatformMCPJSON(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_schedule","arguments":{"name":"bad","cronExpr":"every day","prompt":"hi"}}}`)
+	if _, hasErr := badCron["error"]; !hasErr {
+		t.Fatalf("expected invalid params error for bad cron, got %+v", badCron)
+	}
+	// Wrong type on update must return -32602 without consuming mutation budget.
+	badUpd := postPlatformMCPJSON(t, h, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"update_schedule","arguments":{"id":"sched_1","suspended":"true"}}}`)
+	if _, hasErr := badUpd["error"]; !hasErr {
+		t.Fatalf("expected invalid params error for string suspended, got %+v", badUpd)
+	}
+	if sw.mutations != 0 {
+		t.Fatalf("expected 0 mutations consumed after invalid calls, got %d", sw.mutations)
+	}
+
+	// Non-agent capability must be denied.
+	noAgentCap := *capRow
+	noAgentCap.AgentID = ""
+	hNoAgent := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:          &fakePlatformMCPStoreSimple{capRow: &noAgentCap},
+		ScheduleWriter: sw,
+	})
+	denied := postPlatformMCPJSON(t, hNoAgent, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update_schedule","arguments":{"id":"sched_1","suspended":true}}}`)
+	if _, hasErr := denied["error"]; !hasErr {
+		t.Fatalf("expected error for non-agent capability, got %+v", denied)
+	}
+}

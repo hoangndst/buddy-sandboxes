@@ -146,16 +146,23 @@ func NewPlatformMCPHandler(cfg PlatformMCPHandlerConfig) *PlatformMCPHandler {
 			schedWriter = sw
 		}
 	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: callConnectorTimeout}
+	var httpClient http.Client
+	if cfg.HTTPClient != nil {
+		httpClient = *cfg.HTTPClient
+	} else {
+		httpClient.Timeout = callConnectorTimeout
+	}
+	// Never follow upstream 3xx redirects: doing so would bypass the broker's SSRF dialer
+	// and leak X-Buddy-Connector-Token to arbitrary redirect targets.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	return &PlatformMCPHandler{
 		store:           cfg.Store,
 		connectors:      cfg.Connectors,
 		connectorCaller: caller,
 		scheduleWriter:  schedWriter,
-		httpClient:      httpClient,
+		httpClient:      &httpClient,
 		brokerBaseURL:   base,
 	}
 }
@@ -184,6 +191,7 @@ func (h *PlatformMCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), platformMCPRequestTimeout)
 	defer cancel()
+	ctx = context.WithValue(ctx, platformMCPOuterCtxKey{}, r.Context())
 
 	capRow, err := h.store.VerifyPlatformMCPCapability(ctx, rawToken)
 	if err != nil {
@@ -474,7 +482,9 @@ func (h *PlatformMCPHandler) authorizedTools(ctx context.Context, capRow *store.
 						"method": map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE"}},
 						"path":   map[string]any{"type": "string"},
 						"query":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
-						"body":   map[string]any{},
+						"body": map[string]any{
+							"description": "JSON request body (pass a structured object or array, not a JSON-encoded string).",
+						},
 					},
 					"required":             []string{"slug", "method", "path"},
 					"additionalProperties": false,
