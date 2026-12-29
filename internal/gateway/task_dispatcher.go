@@ -2402,11 +2402,9 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	stderr.close()
 	events.phase("verifying")
 
-	// Clean up any lingering supervisor process
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stopCancel()
-	stopCmd := []string{"/opt/buddy/bin/buddy-runner", "stop", fmt.Sprintf("harness-%s", cleanExecID)}
-	_, _ = d.executor.StreamExec(stopCtx, runner.Namespace(), runner.PodName(), stopCmd, false, nil, nil, io.Discard, nil)
+	// Skip stop when the supervisor exited cleanly with no exec or context error.
+	// buddy-runner start removes its pid/socket files and writes the exit record before returning 0.
+	d.stopHarnessIfNeeded(ctx, harnessCtx, runner, cleanExecID, exitCode, execErr)
 
 	_ = logWriter.Close()
 	fullLog := logWriter.String()
@@ -2415,6 +2413,21 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	result.SessionFingerprint = plan.SessionFingerprint
 	finalSuccess = succeeded
 	return result, err
+}
+
+func (d *TaskDispatcher) stopHarnessIfNeeded(ctx, harnessCtx context.Context, runner RunnerInstance, cleanExecID string, exitCode int, execErr error) {
+	if !shouldStopHarness(ctx, harnessCtx, exitCode, execErr) {
+		return
+	}
+	// Clean up any lingering supervisor process
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopCancel()
+	stopCmd := []string{buddyRunnerBinary, "stop", fmt.Sprintf("harness-%s", cleanExecID)}
+	_, _ = d.executor.StreamExec(stopCtx, runner.Namespace(), runner.PodName(), stopCmd, false, nil, nil, io.Discard, nil)
+}
+
+func shouldStopHarness(ctx, harnessCtx context.Context, exitCode int, execErr error) bool {
+	return exitCode != 0 || execErr != nil || ctx.Err() != nil || harnessCtx.Err() != nil
 }
 
 func (d *TaskDispatcher) registerExecutionInputOwner(ctx context.Context, execID string) func() {

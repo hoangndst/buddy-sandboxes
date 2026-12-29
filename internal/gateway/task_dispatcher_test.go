@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -2826,4 +2827,128 @@ func TestDispatcherBudgetExceededCompleteRunsWithFreshContextAfterCleanupTimeout
 	if gotThread.WarmSandboxName != sbxName {
 		t.Fatalf("expected warm_sandbox_name %q to remain intact when deletion timed out, got %q", sbxName, gotThread.WarmSandboxName)
 	}
+}
+
+func TestTaskDispatcherSkipsStopOnCleanExit(t *testing.T) {
+	tests := []struct {
+		name     string
+		startFn  func(cancel context.CancelFunc) (int, error)
+		wantStop bool
+	}{
+		{
+			name: "clean exit skips stop",
+			startFn: func(_ context.CancelFunc) (int, error) {
+				return 0, nil
+			},
+			wantStop: false,
+		},
+		{
+			name: "non-zero exit runs stop",
+			startFn: func(_ context.CancelFunc) (int, error) {
+				return 1, nil
+			},
+			wantStop: true,
+		},
+		{
+			name: "exec error runs stop even with zero exit code",
+			startFn: func(_ context.CancelFunc) (int, error) {
+				return 0, errors.New("stream broken")
+			},
+			wantStop: true,
+		},
+		{
+			name: "canceled context runs stop even with zero exit code",
+			startFn: func(cancel context.CancelFunc) (int, error) {
+				cancel()
+				return 0, nil
+			},
+			wantStop: true,
+		},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := setupTestScheme(t)
+			memStore := newMemTaskStore()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			execID := fmt.Sprintf("exec-skip-stop-%d", i)
+			sbx := &sandboxesv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "sbx-" + execID,
+					Namespace: "default",
+				},
+				Status: sandboxesv1alpha1.SandboxStatus{
+					Phase:   sandboxesv1alpha1.SandboxPhaseRunning,
+					PodName: "pod-" + execID,
+				},
+			}
+			mockExec := &mockTaskRemoteExec{
+				errHandlers: map[string]func(stdout, stderr io.Writer) (int, error){
+					"buddy-runner start": func(_, _ io.Writer) (int, error) {
+						return tc.startFn(cancel)
+					},
+				},
+				handlers: map[string]func(stdout, stderr io.Writer) int{
+					"result.json": func(stdout, _ io.Writer) int {
+						_, _ = stdout.Write([]byte(`{"exitCode":0,"timedOut":false}`))
+						return 0
+					},
+				},
+			}
+
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
+			dispatcher := NewTaskDispatcher(memStore, fakeClient, mockExec, "worker-skip-stop")
+			dispatcher.SetCredentials(&mockProviderPolicy{hasResult: true}, &mockCapabilityLifecycle{})
+
+			task := &store.Task{
+				ID:            "task-" + execID,
+				Namespace:     "default",
+				WorkspaceName: "ws-test",
+				Prompt:        "test stop skip",
+			}
+			exec := &store.Execution{
+				ID:     execID,
+				TaskID: task.ID,
+			}
+			profile := &store.Agent{
+				HarnessType: "codex",
+			}
+			_, _, _ = memStore.CreateTask(context.Background(), task, exec.ID)
+
+			_, _ = dispatcher.executeHarness(ctx, task, exec, profile)
+
+			const runnerStopSubcommand = "stop"
+			var gotStop bool
+			wantStopArg := fmt.Sprintf("harness-%s", cleanResourceID(execID))
+			mockExec.mu.Lock()
+			for _, cmd := range mockExec.commands {
+				if len(cmd) == 3 && cmd[0] == buddyRunnerBinary && cmd[1] == runnerStopSubcommand && cmd[2] == wantStopArg {
+					gotStop = true
+					break
+				}
+			}
+			mockExec.mu.Unlock()
+
+			if gotStop != tc.wantStop {
+				t.Fatalf("gotStop=%v, want %v; commands=%v", gotStop, tc.wantStop, mockExec.commands)
+			}
+		})
+	}
+
+	t.Run("harnessCtx deadline exceeded runs stop with active parent ctx", func(t *testing.T) {
+		parentCtx := context.Background()
+		harnessCtx, harnessCancel := context.WithDeadline(parentCtx, time.Now().Add(-time.Second))
+		defer harnessCancel()
+		if parentCtx.Err() != nil {
+			t.Fatalf("expected active parent ctx, got %v", parentCtx.Err())
+		}
+		if !errors.Is(harnessCtx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected harnessCtx DeadlineExceeded, got %v", harnessCtx.Err())
+		}
+		if got := shouldStopHarness(parentCtx, harnessCtx, 0, nil); !got {
+			t.Fatalf("gotStop=%v, want true when harnessCtx deadline exceeded", got)
+		}
+	})
 }

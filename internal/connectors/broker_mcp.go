@@ -20,6 +20,9 @@ const (
 	mcpHeaderSessionID = "Mcp-Session-Id"
 	mcpHeaderProtocol  = "Mcp-Protocol-Version"
 	mcpHeaderLastEvtID = "Last-Event-ID"
+	// minMCPSessionTTL must stay strictly above mcpSessionCacheTTL (10m)
+	// in internal/gateway/platform_mcp_mcp_tools.go.
+	minMCPSessionTTL = 11 * time.Minute
 )
 
 var mcpAllowedOutboundHeaders = []string{
@@ -886,7 +889,14 @@ func (b *Broker) captureUpstreamMCPSession(
 		writeJSONError(w, http.StatusServiceUnavailable, "session store unavailable")
 		return false
 	}
-	if err := b.mcpSessions.UpsertMCPSession(ctx, capRow.Namespace, connectorID, sessionID, executionKey, capRow.ExpiresAt); err != nil {
+	// Keep session ownership alive long enough for gateway session reuse even when
+	// individual per-call capability tokens are short-lived (each request still
+	// requires an active, unrevoked bconn_ token).
+	sessionExpiresAt := capRow.ExpiresAt
+	if minExpiry := time.Now().UTC().Add(minMCPSessionTTL); sessionExpiresAt.Before(minExpiry) {
+		sessionExpiresAt = minExpiry
+	}
+	if err := b.mcpSessions.UpsertMCPSession(ctx, capRow.Namespace, connectorID, sessionID, executionKey, sessionExpiresAt); err != nil {
 		reason := "session_persist_failed"
 		if errors.Is(err, ErrMCPSessionCollision) {
 			reason = "session_collision"
