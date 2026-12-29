@@ -314,14 +314,14 @@ func TestSessionRoutePolicyNewCatalogAndSkillRoutes(t *testing.T) {
 
 func TestSkillsTargetDirForHarness(t *testing.T) {
 	cases := map[string]string{
-		"claude-code": "/workspace/.claude/skills",
-		"codex":       "/workspace/.agents/skills",
-		"opencode":    "/workspace/.agents/skills",
-		"gemini":      "/workspace/.agents/skills",
-		"grok":        "/workspace/.agents/skills",
-		"cursor":      "/workspace/.agents/skills",
-		"cline":       "/workspace/.agents/skills",
-		"hermes":      "/workspace/.agents/skills",
+		"claude-code": "/home/sandbox/.claude/skills",
+		"codex":       "/home/sandbox/.agents/skills",
+		"opencode":    "/home/sandbox/.agents/skills",
+		"gemini":      "/home/sandbox/.agents/skills",
+		"grok":        "/home/sandbox/.agents/skills",
+		"cursor":      "/home/sandbox/.agents/skills",
+		"cline":       "/home/sandbox/.agents/skills",
+		"hermes":      "/home/sandbox/.hermes/skills",
 		"shell":       "",
 	}
 	for h, want := range cases {

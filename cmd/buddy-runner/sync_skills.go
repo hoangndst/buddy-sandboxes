@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,14 +11,90 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
 const (
 	skillsDigestFileName     = ".buddy-skills-digest"
+	skillsManifestFileName   = ".buddy-skills-manifest.json"
 	maxUnpackSkillFileBytes  = 1 << 20
 	maxUnpackSkillTotalBytes = 64 << 20
 )
+
+type skillsOwnershipManifest struct {
+	Managed []string `json:"managed"`
+}
+
+func isValidSkillDirName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func readSkillsManifest(target string) map[string]bool {
+	managed := make(map[string]bool)
+	raw, err := os.ReadFile(filepath.Join(target, skillsManifestFileName))
+	if err != nil {
+		return managed
+	}
+	var m skillsOwnershipManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return managed
+	}
+	for _, name := range m.Managed {
+		if isValidSkillDirName(name) {
+			managed[name] = true
+		}
+	}
+	return managed
+}
+
+func writeSkillsManifest(target string, names []string) error {
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	raw, err := json.Marshal(skillsOwnershipManifest{Managed: sorted})
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmp, err := os.CreateTemp(target, ".buddy-skills-manifest-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(target, skillsManifestFileName)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
 
 func dispatchSkillsCommand(cmd string, args []string) error {
 	if cmd == "unpack-skills" {
@@ -67,7 +144,7 @@ func syncSkills(source, target string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "buddy-") || !entry.IsDir() {
+		if !entry.IsDir() || !isValidSkillDirName(entry.Name()) {
 			continue
 		}
 		if err := copySkillTree(filepath.Join(source, entry.Name()), filepath.Join(stage, entry.Name())); err != nil {
@@ -83,6 +160,8 @@ func installStagedSkills(stage, target string) (resultErr error) {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(backup) }()
+
+	prevManaged := readSkillsManifest(target)
 	var saved []string
 	installed := make([]string, 0)
 	defer func() {
@@ -98,27 +177,47 @@ func installStagedSkills(stage, target string) (resultErr error) {
 			}
 		}
 	}()
+
 	existing, err := os.ReadDir(target)
 	if err != nil {
 		return err
 	}
+	unmanaged := make(map[string]bool)
 	for _, entry := range existing {
-		if strings.HasPrefix(entry.Name(), "buddy-") {
-			if err := os.Rename(filepath.Join(target, entry.Name()), filepath.Join(backup, entry.Name())); err != nil {
+		name := entry.Name()
+		if !isValidSkillDirName(name) {
+			continue
+		}
+		if prevManaged[name] || strings.HasPrefix(name, "buddy-") {
+			if err := os.Rename(filepath.Join(target, name), filepath.Join(backup, name)); err != nil {
 				return err
 			}
-			saved = append(saved, entry.Name())
+			saved = append(saved, name)
+		} else {
+			unmanaged[name] = true
 		}
 	}
+
 	staged, err := os.ReadDir(stage)
 	if err != nil {
 		return err
 	}
 	for _, entry := range staged {
-		if err := os.Rename(filepath.Join(stage, entry.Name()), filepath.Join(target, entry.Name())); err != nil {
+		name := entry.Name()
+		if !isValidSkillDirName(name) {
+			continue
+		}
+		if unmanaged[name] {
+			_, _ = fmt.Fprintf(os.Stderr, "buddy-runner: preserving unmanaged skill %q in %s\n", name, target)
+			continue
+		}
+		if err := os.Rename(filepath.Join(stage, name), filepath.Join(target, name)); err != nil {
 			return err
 		}
-		installed = append(installed, entry.Name())
+		installed = append(installed, name)
+	}
+	if err := writeSkillsManifest(target, installed); err != nil {
+		return err
 	}
 	return nil
 }
@@ -232,17 +331,26 @@ func ensureGitExcludeDigest(target string) {
 	}
 	excludePath := filepath.Join(gitInfoDir, "exclude")
 	existing, _ := os.ReadFile(excludePath)
-	line := skillsDigestFileName
+	present := make(map[string]bool)
 	for _, l := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(l) == line {
-			return
+		present[strings.TrimSpace(l)] = true
+	}
+	var missing []string
+	for _, name := range []string{skillsDigestFileName, skillsManifestFileName} {
+		if !present[name] {
+			missing = append(missing, name)
 		}
+	}
+	if len(missing) == 0 {
+		return
 	}
 	var out string
 	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
 		out = "\n"
 	}
-	out += line + "\n"
+	for _, name := range missing {
+		out += name + "\n"
+	}
 	f, err := os.OpenFile(excludePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
@@ -284,12 +392,13 @@ func unpackSkillsTarGz(r io.Reader, target, digest string) error {
 			return fmt.Errorf("skills tar rejects setuid/setgid entry %q", hdr.Name)
 		}
 		cleaned := path.Clean(strings.TrimSpace(hdr.Name))
+		top, _, hasSlash := strings.Cut(cleaned, "/")
 		if cleaned == "." || cleaned == ".." ||
 			strings.HasPrefix(cleaned, "/") ||
 			strings.HasPrefix(cleaned, "../") ||
 			strings.Contains(cleaned, "\\") ||
-			!strings.HasPrefix(cleaned, "buddy-") ||
-			!strings.Contains(cleaned, "/") {
+			!hasSlash ||
+			!isValidSkillDirName(top) {
 			return fmt.Errorf("skills tar rejects unsafe path %q", hdr.Name)
 		}
 		if hdr.Size > maxUnpackSkillFileBytes {
@@ -334,7 +443,7 @@ func hasStagedSkillDirs(source string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "buddy-") {
+		if entry.IsDir() && isValidSkillDirName(entry.Name()) {
 			return true
 		}
 	}

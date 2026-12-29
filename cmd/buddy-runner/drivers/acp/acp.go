@@ -670,7 +670,12 @@ func (d *Driver) handleLine(line []byte) {
 	}
 }
 
-const readOnlySkillsRoot = "/run/buddy/skills"
+var readOnlySkillsRoots = []string{
+	"/run/buddy/skills",
+	"/home/sandbox/.agents/skills",
+	"/home/sandbox/.claude/skills",
+	"/home/sandbox/.hermes/skills",
+}
 
 func isUnderReadOnlySkills(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
@@ -678,7 +683,12 @@ func isUnderReadOnlySkills(raw string) bool {
 		return false
 	}
 	clean := filepath.Clean(trimmed)
-	return clean == readOnlySkillsRoot || strings.HasPrefix(clean, readOnlySkillsRoot+"/")
+	for _, root := range readOnlySkillsRoots {
+		if clean == root || strings.HasPrefix(clean, root+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func isReadOnlySkillsPermission(params map[string]any) bool {

@@ -2999,13 +2999,15 @@ func (d *TaskDispatcher) applySkillDeliveryPlan(task *store.Task, profile *store
 
 func sanitizeSkillDirName(name string) string {
 	clean := filepath.Base(strings.TrimSpace(name))
-	if clean == "" || clean == "." || clean == ".." || strings.ContainsAny(clean, `/\`) {
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, ".") || strings.ContainsAny(clean, `/\`) {
 		return ""
 	}
-	if strings.HasPrefix(clean, "buddy-") {
-		return clean
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
 	}
-	return "buddy-" + clean
+	return clean
 }
 
 func rawSafeSkillName(name string) string {
@@ -3080,7 +3082,7 @@ func buildBatchControlFilesCmd(relPaths []string) string {
 	b.WriteString("if [ -L /run/buddy ]; then echo 'symlink forbidden: /run/buddy' >&2; exit 1; fi\n")
 	b.WriteString("mkdir -p /run/buddy /run/buddy/skills\n")
 	b.WriteString("if [ -L /run/buddy/skills ]; then echo 'symlink forbidden: /run/buddy/skills' >&2; exit 1; fi\n")
-	b.WriteString("rm -rf /run/buddy/skills/buddy-*\n")
+	b.WriteString("find /run/buddy/skills -mindepth 1 -maxdepth 1 -type d -exec rm -rf -- {} +\n")
 	for _, rel := range relPaths {
 		fmt.Fprintf(&b, "if [ -L '/run/buddy/%s' ]; then echo 'symlink forbidden: /run/buddy/%s' >&2; exit 1; fi\n", rel, rel)
 	}
@@ -3394,7 +3396,7 @@ func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerIns
 func (d *TaskDispatcher) writeStagedSkillFiles(ctx context.Context, runner RunnerInstance, files []stagedSkillFile) error {
 	var cleanErrBuf bytes.Buffer
 	if _, err := d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(),
-		[]string{"/bin/sh", "-c", "rm -rf /run/buddy/skills/buddy-* && mkdir -p /run/buddy/skills"},
+		[]string{"/bin/sh", "-c", "mkdir -p /run/buddy/skills && find /run/buddy/skills -mindepth 1 -maxdepth 1 -type d -exec rm -rf -- {} +"},
 		false, nil, nil, &cleanErrBuf, nil); err != nil {
 		detail := strings.TrimSpace(cleanErrBuf.String())
 		if detail != "" {

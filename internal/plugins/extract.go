@@ -264,12 +264,8 @@ func isPluginSkillContentPath(rel string) bool {
 		}
 		after = rel[idx+len("/skills/"):]
 	}
-	if after == "" {
-		return false
-	}
-	return path.Base(after) == skillFileName ||
-		strings.Contains(after, "/references/") ||
-		strings.Contains(after, "/reference/")
+	// Require at least <skill-dir>/<file> under skills/.
+	return after != "" && strings.Contains(after, "/")
 }
 
 func isMCPConfigFileName(rel string) bool {
@@ -368,6 +364,30 @@ func detectSingleTopDirForSubpath(entries []rawArchiveEntry, sub string) (string
 	return "", false
 }
 
+func isSkippableOversizedSkillAsset(cleanPath string) bool {
+	return isPluginSkillContentPath(cleanPath) && path.Base(cleanPath) != skillFileName
+}
+
+func readBoundedPluginFile(tr *tar.Reader, cleanPath string, hdrSize int64) ([]byte, bool, error) {
+	if hdrSize > MaxFileBytes {
+		if isSkippableOversizedSkillAsset(cleanPath) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("read tar file %q: %w", cleanPath, err)
+	}
+	if int64(len(data)) > MaxFileBytes {
+		if isSkippableOversizedSkillAsset(cleanPath) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+	}
+	return data, false, nil
+}
+
 // extractSafeFiles reads and validates a gzipped tarball, filtering non-plugin files before
 // applying MaxFiles/MaxFileBytes/MaxUncompressedBytes while still bounding total scanned stream
 // bytes and tar headers against zip bombs.
@@ -453,19 +473,16 @@ func extractSafeFilesFromReader(r io.Reader, subpath string) (map[string][]byte,
 		if !isPluginFilePath(cleanPath) && !isSkippedPrefixPath(cleanPath) {
 			continue
 		}
+		data, skipOversized, err := readBoundedPluginFile(tr, cleanPath, hdr.Size)
+		if err != nil {
+			return nil, nil, err
+		}
+		if skipOversized {
+			continue
+		}
 		fileCount++
 		if fileCount > MaxFiles {
 			return nil, nil, fmt.Errorf("%w: exceeds max file count %d", ErrArchiveLimitExceeded, MaxFiles)
-		}
-		if hdr.Size > MaxFileBytes {
-			return nil, nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
-		}
-		data, err := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
-		if err != nil {
-			return nil, nil, fmt.Errorf("read tar file %q: %w", cleanPath, err)
-		}
-		if int64(len(data)) > MaxFileBytes {
-			return nil, nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
 		}
 		totalBytes += int64(len(data))
 		if totalBytes > MaxUncompressedBytes {
@@ -697,15 +714,12 @@ func StreamFilterAndRepackMultipleSubpaths(r io.Reader, subpaths []string) (map[
 			}
 			continue
 		}
-		if hdr.Size > MaxFileBytes {
-			return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
-		}
-		data, err := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
+		data, skipOversized, err := readBoundedPluginFile(tr, cleanPath, hdr.Size)
 		if err != nil {
-			return nil, fmt.Errorf("read tar file %q: %w", cleanPath, err)
+			return nil, err
 		}
-		if int64(len(data)) > MaxFileBytes {
-			return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrArchiveLimitExceeded, cleanPath, MaxFileBytes)
+		if skipOversized {
+			continue
 		}
 		if err := appendMultiSubpathFile(matched, rawArchiveEntry{cleanPath: cleanPath, mode: hdr.Mode, data: data}); err != nil {
 			return nil, err
@@ -794,25 +808,14 @@ func ParsePluginArchive(archiveBytes []byte, subpath string) (*ParsedPlugin, err
 		skippedMCP = append(skippedMCP, skippedStdio...)
 	}
 
-	skills := make([]SkillMetadata, 0)
-	skillNames := make(map[string]struct{})
-	for rel, data := range scoped {
-		if !strings.HasPrefix(rel, "skills/") || path.Base(rel) != skillFileName {
-			continue
-		}
-		relDir := path.Dir(rel)
-		if relDir == "skills" || relDir == "." {
-			continue
-		}
-		skillName := strings.TrimSpace(path.Base(relDir))
-		if skillName == "" || skillName == "." || skillName == ".." {
-			continue
-		}
-		if _, dup := skillNames[skillName]; dup {
-			continue
-		}
-		skillNames[skillName] = struct{}{}
-		desc := extractSkillDescription(data)
+	scopedPaths := make([]string, 0, len(scoped))
+	for rel := range scoped {
+		scopedPaths = append(scopedPaths, rel)
+	}
+	skillDirs := discoverSkillRoots(scopedPaths, "skills/")
+	skills := make([]SkillMetadata, 0, len(skillDirs))
+	for skillName, relDir := range skillDirs {
+		desc := extractSkillDescription(scoped[relDir+"/"+skillFileName])
 		skills = append(skills, SkillMetadata{
 			Name:        skillName,
 			Description: desc,
@@ -1207,8 +1210,8 @@ func validateRemoteMCPURL(rawURL string) error {
 	return nil
 }
 
-// ReadSkillFilesFromArchive extracts SKILL.md and any references/* or reference/* files
-// for a single skill from a verified plugin archive.
+// ReadSkillFilesFromArchive returns all safe non-executable regular files
+// under the named skill root from a verified plugin archive.
 func ReadSkillFilesFromArchive(archiveBytes []byte, subpath, skillName string) ([]SkillFile, error) {
 	cleanName := path.Base(strings.TrimSpace(skillName))
 	if cleanName == "" || cleanName == "." || cleanName == ".." || strings.ContainsAny(cleanName, `/\`) {
@@ -1225,8 +1228,72 @@ func ReadSkillFilesFromArchive(archiveBytes []byte, subpath, skillName string) (
 	return out, nil
 }
 
+// discoverSkillRoots finds top-level skill directories under skillsPrefix.
+// Candidates are processed shallowest-first so nested SKILL.md files inside an
+// already-discovered skill root (for example skills/ai-sdk/upstream/SKILL.md)
+// stay part of their parent skill instead of registering as separate skills,
+// while grouped directories without a parent SKILL.md (for example
+// skills/notion/meeting-prep/SKILL.md) still resolve cleanly.
+func discoverSkillRoots(allPaths []string, skillsPrefix string) map[string]string {
+	skillsRoot := strings.TrimSuffix(skillsPrefix, "/")
+	candidates := make([]string, 0)
+	for _, rel := range allPaths {
+		if !strings.HasPrefix(rel, skillsPrefix) || path.Base(rel) != skillFileName {
+			continue
+		}
+		relDir := path.Dir(rel)
+		if relDir == skillsRoot || relDir == "." {
+			continue
+		}
+		candidates = append(candidates, relDir)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		di := strings.Count(candidates[i], "/")
+		dj := strings.Count(candidates[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		return candidates[i] < candidates[j]
+	})
+
+	skillDirs := make(map[string]string)
+	rootPrefixes := make([]string, 0, len(candidates))
+	for _, relDir := range candidates {
+		nested := false
+		for _, rootPrefix := range rootPrefixes {
+			if strings.HasPrefix(relDir, rootPrefix) {
+				nested = true
+				break
+			}
+		}
+		if nested {
+			continue
+		}
+		skillName := strings.TrimSpace(path.Base(relDir))
+		if skillName == "" || skillName == "." || skillName == ".." || strings.HasPrefix(skillName, ".") {
+			continue
+		}
+		invalidChar := false
+		for _, r := range skillName {
+			if r < 0x20 || r == 0x7f {
+				invalidChar = true
+				break
+			}
+		}
+		if invalidChar {
+			continue
+		}
+		rootPrefixes = append(rootPrefixes, relDir+"/")
+		if _, dup := skillDirs[skillName]; dup {
+			continue
+		}
+		skillDirs[skillName] = relDir
+	}
+	return skillDirs
+}
+
 // ReadAllSkillFilesFromArchive decompresses the archive once and returns all discovered
-// skill metadata alongside each skill's SKILL.md and references/* files.
+// skill metadata alongside every safe regular file under each skill root.
 func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillMetadata, map[string][]SkillFile, error) {
 	sub, err := ValidateSubpath(subpath)
 	if err != nil {
@@ -1246,26 +1313,10 @@ func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillM
 		allPaths = append(allPaths, rel)
 	}
 	sort.Strings(allPaths)
-	skillDirs := make(map[string]string) // skillName -> full dir (with subpath prefix)
-	descs := make(map[string]string)
-	for _, rel := range allPaths {
-		data := allFiles[rel]
-		if !strings.HasPrefix(rel, skillsPrefix) || path.Base(rel) != skillFileName {
-			continue
-		}
-		relDir := path.Dir(rel)
-		if relDir == strings.TrimSuffix(skillsPrefix, "/") || relDir == "." {
-			continue
-		}
-		skillName := strings.TrimSpace(path.Base(relDir))
-		if skillName == "" || skillName == "." || skillName == ".." {
-			continue
-		}
-		if _, dup := skillDirs[skillName]; dup {
-			continue
-		}
-		skillDirs[skillName] = relDir
-		descs[skillName] = extractSkillDescription(data)
+	skillDirs := discoverSkillRoots(allPaths, skillsPrefix)
+	descs := make(map[string]string, len(skillDirs))
+	for skillName, dir := range skillDirs {
+		descs[skillName] = extractSkillDescription(allFiles[dir+"/"+skillFileName])
 	}
 	filesBySkill := make(map[string][]SkillFile, len(skillDirs))
 	for skillName, dir := range skillDirs {
@@ -1275,9 +1326,10 @@ func ReadAllSkillFilesFromArchive(archiveBytes []byte, subpath string) ([]SkillM
 				continue
 			}
 			inner := strings.TrimPrefix(rel, dirPrefix)
-			if inner == skillFileName || strings.HasPrefix(inner, "references/") || strings.HasPrefix(inner, "reference/") {
-				filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
+			if inner == "" {
+				continue
 			}
+			filesBySkill[skillName] = append(filesBySkill[skillName], SkillFile{RelPath: inner, Data: data})
 		}
 	}
 	meta := make([]SkillMetadata, 0, len(descs))

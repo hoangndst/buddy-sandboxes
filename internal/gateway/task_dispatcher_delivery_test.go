@@ -185,7 +185,7 @@ func TestDeliverTaskInputsSkillDigestHitManifestPaths(t *testing.T) {
 	if len(manifest) != 1 {
 		t.Fatalf("expected 1 manifest entry, got %d", len(manifest))
 	}
-	wantPath := "/workspace/.claude/skills/buddy-my-skill/SKILL.md"
+	wantPath := "/workspace/.claude/skills/my-skill/SKILL.md"
 	if manifest[0].Path != wantPath {
 		t.Fatalf("manifest[0].Path = %q, want %q", manifest[0].Path, wantPath)
 	}
@@ -218,13 +218,13 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 					t.Fatalf("expected symlink guard in tar command: %s", cmd[2])
 				}
 				guardIdx := strings.Index(cmd[2], "if [ -L /run/buddy/skills ]")
-				cleanIdx := strings.Index(cmd[2], "rm -rf /run/buddy/skills/buddy-*\n")
+				cleanIdx := strings.Index(cmd[2], "find /run/buddy/skills -mindepth 1 -maxdepth 1 -type d -exec rm -rf -- {} +\n")
 				tarIdx := strings.Index(cmd[2], "exec tar -xf - -C /run/buddy")
 				if guardIdx < 0 || cleanIdx < 0 || tarIdx < 0 {
-					t.Fatalf("expected symlink guard, buddy-* cleanup, and tar extract in command: %s", cmd[2])
+					t.Fatalf("expected symlink guard, staged skill dir cleanup, and tar extract in command: %s", cmd[2])
 				}
 				if !(guardIdx < cleanIdx && cleanIdx < tarIdx) {
-					t.Fatalf("expected buddy-* cleanup after /run/buddy/skills guard and before tar extract: %s", cmd[2])
+					t.Fatalf("expected staged skill dir cleanup after /run/buddy/skills guard and before tar extract: %s", cmd[2])
 				}
 			}
 			if strings.Contains(joined, testWriteFileCmd) {
@@ -348,18 +348,18 @@ func TestDeliverTaskInputsFallbackWriteStagedSkillsPreservesManifest(t *testing.
 		if strings.Contains(joined, "rm -rf /run/buddy/skills ") || strings.HasSuffix(joined, "rm -rf /run/buddy/skills") {
 			t.Fatalf("must not wipe /run/buddy/skills directory (would delete manifest.json): %q", joined)
 		}
-		if strings.Contains(joined, "rm -rf /run/buddy/skills/buddy-*") {
+		if strings.Contains(joined, "find /run/buddy/skills -mindepth 1 -maxdepth 1 -type d -exec rm -rf -- {} +") {
 			sawTargetedClean = true
 		}
-		if strings.Contains(joined, "write-file /run/buddy/skills/buddy-alpha/SKILL.md") {
+		if strings.Contains(joined, "write-file /run/buddy/skills/alpha/SKILL.md") {
 			sawSkillWrite = true
 		}
 	}
 	if !sawTargetedClean {
-		t.Fatal("expected targeted cleanup of /run/buddy/skills/buddy-* on fallback")
+		t.Fatal("expected targeted cleanup of staged skill dirs under /run/buddy/skills on fallback")
 	}
 	if !sawSkillWrite {
-		t.Fatal("expected fallback write-file for buddy-alpha/SKILL.md")
+		t.Fatal("expected fallback write-file for alpha/SKILL.md")
 	}
 }
 

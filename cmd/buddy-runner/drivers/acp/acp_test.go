@@ -626,6 +626,22 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 		t.Fatalf("expected /run/buddy/skills read to be auto-allowed")
 	}
 
+	for _, homeRoot := range []string{
+		"/home/sandbox/.agents/skills/ai-sdk/SKILL.md",
+		"/home/sandbox/.claude/skills/ai-sdk/references/guide.md",
+		"/home/sandbox/.hermes/skills/ai-sdk/SKILL.md",
+	} {
+		homeRead := map[string]any{
+			"toolCall": map[string]any{
+				"kind":     "read",
+				"rawInput": map[string]any{"filepath": homeRoot},
+			},
+		}
+		if !isReadOnlySkillsPermission(homeRead) {
+			t.Fatalf("expected %s read to be auto-allowed", homeRoot)
+		}
+	}
+
 	mixedPath := map[string]any{
 		"toolCall": map[string]any{
 			"kind": "read",
