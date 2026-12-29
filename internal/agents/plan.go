@@ -162,14 +162,16 @@ type RunPlan struct {
 	SkillsTargetDir            string
 }
 
-// SkillsTargetDirForHarness returns the harness-native workspace directory where
-// buddy-runner syncs buddy-* staged skills before launch, or empty if unsupported.
+// SkillsTargetDirForHarness returns the harness-native user skills directory under
+// /home/sandbox where buddy-runner syncs managed skills before launch, or empty if unsupported.
 func SkillsTargetDirForHarness(harnessType string) string {
 	switch CanonicalHarnessID(harnessType) {
 	case "claude-code":
-		return "/workspace/.claude/skills"
-	case "codex", "opencode", "gemini", "grok", "cursor", "cline", "hermes":
-		return "/workspace/.agents/skills"
+		return "/home/sandbox/.claude/skills"
+	case "hermes":
+		return "/home/sandbox/.hermes/skills"
+	case "codex", "opencode", "gemini", "grok", "cursor", "cline":
+		return "/home/sandbox/.agents/skills"
 	default:
 		return ""
 	}

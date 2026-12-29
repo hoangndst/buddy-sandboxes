@@ -246,3 +246,84 @@ func TestEnsureGitExcludeDigestWalksUpward(t *testing.T) {
 	// No .git ancestor should be a safe no-op.
 	ensureGitExcludeDigest(filepath.Join(t.TempDir(), "a", "b", "c", "skills"))
 }
+
+func TestUnpackNativeSkillNamesAndManifestOwnership(t *testing.T) {
+	target := t.TempDir()
+
+	// Pre-existing unmanaged user skill and legacy buddy-* skill.
+	if err := os.MkdirAll(filepath.Join(target, "user-custom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "user-custom", "SKILL.md"), []byte("user"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(target, "buddy-legacy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "buddy-legacy", "SKILL.md"), []byte("legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Install native skill names (including one colliding with unmanaged user-custom).
+	archive1 := makeSkillsTarGz(t, []struct {
+		name string
+		mode int64
+		body string
+	}{
+		{name: "ai-sdk/SKILL.md", mode: 0o644, body: "# ai-sdk"},
+		{name: "ai-sdk/scripts/run.sh", mode: 0o755, body: "#!/bin/sh\n"},
+		{name: "vercel-cli/SKILL.md", mode: 0o644, body: "# vercel-cli"},
+		{name: "user-custom/SKILL.md", mode: 0o644, body: "should-not-overwrite"},
+	})
+	if err := unpackSkillsTarGz(bytes.NewReader(archive1), target, "d1"); err != nil {
+		t.Fatalf("unpackSkillsTarGz #1: %v", err)
+	}
+
+	// Legacy buddy-legacy must be removed.
+	if _, err := os.Stat(filepath.Join(target, "buddy-legacy")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy buddy-legacy to be cleaned up")
+	}
+	// Native skills installed with exact names.
+	if _, err := os.Stat(filepath.Join(target, "ai-sdk", "scripts", "run.sh")); err != nil {
+		t.Fatalf("expected ai-sdk/scripts/run.sh: %v", err)
+	}
+	// Unmanaged user-custom skill must be preserved untouched.
+	gotUser, err := os.ReadFile(filepath.Join(target, "user-custom", "SKILL.md"))
+	if err != nil || string(gotUser) != "user" {
+		t.Fatalf("unmanaged user-custom was clobbered: %q err=%v", string(gotUser), err)
+	}
+
+	// Update bundle removing vercel-cli; manifest ensures vercel-cli is removed while user-custom stays.
+	archive2 := makeSkillsTarGz(t, []struct {
+		name string
+		mode int64
+		body string
+	}{
+		{name: "ai-sdk/SKILL.md", mode: 0o644, body: "# ai-sdk v2"},
+	})
+	if err := unpackSkillsTarGz(bytes.NewReader(archive2), target, "d2"); err != nil {
+		t.Fatalf("unpackSkillsTarGz #2: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "vercel-cli")); !os.IsNotExist(err) {
+		t.Fatalf("expected removed managed skill vercel-cli to be deleted")
+	}
+	gotV2, err := os.ReadFile(filepath.Join(target, "ai-sdk", "SKILL.md"))
+	if err != nil || string(gotV2) != "# ai-sdk v2" {
+		t.Fatalf("expected updated ai-sdk v2, got %q err=%v", string(gotV2), err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "user-custom", "SKILL.md")); err != nil {
+		t.Fatalf("expected user-custom to survive second sync: %v", err)
+	}
+
+	// Reject dotfile top-level directory names in tar.
+	dotArchive := makeSkillsTarGz(t, []struct {
+		name string
+		mode int64
+		body string
+	}{
+		{name: ".hidden/SKILL.md", mode: 0o644, body: "bad"},
+	})
+	if err := unpackSkillsTarGz(bytes.NewReader(dotArchive), target, "d3"); err == nil {
+		t.Fatalf("expected dotfile top-level skill dir to be rejected")
+	}
+}

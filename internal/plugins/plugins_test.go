@@ -967,6 +967,58 @@ func TestStreamFilterSkipsOversizedSkillAssets(t *testing.T) {
 	}
 }
 
+func TestSkillDiscoveryPreservesNestedTreeAndGroupedRoots(t *testing.T) {
+	tarball := buildTestTarGz(t, []struct {
+		name     string
+		content  string
+		typeflag byte
+		mode     int64
+		linkname string
+	}{
+		{name: "vercel-sha/.claude-plugin/plugin.json", content: `{"name":"vercel","version":"1.0.0"}`},
+		{name: "vercel-sha/skills/ai-sdk/SKILL.md", content: "---\nname: ai-sdk\ndescription: Vercel AI SDK\n---\n# AI SDK\n"},
+		{name: "vercel-sha/skills/ai-sdk/upstream/SKILL.md", content: "---\nname: ai-sdk\ndescription: Upstream copy\n---\n# Upstream\n"},
+		{name: "vercel-sha/skills/ai-sdk/scripts/helper.py", content: "print('ok')\n", mode: 0o644},
+		{name: "vercel-sha/skills/ai-sdk/assets/schema.json", content: `{"ok":true}`},
+		{name: "vercel-sha/skills/vercel-cli/SKILL.md", content: "---\nname: vercel-cli\ndescription: Vercel CLI\n---\n# CLI\n"},
+		{name: "vercel-sha/skills/vercel-cli/upstream/SKILL.md", content: "---\nname: vercel-cli\ndescription: Upstream CLI\n---\n# Upstream CLI\n"},
+		// Grouped skill under a parent directory that has NO SKILL.md must still resolve.
+		{name: "vercel-sha/skills/grouped/meeting-prep/SKILL.md", content: "---\nname: meeting-prep\ndescription: Prep meetings\n---\n# Prep\n"},
+	})
+	repacked, err := StreamFilterAndRepackPluginArchive(bytes.NewReader(tarball))
+	if err != nil {
+		t.Fatalf("StreamFilterAndRepackPluginArchive: %v", err)
+	}
+	parsed, err := ParsePluginArchive(repacked, "")
+	if err != nil {
+		t.Fatalf("ParsePluginArchive: %v", err)
+	}
+	if len(parsed.DiscoveredSkills) != 3 {
+		t.Fatalf("expected 3 top-level skills (no bogus 'upstream'), got %+v", parsed.DiscoveredSkills)
+	}
+	for _, sk := range parsed.DiscoveredSkills {
+		if sk.Name == "upstream" {
+			t.Fatalf("nested upstream/SKILL.md must not register as a top-level skill: %+v", parsed.DiscoveredSkills)
+		}
+	}
+
+	_, filesBySkill, err := ReadAllSkillFilesFromArchive(repacked, "")
+	if err != nil {
+		t.Fatalf("ReadAllSkillFilesFromArchive: %v", err)
+	}
+	gotPaths := make([]string, 0, len(filesBySkill["ai-sdk"]))
+	for _, f := range filesBySkill["ai-sdk"] {
+		gotPaths = append(gotPaths, f.RelPath)
+	}
+	wantPaths := []string{"SKILL.md", "assets/schema.json", "scripts/helper.py", "upstream/SKILL.md"}
+	if strings.Join(gotPaths, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("ai-sdk files = %v, want %v", gotPaths, wantPaths)
+	}
+	if len(filesBySkill["meeting-prep"]) != 1 || filesBySkill["meeting-prep"][0].RelPath != "SKILL.md" {
+		t.Fatalf("grouped meeting-prep files = %+v, want SKILL.md", filesBySkill["meeting-prep"])
+	}
+}
+
 func TestStreamFilterDockerCustomMCPFilename(t *testing.T) {
 	tarball := buildTestTarGz(t, []struct {
 		name     string
