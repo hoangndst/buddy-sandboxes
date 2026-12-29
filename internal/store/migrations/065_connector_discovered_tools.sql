@@ -19,3 +19,10 @@ CREATE TABLE IF NOT EXISTS connector_discovered_tools (
 
 CREATE INDEX IF NOT EXISTS connector_discovered_tools_ns_conn_idx
     ON connector_discovered_tools (namespace, connector_id);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'buddy_runtime') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE connector_discovered_tools TO buddy_runtime;
+    END IF;
+END $$;
