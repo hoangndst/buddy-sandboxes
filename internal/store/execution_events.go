@@ -329,3 +329,31 @@ func (p *Postgres) FindInputResponseEvent(ctx context.Context, id, requestID str
 	}
 	return ev, err
 }
+
+// PruneExecutionEvents deletes up to batchLimit execution_events rows older than retention
+// belonging to terminal executions. Active executions are never pruned.
+func (p *Postgres) PruneExecutionEvents(ctx context.Context, retention time.Duration, batchLimit int) (int64, error) {
+	if retention <= 0 {
+		return 0, fmt.Errorf("execution event retention must be positive")
+	}
+	if batchLimit <= 0 {
+		batchLimit = 10000
+	}
+	cutoff := time.Now().UTC().Add(-retention)
+	tag, err := p.Pool.Exec(ctx, `
+		DELETE FROM execution_events ee
+		WHERE (ee.execution_id, ee.seq) IN (
+			SELECT sub.execution_id, sub.seq
+			FROM execution_events sub
+			JOIN executions e ON e.id = sub.execution_id
+			WHERE sub.created_at < $1
+			  AND e.status NOT IN ('queued', 'running', 'waiting_for_input')
+			ORDER BY sub.created_at ASC
+			LIMIT $2
+		)
+	`, cutoff, batchLimit)
+	if err != nil {
+		return 0, fmt.Errorf("prune execution events: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

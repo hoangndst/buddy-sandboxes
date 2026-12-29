@@ -335,7 +335,8 @@ func (p *Postgres) RevokeSandboxPlatformMCPCapabilities(ctx context.Context, nam
 	return nil
 }
 
-// SweepExpiredPlatformMCPCapabilities marks expired pending/active capabilities as expired.
+// SweepExpiredPlatformMCPCapabilities marks expired pending/active capabilities as expired
+// and prunes expired or revoked capability rows older than 24 hours.
 func (p *Postgres) SweepExpiredPlatformMCPCapabilities(ctx context.Context) (int64, error) {
 	tag, err := p.Pool.Exec(ctx, `
 		UPDATE platform_mcp_capabilities
@@ -345,6 +346,13 @@ func (p *Postgres) SweepExpiredPlatformMCPCapabilities(ctx context.Context) (int
 	`)
 	if err != nil {
 		return 0, fmt.Errorf("sweep expired platform mcp capabilities: %w", err)
+	}
+	if _, err := p.Pool.Exec(ctx, `
+		DELETE FROM platform_mcp_capabilities
+		WHERE state IN ('expired', 'revoked')
+		  AND updated_at <= NOW() - interval '24 hours'
+	`); err != nil {
+		return tag.RowsAffected(), fmt.Errorf("prune stale platform mcp capabilities: %w", err)
 	}
 	return tag.RowsAffected(), nil
 }
