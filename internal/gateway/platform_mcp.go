@@ -596,7 +596,9 @@ func (h *PlatformMCPHandler) handleToolCall(
 	}
 
 	writeAudit := func(targetID, decision, reason string) bool {
-		err := h.store.InsertPlatformMCPAuditEvent(ctx, store.PlatformMCPAuditEvent{
+		auditCtx, cancel := context.WithTimeout(outerRequestContext(ctx), platformMCPRequestTimeout)
+		defer cancel()
+		err := h.store.InsertPlatformMCPAuditEvent(auditCtx, store.PlatformMCPAuditEvent{
 			Namespace:        capRow.Namespace,
 			CapabilityID:     capRow.ID,
 			UserID:           capRow.UserID,

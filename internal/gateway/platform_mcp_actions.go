@@ -541,7 +541,7 @@ func (h *PlatformMCPHandler) callDeleteSchedule(
 		}
 		return
 	}
-	if !capRow.HasScope(store.PlatformMCPScopeSchedulesWrite) || h.scheduleWriter == nil {
+	if !capRow.HasScope(store.PlatformMCPScopeSchedulesWrite) || h.scheduleWriter == nil || strings.TrimSpace(capRow.AgentID) == "" {
 		h.ensureScheduleWriteAllowed(ctx, w, capRow, reqID, id, writeAudit)
 		return
 	}
