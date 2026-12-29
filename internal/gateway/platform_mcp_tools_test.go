@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -332,5 +335,221 @@ func TestPlatformMCPCallToolSSEBinaryAndTruncation(t *testing.T) {
 	}
 	if !strings.Contains(body, `"omitted":true`) || !strings.Contains(body, `"truncated":true`) {
 		t.Fatalf("expected image omitted and text truncated cleanly, got len=%d", len(body))
+	}
+}
+
+type ctxCapturingToolCache struct {
+	mu      sync.Mutex
+	seenErr error
+	tools   []connectors.StoredDiscoveredTool
+}
+
+func (c *ctxCapturingToolCache) ListDiscoveredToolsForConnectors(ctx context.Context, _ string, _ []string) ([]connectors.StoredDiscoveredTool, error) {
+	c.mu.Lock()
+	c.seenErr = ctx.Err()
+	c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.tools, nil
+}
+
+func TestPlatformMCPSearchToolsCacheUsesOuterContextAfterExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	capRow := &store.PlatformMCPCapability{
+		ID:        "pmcp_ctx",
+		Namespace: "ns-a",
+		AgentID:   "agent-1",
+		Scopes:    []string{store.PlatformMCPScopeConnectorsRead},
+	}
+	reader := &fakeScopedConnectorReader{
+		conns: []connectors.Connector{
+			{
+				ID:                "c-ok",
+				Slug:              "neon",
+				Kind:              connectors.KindMCP,
+				Enabled:           true,
+				AllowedTools:      []connectors.ToolRule{{Name: "*", Effect: connectors.EffectAllow}},
+				ToolsDiscoveredAt: &now,
+				ToolsCount:        1,
+			},
+		},
+		bindings: map[string][]connectors.Binding{
+			connectors.TargetAgent: {
+				{ConnectorID: "c-ok", Enabled: true, AllowedTools: []connectors.ToolRule{{Name: "*", Effect: connectors.EffectAllow}}},
+			},
+		},
+	}
+	cache := &ctxCapturingToolCache{
+		tools: []connectors.StoredDiscoveredTool{
+			{ConnectorID: "c-ok", Name: "list_projects", Description: "List projects"},
+		},
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:      &fakePlatformMCPStoreSimple{capRow: capRow},
+		Connectors: reader,
+		ToolCache:  cache,
+	})
+
+	outerCtx := context.Background()
+	expiredCtx, cancel := context.WithCancel(context.WithValue(outerCtx, platformMCPOuterCtxKey{}, outerCtx))
+	cancel()
+
+	rr := httptest.NewRecorder()
+	h.callSearchTools(expiredCtx, rr, capRow, json.RawMessage(`1`), map[string]any{"query": "projects"}, func(_, _, _ string) bool { return true })
+
+	cache.mu.Lock()
+	seenErr := cache.seenErr
+	cache.mu.Unlock()
+	if seenErr != nil {
+		t.Fatalf("expected non-expired cache context derived from outerRequestContext, got: %v", seenErr)
+	}
+	if !strings.Contains(rr.Body.String(), "list_projects") {
+		t.Fatalf("expected cached tool returned, got: %s", rr.Body.String())
+	}
+}
+
+func TestTruncateUTF8BytesAndFormatCallToolResult(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		maxBytes int
+		want     string
+	}{
+		{name: "emoji split boundary", input: "a🚀b", maxBytes: 3, want: "a"},
+		{name: "emoji exact boundary", input: "a🚀b", maxBytes: 5, want: "a🚀"},
+		{name: "cjk split boundary", input: "你好世界", maxBytes: 5, want: "你"},
+		{name: "zero max", input: "hello", maxBytes: 0, want: ""},
+		{name: "fits entirely", input: "hello", maxBytes: 10, want: "hello"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateUTF8Bytes(tc.input, tc.maxBytes)
+			if got != tc.want {
+				t.Fatalf("truncateUTF8Bytes(%q, %d) = %q, want %q", tc.input, tc.maxBytes, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("truncateUTF8Bytes produced invalid UTF-8: %x", []byte(got))
+			}
+		})
+	}
+
+	// Verify formatCallToolResult truncates both text and resource.text on rune boundaries.
+	prefix := strings.Repeat("a", callToolMaxTextBytes-2)
+	textPayload, _ := json.Marshal(map[string]any{
+		"result": map[string]any{
+			"content": []map[string]any{
+				{"type": "text", "text": prefix + "🚀tail"},
+			},
+		},
+	})
+	res, isErr := formatCallToolResult("neon", "run_sql", textPayload)
+	if isErr {
+		t.Fatalf("expected non-error result")
+	}
+	if res["truncated"] != true {
+		t.Fatalf("expected truncated=true")
+	}
+	content := res["content"].([]map[string]any)
+	gotText := content[0]["text"].(string)
+	if !utf8.ValidString(gotText) || gotText != prefix {
+		t.Fatalf("expected clean UTF-8 truncation at rune boundary, valid=%v len=%d wantLen=%d", utf8.ValidString(gotText), len(gotText), len(prefix))
+	}
+
+	resourcePayload, _ := json.Marshal(map[string]any{
+		"result": map[string]any{
+			"content": []map[string]any{
+				{"type": "resource", "resource": map[string]any{"uri": "file:///a", "text": prefix + "你好"}},
+			},
+		},
+	})
+	res2, isErr2 := formatCallToolResult("neon", "read_file", resourcePayload)
+	if isErr2 {
+		t.Fatalf("expected non-error resource result")
+	}
+	if res2["truncated"] != true {
+		t.Fatalf("expected truncated=true for resource.text")
+	}
+	content2 := res2["content"].([]map[string]any)
+	gotResText := content2[0]["text"].(string)
+	if !utf8.ValidString(gotResText) || gotResText != prefix {
+		t.Fatalf("expected clean UTF-8 truncation for resource.text, valid=%v len=%d wantLen=%d", utf8.ValidString(gotResText), len(gotResText), len(prefix))
+	}
+}
+
+func TestDiscoverAndCacheConnectorSingleflightDetachedContext(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var (
+		mu         sync.Mutex
+		calls      int
+		dialCtxErr error
+		dialDone   = make(chan struct{})
+	)
+
+	h := NewConnectorHandlers(nil)
+	h.SetDiscoverOptions(connectors.DiscoverOptions{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			mu.Lock()
+			calls++
+			if calls == 1 {
+				close(started)
+			}
+			mu.Unlock()
+			<-release
+			mu.Lock()
+			dialCtxErr = ctx.Err()
+			mu.Unlock()
+			close(dialDone)
+			return nil, errors.New("upstream dial sentinel")
+		},
+	})
+	conn := &ConnectorRecord{
+		ID:          "c-sf",
+		Namespace:   "ns-a",
+		Slug:        "sf",
+		UpstreamURL: "https://example.com/mcp",
+		Kind:        connectors.KindMCP,
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() {
+		_, err := h.discoverAndCacheConnector(ctx1, conn)
+		err1Ch <- err
+	}()
+
+	<-started
+
+	err2Ch := make(chan error, 1)
+	go func() {
+		_, err := h.discoverAndCacheConnector(context.Background(), conn)
+		err2Ch <- err
+	}()
+
+	// Wait briefly for the second caller to join the inflight call, then cancel caller 1.
+	time.Sleep(30 * time.Millisecond)
+	cancel1()
+
+	err1 := <-err1Ch
+	if !errors.Is(err1, context.Canceled) {
+		t.Fatalf("expected caller 1 to receive context.Canceled, got: %v", err1)
+	}
+
+	close(release)
+	<-dialDone
+	err2 := <-err2Ch
+	if err2 == nil || !strings.Contains(err2.Error(), "upstream dial sentinel") {
+		t.Fatalf("expected caller 2 to receive shared discovery result, got: %v", err2)
+	}
+	mu.Lock()
+	gotCalls := calls
+	gotDialCtxErr := dialCtxErr
+	mu.Unlock()
+	if gotDialCtxErr != nil {
+		t.Fatalf("expected detached discovery context not canceled when caller 1 canceled, got: %v", gotDialCtxErr)
+	}
+	if gotCalls != 1 {
+		t.Fatalf("expected exactly 1 upstream dial call, got %d", gotCalls)
 	}
 }

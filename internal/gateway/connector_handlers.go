@@ -1568,62 +1568,66 @@ func (h *ConnectorHandlers) discoverAndCacheConnector(ctx context.Context, conn 
 	if h.discoverInflight == nil {
 		h.discoverInflight = make(map[string]*discoverInflightCall)
 	}
-	if call, ok := h.discoverInflight[key]; ok {
-		h.discoverMu.Unlock()
-		select {
-		case <-call.done:
-			return call.tools, call.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	call, ok := h.discoverInflight[key]
+	if !ok {
+		call = &discoverInflightCall{done: make(chan struct{})}
+		h.discoverInflight[key] = call
+		connCopy := *conn
+		discCtx, discCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		go func() {
+			defer func() {
+				discCancel()
+				h.discoverMu.Lock()
+				delete(h.discoverInflight, key)
+				h.discoverMu.Unlock()
+				close(call.done)
+			}()
+
+			var secret connectors.CredentialSecret
+			if strings.TrimSpace(connCopy.CredentialID) != "" {
+				if h.secretResolver == nil {
+					call.err = errors.New("Connector credential resolver unavailable")
+					return
+				}
+				var resolveErr error
+				secret, resolveErr = h.secretResolver.ResolveSecret(discCtx, connCopy.Namespace, connCopy.CredentialID)
+				if resolveErr != nil {
+					call.err = errors.New("Failed to resolve connector credential")
+					return
+				}
+			}
+			discovered, err := connectors.DiscoverTools(discCtx, connectors.Connector{
+				ID:           connCopy.ID,
+				Namespace:    connCopy.Namespace,
+				Slug:         connCopy.Slug,
+				UpstreamURL:  connCopy.UpstreamURL,
+				CredentialID: connCopy.CredentialID,
+				Kind:         connCopy.Kind,
+			}, secret, h.discoverOpts)
+			if err != nil {
+				call.err = errors.New(connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
+				return
+			}
+			if writer, ok := h.store.(ConnectorToolCacheWriter); ok {
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(discCtx), 10*time.Second)
+				if pErr := writer.ReplaceDiscoveredTools(persistCtx, connCopy.Namespace, connCopy.ID, discovered); pErr != nil {
+					slog.Warn("failed to persist discovered connector tools",
+						"namespace", connCopy.Namespace,
+						"connector", connCopy.Slug,
+						"err", pErr,
+					)
+				}
+				cancel()
+			}
+			call.tools = discovered
+		}()
 	}
-	call := &discoverInflightCall{done: make(chan struct{})}
-	h.discoverInflight[key] = call
 	h.discoverMu.Unlock()
 
-	defer func() {
-		h.discoverMu.Lock()
-		delete(h.discoverInflight, key)
-		h.discoverMu.Unlock()
-		close(call.done)
-	}()
-
-	var secret connectors.CredentialSecret
-	if strings.TrimSpace(conn.CredentialID) != "" {
-		if h.secretResolver == nil {
-			call.err = errors.New("Connector credential resolver unavailable")
-			return nil, call.err
-		}
-		var resolveErr error
-		secret, resolveErr = h.secretResolver.ResolveSecret(ctx, conn.Namespace, conn.CredentialID)
-		if resolveErr != nil {
-			call.err = errors.New("Failed to resolve connector credential")
-			return nil, call.err
-		}
+	select {
+	case <-call.done:
+		return call.tools, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	discovered, err := connectors.DiscoverTools(ctx, connectors.Connector{
-		ID:           conn.ID,
-		Namespace:    conn.Namespace,
-		Slug:         conn.Slug,
-		UpstreamURL:  conn.UpstreamURL,
-		CredentialID: conn.CredentialID,
-		Kind:         conn.Kind,
-	}, secret, h.discoverOpts)
-	if err != nil {
-		call.err = errors.New(connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
-		return nil, call.err
-	}
-	if writer, ok := h.store.(ConnectorToolCacheWriter); ok {
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		if pErr := writer.ReplaceDiscoveredTools(persistCtx, conn.Namespace, conn.ID, discovered); pErr != nil {
-			slog.Warn("failed to persist discovered connector tools",
-				"namespace", conn.Namespace,
-				"connector", conn.Slug,
-				"err", pErr,
-			)
-		}
-		cancel()
-	}
-	call.tools = discovered
-	return discovered, nil
 }

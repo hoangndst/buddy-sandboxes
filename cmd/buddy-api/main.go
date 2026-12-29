@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -498,49 +499,63 @@ func initPlatformMCP(addr string, database *store.Postgres, connectorStore *conn
 	}
 	var toolDiscoverer gateway.PlatformMCPToolDiscoverer
 	if connectorStore != nil {
+		type discoverCall struct {
+			done  chan struct{}
+			tools []connectors.DiscoveredTool
+			err   error
+		}
 		var inflightMu sync.Mutex
-		inflight := make(map[string]chan struct{})
+		inflight := make(map[string]*discoverCall)
 		toolDiscoverer = func(ctx context.Context, namespace, connectorID string) ([]connectors.DiscoveredTool, error) {
 			key := namespace + "\x00" + connectorID
 			inflightMu.Lock()
-			if ch, ok := inflight[key]; ok {
-				inflightMu.Unlock()
-				select {
-				case <-ch:
-					return nil, nil
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			}
-			ch := make(chan struct{})
-			inflight[key] = ch
-			inflightMu.Unlock()
-			defer func() {
-				inflightMu.Lock()
-				delete(inflight, key)
-				inflightMu.Unlock()
-				close(ch)
-			}()
+			call, ok := inflight[key]
+			if !ok {
+				call = &discoverCall{done: make(chan struct{})}
+				inflight[key] = call
+				discCtx, discCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				go func() {
+					defer func() {
+						discCancel()
+						inflightMu.Lock()
+						delete(inflight, key)
+						inflightMu.Unlock()
+						close(call.done)
+					}()
 
-			conn, err := connectorStore.GetConnectorByID(ctx, namespace, connectorID)
-			if err != nil {
-				return nil, err
+					conn, err := connectorStore.GetConnectorByID(discCtx, namespace, connectorID)
+					if err != nil {
+						call.err = err
+						return
+					}
+					var secret connectors.CredentialSecret
+					if strings.TrimSpace(conn.CredentialID) != "" {
+						secret, err = connectorStore.ResolveSecret(discCtx, namespace, conn.CredentialID)
+						if err != nil {
+							call.err = errors.New("failed to resolve connector credential")
+							return
+						}
+					}
+					tools, err := connectors.DiscoverTools(discCtx, *conn, secret, connectors.DiscoverOptions{})
+					if err != nil {
+						call.err = errors.New(connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
+						return
+					}
+					if pErr := connectorStore.ReplaceDiscoveredTools(discCtx, namespace, connectorID, tools); pErr != nil {
+						call.err = pErr
+						return
+					}
+					call.tools = tools
+				}()
 			}
-			var secret connectors.CredentialSecret
-			if strings.TrimSpace(conn.CredentialID) != "" {
-				secret, err = connectorStore.ResolveSecret(ctx, namespace, conn.CredentialID)
-				if err != nil {
-					return nil, err
-				}
+			inflightMu.Unlock()
+
+			select {
+			case <-call.done:
+				return call.tools, call.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
-			tools, err := connectors.DiscoverTools(ctx, *conn, secret, connectors.DiscoverOptions{})
-			if err != nil {
-				return nil, err
-			}
-			if pErr := connectorStore.ReplaceDiscoveredTools(ctx, namespace, connectorID, tools); pErr != nil {
-				return nil, pErr
-			}
-			return tools, nil
 		}
 	}
 	h := gateway.NewPlatformMCPHandler(gateway.PlatformMCPHandlerConfig{

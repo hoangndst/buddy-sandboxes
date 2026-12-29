@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -263,7 +264,9 @@ func (h *PlatformMCPHandler) callSearchTools(
 
 	candidates := make([]connectors.StoredDiscoveredTool, 0)
 	if h.toolCache != nil {
-		cached, cErr := h.toolCache.ListDiscoveredToolsForConnectors(ctx, capRow.Namespace, connIDs)
+		cacheCtx, cacheCancel := context.WithTimeout(outerRequestContext(ctx), platformMCPRequestTimeout)
+		defer cacheCancel()
+		cached, cErr := h.toolCache.ListDiscoveredToolsForConnectors(cacheCtx, capRow.Namespace, connIDs)
 		if cErr != nil {
 			warnings = append(warnings, "failed to read cached tool index")
 		} else {
@@ -888,6 +891,20 @@ func extractSSEJSONByID(raw []byte, expectedID string) ([]byte, error) {
 	return nil, errors.New("no matching JSON-RPC response in SSE stream")
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func formatCallToolResult(slug, toolName string, raw []byte) (map[string]any, bool) {
 	var envelope struct {
 		Result map[string]any `json:"result"`
@@ -936,7 +953,7 @@ func formatCallToolResult(slug, toolName string, raw []byte) (map[string]any, bo
 					continue
 				}
 				if len(txt) > remaining {
-					txt = txt[:remaining]
+					txt = truncateUTF8Bytes(txt, remaining)
 					truncated = true
 					remaining = 0
 				} else {
@@ -961,7 +978,7 @@ func formatCallToolResult(slug, toolName string, raw []byte) (map[string]any, bo
 				mimeType, _ := resObj["mimeType"].(string)
 				if txt, hasTxt := resObj["text"].(string); hasTxt && remaining > 0 {
 					if len(txt) > remaining {
-						txt = txt[:remaining]
+						txt = truncateUTF8Bytes(txt, remaining)
 						truncated = true
 						remaining = 0
 					} else {
