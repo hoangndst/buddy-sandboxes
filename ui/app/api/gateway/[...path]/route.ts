@@ -1,5 +1,5 @@
 import { getSession, buddyApiUrl } from "@/lib/session";
-import { hasSameOrigin } from "@/lib/request-origin";
+import { hasSameOrigin, isOAuthStart, requestOrigin } from "@/lib/request-origin";
 import { gatewayFetch } from "@/lib/gateway-fetch";
 
 async function proxy(request: Request, context: RouteContext<"/api/gateway/[...path]">) {
@@ -22,6 +22,7 @@ async function proxy(request: Request, context: RouteContext<"/api/gateway/[...p
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  if (isOAuthStart(request.method, path)) headers.set("origin", requestOrigin(request));
   headers.set("authorization", `Bearer ${session.buddyToken}`);
   const activeNamespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace;
   if (activeNamespace && path[0] !== "admin") headers.set("X-Buddy-Namespace", activeNamespace);

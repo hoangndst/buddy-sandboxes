@@ -9,6 +9,7 @@ import { formatRelativeTime } from "@/lib/relative-time";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -186,7 +187,7 @@ export function SkillsConsole() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-full min-w-0">Skill</TableHead>
-                    <TableHead className="hidden w-64 lg:table-cell">Description</TableHead>
+                    <TableHead className="hidden w-44 lg:table-cell xl:w-64">Description</TableHead>
                     <TableHead className="hidden w-24 lg:table-cell">Size</TableHead>
                     <TableHead className="hidden w-24 sm:table-cell">Updated</TableHead>
                     <TableHead className="w-16">Enabled</TableHead>
@@ -200,7 +201,16 @@ export function SkillsConsole() {
                     return (
                       <TableRow key={skill.id}>
                         <TableCell className="min-w-0 whitespace-normal">
-                          <Link className="block wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <Link className="block min-w-0 wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
+                            {(skill.defaultForNamespace || skill.connectorSlug || skill.sourceType === "git_pointer") && (
+                              <span className="flex min-w-0 max-w-full flex-wrap gap-1">
+                                {skill.defaultForNamespace && <Badge variant="secondary" className="max-w-full"><span className="truncate">Namespace default</span></Badge>}
+                                {skill.connectorSlug && <Badge variant="outline" className="max-w-full font-mono" title={`Connector ${skill.connectorSlug}`}><span className="truncate">{skill.connectorSlug}</span></Badge>}
+                                {skill.sourceType === "git_pointer" && <Badge variant="muted">Git</Badge>}
+                              </span>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>

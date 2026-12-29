@@ -54,6 +54,14 @@ type RunsPage = {
   total?: number;
 };
 
+function runSummary(prompt: string, fallback: string) {
+  const firstLine = prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  return firstLine?.replace(/\s+/g, " ") || fallback;
+}
+
 export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
   const [runs, setRuns] = useState<ScheduleRun[]>();
   const [total, setTotal] = useState<number>();
@@ -276,15 +284,17 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                     const started = formatScheduleDateTime(run.createdAt, timeZone);
                     const completed = formatScheduleDateTime(run.completedAt, timeZone);
                     const duration = formatRunDuration(run.createdAt, run.completedAt, run.status);
+                    const summary = runSummary(run.prompt, run.id);
+                    const fullPrompt = run.prompt.trim();
                     return (
                       <TableRow key={run.id}>
                         <TableCell className="min-w-0 whitespace-normal">
                           <Link
-                            className="block break-words font-medium hover:underline"
+                            className="block min-w-0 truncate font-medium hover:underline"
                             href={`/tasks/${encodeURIComponent(run.id)}`}
-                            title={run.prompt}
+                            title={fullPrompt || run.id}
                           >
-                            {run.prompt.trim() || run.id}
+                            {summary}
                           </Link>
                           <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={run.id}>
                             {run.id}

@@ -6,7 +6,8 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Separator } from "@/components/ui/separator";
 import { gatewayGet } from "@/lib/gateway";
 import { SkillForm } from "../skill-form";
-import { starterSkills, type Skill, type SkillDraft } from "../skill-types";
+import { slugPattern } from "@/lib/connector-types";
+import { blankSkill, starterSkills, type Skill, type SkillDraft } from "../skill-types";
 
 export const instant = false;
 
@@ -21,11 +22,13 @@ export default async function NewSkillPage({ searchParams }: { searchParams: Pro
   const params = await searchParams;
   const template = single(params.template);
   const from = single(params.from);
+  const connector = single(params.connector) ?? "";
   let initial: SkillDraft | undefined = starterSkills.find((item) => item.name === template);
+  if (!initial && slugPattern.test(connector)) initial = { ...blankSkill, connectorSlug: connector };
   if (from) {
     const source = await gatewayGet<Skill>(`skills/${encodeURIComponent(from)}`);
     if (!source) redirect("/login");
-    initial = { name: `${source.name}-copy`, description: source.description ?? "", content: source.content ?? "", enabled: source.enabled };
+    initial = { name: `${source.name}-copy`, description: source.description ?? "", content: source.content ?? "", enabled: source.enabled, connectorSlug: source.connectorSlug ?? "", defaultForNamespace: Boolean(source.defaultForNamespace) };
   }
   const breadcrumb = (
     <Breadcrumb>
@@ -43,7 +46,7 @@ export default async function NewSkillPage({ searchParams }: { searchParams: Pro
           <h1 className="text-3xl font-medium tracking-tight">{from ? "Duplicate skill" : "Create skill"}</h1>
         </header>
         <Separator />
-        <SkillForm initial={initial} fromImport={single(params.source) === "import"} />
+        <SkillForm key={connector} initial={initial} fromImport={single(params.source) === "import"} />
       </div>
     </ConsoleLayout>
   );

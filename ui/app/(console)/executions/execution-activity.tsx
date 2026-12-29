@@ -65,11 +65,18 @@ import {
   eventSuites,
   records,
 } from "@/lib/ai-elements";
+import {
+  activitySummaryTitle,
+  frameDurationSeconds,
+  groupActivityRuns,
+  isTurnActivityType,
+  turnDurationSeconds,
+} from "@/lib/activity-summary";
 
 function useExecutionEvents(id: string, live: boolean) {
   const router = useRouter();
   const [rows, setRows] = useState<[string, Frame][]>([]);
-  const [status, setStatus] = useState("Loading activity…");
+  const [status, setStatus] = useState("");
   const [attempt, setAttempt] = useState(0);
   const streamRef = useRef<{
     id: string;
@@ -162,7 +169,7 @@ function useExecutionEvents(id: string, live: boolean) {
         }
         if (signal.aborted) return;
         if (ended || !live) {
-          setStatus(stream.entries.size ? "" : "No recorded activity");
+          setStatus("");
           if (live) router.refresh();
           return;
         }
@@ -353,7 +360,12 @@ export function ExecutionActivity({
           </CollapsibleContent>
         </Collapsible>
       )}
-      {rows.map(([key, { data: d, type, seq }]) => {
+      {(() => {
+        const renderRow = (
+          key: string,
+          frame: Frame,
+        ) => {
+        const { data: d, type, seq } = frame;
         const finalMessage = lastFinalMessageSeq > seq;
         switch (type) {
           case "status": {
@@ -381,17 +393,24 @@ export function ExecutionActivity({
                 </MessageContent>
               </Message>
             );
-          case "reasoning":
+          case "reasoning": {
+            const streaming =
+              (live || resuming) && !d.done && !finalMessage;
+            const duration = streaming
+              ? undefined
+              : frameDurationSeconds(frame);
             return (
               <Reasoning
-                key={key + String(finalMessage)}
-                defaultOpen={(live || resuming) && !finalMessage}
-                isStreaming={(live || resuming) && !d.done && !finalMessage}
+                key={key}
+                text={d.text ?? ""}
+                isStreaming={streaming}
+                duration={duration}
               >
                 <ReasoningTrigger />
                 <ReasoningContent>{d.text ?? ""}</ReasoningContent>
               </Reasoning>
             );
+          }
           case "tool_call": {
             const input =
               d.input && typeof d.input === "object"
@@ -457,6 +476,11 @@ export function ExecutionActivity({
                   key={key}
                   command={command ?? d.name ?? "command"}
                   status={toolStatus}
+                  defaultOpen={
+                    toolStatus === "failed" || Boolean(d.is_error)
+                      ? true
+                      : undefined
+                  }
                   output={
                     [d.output, d.error]
                       .filter((v) => v != null && eventText(v).trim() !== "")
@@ -482,22 +506,34 @@ export function ExecutionActivity({
                 lowerName.startsWith("success. updated the following files"))
             )
               return null;
+            const toolState =
+              toolStatus === "failed"
+                ? "output-error"
+                : toolStatus === "completed"
+                  ? "output-available"
+                  : toolStatus === "pending"
+                    ? "input-streaming"
+                    : toolStatus === "awaiting_approval"
+                      ? "approval-requested"
+                      : "input-available";
+            const toolRunning = [
+              "running",
+              "pending",
+              "inProgress",
+              "in_progress",
+              "awaiting_approval",
+            ].includes(toolStatus);
             return (
-              <Tool key={key}>
+              <Tool
+                key={key}
+                hasOutput={toolBlocks.length > 0}
+                running={toolRunning}
+                failed={toolStatus === "failed" || Boolean(d.is_error)}
+              >
                 <ToolHeader
                   title={d.name}
                   type="tool-command"
-                  state={
-                    toolStatus === "failed"
-                      ? "output-error"
-                      : toolStatus === "completed"
-                        ? "output-available"
-                        : toolStatus === "pending"
-                          ? "input-streaming"
-                          : toolStatus === "awaiting_approval"
-                            ? "approval-requested"
-                            : "input-available"
-                  }
+                  state={toolState}
                 />
                 {toolBlocks.length > 0 && (
                   <ToolContent className="flex flex-col gap-2">
@@ -710,7 +746,56 @@ export function ExecutionActivity({
             // from the task detail page, keeping the chat timeline focused.
             return null;
         }
-      })}
+        };
+        if (!inline) return rows.map(([key, frame]) => renderRow(key, frame));
+        const groups = groupActivityRuns(
+          rows,
+          ([, frame]) => isTurnActivityType(frame.type),
+          ([key, frame]) => renderRow(key, frame) == null,
+        );
+        const turnLive =
+          (live || resuming) && !isFinished && lastFinalMessageSeq < 0;
+        return groups.map((group, index) => {
+          if (group.kind === "item") {
+            const [key, frame] = group.item;
+            return renderRow(key, frame);
+          }
+          const activity = group.items;
+          const summaryRunning = turnLive && index === groups.length - 1;
+          const failedCount = activity.filter(([, frame]) => {
+            const status = String(frame.data.status ?? "");
+            return (
+              frame.data.is_error === true ||
+              status === "failed" ||
+              status === "error"
+            );
+          }).length;
+          return (
+            <ChainOfThought
+              key={`activity-${activity[0][0]}`}
+              title={activitySummaryTitle({
+                running: summaryRunning,
+                stepCount: activity.length,
+                durationSeconds: turnDurationSeconds(
+                  activity.map(([, item]) => item),
+                ),
+                failedCount,
+              })}
+              status={
+                summaryRunning
+                  ? "running"
+                  : failedCount > 0
+                    ? "failed"
+                    : "completed"
+              }
+            >
+              {activity.map(([activityKey, activityFrame]) =>
+                renderRow(activityKey, activityFrame),
+              )}
+            </ChainOfThought>
+          );
+        });
+      })()}
       {!isFinished && pendingInputs.length > 0 && (
         <div className="grid min-w-0 max-w-full gap-2">
           {latestPhase === "waiting_for_input_detached" && (
@@ -737,7 +822,7 @@ export function ExecutionActivity({
             </MessageContent>
           </Message>
         )}
-      {status && (
+      {(status === "Reconnecting…" || status === "Activity unavailable") && (
         <div
           role="status"
           className="flex items-center gap-2 text-sm text-muted-foreground"
