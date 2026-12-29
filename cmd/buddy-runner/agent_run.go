@@ -153,6 +153,19 @@ func runAgentRun(args []string) error {
 
 var driverSelector = selectDriverForHarness
 
+func resolveRunSystemPrompt(taskSpec *agents.TaskSpec) string {
+	sysPath := strings.TrimSpace(taskSpec.SystemPromptFile)
+	if sysPath == "" {
+		sysPath = agents.DefaultSystemPromptFile
+	}
+	if raw, err := os.ReadFile(sysPath); err == nil {
+		if fromFile := strings.TrimSpace(string(raw)); fromFile != "" {
+			return fromFile
+		}
+	}
+	return strings.TrimSpace(taskSpec.SystemPrompt)
+}
+
 func executeDriverRun(
 	taskSpec *agents.TaskSpec,
 	workDir, responseFile string,
@@ -162,16 +175,7 @@ func executeDriverRun(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	sysPrompt := strings.TrimSpace(taskSpec.SystemPrompt)
-	if sysPrompt == "" {
-		sysPath := strings.TrimSpace(taskSpec.SystemPromptFile)
-		if sysPath == "" {
-			sysPath = agents.DefaultSystemPromptFile
-		}
-		if raw, err := os.ReadFile(sysPath); err == nil {
-			sysPrompt = strings.TrimSpace(string(raw))
-		}
-	}
+	sysPrompt := resolveRunSystemPrompt(taskSpec)
 
 	cfg := drivers.RunConfig{
 		Binary:       bin,

@@ -498,7 +498,31 @@ func (h *ConnectorHandlers) OAuthCallbackHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Best-effort async discovery to warm connector_discovered_tools after OAuth connect/reconnect.
+	h.triggerMCPDiscoveryForCredential(r.Context(), stateRec.Namespace, stateRec.CredentialID)
+
 	h.redirectOAuthResult(w, r, stateRec.ReturnTo, "connected", "")
+}
+
+func (h *ConnectorHandlers) triggerMCPDiscoveryForCredential(ctx context.Context, namespace, credentialID string) {
+	if h == nil || h.store == nil || strings.TrimSpace(credentialID) == "" {
+		return
+	}
+	bgCtx := context.WithoutCancel(ctx)
+	go func() {
+		dCtx, cancel := context.WithTimeout(bgCtx, 20*time.Second)
+		defer cancel()
+		conns, err := h.store.ListConnectors(dCtx, namespace)
+		if err != nil {
+			return
+		}
+		for i := range conns {
+			c := &conns[i]
+			if c.Kind == connectors.KindMCP && c.Enabled && c.CredentialID == credentialID {
+				_, _ = h.discoverAndCacheConnector(dCtx, c)
+			}
+		}
+	}()
 }
 
 // DisconnectConnectorOAuthHandler handles POST /api/v1/connector-credentials/{id}/oauth/disconnect.

@@ -114,6 +114,8 @@ type PlatformMCPHandlerConfig struct {
 	Connectors      PlatformMCPConnectorReader
 	ConnectorCaller PlatformMCPConnectorCaller
 	ScheduleWriter  PlatformMCPScheduleWriter
+	ToolCache       PlatformMCPToolCache
+	ToolDiscoverer  PlatformMCPToolDiscoverer
 	HTTPClient      *http.Client
 	BrokerBaseURL   string
 }
@@ -124,6 +126,8 @@ type PlatformMCPHandler struct {
 	connectors      PlatformMCPConnectorReader
 	connectorCaller PlatformMCPConnectorCaller
 	scheduleWriter  PlatformMCPScheduleWriter
+	toolCache       PlatformMCPToolCache
+	toolDiscoverer  PlatformMCPToolDiscoverer
 	httpClient      *http.Client
 	brokerBaseURL   string
 }
@@ -157,11 +161,19 @@ func NewPlatformMCPHandler(cfg PlatformMCPHandlerConfig) *PlatformMCPHandler {
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	toolCache := cfg.ToolCache
+	if toolCache == nil && cfg.Connectors != nil {
+		if tc, ok := cfg.Connectors.(PlatformMCPToolCache); ok {
+			toolCache = tc
+		}
+	}
 	return &PlatformMCPHandler{
 		store:           cfg.Store,
 		connectors:      cfg.Connectors,
 		connectorCaller: caller,
 		scheduleWriter:  schedWriter,
+		toolCache:       toolCache,
+		toolDiscoverer:  cfg.ToolDiscoverer,
 		httpClient:      &httpClient,
 		brokerBaseURL:   base,
 	}
@@ -491,6 +503,64 @@ func (h *PlatformMCPHandler) authorizedTools(ctx context.Context, capRow *store.
 				},
 			})
 		}
+		if h.hasBoundMCPConnector(ctx, capRow) {
+			tools = append(tools,
+				map[string]any{
+					"name":        toolSearchTools,
+					"description": "Search cached MCP tools across bound connectors and return their exact names and inputSchemas (or omit query to browse names). Call call_tool to execute a returned tool.",
+					"annotations": mcpToolAnnotations(true, false, true, false),
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"query": map[string]any{
+								"type":        "string",
+								"description": "Keywords or tool name to search (e.g. 'list postgres databases'). Omit to browse tool names.",
+							},
+							"slug": map[string]any{
+								"type":        "string",
+								"description": "Optional bound MCP connector slug to restrict search or browse.",
+							},
+							"limit": map[string]any{
+								"type":    "integer",
+								"minimum": 1,
+								"maximum": searchToolsMaxLimit,
+							},
+							"includeSchema": map[string]any{
+								"type":        "boolean",
+								"description": "Include inputSchema for each returned tool (default true when query is set, false when browsing).",
+							},
+						},
+						"additionalProperties": false,
+					},
+				},
+			)
+			if h.connectorCaller != nil {
+				tools = append(tools, map[string]any{
+					"name":        toolCallTool,
+					"description": "Execute a tool on a bound MCP connector through the gateway. Use search_tools first to discover exact tool names and arguments.",
+					"annotations": mcpToolAnnotations(false, true, false, true),
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"slug": map[string]any{
+								"type":        "string",
+								"description": "Bound MCP connector slug.",
+							},
+							"tool": map[string]any{
+								"type":        "string",
+								"description": "Exact tool name returned by search_tools.",
+							},
+							"arguments": map[string]any{
+								"type":        "object",
+								"description": "JSON object of tool arguments matching the tool inputSchema (pass an object, not a JSON-encoded string).",
+							},
+						},
+						"required":             []string{"slug", "tool"},
+						"additionalProperties": false,
+					},
+				})
+			}
+		}
 	}
 	if capRow.HasScope(store.PlatformMCPScopeSchedulesRead) {
 		tools = append(tools, map[string]any{
@@ -634,6 +704,10 @@ func (h *PlatformMCPHandler) handleToolCall(
 		h.callDescribeConnector(ctx, w, capRow, req.ID, args, writeAudit)
 	case toolCallConnector:
 		h.callCallConnector(ctx, w, capRow, req.ID, args, writeAudit)
+	case toolSearchTools:
+		h.callSearchTools(ctx, w, capRow, req.ID, args, writeAudit)
+	case toolCallTool:
+		h.callCallTool(ctx, w, capRow, req.ID, args, reqID, writeAudit)
 	case "list_schedules":
 		h.callListSchedules(ctx, w, capRow, req.ID, args, writeAudit)
 	case "create_schedule":
@@ -1174,6 +1248,7 @@ type ConnectorIndexEntry struct {
 	Description string `json:"description,omitempty"`
 	Kind        string `json:"kind"`
 	ProxyURL    string `json:"proxyUrl"`
+	Lazy        bool   `json:"lazy,omitempty"`
 }
 
 func sanitizeConnectorIndexText(s string, maxChars int) string {
@@ -1216,20 +1291,27 @@ func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 	}
 	const (
 		header   = "<buddy_connectors>\nBound external connectors (authenticated via BUDDY_BROKER_TOKEN):\n"
+		lazyHint = "For lazy mcp connectors, use buddy-platform search_tools to discover schemas and call_tool to execute them.\n"
 		httpHint = "For http connectors without call_connector, use bash + curl (not webfetch) with header -H \"X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN\" (never print the token).\n"
 		footer   = "Use platform MCP tools (list_connectors, describe_connector, list_schedules) when available for effective rules and schedule inspection.\n</buddy_connectors>"
 		trunc    = "- ... (truncated; call list_connectors for full list)\n"
 	)
 	hasHTTP := false
+	hasLazyMCP := false
 	for _, e := range entries {
 		if e.Kind == "" || e.Kind == connectors.KindHTTP {
 			hasHTTP = true
-			break
+		}
+		if e.Kind == connectors.KindMCP && e.Lazy {
+			hasLazyMCP = true
 		}
 	}
 	tail := footer
 	if hasHTTP {
-		tail = httpHint + footer
+		tail = httpHint + tail
+	}
+	if hasLazyMCP {
+		tail = lazyHint + tail
 	}
 	var b strings.Builder
 	b.WriteString(header)
@@ -1243,18 +1325,26 @@ func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 		if label == "" {
 			label = sanitizeConnectorIndexText(e.DisplayName, maxConnectorIndexDescChars)
 		}
-		urlPart := "$BUDDY_BROKER_URL/c/" + e.Slug
-		switch kind {
-		case connectors.KindMCP:
-			urlPart = "$BUDDY_BROKER_URL/mcp/" + e.Slug
-		case connectors.KindGit:
-			urlPart = "$BUDDY_BROKER_URL/git/" + e.Slug
-		}
 		var line string
-		if label != "" {
-			line = fmt.Sprintf("- %s (%s): %s | url=%s\n", e.Slug, kind, label, urlPart)
+		if kind == connectors.KindMCP && e.Lazy {
+			if label != "" {
+				line = fmt.Sprintf("- %s (mcp, lazy): %s\n", e.Slug, label)
+			} else {
+				line = fmt.Sprintf("- %s (mcp, lazy)\n", e.Slug)
+			}
 		} else {
-			line = fmt.Sprintf("- %s (%s) | url=%s\n", e.Slug, kind, urlPart)
+			urlPart := "$BUDDY_BROKER_URL/c/" + e.Slug
+			switch kind {
+			case connectors.KindMCP:
+				urlPart = "$BUDDY_BROKER_URL/mcp/" + e.Slug
+			case connectors.KindGit:
+				urlPart = "$BUDDY_BROKER_URL/git/" + e.Slug
+			}
+			if label != "" {
+				line = fmt.Sprintf("- %s (%s): %s | url=%s\n", e.Slug, kind, label, urlPart)
+			} else {
+				line = fmt.Sprintf("- %s (%s) | url=%s\n", e.Slug, kind, urlPart)
+			}
 		}
 		if b.Len()+len(line) > budget {
 			b.WriteString(trunc)

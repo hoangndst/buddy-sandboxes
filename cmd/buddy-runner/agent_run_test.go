@@ -913,3 +913,40 @@ func TestAgentRunClearsStaleResultArtifactBeforeHarness(t *testing.T) {
 		t.Fatalf("expected no ProposedMemories, got %+v", res.ProposedMemories)
 	}
 }
+
+func TestResolveRunSystemPromptPrefersFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "system-prompt.txt")
+	want := "base persona\n\n<buddy_connectors>\n- neon (mcp, lazy)\n</buddy_connectors>"
+	if err := os.WriteFile(path, []byte(want+"\n"), 0o600); err != nil {
+		t.Fatalf("write system prompt file: %v", err)
+	}
+
+	got := resolveRunSystemPrompt(&agents.TaskSpec{
+		SystemPrompt:     "stale inline prompt",
+		SystemPromptFile: path,
+	})
+	if got != want {
+		t.Fatalf("expected file prompt with <buddy_connectors>, got %q", got)
+	}
+
+	// Empty file falls back to inline SystemPrompt.
+	emptyPath := filepath.Join(dir, "empty.txt")
+	if err := os.WriteFile(emptyPath, []byte("   \n"), 0o600); err != nil {
+		t.Fatalf("write empty file: %v", err)
+	}
+	if fallback := resolveRunSystemPrompt(&agents.TaskSpec{
+		SystemPrompt:     "inline fallback",
+		SystemPromptFile: emptyPath,
+	}); fallback != "inline fallback" {
+		t.Fatalf("expected inline fallback for empty file, got %q", fallback)
+	}
+
+	// Missing file falls back to inline SystemPrompt.
+	if fallback := resolveRunSystemPrompt(&agents.TaskSpec{
+		SystemPrompt:     "inline fallback",
+		SystemPromptFile: filepath.Join(dir, "missing.txt"),
+	}); fallback != "inline fallback" {
+		t.Fatalf("expected inline fallback for missing file, got %q", fallback)
+	}
+}

@@ -7,6 +7,7 @@ metadata:
     app.kubernetes.io/name: buddy-api-migrate
 spec:
   backoffLimit: 3
+  ttlSecondsAfterFinished: 300
   template:
     metadata:
       labels:

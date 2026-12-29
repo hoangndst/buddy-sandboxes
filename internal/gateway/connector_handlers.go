@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -82,61 +85,66 @@ type UpdateConnectorCredentialInput struct {
 
 // ConnectorRecord represents a declarative connector definition returned by the store.
 type ConnectorRecord struct {
-	ID           string
-	Namespace    string
-	Slug         string
-	DisplayName  string
-	Description  string
-	IconKey      string
-	IconURL      string
-	UpstreamURL  string
-	CredentialID string
-	CatalogSlug  string
-	Kind         string
-	Rules        []ConnectorRule
-	AllowedTools []ConnectorToolRule
-	Enabled      bool
-	RateLimitRPS *int
-	CreatedBy    string
-	UpdatedBy    string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID                string
+	Namespace         string
+	Slug              string
+	DisplayName       string
+	Description       string
+	IconKey           string
+	IconURL           string
+	UpstreamURL       string
+	CredentialID      string
+	CatalogSlug       string
+	Kind              string
+	Rules             []ConnectorRule
+	AllowedTools      []ConnectorToolRule
+	Enabled           bool
+	RateLimitRPS      *int
+	ToolLoadingMode   string
+	ToolsCount        int
+	ToolsDiscoveredAt *time.Time
+	CreatedBy         string
+	UpdatedBy         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // CreateConnectorInput carries fields to create a declarative connector.
 type CreateConnectorInput struct {
-	ID           string
-	Namespace    string
-	Slug         string
-	DisplayName  string
-	Description  string
-	IconKey      string
-	IconURL      string
-	UpstreamURL  string
-	CredentialID string
-	CatalogSlug  string
-	Kind         string
-	Rules        []ConnectorRule
-	AllowedTools []ConnectorToolRule
-	Enabled      bool
-	RateLimitRPS *int
-	ActorUserID  string
+	ID              string
+	Namespace       string
+	Slug            string
+	DisplayName     string
+	Description     string
+	IconKey         string
+	IconURL         string
+	UpstreamURL     string
+	CredentialID    string
+	CatalogSlug     string
+	Kind            string
+	ToolLoadingMode string
+	Rules           []ConnectorRule
+	AllowedTools    []ConnectorToolRule
+	Enabled         bool
+	RateLimitRPS    *int
+	ActorUserID     string
 }
 
 // UpdateConnectorInput carries fields to patch an existing connector.
 type UpdateConnectorInput struct {
-	DisplayName  *string
-	Description  *string
-	IconKey      *string
-	IconURL      *string
-	UpstreamURL  *string
-	CredentialID *string
-	Kind         *string
-	Rules        *[]ConnectorRule
-	AllowedTools *[]ConnectorToolRule
-	Enabled      *bool
-	RateLimitRPS *int
-	ActorUserID  string
+	DisplayName     *string
+	Description     *string
+	IconKey         *string
+	IconURL         *string
+	UpstreamURL     *string
+	CredentialID    *string
+	Kind            *string
+	ToolLoadingMode *string
+	Rules           *[]ConnectorRule
+	AllowedTools    *[]ConnectorToolRule
+	Enabled         *bool
+	RateLimitRPS    *int
+	ActorUserID     string
 }
 
 // ConnectorBindingRecord links a connector to a namespace, agent, thread, task, or schedule.
@@ -268,58 +276,63 @@ type ListConnectorCredentialsResponse struct {
 
 // ConnectorResponse is the public JSON view of a declarative connector.
 type ConnectorResponse struct {
-	ID           string              `json:"id"`
-	Namespace    string              `json:"namespace"`
-	Slug         string              `json:"slug"`
-	DisplayName  string              `json:"displayName,omitempty"`
-	Description  string              `json:"description,omitempty"`
-	IconKey      string              `json:"iconKey,omitempty"`
-	IconURL      string              `json:"iconUrl,omitempty"`
-	UpstreamURL  string              `json:"upstreamUrl"`
-	CredentialID string              `json:"credentialId"`
-	CatalogSlug  string              `json:"catalogSlug,omitempty"`
-	Kind         string              `json:"kind"`
-	Rules        []ConnectorRule     `json:"rules"`
-	AllowedTools []ConnectorToolRule `json:"allowedTools"`
-	Enabled      bool                `json:"enabled"`
-	RateLimitRPS *int                `json:"rateLimitRps,omitempty"`
-	CreatedBy    string              `json:"createdBy,omitempty"`
-	UpdatedBy    string              `json:"updatedBy,omitempty"`
-	CreatedAt    time.Time           `json:"createdAt"`
-	UpdatedAt    time.Time           `json:"updatedAt"`
+	ID                string              `json:"id"`
+	Namespace         string              `json:"namespace"`
+	Slug              string              `json:"slug"`
+	DisplayName       string              `json:"displayName,omitempty"`
+	Description       string              `json:"description,omitempty"`
+	IconKey           string              `json:"iconKey,omitempty"`
+	IconURL           string              `json:"iconUrl,omitempty"`
+	UpstreamURL       string              `json:"upstreamUrl"`
+	CredentialID      string              `json:"credentialId"`
+	CatalogSlug       string              `json:"catalogSlug,omitempty"`
+	Kind              string              `json:"kind"`
+	ToolLoadingMode   string              `json:"toolLoadingMode"`
+	ToolsCount        int                 `json:"toolsCount"`
+	ToolsDiscoveredAt *time.Time          `json:"toolsDiscoveredAt,omitempty"`
+	Rules             []ConnectorRule     `json:"rules"`
+	AllowedTools      []ConnectorToolRule `json:"allowedTools"`
+	Enabled           bool                `json:"enabled"`
+	RateLimitRPS      *int                `json:"rateLimitRps,omitempty"`
+	CreatedBy         string              `json:"createdBy,omitempty"`
+	UpdatedBy         string              `json:"updatedBy,omitempty"`
+	CreatedAt         time.Time           `json:"createdAt"`
+	UpdatedAt         time.Time           `json:"updatedAt"`
 }
 
 // CreateConnectorRequest is the payload for POST /api/v1/connectors.
 type CreateConnectorRequest struct {
-	Slug         string              `json:"slug"`
-	DisplayName  string              `json:"displayName,omitempty"`
-	Description  string              `json:"description,omitempty"`
-	IconKey      string              `json:"iconKey,omitempty"`
-	IconURL      string              `json:"iconUrl,omitempty"`
-	UpstreamURL  string              `json:"upstreamUrl"`
-	CredentialID string              `json:"credentialId"`
-	CatalogSlug  string              `json:"catalogSlug,omitempty"`
-	Kind         string              `json:"kind,omitempty"`
-	Rules        []ConnectorRule     `json:"rules,omitempty"`
-	AllowedTools []ConnectorToolRule `json:"allowedTools,omitempty"`
-	Enabled      *bool               `json:"enabled,omitempty"`
-	RateLimitRPS *int                `json:"rateLimitRps,omitempty"`
+	Slug            string              `json:"slug"`
+	DisplayName     string              `json:"displayName,omitempty"`
+	Description     string              `json:"description,omitempty"`
+	IconKey         string              `json:"iconKey,omitempty"`
+	IconURL         string              `json:"iconUrl,omitempty"`
+	UpstreamURL     string              `json:"upstreamUrl"`
+	CredentialID    string              `json:"credentialId"`
+	CatalogSlug     string              `json:"catalogSlug,omitempty"`
+	Kind            string              `json:"kind,omitempty"`
+	ToolLoadingMode string              `json:"toolLoadingMode,omitempty"`
+	Rules           []ConnectorRule     `json:"rules,omitempty"`
+	AllowedTools    []ConnectorToolRule `json:"allowedTools,omitempty"`
+	Enabled         *bool               `json:"enabled,omitempty"`
+	RateLimitRPS    *int                `json:"rateLimitRps,omitempty"`
 }
 
 // UpdateConnectorRequest is the payload for PATCH /api/v1/connectors/{slug}.
 type UpdateConnectorRequest struct {
-	DisplayName  *string              `json:"displayName,omitempty"`
-	Description  *string              `json:"description,omitempty"`
-	IconKey      *string              `json:"iconKey,omitempty"`
-	IconURL      *string              `json:"iconUrl,omitempty"`
-	UpstreamURL  *string              `json:"upstreamUrl,omitempty"`
-	CredentialID *string              `json:"credentialId,omitempty"`
-	CatalogSlug  *string              `json:"catalogSlug,omitempty"`
-	Kind         *string              `json:"kind,omitempty"`
-	Rules        *[]ConnectorRule     `json:"rules,omitempty"`
-	AllowedTools *[]ConnectorToolRule `json:"allowedTools,omitempty"`
-	Enabled      *bool                `json:"enabled,omitempty"`
-	RateLimitRPS *int                 `json:"rateLimitRps,omitempty"`
+	DisplayName     *string              `json:"displayName,omitempty"`
+	Description     *string              `json:"description,omitempty"`
+	IconKey         *string              `json:"iconKey,omitempty"`
+	IconURL         *string              `json:"iconUrl,omitempty"`
+	UpstreamURL     *string              `json:"upstreamUrl,omitempty"`
+	CredentialID    *string              `json:"credentialId,omitempty"`
+	CatalogSlug     *string              `json:"catalogSlug,omitempty"`
+	Kind            *string              `json:"kind,omitempty"`
+	ToolLoadingMode *string              `json:"toolLoadingMode,omitempty"`
+	Rules           *[]ConnectorRule     `json:"rules,omitempty"`
+	AllowedTools    *[]ConnectorToolRule `json:"allowedTools,omitempty"`
+	Enabled         *bool                `json:"enabled,omitempty"`
+	RateLimitRPS    *int                 `json:"rateLimitRps,omitempty"`
 }
 
 // ListConnectorsResponse wraps connector list responses.
@@ -382,6 +395,17 @@ type ConnectorSecretResolver interface {
 	ResolveSecret(ctx context.Context, namespace, credentialID string) (connectors.CredentialSecret, error)
 }
 
+// ConnectorToolCacheWriter persists unfiltered discovered MCP tool catalogs.
+type ConnectorToolCacheWriter interface {
+	ReplaceDiscoveredTools(ctx context.Context, namespace, connectorID string, tools []connectors.DiscoveredTool) error
+}
+
+type discoverInflightCall struct {
+	done  chan struct{}
+	tools []connectors.DiscoveredTool
+	err   error
+}
+
 // ConnectorHandlers serves control-plane HTTP CRUD endpoints for connectors.
 type ConnectorHandlers struct {
 	store                    connectorStore
@@ -394,6 +418,8 @@ type ConnectorHandlers struct {
 	oauthUIRedirectURL       string
 	oauthUIRedirectAllowlist []string
 	oauthClientOpts          connectors.OAuthClientOptions
+	discoverMu               sync.Mutex
+	discoverInflight         map[string]*discoverInflightCall
 }
 
 // NewConnectorHandlers creates a new ConnectorHandlers backed by the given store.
@@ -778,22 +804,23 @@ func (h *ConnectorHandlers) CreateConnectorHandler(w http.ResponseWriter, r *htt
 		enabled = *req.Enabled
 	}
 	created, err := cs.CreateConnector(r.Context(), CreateConnectorInput{
-		ID:           generateID("conn"),
-		Namespace:    actor.namespace,
-		Slug:         req.Slug,
-		DisplayName:  req.DisplayName,
-		Description:  req.Description,
-		IconKey:      req.IconKey,
-		IconURL:      req.IconURL,
-		UpstreamURL:  req.UpstreamURL,
-		CredentialID: req.CredentialID,
-		CatalogSlug:  req.CatalogSlug,
-		Kind:         req.Kind,
-		Rules:        cloneConnectorRules(req.Rules),
-		AllowedTools: cloneConnectorToolRules(req.AllowedTools),
-		Enabled:      enabled,
-		RateLimitRPS: req.RateLimitRPS,
-		ActorUserID:  actor.principalID,
+		ID:              generateID("conn"),
+		Namespace:       actor.namespace,
+		Slug:            req.Slug,
+		DisplayName:     req.DisplayName,
+		Description:     req.Description,
+		IconKey:         req.IconKey,
+		IconURL:         req.IconURL,
+		UpstreamURL:     req.UpstreamURL,
+		CredentialID:    req.CredentialID,
+		CatalogSlug:     req.CatalogSlug,
+		Kind:            req.Kind,
+		ToolLoadingMode: req.ToolLoadingMode,
+		Rules:           cloneConnectorRules(req.Rules),
+		AllowedTools:    cloneConnectorToolRules(req.AllowedTools),
+		Enabled:         enabled,
+		RateLimitRPS:    req.RateLimitRPS,
+		ActorUserID:     actor.principalID,
 	})
 	if err != nil {
 		writeConnectorStoreError(w, err, msgConnectorCredNotFound, "Connector with this slug already exists")
@@ -909,18 +936,19 @@ func (h *ConnectorHandlers) UpdateConnectorHandler(w http.ResponseWriter, r *htt
 		allowedTools = &cp
 	}
 	updated, err := cs.UpdateConnector(r.Context(), actor.namespace, slug, UpdateConnectorInput{
-		DisplayName:  req.DisplayName,
-		Description:  req.Description,
-		IconKey:      req.IconKey,
-		IconURL:      req.IconURL,
-		UpstreamURL:  req.UpstreamURL,
-		CredentialID: req.CredentialID,
-		Kind:         req.Kind,
-		Rules:        rules,
-		AllowedTools: allowedTools,
-		Enabled:      req.Enabled,
-		RateLimitRPS: req.RateLimitRPS,
-		ActorUserID:  actor.principalID,
+		DisplayName:     req.DisplayName,
+		Description:     req.Description,
+		IconKey:         req.IconKey,
+		IconURL:         req.IconURL,
+		UpstreamURL:     req.UpstreamURL,
+		CredentialID:    req.CredentialID,
+		Kind:            req.Kind,
+		ToolLoadingMode: req.ToolLoadingMode,
+		Rules:           rules,
+		AllowedTools:    allowedTools,
+		Enabled:         req.Enabled,
+		RateLimitRPS:    req.RateLimitRPS,
+		ActorUserID:     actor.principalID,
 	})
 	if err != nil {
 		writeConnectorStoreError(w, err, msgConnectorNotFound, "Connector conflict")
@@ -1243,6 +1271,11 @@ func validateConnectorCreate(req CreateConnectorRequest) error {
 	if err := connectors.ValidateKind(req.Kind); err != nil {
 		return err
 	}
+	mode, err := connectors.ValidateToolLoadingMode(req.ToolLoadingMode)
+	if err != nil {
+		return err
+	}
+	req.ToolLoadingMode = mode
 	if req.RateLimitRPS != nil && *req.RateLimitRPS < 0 {
 		return errors.New("rateLimitRps must be non-negative")
 	}
@@ -1295,6 +1328,13 @@ func validateConnectorUpdate(req *UpdateConnectorRequest) error {
 			return err
 		}
 		req.Kind = &v
+	}
+	if req.ToolLoadingMode != nil {
+		v, err := connectors.ValidateToolLoadingMode(*req.ToolLoadingMode)
+		if err != nil {
+			return err
+		}
+		req.ToolLoadingMode = &v
 	}
 	if req.RateLimitRPS != nil && *req.RateLimitRPS < 0 {
 		return errors.New("rateLimitRps must be non-negative")
@@ -1387,26 +1427,33 @@ func connectorToResponse(c *ConnectorRecord) ConnectorResponse {
 	if kind == "" {
 		kind = connectors.KindHTTP
 	}
+	toolLoadingMode := c.ToolLoadingMode
+	if toolLoadingMode == "" {
+		toolLoadingMode = connectors.ToolLoadingModeAuto
+	}
 	return ConnectorResponse{
-		ID:           c.ID,
-		Namespace:    c.Namespace,
-		Slug:         c.Slug,
-		DisplayName:  c.DisplayName,
-		Description:  c.Description,
-		IconKey:      c.IconKey,
-		IconURL:      c.IconURL,
-		UpstreamURL:  c.UpstreamURL,
-		CredentialID: c.CredentialID,
-		CatalogSlug:  c.CatalogSlug,
-		Kind:         kind,
-		Rules:        cloneConnectorRules(c.Rules),
-		AllowedTools: cloneConnectorToolRules(c.AllowedTools),
-		Enabled:      c.Enabled,
-		RateLimitRPS: c.RateLimitRPS,
-		CreatedBy:    c.CreatedBy,
-		UpdatedBy:    c.UpdatedBy,
-		CreatedAt:    c.CreatedAt,
-		UpdatedAt:    c.UpdatedAt,
+		ID:                c.ID,
+		Namespace:         c.Namespace,
+		Slug:              c.Slug,
+		DisplayName:       c.DisplayName,
+		Description:       c.Description,
+		IconKey:           c.IconKey,
+		IconURL:           c.IconURL,
+		UpstreamURL:       c.UpstreamURL,
+		CredentialID:      c.CredentialID,
+		CatalogSlug:       c.CatalogSlug,
+		Kind:              kind,
+		ToolLoadingMode:   toolLoadingMode,
+		ToolsCount:        c.ToolsCount,
+		ToolsDiscoveredAt: c.ToolsDiscoveredAt,
+		Rules:             cloneConnectorRules(c.Rules),
+		AllowedTools:      cloneConnectorToolRules(c.AllowedTools),
+		Enabled:           c.Enabled,
+		RateLimitRPS:      c.RateLimitRPS,
+		CreatedBy:         c.CreatedBy,
+		UpdatedBy:         c.UpdatedBy,
+		CreatedAt:         c.CreatedAt,
+		UpdatedAt:         c.UpdatedAt,
 	}
 }
 
@@ -1462,29 +1509,9 @@ func (h *ConnectorHandlers) DiscoverConnectorToolsHandler(w http.ResponseWriter,
 		writeJSONError(w, http.StatusBadRequest, "Tool discovery is only supported for MCP connectors (kind=mcp)")
 		return
 	}
-	var secret connectors.CredentialSecret
-	if strings.TrimSpace(conn.CredentialID) != "" {
-		if h.secretResolver == nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "Connector credential resolver unavailable")
-			return
-		}
-		var resolveErr error
-		secret, resolveErr = h.secretResolver.ResolveSecret(r.Context(), actor.namespace, conn.CredentialID)
-		if resolveErr != nil {
-			writeJSONError(w, http.StatusBadRequest, "Failed to resolve connector credential")
-			return
-		}
-	}
-	discovered, err := connectors.DiscoverTools(r.Context(), connectors.Connector{
-		ID:           conn.ID,
-		Namespace:    conn.Namespace,
-		Slug:         conn.Slug,
-		UpstreamURL:  conn.UpstreamURL,
-		CredentialID: conn.CredentialID,
-		Kind:         conn.Kind,
-	}, secret, h.discoverOpts)
+	discovered, err := h.discoverAndCacheConnector(r.Context(), conn)
 	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
+		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	tools := make([]apiv1.DiscoveredTool, 0, len(discovered))
@@ -1507,4 +1534,100 @@ func (h *ConnectorHandlers) DiscoverConnectorToolsHandler(w http.ResponseWriter,
 		})
 	}
 	writeJSON(w, http.StatusOK, apiv1.DiscoverToolsResponse{Tools: tools})
+}
+
+// DiscoverAndCacheConnectorTools runs singleflight unfiltered MCP tool discovery for a connector
+// and persists the result when the backing store implements ConnectorToolCacheWriter.
+func (h *ConnectorHandlers) DiscoverAndCacheConnectorTools(ctx context.Context, namespace, connectorID string) ([]connectors.DiscoveredTool, error) {
+	if h == nil || h.store == nil {
+		return nil, errors.New(msgConnectorStoreUnavail)
+	}
+	conns, err := h.store.ListConnectors(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	var target *ConnectorRecord
+	for i := range conns {
+		if conns[i].ID == connectorID {
+			target = &conns[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, connectors.ErrNotFound
+	}
+	if target.Kind != connectors.KindMCP {
+		return nil, fmt.Errorf("%w: tool discovery is only supported for MCP connectors", connectors.ErrInvalidInput)
+	}
+	return h.discoverAndCacheConnector(ctx, target)
+}
+
+func (h *ConnectorHandlers) discoverAndCacheConnector(ctx context.Context, conn *ConnectorRecord) ([]connectors.DiscoveredTool, error) {
+	key := conn.Namespace + "\x00" + conn.ID
+	h.discoverMu.Lock()
+	if h.discoverInflight == nil {
+		h.discoverInflight = make(map[string]*discoverInflightCall)
+	}
+	call, ok := h.discoverInflight[key]
+	if !ok {
+		call = &discoverInflightCall{done: make(chan struct{})}
+		h.discoverInflight[key] = call
+		connCopy := *conn
+		discCtx, discCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		go func() {
+			defer func() {
+				discCancel()
+				h.discoverMu.Lock()
+				delete(h.discoverInflight, key)
+				h.discoverMu.Unlock()
+				close(call.done)
+			}()
+
+			var secret connectors.CredentialSecret
+			if strings.TrimSpace(connCopy.CredentialID) != "" {
+				if h.secretResolver == nil {
+					call.err = errors.New("Connector credential resolver unavailable")
+					return
+				}
+				var resolveErr error
+				secret, resolveErr = h.secretResolver.ResolveSecret(discCtx, connCopy.Namespace, connCopy.CredentialID)
+				if resolveErr != nil {
+					call.err = errors.New("Failed to resolve connector credential")
+					return
+				}
+			}
+			discovered, err := connectors.DiscoverTools(discCtx, connectors.Connector{
+				ID:           connCopy.ID,
+				Namespace:    connCopy.Namespace,
+				Slug:         connCopy.Slug,
+				UpstreamURL:  connCopy.UpstreamURL,
+				CredentialID: connCopy.CredentialID,
+				Kind:         connCopy.Kind,
+			}, secret, h.discoverOpts)
+			if err != nil {
+				call.err = errors.New(connectors.ScrubSecrets(err.Error(), []string{secret.Value}))
+				return
+			}
+			if writer, ok := h.store.(ConnectorToolCacheWriter); ok {
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(discCtx), 10*time.Second)
+				if pErr := writer.ReplaceDiscoveredTools(persistCtx, connCopy.Namespace, connCopy.ID, discovered); pErr != nil {
+					slog.Warn("failed to persist discovered connector tools",
+						"namespace", connCopy.Namespace,
+						"connector", connCopy.Slug,
+						"err", pErr,
+					)
+				}
+				cancel()
+			}
+			call.tools = discovered
+		}()
+	}
+	h.discoverMu.Unlock()
+
+	select {
+	case <-call.done:
+		return call.tools, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

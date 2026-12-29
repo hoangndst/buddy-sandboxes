@@ -56,6 +56,14 @@ const (
 	KindHTTP = "http"
 	KindMCP  = "mcp"
 	KindGit  = "git"
+
+	ToolLoadingModeAuto   = "auto"
+	ToolLoadingModeDirect = "direct"
+	ToolLoadingModeLazy   = "lazy"
+
+	// DefaultLazyMCPToolThreshold switches bound "auto" MCP connectors to lazy
+	// search/call mode once their combined discovered tool count exceeds this limit.
+	DefaultLazyMCPToolThreshold = 30
 )
 
 var (
@@ -165,25 +173,40 @@ type CredentialSecret struct {
 
 // Connector defines a declarative outbound API connector within a namespace.
 type Connector struct {
-	ID           string     `json:"id"`
-	Namespace    string     `json:"namespace"`
-	Slug         string     `json:"slug"`
-	DisplayName  string     `json:"displayName"`
-	Description  string     `json:"description,omitempty"`
-	IconKey      string     `json:"iconKey,omitempty"`
-	IconURL      string     `json:"iconUrl,omitempty"`
-	UpstreamURL  string     `json:"upstreamUrl"`
-	CredentialID string     `json:"credentialId,omitempty"`
-	CatalogSlug  string     `json:"catalogSlug,omitempty"`
-	Enabled      bool       `json:"enabled"`
-	Kind         string     `json:"kind"`
-	Rules        []Rule     `json:"rules"`
-	AllowedTools []ToolRule `json:"allowedTools"`
-	RateLimitRPS int        `json:"rateLimitRps"`
-	CreatedBy    string     `json:"createdBy,omitempty"`
-	UpdatedBy    string     `json:"updatedBy,omitempty"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
+	ID                string     `json:"id"`
+	Namespace         string     `json:"namespace"`
+	Slug              string     `json:"slug"`
+	DisplayName       string     `json:"displayName"`
+	Description       string     `json:"description,omitempty"`
+	IconKey           string     `json:"iconKey,omitempty"`
+	IconURL           string     `json:"iconUrl,omitempty"`
+	UpstreamURL       string     `json:"upstreamUrl"`
+	CredentialID      string     `json:"credentialId,omitempty"`
+	CatalogSlug       string     `json:"catalogSlug,omitempty"`
+	Enabled           bool       `json:"enabled"`
+	Kind              string     `json:"kind"`
+	ToolLoadingMode   string     `json:"toolLoadingMode"`
+	ToolsCount        int        `json:"toolsCount"`
+	ToolsDiscoveredAt *time.Time `json:"toolsDiscoveredAt,omitempty"`
+	Rules             []Rule     `json:"rules"`
+	AllowedTools      []ToolRule `json:"allowedTools"`
+	RateLimitRPS      int        `json:"rateLimitRps"`
+	CreatedBy         string     `json:"createdBy,omitempty"`
+	UpdatedBy         string     `json:"updatedBy,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+}
+
+// StoredDiscoveredTool represents a cached MCP tool definition persisted in Postgres.
+type StoredDiscoveredTool struct {
+	ConnectorID  string                     `json:"connectorId"`
+	Namespace    string                     `json:"namespace"`
+	Name         string                     `json:"name"`
+	Description  string                     `json:"description,omitempty"`
+	InputSchema  map[string]any             `json:"inputSchema,omitempty"`
+	Annotations  *DiscoveredToolAnnotations `json:"annotations,omitempty"`
+	SchemaDigest string                     `json:"schemaDigest"`
+	DiscoveredAt time.Time                  `json:"discoveredAt"`
 }
 
 // Binding grants a target (agent, task, sandbox, or thread) access to a connector.
@@ -362,6 +385,21 @@ func ValidateKind(kind string) error {
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid connector kind %q", ErrInvalidInput, kind)
+	}
+}
+
+// ValidateToolLoadingMode normalizes and validates a connector's MCP tool loading mode.
+// Empty defaults to ToolLoadingModeAuto.
+func ValidateToolLoadingMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(strings.ToLower(mode))
+	if trimmed == "" {
+		return ToolLoadingModeAuto, nil
+	}
+	switch trimmed {
+	case ToolLoadingModeAuto, ToolLoadingModeDirect, ToolLoadingModeLazy:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("%w: invalid toolLoadingMode %q (must be auto, direct, or lazy)", ErrInvalidInput, mode)
 	}
 }
 

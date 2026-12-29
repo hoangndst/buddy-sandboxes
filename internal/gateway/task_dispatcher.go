@@ -316,6 +316,53 @@ type resolvedConnectorBindings struct {
 	digest       string
 }
 
+func computeAutoLazyMCP(conns []connectors.Connector, boundConnIDs map[string]struct{}) bool {
+	total := 0
+	for _, c := range conns {
+		if !c.Enabled || c.Kind != connectors.KindMCP {
+			continue
+		}
+		if _, ok := boundConnIDs[c.ID]; !ok {
+			continue
+		}
+		mode := c.ToolLoadingMode
+		if mode == "" {
+			mode = connectors.ToolLoadingModeAuto
+		}
+		if mode != connectors.ToolLoadingModeAuto {
+			continue
+		}
+		if c.ToolsDiscoveredAt == nil {
+			return true
+		}
+		total += c.ToolsCount
+	}
+	return total > connectors.DefaultLazyMCPToolThreshold
+}
+
+func resolveMCPLazyMode(kind, toolLoadingMode string, autoUseLazy bool) (bool, string) {
+	if kind != connectors.KindMCP {
+		return false, ""
+	}
+	mode := toolLoadingMode
+	if mode == "" {
+		mode = connectors.ToolLoadingModeAuto
+	}
+	var isLazy bool
+	switch mode {
+	case connectors.ToolLoadingModeLazy:
+		isLazy = true
+	case connectors.ToolLoadingModeDirect:
+		isLazy = false
+	default:
+		isLazy = autoUseLazy
+	}
+	if isLazy {
+		return true, "|lazy"
+	}
+	return false, "|direct"
+}
+
 func computeConnectorsDigest(parts []string) string {
 	if len(parts) == 0 {
 		return ""
@@ -431,6 +478,8 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 			)
 		}
 	}
+	autoUseLazy := computeAutoLazyMCP(conns, boundConnIDs)
+
 	var ids []string
 	var slugs []string
 	var catalogSlugs []string
@@ -451,16 +500,17 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 				authType = cr.AuthType
 				oauthStatus = cr.OAuthStatus
 			}
-			digestParts = append(digestParts, c.Slug+"|"+c.Kind+"|"+authType+"|"+oauthStatus)
+			kind := c.Kind
+			if kind == "" {
+				kind = connectors.KindHTTP
+			}
+			isLazy, loadingPart := resolveMCPLazyMode(kind, c.ToolLoadingMode, autoUseLazy)
+			digestParts = append(digestParts, c.Slug+"|"+c.Kind+"|"+authType+"|"+oauthStatus+loadingPart)
 			if catSlug := strings.TrimSpace(c.CatalogSlug); catSlug != "" {
 				if _, exists := seenCatalog[catSlug]; !exists {
 					seenCatalog[catSlug] = struct{}{}
 					catalogSlugs = append(catalogSlugs, catSlug)
 				}
-			}
-			kind := c.Kind
-			if kind == "" {
-				kind = connectors.KindHTTP
 			}
 			proxyURL := baseURL + "/c/" + c.Slug
 			switch kind {
@@ -475,6 +525,7 @@ func (d *TaskDispatcher) resolveConnectorBindings(
 				Description: c.Description,
 				Kind:        kind,
 				ProxyURL:    proxyURL,
+				Lazy:        isLazy,
 			})
 		}
 	}

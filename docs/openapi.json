@@ -845,6 +845,17 @@
           "slug": {
             "type": "string"
           },
+          "toolLoadingMode": {
+            "type": "string"
+          },
+          "toolsCount": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "toolsDiscoveredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
           "updatedAt": {
             "format": "date-time",
             "type": "string"
@@ -863,6 +874,8 @@
           "upstreamUrl",
           "credentialId",
           "kind",
+          "toolLoadingMode",
+          "toolsCount",
           "rules",
           "allowedTools",
           "enabled",
@@ -1138,6 +1151,9 @@
             ]
           },
           "slug": {
+            "type": "string"
+          },
+          "toolLoadingMode": {
             "type": "string"
           },
           "upstreamUrl": {
@@ -4797,6 +4813,9 @@
               "$ref": "#/components/schemas/Rule"
             },
             "type": "array"
+          },
+          "toolLoadingMode": {
+            "type": "string"
           },
           "upstreamUrl": {
             "type": "string"

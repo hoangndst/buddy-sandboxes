@@ -245,6 +245,7 @@ gateway-migrate: ## Run the buddy-api schema migration Job in the current Kubern
 	$(KUBECTL) delete job buddy-api-migrate -n buddy-sandboxes-system --ignore-not-found
 	$(KUBECTL) apply -f config/local-gateway/migrate-job.yaml
 	$(KUBECTL) wait --for=condition=complete job/buddy-api-migrate -n buddy-sandboxes-system --timeout=180s
+	$(KUBECTL) logs job/buddy-api-migrate -n buddy-sandboxes-system
 
 .PHONY: gateway-deploy
 gateway-deploy: ## Build and deploy buddy-api, buddy-connector-gateway, and local PostgreSQL to the active cluster.
