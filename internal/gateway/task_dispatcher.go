@@ -1139,11 +1139,22 @@ func (d *TaskDispatcher) pollAndDispatch(ctx context.Context) {
 	}
 }
 
+type executionEventPruner interface {
+	PruneExecutionEvents(ctx context.Context, retention time.Duration, batchLimit int) (int64, error)
+}
+
+const (
+	executionEventRetention   = 14 * 24 * time.Hour
+	executionEventPruneBatch  = 10000
+	executionEventPrunePeriod = time.Hour
+)
+
 func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 	defer d.wg.Done()
 	ticker := time.NewTicker(d.sweepInterval)
 	defer ticker.Stop()
 
+	var lastEventPrune time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -1161,7 +1172,26 @@ func (d *TaskDispatcher) sweeperLoop(ctx context.Context) {
 			d.sweepSchedules(ctx)
 			d.sweepConnectorCapabilities(ctx)
 			d.sweepPlatformMCPCapabilities(ctx)
+			if lastEventPrune.IsZero() || time.Since(lastEventPrune) >= executionEventPrunePeriod {
+				d.sweepExecutionEvents(ctx)
+				lastEventPrune = time.Now()
+			}
 		}
+	}
+}
+
+func (d *TaskDispatcher) sweepExecutionEvents(ctx context.Context) {
+	pruner, ok := d.store.(executionEventPruner)
+	if !ok {
+		return
+	}
+	pruned, err := pruner.PruneExecutionEvents(ctx, executionEventRetention, executionEventPruneBatch)
+	if err != nil {
+		slog.Warn("failed to prune execution events", "error", err)
+		return
+	}
+	if pruned > 0 {
+		slog.Info("pruned expired execution events", "deleted", pruned)
 	}
 }
 

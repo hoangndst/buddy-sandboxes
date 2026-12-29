@@ -1136,7 +1136,8 @@ func (s *Store) RevokeSandboxCapabilities(ctx context.Context, namespace, sandbo
 	return nil
 }
 
-// SweepExpiredCapabilities marks expired pending and active capabilities as expired.
+// SweepExpiredCapabilities marks expired pending and active capabilities as expired
+// and prunes expired or revoked capability rows older than 24 hours.
 func (s *Store) SweepExpiredCapabilities(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE connector_capabilities
@@ -1145,6 +1146,12 @@ func (s *Store) SweepExpiredCapabilities(ctx context.Context) (int64, error) {
 	`)
 	if err != nil {
 		return 0, fmt.Errorf("sweep expired connector capabilities: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM connector_capabilities
+		WHERE state IN ('expired', 'revoked') AND updated_at <= now() - interval '24 hours'
+	`); err != nil {
+		return tag.RowsAffected(), fmt.Errorf("prune stale connector capabilities: %w", err)
 	}
 	return tag.RowsAffected(), nil
 }
