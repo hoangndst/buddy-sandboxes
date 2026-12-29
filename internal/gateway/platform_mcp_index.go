@@ -57,7 +57,7 @@ func sanitizeConnectorIndexText(s string, maxChars int) string {
 }
 
 // RenderBuddyConnectorsIndex renders the compact <buddy_connectors> startup block (max 4 KiB)
-// assuming the standard Platform MCP proxy tools are enabled.
+// assuming the standard read/proxy Platform MCP tools are enabled and HasScheduleWrite is false.
 // Returns nil when entries is empty.
 func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 	return RenderBuddyConnectorsIndexWithCaps(entries, PlatformMCPCapabilities{
@@ -178,9 +178,10 @@ func formatConnectorIndexLine(e ConnectorIndexEntry) string {
 	return fmt.Sprintf("- %s (%s) | url=%s\n", e.Slug, kind, urlPart)
 }
 
-// AppendBuddyConnectorsIndex appends <buddy_connectors> to systemPromptText without altering SessionFingerprint.
-func AppendBuddyConnectorsIndex(systemPromptText []byte, entries []ConnectorIndexEntry) []byte {
-	block := RenderBuddyConnectorsIndex(entries)
+// AppendBuddyConnectorsIndexWithCaps appends <buddy_connectors> tailored to caps to systemPromptText
+// without altering SessionFingerprint.
+func AppendBuddyConnectorsIndexWithCaps(systemPromptText []byte, entries []ConnectorIndexEntry, caps PlatformMCPCapabilities) []byte {
+	block := RenderBuddyConnectorsIndexWithCaps(entries, caps)
 	if len(block) == 0 {
 		return systemPromptText
 	}
@@ -193,4 +194,16 @@ func AppendBuddyConnectorsIndex(systemPromptText []byte, entries []ConnectorInde
 	out = append(out, '\n', '\n')
 	out = append(out, block...)
 	return out
+}
+
+// AppendBuddyConnectorsIndex appends <buddy_connectors> to systemPromptText without altering SessionFingerprint.
+// It uses the legacy default capability set with HasScheduleWrite disabled.
+func AppendBuddyConnectorsIndex(systemPromptText []byte, entries []ConnectorIndexEntry) []byte {
+	return AppendBuddyConnectorsIndexWithCaps(systemPromptText, entries, PlatformMCPCapabilities{
+		HasConnectorsRead: true,
+		HasCallConnector:  true,
+		HasSearchTools:    true,
+		HasCallTool:       true,
+		HasScheduleRead:   true,
+	})
 }

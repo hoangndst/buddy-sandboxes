@@ -2,12 +2,14 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -302,5 +304,109 @@ func TestPlatformMCPCapabilityDerivedHints(t *testing.T) {
 	}
 	if strings.Contains(rendered, "create_schedule") || strings.Contains(rendered, "not webfetch") || strings.Contains(rendered, "without call_connector") {
 		t.Fatalf("unexpected inactive tool or defensive wording in index:\n%s", rendered)
+	}
+}
+
+func TestPlatformMCPNonAgentCapabilityHidesScheduleWriteTools(t *testing.T) {
+	capRow := &store.PlatformMCPCapability{
+		ID:        "pmcp_non_agent",
+		Namespace: "ns-a",
+		UserID:    "user-1",
+		AgentID:   "",
+		Scopes:    []string{store.PlatformMCPScopeSchedulesRead, store.PlatformMCPScopeSchedulesWrite},
+		State:     store.PlatformMCPStateActive,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:          &fakePlatformMCPStoreSimple{capRow: capRow},
+		ScheduleWriter: &fakePlatformMCPScheduleWriter{},
+	})
+
+	env := newMCPExecEnv(h, context.Background(), capRow)
+	caps := h.activeCapabilities(capRow, env)
+	if caps.HasScheduleWrite {
+		t.Fatal("expected HasScheduleWrite == false for non-agent capability")
+	}
+
+	rec := postPlatformMCPBody(h, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/list = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal tools/list response: %v", err)
+	}
+	for _, tool := range resp.Result.Tools {
+		switch tool.Name {
+		case "create_schedule", "update_schedule", "delete_schedule":
+			t.Fatalf("unexpected schedule write tool %q advertised for non-agent capability", tool.Name)
+		}
+	}
+}
+
+func TestRenderBuddyConnectorsIndexDisabledCapsPreservesBrokerURLs(t *testing.T) {
+	rendered := string(RenderBuddyConnectorsIndexWithCaps([]ConnectorIndexEntry{
+		{Slug: "api", Kind: connectors.KindHTTP, Description: "API"},
+		{Slug: "neon", Kind: connectors.KindMCP, Description: "Neon", Lazy: true},
+	}, PlatformMCPCapabilities{}))
+
+	for _, want := range []string{
+		"$BUDDY_BROKER_URL/c/<slug>",
+		"$BUDDY_BROKER_URL/mcp/<slug>",
+		"X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in disabled-caps index:\n%s", want, rendered)
+		}
+	}
+	for _, unwanted := range []string{"buddy-platform tools:", "call_connector", "search_tools", "call_tool", "list_connectors", "create_schedule"} {
+		if strings.Contains(rendered, unwanted) {
+			t.Fatalf("unexpected %q in disabled-caps index:\n%s", unwanted, rendered)
+		}
+	}
+}
+
+func TestPlatformMCPExecuteCallConnectorHTTPTruncatesUTF8(t *testing.T) {
+	// Place a 4-byte rune straddling maxCallConnectorResponseBytes.
+	prefix := strings.Repeat("a", maxCallConnectorResponseBytes-1)
+	payload := prefix + "🚀tail"
+
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer broker.Close()
+
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		BrokerBaseURL: broker.URL,
+		HTTPClient:    broker.Client(),
+	})
+	res := h.executeCallConnectorHTTP(context.Background(), callConnectorArgs{
+		slug:   "api",
+		method: http.MethodGet,
+		path:   "/utf8",
+	}, "tok-1")
+	if res.rpcErrCode != 0 || res.toolErrMsg != "" {
+		t.Fatalf("unexpected error result: %+v", res)
+	}
+	m, ok := res.payload.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected payload type %T", res.payload)
+	}
+	if truncated, _ := m["truncated"].(bool); !truncated {
+		t.Fatal("expected truncated == true")
+	}
+	body, _ := m["body"].(string)
+	if !utf8.ValidString(body) {
+		t.Fatal("expected truncated response body to remain valid UTF-8")
+	}
+	if body != prefix {
+		t.Fatalf("len(body) = %d, want %d (prefix before split rune)", len(body), len(prefix))
 	}
 }

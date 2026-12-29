@@ -612,13 +612,14 @@ func (h *PlatformMCPHandler) executeCallConnectorHTTP(
 		return mcpToolErrResult(parsed.slug, "response_read_failed", "failed to read connector response")
 	}
 	truncated := len(limited) > maxCallConnectorResponseBytes
+	body := string(limited)
 	if truncated {
-		limited = limited[:maxCallConnectorResponseBytes]
+		body = truncateUTF8Bytes(body, maxCallConnectorResponseBytes)
 	}
 	result := map[string]any{
 		"status":      resp.StatusCode,
 		"contentType": contentType,
-		"body":        string(limited),
+		"body":        body,
 		"truncated":   truncated,
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {

@@ -2365,7 +2365,8 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	prefix := enableEvents(&plan, harnessID)
 	d.applySkillDeliveryPlan(task, profile, harnessID, &plan)
 	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md, skills)
-	if res, err := d.deliverTaskInputs(ctx, task.Namespace, runner, plan); err != nil {
+	isScheduled := task.ScheduleID != nil && strings.TrimSpace(*task.ScheduleID) != ""
+	if res, err := d.deliverTaskInputs(ctx, task.Namespace, runner, plan, isScheduled); err != nil {
 		return res, err
 	}
 
@@ -3105,7 +3106,7 @@ func (d *TaskDispatcher) deliverControlFiles(ctx context.Context, runner RunnerI
 	return store.ExecutionResult{}, nil
 }
 
-func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string, runner RunnerInstance, plan agents.RunPlan) (store.ExecutionResult, error) {
+func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string, runner RunnerInstance, plan agents.RunPlan, isScheduled bool) (store.ExecutionResult, error) {
 	writeCtx, writeCancel := context.WithTimeout(ctx, 120*time.Second)
 	defer writeCancel()
 
@@ -3120,8 +3121,9 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 	var connectorsEntries []ConnectorIndexEntry
 	var boundCatalogSlugs []string
 	var taskMeta struct {
-		TaskID   string `json:"task_id"`
-		ThreadID string `json:"thread_id"`
+		TaskID      string            `json:"task_id"`
+		ThreadID    string            `json:"thread_id"`
+		ProviderEnv map[string]string `json:"provider_env"`
 	}
 	if len(plan.TaskJSON) > 0 {
 		if uErr := json.Unmarshal(plan.TaskJSON, &taskMeta); uErr != nil {
@@ -3233,8 +3235,20 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		slog.Warn("failed to marshal connectors index", "namespace", namespace, "err", err)
 		connectorsJSON = []byte("[]")
 	}
+	var caps PlatformMCPCapabilities
+	if strings.TrimSpace(taskMeta.ProviderEnv["BUDDY_PLATFORM_MCP_URL"]) != "" &&
+		strings.TrimSpace(taskMeta.ProviderEnv["BUDDY_PLATFORM_MCP_TOKEN"]) != "" {
+		caps = PlatformMCPCapabilities{
+			HasConnectorsRead: true,
+			HasCallConnector:  true,
+			HasSearchTools:    true,
+			HasCallTool:       true,
+			HasScheduleRead:   true,
+			HasScheduleWrite:  !isScheduled && strings.TrimSpace(plan.AgentID) != "",
+		}
+	}
 	// Append <buddy_connectors> after agents.PlanWithExecution so SessionFingerprint stays invariant.
-	systemPromptText := AppendBuddyConnectorsIndex(plan.SystemPromptText, connectorsEntries)
+	systemPromptText := AppendBuddyConnectorsIndexWithCaps(plan.SystemPromptText, connectorsEntries, caps)
 
 	inputs := []controlFileInput{
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},

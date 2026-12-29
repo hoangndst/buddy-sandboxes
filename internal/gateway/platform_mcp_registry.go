@@ -293,8 +293,8 @@ func init() {
 			Description:   "Create a recurring schedule owned by this user and agent.",
 			Annotations:   mcpToolAnnotations(false, false, false, false),
 			RequiredScope: store.PlatformMCPScopeSchedulesWrite,
-			Available: func(h *PlatformMCPHandler, _ *mcpExecEnv) bool {
-				return h.scheduleWriter != nil
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.scheduleWriter != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
 			},
 			InputSchema: map[string]any{
 				"type": "object",
@@ -319,8 +319,8 @@ func init() {
 			Description:   "Pause, resume, or update a schedule owned by this user and agent.",
 			Annotations:   mcpToolAnnotations(false, false, true, false),
 			RequiredScope: store.PlatformMCPScopeSchedulesWrite,
-			Available: func(h *PlatformMCPHandler, _ *mcpExecEnv) bool {
-				return h.scheduleWriter != nil
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.scheduleWriter != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
 			},
 			InputSchema: map[string]any{
 				"type": "object",
@@ -345,8 +345,8 @@ func init() {
 			Description:   "Delete a schedule owned by this user and agent.",
 			Annotations:   mcpToolAnnotations(false, true, true, false),
 			RequiredScope: store.PlatformMCPScopeSchedulesWrite,
-			Available: func(h *PlatformMCPHandler, _ *mcpExecEnv) bool {
-				return h.scheduleWriter != nil
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.scheduleWriter != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
 			},
 			InputSchema: map[string]any{
 				"type": "object",
