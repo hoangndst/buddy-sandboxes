@@ -367,6 +367,33 @@ func scheduleOwnedByCapability(s *store.Schedule, capRow *store.PlatformMCPCapab
 	return strings.TrimSpace(capRow.AgentID) != "" && s.AgentID == capRow.AgentID
 }
 
+func parseOptionalIntArg(args map[string]any, key string) (*int, error) {
+	raw, exists := args[key]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	switch n := raw.(type) {
+	case json.Number:
+		v, err := n.Int64()
+		if err != nil {
+			return nil, fmt.Errorf("%s must be an integer", key)
+		}
+		iv := int(v)
+		return &iv, nil
+	case float64:
+		if n != float64(int(n)) {
+			return nil, fmt.Errorf("%s must be an integer", key)
+		}
+		iv := int(n)
+		return &iv, nil
+	case int:
+		iv := n
+		return &iv, nil
+	default:
+		return nil, fmt.Errorf("%s must be an integer", key)
+	}
+}
+
 func (h *PlatformMCPHandler) callCreateSchedule(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -375,7 +402,7 @@ func (h *PlatformMCPHandler) callCreateSchedule(
 	args map[string]any,
 	writeAudit platformMCPAuditFn,
 ) {
-	if err := checkAllowedKeys(args, "name", "cronExpr", "timezone", "prompt", "concurrencyPolicy", "suspended"); err != nil {
+	if err := checkAllowedKeys(args, "name", "cronExpr", "timezone", "prompt", "concurrencyPolicy", "suspended", "useCurrentThread", "preWakeSeconds", "startingDeadlineSeconds"); err != nil {
 		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
 			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
 		}
@@ -414,7 +441,45 @@ func (h *PlatformMCPHandler) callCreateSchedule(
 		}
 		suspended = b
 	}
-	if err := store.ValidateScheduleFields(cronExpr, tz, policy, nil, 0); err != nil {
+	var threadID *string
+	if rawUseThread, exists := args["useCurrentThread"]; exists {
+		b, ok := rawUseThread.(bool)
+		if !ok {
+			if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+				writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, "useCurrentThread must be a boolean")
+			}
+			return
+		}
+		if b {
+			tid := strings.TrimSpace(capRow.ThreadID)
+			if tid == "" {
+				if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+					writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, "current execution is not attached to a thread")
+				}
+				return
+			}
+			threadID = &tid
+		}
+	}
+	preWakePtr, err := parseOptionalIntArg(args, "preWakeSeconds")
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
+	}
+	preWake := 0
+	if preWakePtr != nil {
+		preWake = *preWakePtr
+	}
+	deadlinePtr, err := parseOptionalIntArg(args, "startingDeadlineSeconds")
+	if err != nil {
+		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
+			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
+		}
+		return
+	}
+	if err := store.ValidateScheduleFields(cronExpr, tz, policy, deadlinePtr, preWake); err != nil {
 		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
 			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
 		}
@@ -425,15 +490,18 @@ func (h *PlatformMCPHandler) callCreateSchedule(
 	}
 	uid := capRow.UserID
 	created, err := h.scheduleWriter.CreateSchedule(ctx, store.Schedule{
-		Namespace:         capRow.Namespace,
-		UserID:            &uid,
-		Name:              name,
-		CronExpr:          cronExpr,
-		Timezone:          tz,
-		AgentID:           capRow.AgentID,
-		Prompt:            prompt,
-		ConcurrencyPolicy: policy,
-		Suspended:         suspended,
+		Namespace:               capRow.Namespace,
+		UserID:                  &uid,
+		Name:                    name,
+		CronExpr:                cronExpr,
+		Timezone:                tz,
+		AgentID:                 capRow.AgentID,
+		ThreadID:                threadID,
+		Prompt:                  prompt,
+		ConcurrencyPolicy:       policy,
+		StartingDeadlineSeconds: deadlinePtr,
+		PreWakeSeconds:          preWake,
+		Suspended:               suspended,
 	})
 	if err != nil {
 		if writeAudit("", store.PlatformMCPDecisionError, "create_schedule_failed") {
@@ -454,7 +522,7 @@ func (h *PlatformMCPHandler) callUpdateSchedule(
 	args map[string]any,
 	writeAudit platformMCPAuditFn,
 ) {
-	if err := checkAllowedKeys(args, "id", "name", "cronExpr", "timezone", "prompt", "concurrencyPolicy", "suspended"); err != nil {
+	if err := checkAllowedKeys(args, "id", "name", "cronExpr", "timezone", "prompt", "concurrencyPolicy", "suspended", "preWakeSeconds", "startingDeadlineSeconds"); err != nil {
 		if writeAudit("", store.PlatformMCPDecisionDeny, "invalid_params") {
 			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
 		}
@@ -498,7 +566,15 @@ func (h *PlatformMCPHandler) callUpdateSchedule(
 	if patch.ConcurrencyPolicy != nil {
 		mergedPolicy = *patch.ConcurrencyPolicy
 	}
-	if err := store.ValidateScheduleFields(mergedCron, mergedTZ, mergedPolicy, existing.StartingDeadlineSeconds, existing.PreWakeSeconds); err != nil {
+	mergedDeadline := existing.StartingDeadlineSeconds
+	if patch.StartingDeadlineSeconds != nil {
+		mergedDeadline = patch.StartingDeadlineSeconds
+	}
+	mergedPreWake := existing.PreWakeSeconds
+	if patch.PreWakeSeconds != nil {
+		mergedPreWake = *patch.PreWakeSeconds
+	}
+	if err := store.ValidateScheduleFields(mergedCron, mergedTZ, mergedPolicy, mergedDeadline, mergedPreWake); err != nil {
 		if writeAudit(id, store.PlatformMCPDecisionDeny, "invalid_params") {
 			writeJSONRPCError(w, reqID, jsonRPCErrorInvalidParams, err.Error())
 		}
@@ -607,6 +683,18 @@ func parseUpdateSchedulePatch(args map[string]any) (store.SchedulePatch, error) 
 			return patch, errors.New("suspended must be a boolean")
 		}
 		patch.Suspended = &b
+		fields++
+	}
+	if v, err := parseOptionalIntArg(args, "preWakeSeconds"); err != nil {
+		return patch, err
+	} else if v != nil {
+		patch.PreWakeSeconds = v
+		fields++
+	}
+	if v, err := parseOptionalIntArg(args, "startingDeadlineSeconds"); err != nil {
+		return patch, err
+	} else if v != nil {
+		patch.StartingDeadlineSeconds = v
 		fields++
 	}
 	if fields == 0 {

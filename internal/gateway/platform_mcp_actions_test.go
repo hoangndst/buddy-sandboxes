@@ -397,4 +397,20 @@ func TestPlatformMCPScheduleValidationBeforeBudget(t *testing.T) {
 	if _, hasErr := denied["error"]; !hasErr {
 		t.Fatalf("expected error for non-agent capability, got %+v", denied)
 	}
+
+	// useCurrentThread binds to capRow.ThreadID when attached.
+	threadCap := *capRow
+	threadCap.ThreadID = "thr-abc"
+	hThread := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:          &fakePlatformMCPStoreSimple{capRow: &threadCap},
+		ScheduleWriter: sw,
+	})
+	resp := postPlatformMCPJSON(t, hThread, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_schedule","arguments":{"name":"in-thread","cronExpr":"0 9 * * *","prompt":"ping","useCurrentThread":true,"preWakeSeconds":60,"startingDeadlineSeconds":120}}}`)
+	if _, hasErr := resp["error"]; hasErr {
+		t.Fatalf("create with useCurrentThread failed: %+v", resp)
+	}
+	created := sw.schedules["sched_new"]
+	if created.ThreadID == nil || *created.ThreadID != "thr-abc" || created.PreWakeSeconds != 60 || created.StartingDeadlineSeconds == nil || *created.StartingDeadlineSeconds != 120 {
+		t.Fatalf("unexpected created schedule: %+v", created)
+	}
 }
