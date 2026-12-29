@@ -334,3 +334,20 @@ func TestExtractFirstSSEJSONSkipsLeadingNotifications(t *testing.T) {
 		t.Fatalf("unexpected tools: %+v", tools)
 	}
 }
+
+func TestParseDiscoveredToolsPageCursorAndValidation(t *testing.T) {
+	raw := []byte(`{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"list_dbs","description":"List DBs","inputSchema":{"type":"object"}}],"nextCursor":"page-2"}}`)
+	tools, next, err := parseDiscoveredToolsPage(raw, "3")
+	if err != nil {
+		t.Fatalf("parseDiscoveredToolsPage: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "list_dbs" {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+	if next != "page-2" {
+		t.Fatalf("expected nextCursor page-2, got %q", next)
+	}
+	if _, _, err := parseDiscoveredToolsPage(raw, "2"); err == nil {
+		t.Fatal("expected id mismatch error")
+	}
+}

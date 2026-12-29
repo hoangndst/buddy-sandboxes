@@ -76,39 +76,41 @@ type UpdateCredentialInput struct {
 
 // CreateConnectorInput defines parameters for creating a connector.
 type CreateConnectorInput struct {
-	Namespace    string
-	Slug         string
-	DisplayName  string
-	Description  string
-	IconKey      string
-	IconURL      string
-	UpstreamURL  string
-	CredentialID string
-	CatalogSlug  string
-	Enabled      *bool
-	Kind         string
-	Rules        []Rule
-	AllowedTools []ToolRule
-	RateLimitRPS int
-	CreatedBy    string
+	Namespace       string
+	Slug            string
+	DisplayName     string
+	Description     string
+	IconKey         string
+	IconURL         string
+	UpstreamURL     string
+	CredentialID    string
+	CatalogSlug     string
+	Enabled         *bool
+	Kind            string
+	ToolLoadingMode string
+	Rules           []Rule
+	AllowedTools    []ToolRule
+	RateLimitRPS    int
+	CreatedBy       string
 }
 
 // UpdateConnectorInput defines parameters for updating a connector.
 type UpdateConnectorInput struct {
-	Namespace    string
-	Slug         string
-	DisplayName  *string
-	Description  *string
-	IconKey      *string
-	IconURL      *string
-	UpstreamURL  *string
-	CredentialID *string
-	Enabled      *bool
-	Kind         *string
-	Rules        *[]Rule
-	AllowedTools *[]ToolRule
-	RateLimitRPS *int
-	UpdatedBy    string
+	Namespace       string
+	Slug            string
+	DisplayName     *string
+	Description     *string
+	IconKey         *string
+	IconURL         *string
+	UpstreamURL     *string
+	CredentialID    *string
+	Enabled         *bool
+	Kind            *string
+	ToolLoadingMode *string
+	Rules           *[]Rule
+	AllowedTools    *[]ToolRule
+	RateLimitRPS    *int
+	UpdatedBy       string
 }
 
 // CreateBindingInput defines parameters for creating a connector binding.
@@ -558,6 +560,10 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 	if err := ValidateKind(kind); err != nil {
 		return nil, err
 	}
+	toolLoadingMode, err := ValidateToolLoadingMode(in.ToolLoadingMode)
+	if err != nil {
+		return nil, err
+	}
 	if err := ValidateToolRules(in.AllowedTools); err != nil {
 		return nil, err
 	}
@@ -591,15 +597,15 @@ func (s *Store) CreateConnector(ctx context.Context, in CreateConnectorInput) (*
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO connectors (
 			id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, credential_id, catalog_slug,
-			enabled, kind, rules, allowed_tools, rate_limit_rps, created_by, updated_by
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)
+			enabled, kind, tool_loading_mode, rules, allowed_tools, rate_limit_rps, created_by, updated_by
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17)
 		RETURNING id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
-			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
+			enabled, kind, tool_loading_mode, tools_count, tools_discovered_at, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 	`, id, ns, slug, displayName, strings.TrimSpace(in.Description), strings.TrimSpace(in.IconKey), strings.TrimSpace(in.IconURL), strings.TrimSpace(in.UpstreamURL),
-		nullableString(in.CredentialID), nullableString(in.CatalogSlug), enabled, kind, rulesJSON, allowedToolsJSON, in.RateLimitRPS, nullableString(in.CreatedBy)).Scan(
+		nullableString(in.CredentialID), nullableString(in.CatalogSlug), enabled, kind, toolLoadingMode, rulesJSON, allowedToolsJSON, in.RateLimitRPS, nullableString(in.CreatedBy)).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
 		&conn.IconKey, &conn.IconURL,
-		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
+		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &conn.ToolLoadingMode, &conn.ToolsCount, &conn.ToolsDiscoveredAt, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
 	if err != nil {
@@ -641,13 +647,13 @@ func (s *Store) getConnector(ctx context.Context, where, namespace, key string) 
 			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_key, '') ELSE c.icon_key END,
 			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_url, '') ELSE c.icon_url END,
 			c.upstream_url, COALESCE(c.credential_id,''), COALESCE(c.catalog_slug,''),
-			c.enabled, c.kind, c.rules, c.allowed_tools, c.rate_limit_rps, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
+			c.enabled, c.kind, c.tool_loading_mode, c.tools_count, c.tools_discovered_at, c.rules, c.allowed_tools, c.rate_limit_rps, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
 		FROM connectors c
 		LEFT JOIN connector_catalog cat ON cat.slug = c.catalog_slug ` + where
 	err := s.pool.QueryRow(ctx, query, namespace, key).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
 		&conn.IconKey, &conn.IconURL,
-		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
+		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &conn.ToolLoadingMode, &conn.ToolsCount, &conn.ToolsDiscoveredAt, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
 	if err != nil {
@@ -674,7 +680,7 @@ func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connect
 			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_key, '') ELSE c.icon_key END,
 			CASE WHEN c.icon_key = '' AND c.icon_url = '' THEN COALESCE(cat.icon_url, '') ELSE c.icon_url END,
 			c.upstream_url, COALESCE(c.credential_id,''), COALESCE(c.catalog_slug,''),
-			c.enabled, c.kind, c.rules, c.allowed_tools, c.rate_limit_rps, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
+			c.enabled, c.kind, c.tool_loading_mode, c.tools_count, c.tools_discovered_at, c.rules, c.allowed_tools, c.rate_limit_rps, COALESCE(c.created_by,''), COALESCE(c.updated_by,''), c.created_at, c.updated_at
 		FROM connectors c
 		LEFT JOIN connector_catalog cat ON cat.slug = c.catalog_slug
 		WHERE c.namespace=$1
@@ -693,7 +699,7 @@ func (s *Store) ListConnectors(ctx context.Context, namespace string) ([]Connect
 		if err := rows.Scan(
 			&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
 			&conn.IconKey, &conn.IconURL,
-			&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
+			&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &conn.ToolLoadingMode, &conn.ToolsCount, &conn.ToolsDiscoveredAt, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 			&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan connector: %w", err)
@@ -762,15 +768,9 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	kind := existing.Kind
-	if kind == "" {
-		kind = KindHTTP
-	}
-	if in.Kind != nil {
-		kind = strings.TrimSpace(*in.Kind)
-		if err := ValidateKind(kind); err != nil {
-			return nil, err
-		}
+	kind, toolLoadingMode, err := resolveConnectorKindAndMode(existing.Kind, existing.ToolLoadingMode, in.Kind, in.ToolLoadingMode)
+	if err != nil {
+		return nil, err
 	}
 	rules := existing.Rules
 	if in.Rules != nil {
@@ -808,15 +808,15 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 	err = s.pool.QueryRow(ctx, `
 		UPDATE connectors
 		SET display_name=$3, description=$4, icon_key=$5, icon_url=$6, upstream_url=$7, credential_id=$8,
-			enabled=$9, kind=$10, rules=$11, allowed_tools=$12, rate_limit_rps=$13, updated_by=$14, updated_at=now()
+			enabled=$9, kind=$10, tool_loading_mode=$11, rules=$12, allowed_tools=$13, rate_limit_rps=$14, updated_by=$15, updated_at=now()
 		WHERE namespace=$1 AND slug=$2
 		RETURNING id, namespace, slug, display_name, description, icon_key, icon_url, upstream_url, COALESCE(credential_id,''), COALESCE(catalog_slug,''),
-			enabled, kind, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
+			enabled, kind, tool_loading_mode, tools_count, tools_discovered_at, rules, allowed_tools, rate_limit_rps, COALESCE(created_by,''), COALESCE(updated_by,''), created_at, updated_at
 	`, in.Namespace, in.Slug, displayName, description, iconKey, iconURL, upstreamURL, nullableString(credID),
-		enabled, kind, rulesJSON, allowedToolsJSON, rateLimit, nullableString(in.UpdatedBy)).Scan(
+		enabled, kind, toolLoadingMode, rulesJSON, allowedToolsJSON, rateLimit, nullableString(in.UpdatedBy)).Scan(
 		&conn.ID, &conn.Namespace, &conn.Slug, &conn.DisplayName, &conn.Description,
 		&conn.IconKey, &conn.IconURL,
-		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
+		&conn.UpstreamURL, &conn.CredentialID, &conn.CatalogSlug, &conn.Enabled, &conn.Kind, &conn.ToolLoadingMode, &conn.ToolsCount, &conn.ToolsDiscoveredAt, &rawRules, &rawAllowedTools, &conn.RateLimitRPS,
 		&conn.CreatedBy, &conn.UpdatedBy, &conn.CreatedAt, &conn.UpdatedAt,
 	)
 	if err != nil {
@@ -837,6 +837,31 @@ func (s *Store) UpdateConnector(ctx context.Context, in UpdateConnectorInput) (*
 		return nil, err
 	}
 	return &conn, nil
+}
+
+func resolveConnectorKindAndMode(existingKind, existingMode string, patchKind, patchMode *string) (string, string, error) {
+	kind := existingKind
+	if kind == "" {
+		kind = KindHTTP
+	}
+	if patchKind != nil {
+		kind = strings.TrimSpace(*patchKind)
+		if err := ValidateKind(kind); err != nil {
+			return "", "", err
+		}
+	}
+	mode := existingMode
+	if mode == "" {
+		mode = ToolLoadingModeAuto
+	}
+	if patchMode != nil {
+		var err error
+		mode, err = ValidateToolLoadingMode(*patchMode)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return kind, mode, nil
 }
 
 func resolveConnectorIcons(existingKey, existingURL string, patchKey, patchURL *string) (string, string, error) {

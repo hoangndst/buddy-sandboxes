@@ -188,6 +188,7 @@ type BoundMCPServer struct {
 type connectorIndexEntry struct {
 	Slug string `json:"slug"`
 	Kind string `json:"kind"`
+	Lazy bool   `json:"lazy,omitempty"`
 }
 
 // PlatformMCPConfigFromEnv extracts BUDDY_PLATFORM_MCP_URL and BUDDY_PLATFORM_MCP_TOKEN
@@ -267,6 +268,9 @@ func BoundMCPServersFromEnvAndFile(env []string, connectorsPath string) []BoundM
 	seen := map[string]bool{"buddy-platform": true}
 	for _, e := range entries {
 		if !strings.EqualFold(strings.TrimSpace(e.Kind), "mcp") {
+			continue
+		}
+		if e.Lazy {
 			continue
 		}
 		slug := strings.ToLower(strings.TrimSpace(e.Slug))

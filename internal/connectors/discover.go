@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ const (
 	defaultMCPProtocolVersion = "2025-03-26"
 	discoverInitializeID      = "1"
 	discoverToolsListID       = "2"
+	maxDiscoverPages          = 20
+	maxDiscoverTools          = 2000
+	maxDiscoverTotalBytes     = 4 << 20 // 4 MiB
 )
 
 // DiscoveredToolAnnotations carries untrusted tool metadata reported by an upstream MCP server.
@@ -158,25 +162,83 @@ func DiscoverTools(ctx context.Context, conn Connector, secret CredentialSecret,
 		return nil, fmt.Errorf("mcp notifications/initialized: %w", err)
 	}
 
-	// 3. Send tools/list request.
-	listBody, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  mcpMethodToolsList,
-		"params":  map[string]any{},
-	})
-	if err != nil {
-		return nil, err
-	}
-	listResp, listSessionID, err := doMCPPost(ctx, client, endpointURL, secret, initSessionID, protocolVersion, discoverToolsListID, listBody)
-	if err != nil {
-		return nil, fmt.Errorf("mcp tools/list: %w", err)
-	}
-	if initSessionID == "" && listSessionID != "" {
-		defer deleteMCPSession(ctx, client, endpointURL, secret, listSessionID, protocolVersion)
-	}
+	// 3. Send paginated tools/list requests following result.nextCursor.
+	return fetchPaginatedTools(ctx, client, endpointURL, secret, &initSessionID, protocolVersion)
+}
 
-	return parseDiscoveredTools(listResp)
+func fetchPaginatedTools(
+	ctx context.Context,
+	client *http.Client,
+	endpointURL string,
+	secret CredentialSecret,
+	sessionID *string,
+	protocolVersion string,
+) ([]DiscoveredTool, error) {
+	var (
+		allTools   []DiscoveredTool
+		seenNames  = make(map[string]struct{})
+		seenCursor = make(map[string]struct{})
+		cursor     string
+		totalBytes int
+		nextID     = 2
+	)
+	for page := 0; page < maxDiscoverPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		reqID := strconv.Itoa(nextID)
+		listBody, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      nextID,
+			"method":  mcpMethodToolsList,
+			"params":  params,
+		})
+		if err != nil {
+			return nil, err
+		}
+		nextID++
+
+		listResp, listSessionID, err := doMCPPost(ctx, client, endpointURL, secret, *sessionID, protocolVersion, reqID, listBody)
+		if err != nil {
+			return nil, fmt.Errorf("mcp tools/list: %w", err)
+		}
+		if *sessionID == "" && listSessionID != "" {
+			*sessionID = listSessionID
+			defer deleteMCPSession(ctx, client, endpointURL, secret, listSessionID, protocolVersion)
+		}
+		totalBytes += len(listResp)
+		if totalBytes > maxDiscoverTotalBytes {
+			return nil, fmt.Errorf("mcp tools/list exceeded %d byte safety limit", maxDiscoverTotalBytes)
+		}
+
+		pageTools, nextCursor, err := parseDiscoveredToolsPage(listResp, reqID)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range pageTools {
+			if _, dup := seenNames[t.Name]; dup {
+				continue
+			}
+			seenNames[t.Name] = struct{}{}
+			allTools = append(allTools, t)
+			if len(allTools) >= maxDiscoverTools {
+				return allTools, nil
+			}
+		}
+		if nextCursor == "" {
+			break
+		}
+		if _, loop := seenCursor[nextCursor]; loop {
+			break
+		}
+		seenCursor[nextCursor] = struct{}{}
+		cursor = nextCursor
+	}
+	if allTools == nil {
+		allTools = []DiscoveredTool{}
+	}
+	return allTools, nil
 }
 
 func parseInitializeResponse(raw []byte) (string, error) {
@@ -371,33 +433,40 @@ func deleteMCPSession(parentCtx context.Context, client *http.Client, endpointUR
 }
 
 func parseDiscoveredTools(raw []byte) ([]DiscoveredTool, error) {
+	tools, _, err := parseDiscoveredToolsPage(raw, discoverToolsListID)
+	return tools, err
+}
+
+func parseDiscoveredToolsPage(raw []byte, expectedID string) ([]DiscoveredTool, string, error) {
 	val, err := decodeStrictJSONValue(raw)
 	if err != nil {
-		return nil, fmt.Errorf("invalid tools/list JSON: %w", err)
+		return nil, "", fmt.Errorf("invalid tools/list JSON: %w", err)
 	}
 	top, ok := val.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%w: tools/list response must be a JSON object", errInvalidJSONRPC)
+		return nil, "", fmt.Errorf("%w: tools/list response must be a JSON object", errInvalidJSONRPC)
 	}
 	idVal, hasID := top["id"]
 	if !hasID {
-		return nil, fmt.Errorf("%w: tools/list response missing id", errInvalidJSONRPC)
+		return nil, "", fmt.Errorf("%w: tools/list response missing id", errInvalidJSONRPC)
 	}
 	encodedID, err := json.Marshal(idVal)
-	if err != nil || string(encodedID) != discoverToolsListID {
-		return nil, fmt.Errorf("%w: tools/list response id mismatch", errInvalidJSONRPC)
+	if err != nil || string(encodedID) != expectedID {
+		return nil, "", fmt.Errorf("%w: tools/list response id mismatch", errInvalidJSONRPC)
 	}
 	if errObj, hasErr := top["error"]; hasErr && errObj != nil {
-		return nil, fmt.Errorf("mcp tools/list returned error: %v", errObj)
+		return nil, "", fmt.Errorf("mcp tools/list returned error: %v", errObj)
 	}
 	resultObj, ok := top["result"].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%w: tools/list missing result object", errInvalidJSONRPC)
+		return nil, "", fmt.Errorf("%w: tools/list missing result object", errInvalidJSONRPC)
 	}
 	toolsArr, ok := resultObj["tools"].([]any)
 	if !ok {
-		return nil, fmt.Errorf("%w: tools/list result.tools must be an array", errInvalidJSONRPC)
+		return nil, "", fmt.Errorf("%w: tools/list result.tools must be an array", errInvalidJSONRPC)
 	}
+	nextCursor, _ := resultObj["nextCursor"].(string)
+	nextCursor = strings.TrimSpace(nextCursor)
 
 	out := make([]DiscoveredTool, 0, len(toolsArr))
 	for _, item := range toolsArr {
@@ -441,7 +510,7 @@ func parseDiscoveredTools(raw []byte) ([]DiscoveredTool, error) {
 			SchemaDigest: digest,
 		})
 	}
-	return out, nil
+	return out, nextCursor, nil
 }
 
 // computeToolSchemaDigest returns the lowercase hex SHA-256 of the canonical JSON

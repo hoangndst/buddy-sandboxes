@@ -118,21 +118,22 @@ func (a *connectorStoreAdapter) CreateConnector(ctx context.Context, in gateway.
 		rps = *in.RateLimitRPS
 	}
 	conn, err := a.store.CreateConnector(ctx, connectors.CreateConnectorInput{
-		Namespace:    in.Namespace,
-		Slug:         in.Slug,
-		DisplayName:  in.DisplayName,
-		Description:  in.Description,
-		IconKey:      in.IconKey,
-		IconURL:      in.IconURL,
-		UpstreamURL:  in.UpstreamURL,
-		CredentialID: in.CredentialID,
-		CatalogSlug:  in.CatalogSlug,
-		Enabled:      &enabled,
-		Kind:         in.Kind,
-		Rules:        in.Rules,
-		AllowedTools: in.AllowedTools,
-		RateLimitRPS: rps,
-		CreatedBy:    in.ActorUserID,
+		Namespace:       in.Namespace,
+		Slug:            in.Slug,
+		DisplayName:     in.DisplayName,
+		Description:     in.Description,
+		IconKey:         in.IconKey,
+		IconURL:         in.IconURL,
+		UpstreamURL:     in.UpstreamURL,
+		CredentialID:    in.CredentialID,
+		CatalogSlug:     in.CatalogSlug,
+		Enabled:         &enabled,
+		Kind:            in.Kind,
+		ToolLoadingMode: in.ToolLoadingMode,
+		Rules:           in.Rules,
+		AllowedTools:    in.AllowedTools,
+		RateLimitRPS:    rps,
+		CreatedBy:       in.ActorUserID,
 	})
 	if err != nil {
 		return nil, mapConnectorError(err)
@@ -162,20 +163,21 @@ func (a *connectorStoreAdapter) GetConnectorBySlug(ctx context.Context, namespac
 
 func (a *connectorStoreAdapter) UpdateConnector(ctx context.Context, namespace, slug string, in gateway.UpdateConnectorInput) (*gateway.ConnectorRecord, error) {
 	conn, err := a.store.UpdateConnector(ctx, connectors.UpdateConnectorInput{
-		Namespace:    namespace,
-		Slug:         slug,
-		DisplayName:  in.DisplayName,
-		Description:  in.Description,
-		IconKey:      in.IconKey,
-		IconURL:      in.IconURL,
-		UpstreamURL:  in.UpstreamURL,
-		CredentialID: in.CredentialID,
-		Enabled:      in.Enabled,
-		Kind:         in.Kind,
-		Rules:        in.Rules,
-		AllowedTools: in.AllowedTools,
-		RateLimitRPS: in.RateLimitRPS,
-		UpdatedBy:    in.ActorUserID,
+		Namespace:       namespace,
+		Slug:            slug,
+		DisplayName:     in.DisplayName,
+		Description:     in.Description,
+		IconKey:         in.IconKey,
+		IconURL:         in.IconURL,
+		UpstreamURL:     in.UpstreamURL,
+		CredentialID:    in.CredentialID,
+		Enabled:         in.Enabled,
+		Kind:            in.Kind,
+		ToolLoadingMode: in.ToolLoadingMode,
+		Rules:           in.Rules,
+		AllowedTools:    in.AllowedTools,
+		RateLimitRPS:    in.RateLimitRPS,
+		UpdatedBy:       in.ActorUserID,
 	})
 	if err != nil {
 		return nil, mapConnectorError(err)
@@ -185,6 +187,10 @@ func (a *connectorStoreAdapter) UpdateConnector(ctx context.Context, namespace, 
 
 func (a *connectorStoreAdapter) DeleteConnector(ctx context.Context, namespace, slug string) error {
 	return mapConnectorError(a.store.DeleteConnector(ctx, namespace, slug))
+}
+
+func (a *connectorStoreAdapter) ReplaceDiscoveredTools(ctx context.Context, namespace, connectorID string, tools []connectors.DiscoveredTool) error {
+	return mapConnectorError(a.store.ReplaceDiscoveredTools(ctx, namespace, connectorID, tools))
 }
 
 func (a *connectorStoreAdapter) CreateConnectorBinding(ctx context.Context, in gateway.CreateConnectorBindingInput) (*gateway.ConnectorBindingRecord, error) {
@@ -326,24 +332,27 @@ func toGatewayConnectorRecord(c *connectors.Connector) *gateway.ConnectorRecord 
 		rateLimitRPS = &v
 	}
 	return &gateway.ConnectorRecord{
-		ID:           c.ID,
-		Namespace:    c.Namespace,
-		Slug:         c.Slug,
-		DisplayName:  c.DisplayName,
-		Description:  c.Description,
-		IconKey:      c.IconKey,
-		IconURL:      c.IconURL,
-		UpstreamURL:  c.UpstreamURL,
-		CredentialID: c.CredentialID,
-		CatalogSlug:  c.CatalogSlug,
-		Kind:         c.Kind,
-		Rules:        c.Rules,
-		AllowedTools: c.AllowedTools,
-		Enabled:      c.Enabled,
-		RateLimitRPS: rateLimitRPS,
-		CreatedBy:    c.CreatedBy,
-		UpdatedBy:    c.UpdatedBy,
-		CreatedAt:    c.CreatedAt,
-		UpdatedAt:    c.UpdatedAt,
+		ID:                c.ID,
+		Namespace:         c.Namespace,
+		Slug:              c.Slug,
+		DisplayName:       c.DisplayName,
+		Description:       c.Description,
+		IconKey:           c.IconKey,
+		IconURL:           c.IconURL,
+		UpstreamURL:       c.UpstreamURL,
+		CredentialID:      c.CredentialID,
+		CatalogSlug:       c.CatalogSlug,
+		Kind:              c.Kind,
+		ToolLoadingMode:   c.ToolLoadingMode,
+		ToolsCount:        c.ToolsCount,
+		ToolsDiscoveredAt: c.ToolsDiscoveredAt,
+		Rules:             c.Rules,
+		AllowedTools:      c.AllowedTools,
+		Enabled:           c.Enabled,
+		RateLimitRPS:      rateLimitRPS,
+		CreatedBy:         c.CreatedBy,
+		UpdatedBy:         c.UpdatedBy,
+		CreatedAt:         c.CreatedAt,
+		UpdatedAt:         c.UpdatedAt,
 	}
 }

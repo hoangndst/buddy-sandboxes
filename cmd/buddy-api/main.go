@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -495,9 +496,58 @@ func initPlatformMCP(addr string, database *store.Postgres, connectorStore *conn
 	if mcpURL == "" {
 		mcpURL = "http://buddy-api.buddy-sandboxes-system.svc:8082/mcp"
 	}
+	var toolDiscoverer gateway.PlatformMCPToolDiscoverer
+	if connectorStore != nil {
+		var inflightMu sync.Mutex
+		inflight := make(map[string]chan struct{})
+		toolDiscoverer = func(ctx context.Context, namespace, connectorID string) ([]connectors.DiscoveredTool, error) {
+			key := namespace + "\x00" + connectorID
+			inflightMu.Lock()
+			if ch, ok := inflight[key]; ok {
+				inflightMu.Unlock()
+				select {
+				case <-ch:
+					return nil, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			ch := make(chan struct{})
+			inflight[key] = ch
+			inflightMu.Unlock()
+			defer func() {
+				inflightMu.Lock()
+				delete(inflight, key)
+				inflightMu.Unlock()
+				close(ch)
+			}()
+
+			conn, err := connectorStore.GetConnectorByID(ctx, namespace, connectorID)
+			if err != nil {
+				return nil, err
+			}
+			var secret connectors.CredentialSecret
+			if strings.TrimSpace(conn.CredentialID) != "" {
+				secret, err = connectorStore.ResolveSecret(ctx, namespace, conn.CredentialID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			tools, err := connectors.DiscoverTools(ctx, *conn, secret, connectors.DiscoverOptions{})
+			if err != nil {
+				return nil, err
+			}
+			if pErr := connectorStore.ReplaceDiscoveredTools(ctx, namespace, connectorID, tools); pErr != nil {
+				return nil, pErr
+			}
+			return tools, nil
+		}
+	}
 	h := gateway.NewPlatformMCPHandler(gateway.PlatformMCPHandlerConfig{
-		Store:      database,
-		Connectors: connectorStore,
+		Store:          database,
+		Connectors:     connectorStore,
+		ToolCache:      connectorStore,
+		ToolDiscoverer: toolDiscoverer,
 	})
 	return addr, mcpURL, h
 }
