@@ -599,39 +599,117 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 	return updated, nil
 }
 
+// ErrAgentHasActiveTasks is returned when deleting an agent that still has active tasks.
+var ErrAgentHasActiveTasks = errors.New("agent has active tasks")
+
+// AgentWarmSandbox identifies an idle warm sandbox associated with an agent thread.
+type AgentWarmSandbox struct {
+	Namespace string
+	Name      string
+}
+
+// AgentDeleteResult describes the outcome of DeleteAgentWithResult.
+type AgentDeleteResult struct {
+	Status             string
+	Reason             string
+	SuspendedSchedules int
+	WarmSandboxes      []AgentWarmSandbox
+}
+
 // DeleteAgent soft-disables the agent if historic tasks reference it, or hard-deletes it otherwise.
 func (p *Postgres) DeleteAgent(ctx context.Context, id string) error {
+	_, err := p.DeleteAgentWithResult(ctx, id)
+	return err
+}
+
+// DeleteAgentWithResult checks for active tasks, suspends active schedules owned by the agent,
+// collects warm sandboxes for cleanup, and either soft-disables the agent (when historic tasks exist)
+// or hard-deletes it otherwise.
+func (p *Postgres) DeleteAgentWithResult(ctx context.Context, id string) (*AgentDeleteResult, error) {
 	tx, err := p.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return fmt.Errorf("begin agent delete: %w", err)
+		return nil, fmt.Errorf("begin agent delete: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var existingID string
 	if err := tx.QueryRow(ctx, `SELECT id FROM agents WHERE id = $1 FOR UPDATE`, id).Scan(&existingID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return nil, ErrNotFound
 		}
-		return fmt.Errorf("lock agent for delete: %w", err)
+		return nil, fmt.Errorf("lock agent for delete: %w", err)
+	}
+
+	var hasActive bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE agent_id = $1 AND status IN ('pending', 'running', 'waiting_for_input'))`, id).Scan(&hasActive); err != nil {
+		return nil, fmt.Errorf("check active agent tasks: %w", err)
+	}
+	if hasActive {
+		return nil, ErrAgentHasActiveTasks
+	}
+
+	tag, err := tx.Exec(ctx, `UPDATE agent_schedules SET suspended = true, updated_at = NOW() WHERE agent_id = $1 AND suspended = false`, id)
+	if err != nil {
+		return nil, fmt.Errorf("suspend agent schedules: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT namespace, warm_sandbox_name
+		FROM threads
+		WHERE agent_id = $1 AND warm_sandbox_name IS NOT NULL AND warm_sandbox_name <> ''
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("list agent warm sandboxes: %w", err)
+	}
+	var warmSandboxes []AgentWarmSandbox
+	for rows.Next() {
+		var s AgentWarmSandbox
+		if err := rows.Scan(&s.Namespace, &s.Name); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan agent warm sandbox: %w", err)
+		}
+		warmSandboxes = append(warmSandboxes, s)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate agent warm sandboxes: %w", err)
+	}
+	rows.Close()
+
+	if len(warmSandboxes) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE threads
+			SET warm_sandbox_name = NULL, warm_state = 'none', updated_at = NOW()
+			WHERE agent_id = $1 AND warm_sandbox_name IS NOT NULL AND warm_sandbox_name <> ''
+		`, id); err != nil {
+			return nil, fmt.Errorf("clear agent warm sandboxes: %w", err)
+		}
 	}
 
 	var referenced bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE agent_id = $1)`, id).Scan(&referenced); err != nil {
-		return fmt.Errorf("check agent task references: %w", err)
+		return nil, fmt.Errorf("check agent task references: %w", err)
 	}
 
+	res := &AgentDeleteResult{
+		SuspendedSchedules: int(tag.RowsAffected()),
+		WarmSandboxes:      warmSandboxes,
+	}
 	if referenced {
 		if _, err := tx.Exec(ctx, `UPDATE agents SET enabled = false, updated_at = NOW() WHERE id = $1`, id); err != nil {
-			return fmt.Errorf("soft-disable agent: %w", err)
+			return nil, fmt.Errorf("soft-disable agent: %w", err)
 		}
+		res.Status = "disabled"
+		res.Reason = "has_history"
 	} else {
 		if _, err := tx.Exec(ctx, `DELETE FROM agents WHERE id = $1`, id); err != nil {
-			return fmt.Errorf("hard-delete agent: %w", err)
+			return nil, fmt.Errorf("hard-delete agent: %w", err)
 		}
+		res.Status = "deleted"
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit agent delete: %w", err)
+		return nil, fmt.Errorf("commit agent delete: %w", err)
 	}
-	return nil
+	return res, nil
 }

@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -124,6 +125,44 @@ func TestDiskCachePutGetAndVerify(t *testing.T) {
 	}
 	if keyA == key || keyA == keyB {
 		t.Fatalf("expected distinct cache keys for different subpaths: root=%q a=%q b=%q", key, keyA, keyB)
+	}
+}
+
+func TestFetchFailureBackoffCache(t *testing.T) {
+	ResetFetchFailureCache()
+	t.Cleanup(ResetFetchFailureCache)
+
+	prevNow := fetchFailureNow
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	fetchFailureNow = func() time.Time { return now }
+	t.Cleanup(func() { fetchFailureNow = prevNow })
+
+	key := "repo/sha.tar.gz|" + strings.Repeat("a", 64)
+	if err := getRecentFetchFailure(key); err != nil {
+		t.Fatalf("expected empty cache, got %v", err)
+	}
+
+	recordFetchFailure(key, ErrDigestMismatch)
+	if err := getRecentFetchFailure(key); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("expected cached ErrDigestMismatch, got %v", err)
+	}
+
+	// Still cached right before expiry.
+	now = now.Add(DefaultFetchFailureBackoff - time.Second)
+	if err := getRecentFetchFailure(key); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("expected cached ErrDigestMismatch before expiry, got %v", err)
+	}
+
+	// Cleared after expiry.
+	now = now.Add(2 * time.Second)
+	if err := getRecentFetchFailure(key); err != nil {
+		t.Fatalf("expected expired cache entry to clear, got %v", err)
+	}
+
+	recordFetchFailure(key, ErrDigestMismatch)
+	clearFetchFailure(key)
+	if err := getRecentFetchFailure(key); err != nil {
+		t.Fatalf("expected manually cleared cache entry, got %v", err)
 	}
 }
 

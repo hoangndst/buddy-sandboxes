@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -18,7 +20,61 @@ const (
 	DefaultCacheDirEnv = "BUDDY_PLUGIN_CACHE_DIR"
 	// DefaultCacheDir is used when BUDDY_PLUGIN_CACHE_DIR is unset.
 	DefaultCacheDir = "/var/cache/buddy-plugins"
+	// DefaultFetchFailureBackoff controls how long a digest mismatch is cached in memory
+	// to avoid re-fetching the same broken archive on every task turn.
+	DefaultFetchFailureBackoff = 5 * time.Minute
 )
+
+type fetchFailureEntry struct {
+	err       error
+	expiresAt time.Time
+}
+
+var (
+	fetchFailureMu    sync.Mutex
+	fetchFailureCache = map[string]fetchFailureEntry{}
+	fetchFailureTTL   = DefaultFetchFailureBackoff
+	fetchFailureNow   = time.Now
+)
+
+// ResetFetchFailureCache clears the in-memory plugin fetch failure backoff cache.
+func ResetFetchFailureCache() {
+	fetchFailureMu.Lock()
+	defer fetchFailureMu.Unlock()
+	clear(fetchFailureCache)
+}
+
+func getRecentFetchFailure(key string) error {
+	fetchFailureMu.Lock()
+	defer fetchFailureMu.Unlock()
+	entry, ok := fetchFailureCache[key]
+	if !ok {
+		return nil
+	}
+	if !fetchFailureNow().Before(entry.expiresAt) {
+		delete(fetchFailureCache, key)
+		return nil
+	}
+	return entry.err
+}
+
+func recordFetchFailure(key string, err error) {
+	if err == nil || fetchFailureTTL <= 0 {
+		return
+	}
+	fetchFailureMu.Lock()
+	defer fetchFailureMu.Unlock()
+	fetchFailureCache[key] = fetchFailureEntry{
+		err:       err,
+		expiresAt: fetchFailureNow().Add(fetchFailureTTL),
+	}
+}
+
+func clearFetchFailure(key string) {
+	fetchFailureMu.Lock()
+	defer fetchFailureMu.Unlock()
+	delete(fetchFailureCache, key)
+}
 
 var (
 	// ErrArchiveTooLarge is returned when an archive exceeds the compressed size limit.
@@ -238,6 +294,12 @@ func ReadOrFetchVerifiedArchiveWithSubpath(
 		return nil, err
 	}
 
+	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	failureKey := key + "|" + expected
+	if recentErr := getRecentFetchFailure(failureKey); recentErr != nil {
+		return nil, recentErr
+	}
+
 	fetched, fetchErr := FetchAndRepackPluginArchiveWithSubpath(ctx, repoURL, commitSHA, subpath, fetchOpts)
 	if fetchErr != nil {
 		return nil, fetchErr
@@ -245,13 +307,16 @@ func ReadOrFetchVerifiedArchiveWithSubpath(
 	if int64(len(fetched)) > maxBytes {
 		return nil, ErrArchiveTooLarge
 	}
-	if expected := strings.ToLower(strings.TrimSpace(expectedSHA256)); expected != "" {
+	if expected != "" {
 		sum := sha256.Sum256(fetched)
 		actual := hex.EncodeToString(sum[:])
 		if !bytes.Equal([]byte(actual), []byte(expected)) {
-			return nil, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expected, actual)
+			mismatchErr := fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expected, actual)
+			recordFetchFailure(failureKey, mismatchErr)
+			return nil, mismatchErr
 		}
 	}
+	clearFetchFailure(failureKey)
 	if cache != nil {
 		_, _ = cache.Put(ctx, key, bytes.NewReader(fetched), maxBytes)
 	}
