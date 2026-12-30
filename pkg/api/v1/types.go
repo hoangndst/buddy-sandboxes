@@ -573,6 +573,8 @@ type AgentMemoryResponse struct {
 	WorkspaceName     string    `json:"workspaceName,omitempty"`
 	Key               string    `json:"key"`
 	Content           string    `json:"content"`
+	Summary           string    `json:"summary,omitempty"`
+	Pinned            bool      `json:"pinned"`
 	SourceTaskID      string    `json:"sourceTaskId,omitempty"`
 	SourceExecutionID string    `json:"sourceExecutionId,omitempty"`
 	CreatedAt         time.Time `json:"createdAt"`
@@ -589,6 +591,8 @@ type PutAgentMemoryRequest struct {
 	WorkspaceName string `json:"workspaceName,omitempty"`
 	Key           string `json:"key"`
 	Content       string `json:"content"`
+	Summary       string `json:"summary,omitempty"`
+	Pinned        *bool  `json:"pinned,omitempty"`
 }
 
 // ExecutionResponse represents the API response for an execution attempt.

@@ -77,7 +77,7 @@ func TestPostgresAgentMemoriesTenantIsolationAndScratchConcurrency(t *testing.T)
 	if err != nil {
 		t.Fatalf("ListAgentMemories team-a: %v", err)
 	}
-	if len(memsA) != 1 || !utf8.ValidString(memsA[0].Content) || len(memsA[0].Content) > maxAgentMemoryContentBytes {
+	if len(memsA) != 1 || !utf8.ValidString(memsA[0].Content) || len(memsA[0].Content) > MaxAgentMemoryTopicBytes {
 		t.Fatalf("unexpected team-a memories: %+v", memsA)
 	}
 

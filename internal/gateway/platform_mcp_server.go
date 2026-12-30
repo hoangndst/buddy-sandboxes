@@ -118,6 +118,7 @@ type PlatformMCPHandlerConfig struct {
 	Connectors      PlatformMCPConnectorReader
 	ConnectorCaller PlatformMCPConnectorCaller
 	ScheduleWriter  PlatformMCPScheduleWriter
+	MemoryStore     PlatformMCPMemoryStore
 	ToolCache       PlatformMCPToolCache
 	ToolDiscoverer  PlatformMCPToolDiscoverer
 	HTTPClient      *http.Client
@@ -130,6 +131,7 @@ type PlatformMCPHandler struct {
 	connectors      PlatformMCPConnectorReader
 	connectorCaller PlatformMCPConnectorCaller
 	scheduleWriter  PlatformMCPScheduleWriter
+	memoryStore     PlatformMCPMemoryStore
 	toolCache       PlatformMCPToolCache
 	toolDiscoverer  PlatformMCPToolDiscoverer
 	httpClient      *http.Client
@@ -172,11 +174,18 @@ func NewPlatformMCPHandler(cfg PlatformMCPHandlerConfig) *PlatformMCPHandler {
 			toolCache = tc
 		}
 	}
+	memStore := cfg.MemoryStore
+	if memStore == nil && cfg.Store != nil {
+		if ms, ok := cfg.Store.(PlatformMCPMemoryStore); ok {
+			memStore = ms
+		}
+	}
 	return &PlatformMCPHandler{
 		store:           cfg.Store,
 		connectors:      cfg.Connectors,
 		connectorCaller: caller,
 		scheduleWriter:  schedWriter,
+		memoryStore:     memStore,
 		toolCache:       toolCache,
 		toolDiscoverer:  cfg.ToolDiscoverer,
 		httpClient:      &httpClient,

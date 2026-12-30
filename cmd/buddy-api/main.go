@@ -560,6 +560,7 @@ func initPlatformMCP(addr string, database *store.Postgres, connectorStore *conn
 	}
 	h := gateway.NewPlatformMCPHandler(gateway.PlatformMCPHandlerConfig{
 		Store:          database,
+		MemoryStore:    database,
 		Connectors:     connectorStore,
 		ToolCache:      connectorStore,
 		ToolDiscoverer: toolDiscoverer,

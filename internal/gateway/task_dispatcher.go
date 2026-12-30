@@ -680,27 +680,34 @@ func (d *TaskDispatcher) issuePlatformMCPCapabilityForSandbox(
 		store.PlatformMCPScopeConnectorsRead,
 		store.PlatformMCPScopeSchedulesRead,
 	}
+	if strings.TrimSpace(agentID) != "" {
+		scopes = append(scopes, store.PlatformMCPScopeMemoriesRead)
+	}
 	maxMutations := 0
-	// Grant schedule write tools only to interactive agent-scoped runs (never to
-	// schedule-triggered runs, to prevent recursive self-scheduling loops).
+	maxMemoryMutations := 0
+	// Grant schedule and memory write tools only to interactive agent-scoped runs (never to
+	// schedule-triggered runs, to prevent recursive self-scheduling or unattended memory rewrites).
 	if parentScheduleID == "" && strings.TrimSpace(agentID) != "" {
-		scopes = append(scopes, store.PlatformMCPScopeSchedulesWrite)
+		scopes = append(scopes, store.PlatformMCPScopeSchedulesWrite, store.PlatformMCPScopeMemoriesWrite)
 		maxMutations = 10
+		maxMemoryMutations = 25
 	}
 
 	rawToken, capRow, err := ps.IssuePlatformMCPCapability(ctx, store.IssuePlatformMCPCapabilityInput{
-		Namespace:        task.Namespace,
-		UserID:           userID,
-		ExecutionID:      exec.ID,
-		TaskID:           task.ID,
-		AgentID:          agentID,
-		ThreadID:         threadID,
-		ParentScheduleID: parentScheduleID,
-		SandboxName:      sbx.Name,
-		CreationID:       creationID,
-		Scopes:           scopes,
-		MaxMutations:     maxMutations,
-		ExpiresAt:        executionConnectorExpiry(*plan),
+		Namespace:          task.Namespace,
+		UserID:             userID,
+		ExecutionID:        exec.ID,
+		TaskID:             task.ID,
+		AgentID:            agentID,
+		ThreadID:           threadID,
+		WorkspaceName:      task.WorkspaceName,
+		ParentScheduleID:   parentScheduleID,
+		SandboxName:        sbx.Name,
+		CreationID:         creationID,
+		Scopes:             scopes,
+		MaxMutations:       maxMutations,
+		MaxMemoryMutations: maxMemoryMutations,
+		ExpiresAt:          executionConnectorExpiry(*plan),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("issue platform mcp capability: %w", err)
@@ -2789,7 +2796,8 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 		return result, false, nil
 	}
 
-	if memStore, ok := d.store.(AgentMemoryStore); ok && profile != nil && profile.ID != "" && len(resSpec.ProposedMemories) > 0 {
+	isScheduled := task.ScheduleID != nil && strings.TrimSpace(*task.ScheduleID) != ""
+	if memStore, ok := d.store.(AgentMemoryStore); ok && !isScheduled && profile != nil && profile.ID != "" && len(resSpec.ProposedMemories) > 0 {
 		inputs := make([]store.AgentMemoryInput, 0, len(resSpec.ProposedMemories))
 		for _, pm := range resSpec.ProposedMemories {
 			inputs = append(inputs, store.AgentMemoryInput{
@@ -2797,7 +2805,9 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 				Content: pm.Content,
 			})
 		}
-		_ = memStore.UpsertAgentMemories(ctx, profile.ID, task.Namespace, task.WorkspaceName, task.ID, execID, inputs)
+		if err := memStore.UpsertAgentMemories(ctx, profile.ID, task.Namespace, task.WorkspaceName, task.ID, execID, inputs); err != nil {
+			slog.Warn("failed to upsert proposed agent memories", "agentId", profile.ID, "taskId", task.ID, "err", err)
+		}
 	}
 
 	return result, true, nil
@@ -2811,17 +2821,51 @@ func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *ag
 	if !ok {
 		return
 	}
-	memories, err := memStore.ListAgentMemories(ctx, agentID, namespace, workspaceName, 50)
+	memories, err := memStore.ListAgentMemories(ctx, agentID, namespace, workspaceName, store.DefaultAgentMemoryIndexLimit)
 	if err != nil || len(memories) == 0 {
 		return
 	}
+	// Only pinned memories enter effectiveSystemPrompt / SessionFingerprint.
+	// Unpinned topic memories are appended post-PlanWithExecution inside deliverTaskInputs.
+	seen := make(map[string]bool, len(memories))
 	agent.Memories = make([]agents.ProposedMemory, 0, len(memories))
 	for _, m := range memories {
+		if !m.Pinned || seen[m.Key] {
+			continue
+		}
+		seen[m.Key] = true
 		agent.Memories = append(agent.Memories, agents.ProposedMemory{
 			Key:     m.Key,
 			Content: m.Content,
 		})
 	}
+}
+
+func (d *TaskDispatcher) loadTopicMemoriesForDelivery(ctx context.Context, agentID, namespace, workspaceName string) []store.AgentMemory {
+	if strings.TrimSpace(agentID) == "" {
+		return nil
+	}
+	memStore, ok := d.store.(AgentMemoryStore)
+	if !ok {
+		return nil
+	}
+	memories, err := memStore.ListAgentMemories(ctx, agentID, namespace, workspaceName, store.DefaultAgentMemoryIndexLimit)
+	if err != nil || len(memories) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(memories))
+	topics := make([]store.AgentMemory, 0, len(memories))
+	for _, m := range memories {
+		if seen[m.Key] {
+			continue
+		}
+		seen[m.Key] = true
+		if m.Pinned {
+			continue
+		}
+		topics = append(topics, m)
+	}
+	return topics
 }
 
 func (d *TaskDispatcher) loadThreadHistoryForPlan(ctx context.Context, agent *agents.Agent, task *store.Task) {
@@ -3166,9 +3210,10 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 	var connectorsEntries []ConnectorIndexEntry
 	var boundCatalogSlugs []string
 	var taskMeta struct {
-		TaskID      string            `json:"task_id"`
-		ThreadID    string            `json:"thread_id"`
-		ProviderEnv map[string]string `json:"provider_env"`
+		TaskID        string            `json:"task_id"`
+		ThreadID      string            `json:"thread_id"`
+		WorkspaceName string            `json:"workspace_name"`
+		ProviderEnv   map[string]string `json:"provider_env"`
 	}
 	if len(plan.TaskJSON) > 0 {
 		if uErr := json.Unmarshal(plan.TaskJSON, &taskMeta); uErr != nil {
@@ -3283,17 +3328,24 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 	var caps PlatformMCPCapabilities
 	if strings.TrimSpace(taskMeta.ProviderEnv["BUDDY_PLATFORM_MCP_URL"]) != "" &&
 		strings.TrimSpace(taskMeta.ProviderEnv["BUDDY_PLATFORM_MCP_TOKEN"]) != "" {
+		hasAgent := strings.TrimSpace(plan.AgentID) != ""
 		caps = PlatformMCPCapabilities{
 			HasConnectorsRead: true,
 			HasCallConnector:  true,
 			HasSearchTools:    true,
 			HasCallTool:       true,
 			HasScheduleRead:   true,
-			HasScheduleWrite:  !isScheduled && strings.TrimSpace(plan.AgentID) != "",
+			HasScheduleWrite:  !isScheduled && hasAgent,
+			HasMemoriesRead:   hasAgent,
+			HasMemoriesWrite:  !isScheduled && hasAgent,
 		}
 	}
-	// Append <buddy_connectors> after agents.PlanWithExecution so SessionFingerprint stays invariant.
+	// Append <buddy_connectors> and unpinned <buddy_memories> topic index after
+	// agents.PlanWithExecution so SessionFingerprint stays invariant.
+	topicMemories := d.loadTopicMemoriesForDelivery(writeCtx, plan.AgentID, namespace, taskMeta.WorkspaceName)
 	systemPromptText := AppendBuddyConnectorsIndexWithCaps(plan.SystemPromptText, connectorsEntries, caps)
+	systemPromptText = AppendBuddyMemoriesIndexWithCaps(systemPromptText, topicMemories, caps)
+	memoryFileText := AppendBuddyMemoriesIndexWithCaps(plan.MemoryText, topicMemories, caps)
 
 	inputs := []controlFileInput{
 		{path: agents.DefaultTaskFile, data: plan.TaskJSON, label: "task specification", require: true},
@@ -3302,7 +3354,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 		{path: "/run/buddy/skills/manifest.json", data: manifestJSON, label: "skills manifest", require: true},
 		{path: "/run/buddy/connectors.json", data: connectorsJSON, label: "connectors index", require: true},
 		{path: agents.DefaultSystemPromptFile, require: true, data: systemPromptText, label: "system prompt file"},
-		{path: agents.DefaultMemoryFile, data: plan.MemoryText, label: "memory file"},
+		{path: agents.DefaultMemoryFile, require: true, data: memoryFileText, label: "memory file"},
 	}
 	if res, err := d.deliverControlFiles(writeCtx, runner, inputs); err != nil {
 		return res, err

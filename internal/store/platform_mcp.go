@@ -23,6 +23,8 @@ const (
 	PlatformMCPScopeConnectorsRead = "connectors:read"
 	PlatformMCPScopeSchedulesRead  = "schedules:read"
 	PlatformMCPScopeSchedulesWrite = "schedules:write"
+	PlatformMCPScopeMemoriesRead   = "memories:read"
+	PlatformMCPScopeMemoriesWrite  = "memories:write"
 
 	// PlatformMCP capability lifecycle states.
 	PlatformMCPStatePending = "pending"
@@ -44,26 +46,29 @@ var ErrPlatformMCPUnauthorized = errors.New("platform mcp unauthorized")
 
 // PlatformMCPCapability represents an issued internal Platform MCP capability token row.
 type PlatformMCPCapability struct {
-	ID               string     `json:"id"`
-	TokenHash        []byte     `json:"-"`
-	Namespace        string     `json:"namespace"`
-	UserID           string     `json:"userId"`
-	ExecutionID      string     `json:"executionId"`
-	TaskID           string     `json:"taskId"`
-	AgentID          string     `json:"agentId,omitempty"`
-	ThreadID         string     `json:"threadId,omitempty"`
-	ParentScheduleID string     `json:"parentScheduleId,omitempty"`
-	SandboxName      string     `json:"sandboxName"`
-	CreationID       string     `json:"creationId"`
-	SandboxUID       string     `json:"sandboxUid,omitempty"`
-	Scopes           []string   `json:"scopes"`
-	MutationCount    int        `json:"mutationCount"`
-	MaxMutations     int        `json:"maxMutations"`
-	State            string     `json:"state"`
-	ExpiresAt        time.Time  `json:"expiresAt"`
-	RevokedAt        *time.Time `json:"revokedAt,omitempty"`
-	CreatedAt        time.Time  `json:"createdAt"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
+	ID                  string     `json:"id"`
+	TokenHash           []byte     `json:"-"`
+	Namespace           string     `json:"namespace"`
+	UserID              string     `json:"userId"`
+	ExecutionID         string     `json:"executionId"`
+	TaskID              string     `json:"taskId"`
+	AgentID             string     `json:"agentId,omitempty"`
+	ThreadID            string     `json:"threadId,omitempty"`
+	WorkspaceName       string     `json:"workspaceName,omitempty"`
+	ParentScheduleID    string     `json:"parentScheduleId,omitempty"`
+	SandboxName         string     `json:"sandboxName"`
+	CreationID          string     `json:"creationId"`
+	SandboxUID          string     `json:"sandboxUid,omitempty"`
+	Scopes              []string   `json:"scopes"`
+	MutationCount       int        `json:"mutationCount"`
+	MaxMutations        int        `json:"maxMutations"`
+	MemoryMutationCount int        `json:"memoryMutationCount"`
+	MaxMemoryMutations  int        `json:"maxMemoryMutations"`
+	State               string     `json:"state"`
+	ExpiresAt           time.Time  `json:"expiresAt"`
+	RevokedAt           *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt           time.Time  `json:"createdAt"`
+	UpdatedAt           time.Time  `json:"updatedAt"`
 }
 
 // HasScope reports whether the capability includes the requested scope.
@@ -76,18 +81,20 @@ func (c *PlatformMCPCapability) HasScope(scope string) bool {
 
 // IssuePlatformMCPCapabilityInput specifies parameters for issuing a capability token.
 type IssuePlatformMCPCapabilityInput struct {
-	Namespace        string
-	UserID           string
-	ExecutionID      string
-	TaskID           string
-	AgentID          string
-	ThreadID         string
-	ParentScheduleID string
-	SandboxName      string
-	CreationID       string
-	Scopes           []string
-	MaxMutations     int
-	ExpiresAt        time.Time
+	Namespace          string
+	UserID             string
+	ExecutionID        string
+	TaskID             string
+	AgentID            string
+	ThreadID           string
+	WorkspaceName      string
+	ParentScheduleID   string
+	SandboxName        string
+	CreationID         string
+	Scopes             []string
+	MaxMutations       int
+	MaxMemoryMutations int
+	ExpiresAt          time.Time
 }
 
 // PlatformMCPAuditEvent represents a single append-only audit log entry.
@@ -152,7 +159,8 @@ func generatePlatformMCPID(prefix string) string {
 const platformMCPCapabilityColumns = `
 	id, token_hash, namespace, user_id, execution_id, task_id,
 	agent_id, thread_id, parent_schedule_id, sandbox_name, creation_id, sandbox_uid,
-	scopes, mutation_count, max_mutations, state, expires_at, revoked_at, created_at, updated_at
+	scopes, mutation_count, max_mutations, memory_mutation_count, max_memory_mutations,
+	workspace_name, state, expires_at, revoked_at, created_at, updated_at
 `
 
 func scanPlatformMCPCapability(row pgx.Row) (*PlatformMCPCapability, error) {
@@ -160,7 +168,8 @@ func scanPlatformMCPCapability(row pgx.Row) (*PlatformMCPCapability, error) {
 	if err := row.Scan(
 		&c.ID, &c.TokenHash, &c.Namespace, &c.UserID, &c.ExecutionID, &c.TaskID,
 		&c.AgentID, &c.ThreadID, &c.ParentScheduleID, &c.SandboxName, &c.CreationID, &c.SandboxUID,
-		&c.Scopes, &c.MutationCount, &c.MaxMutations, &c.State, &c.ExpiresAt, &c.RevokedAt, &c.CreatedAt, &c.UpdatedAt,
+		&c.Scopes, &c.MutationCount, &c.MaxMutations, &c.MemoryMutationCount, &c.MaxMemoryMutations,
+		&c.WorkspaceName, &c.State, &c.ExpiresAt, &c.RevokedAt, &c.CreatedAt, &c.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -184,8 +193,8 @@ func (p *Postgres) IssuePlatformMCPCapability(ctx context.Context, in IssuePlatf
 	if in.ExpiresAt.IsZero() {
 		return "", nil, fmt.Errorf("%w: expiresAt is required", ErrInvalidInput)
 	}
-	if in.MaxMutations < 0 {
-		return "", nil, fmt.Errorf("%w: maxMutations must be non-negative", ErrInvalidInput)
+	if in.MaxMutations < 0 || in.MaxMemoryMutations < 0 {
+		return "", nil, fmt.Errorf("%w: maxMutations and maxMemoryMutations must be non-negative", ErrInvalidInput)
 	}
 	scopes := make([]string, 0, len(in.Scopes))
 	for _, s := range in.Scopes {
@@ -205,16 +214,19 @@ func (p *Postgres) IssuePlatformMCPCapability(ctx context.Context, in IssuePlatf
 		INSERT INTO platform_mcp_capabilities (
 			id, token_hash, namespace, user_id, execution_id, task_id,
 			agent_id, thread_id, parent_schedule_id, sandbox_name, creation_id, sandbox_uid,
-			scopes, mutation_count, max_mutations, state, expires_at, created_at, updated_at
+			scopes, mutation_count, max_mutations, memory_mutation_count, max_memory_mutations,
+			workspace_name, state, expires_at, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8, $9, $10, $11, '',
-			$12, 0, $13, 'pending', $14, NOW(), NOW()
+			$12, 0, $13, 0, $14,
+			$15, 'pending', $16, NOW(), NOW()
 		)
 		RETURNING `+platformMCPCapabilityColumns,
 		id, tokenHash, ns, userID, execID, taskID,
 		strings.TrimSpace(in.AgentID), strings.TrimSpace(in.ThreadID), strings.TrimSpace(in.ParentScheduleID),
-		sbxName, creationID, scopes, in.MaxMutations, in.ExpiresAt.UTC(),
+		sbxName, creationID, scopes, in.MaxMutations, in.MaxMemoryMutations,
+		strings.TrimSpace(in.WorkspaceName), in.ExpiresAt.UTC(),
 	)
 	capRow, err := scanPlatformMCPCapability(row)
 	if err != nil {
@@ -462,6 +474,26 @@ func (p *Postgres) ConsumePlatformMCPMutation(ctx context.Context, capID string)
 	`, strings.TrimSpace(capID))
 	if err != nil {
 		return fmt.Errorf("consume platform mcp mutation: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrPlatformMCPMutationLimit
+	}
+	return nil
+}
+
+// ConsumePlatformMCPMemoryMutation atomically increments memory_mutation_count for an active capability.
+// Fails closed when max_memory_mutations <= 0 or the budget is exhausted.
+func (p *Postgres) ConsumePlatformMCPMemoryMutation(ctx context.Context, capID string) error {
+	tag, err := p.Pool.Exec(ctx, `
+		UPDATE platform_mcp_capabilities
+		SET memory_mutation_count = memory_mutation_count + 1, updated_at = NOW()
+		WHERE id = $1
+		  AND state = 'active'
+		  AND max_memory_mutations > 0
+		  AND memory_mutation_count < max_memory_mutations
+	`, strings.TrimSpace(capID))
+	if err != nil {
+		return fmt.Errorf("consume platform mcp memory mutation: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrPlatformMCPMutationLimit
