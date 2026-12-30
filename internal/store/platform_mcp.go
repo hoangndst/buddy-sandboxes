@@ -156,12 +156,17 @@ func generatePlatformMCPID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
-const platformMCPCapabilityColumns = `
-	id, token_hash, namespace, user_id, execution_id, task_id,
-	agent_id, thread_id, parent_schedule_id, sandbox_name, creation_id, sandbox_uid,
-	scopes, mutation_count, max_mutations, memory_mutation_count, max_memory_mutations,
-	workspace_name, state, expires_at, revoked_at, created_at, updated_at
-`
+var platformMCPCapabilityColumnList = []string{
+	"id", "token_hash", "namespace", "user_id", "execution_id", "task_id",
+	"agent_id", "thread_id", "parent_schedule_id", "sandbox_name", "creation_id", "sandbox_uid",
+	"scopes", "mutation_count", "max_mutations", "memory_mutation_count", "max_memory_mutations",
+	"workspace_name", "state", "expires_at", "revoked_at", "created_at", "updated_at",
+}
+
+var (
+	platformMCPCapabilityColumns        = strings.Join(platformMCPCapabilityColumnList, ", ")
+	platformMCPCapabilityColumnsAliased = "c." + strings.Join(platformMCPCapabilityColumnList, ", c.")
+)
 
 func scanPlatformMCPCapability(row pgx.Row) (*PlatformMCPCapability, error) {
 	var c PlatformMCPCapability
@@ -270,11 +275,7 @@ func (p *Postgres) VerifyPlatformMCPCapability(ctx context.Context, rawToken str
 	}
 	tokenHash := HashPlatformMCPToken(rawToken)
 	row := p.Pool.QueryRow(ctx, `
-		SELECT
-			c.id, c.token_hash, c.namespace, c.user_id, c.execution_id, c.task_id,
-			c.agent_id, c.thread_id, c.parent_schedule_id, c.sandbox_name, c.creation_id, c.sandbox_uid,
-			c.scopes, c.mutation_count, c.max_mutations, c.memory_mutation_count, c.max_memory_mutations,
-			c.workspace_name, c.state, c.expires_at, c.revoked_at, c.created_at, c.updated_at
+		SELECT `+platformMCPCapabilityColumnsAliased+`
 		FROM platform_mcp_capabilities c
 		JOIN users u ON u.id = c.user_id
 		WHERE c.token_hash = $1
