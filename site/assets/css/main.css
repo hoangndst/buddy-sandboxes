@@ -1308,3 +1308,12 @@ a:hover {
     padding-bottom: 1.5rem;
   }
 }
+
+/* Standalone pages */
+
+.page-container {
+  max-width: 46rem;
+  padding-block: 2.5rem 5rem;
+  min-height: calc(100vh - var(--header-h) - 8rem);
+  overflow-wrap: break-word;
+}
