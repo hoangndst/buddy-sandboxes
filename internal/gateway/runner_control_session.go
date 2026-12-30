@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
+	"errors"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+const runnerControlCacheTTL = 15 * time.Minute
 
 type staticRunnerRef struct {
 	namespace string
@@ -27,14 +31,31 @@ func (r *staticRunnerRef) Release(context.Context, int, int, bool) error {
 }
 
 type runnerControlEndpoint struct {
-	baseURL string
-	token   string
-	podUID  string
+	baseURL   string
+	token     string
+	podUID    string
+	expiresAt time.Time
 }
 
 type runnerControlCache struct {
 	mu      sync.RWMutex
 	entries map[string]runnerControlEndpoint
+	locks   map[string]*sync.Mutex
+}
+
+func (c *runnerControlCache) lockKey(key string) func() {
+	c.mu.Lock()
+	if c.locks == nil {
+		c.locks = make(map[string]*sync.Mutex)
+	}
+	km, ok := c.locks[key]
+	if !ok {
+		km = &sync.Mutex{}
+		c.locks[key] = km
+	}
+	c.mu.Unlock()
+	km.Lock()
+	return km.Unlock
 }
 
 func (c *runnerControlCache) get(key, podUID string) (runnerControlEndpoint, bool) {
@@ -44,17 +65,25 @@ func (c *runnerControlCache) get(key, podUID string) (runnerControlEndpoint, boo
 		return runnerControlEndpoint{}, false
 	}
 	ep, ok := c.entries[key]
-	if !ok || (podUID != "" && ep.podUID != podUID) {
+	if !ok || (podUID != "" && ep.podUID != podUID) || time.Now().After(ep.expiresAt) {
 		return runnerControlEndpoint{}, false
 	}
 	return ep, true
 }
 
 func (c *runnerControlCache) set(key string, ep runnerControlEndpoint) {
+	now := time.Now()
+	ep.expiresAt = now.Add(runnerControlCacheTTL)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[string]runnerControlEndpoint)
+	}
+	for k, v := range c.entries {
+		if now.After(v.expiresAt) {
+			delete(c.entries, k)
+			delete(c.locks, k)
+		}
 	}
 	c.entries[key] = ep
 }
@@ -82,7 +111,7 @@ func (d *TaskDispatcher) streamHarnessNoInput(
 ) (int, error) {
 	if ep, ok := d.ensureRunnerControl(ctx, runner); ok {
 		code, err := d.getRunnerControlClient().ExecStream(ctx, ep.baseURL, ep.token, cmd, "", nil, stdout, stderr)
-		if err == nil || ctx.Err() != nil {
+		if err == nil || ctx.Err() != nil || !errors.Is(err, errRunnerExecNotStarted) {
 			return code, err
 		}
 		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
@@ -113,12 +142,18 @@ func (d *TaskDispatcher) ensureRunnerControl(ctx context.Context, runner RunnerI
 		return ep, true
 	}
 
+	unlock := d.controlCache.lockKey(key)
+	defer unlock()
+	if ep, ok := d.controlCache.get(key, podUID); ok {
+		return ep, true
+	}
+
 	rawToken := make([]byte, 32)
 	if _, err := rand.Read(rawToken); err != nil {
 		return runnerControlEndpoint{}, false
 	}
 	token := hex.EncodeToString(rawToken)
-	baseURL := fmt.Sprintf("http://%s:%d", pod.Status.PodIP, DefaultRunnerControlPort)
+	baseURL := "http://" + net.JoinHostPort(strings.TrimSpace(pod.Status.PodIP), strconv.Itoa(DefaultRunnerControlPort))
 
 	bootCtx, bootCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer bootCancel()

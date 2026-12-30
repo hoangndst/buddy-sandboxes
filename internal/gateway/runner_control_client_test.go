@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,9 +35,11 @@ func TestRunnerControlClient(t *testing.T) {
 			_, _ = w.Write([]byte(`{"stopped":true}`))
 		case "/v1/exec":
 			w.Header().Set("Content-Type", "application/x-ndjson")
+			hi := base64.StdEncoding.EncodeToString([]byte("hi"))
+			note := base64.StdEncoding.EncodeToString([]byte("note"))
 			_, _ = w.Write([]byte(
-				`{"type":"stdout","data":"hi"}` + "\n" +
-					`{"type":"stderr","data":"note"}` + "\n" +
+				`{"type":"stdout","data":"` + hi + `"}` + "\n" +
+					`{"type":"stderr","data":"` + note + `"}` + "\n" +
 					`{"type":"exit","code":0}` + "\n",
 			))
 		default:
@@ -76,5 +80,24 @@ func TestRunnerControlClient(t *testing.T) {
 
 	if err := client.Stop(ctx, srv.URL, "wrong", "harness-1"); err == nil {
 		t.Fatalf("expected error on unauthorized request")
+	}
+
+	if _, err := client.ExecStream(ctx, srv.URL, "wrong", []string{"echo", "hi"}, "/workspace", nil, &stdout, &stderr); !errors.Is(err, errRunnerExecNotStarted) {
+		t.Fatalf("expected errRunnerExecNotStarted on HTTP 401, got %v", err)
+	}
+
+	dropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		chunk := base64.StdEncoding.EncodeToString([]byte("partial"))
+		_, _ = w.Write([]byte(`{"type":"stdout","data":"` + chunk + `"}` + "\n"))
+	}))
+	t.Cleanup(dropSrv.Close)
+
+	var partial bytes.Buffer
+	if _, err := client.ExecStream(ctx, dropSrv.URL, token, []string{"echo", "hi"}, "/workspace", nil, &partial, nil); err == nil || errors.Is(err, errRunnerExecNotStarted) {
+		t.Fatalf("expected started stream error (not errRunnerExecNotStarted), got %v", err)
+	}
+	if partial.String() != "partial" {
+		t.Fatalf("expected partial stdout before disconnect, got %q", partial.String())
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -88,7 +89,7 @@ type controlExecRequest struct {
 
 type controlExecEvent struct {
 	Type string `json:"type"`
-	Data string `json:"data,omitempty"`
+	Data []byte `json:"data,omitempty"`
 	Code int    `json:"code,omitempty"`
 	Err  string `json:"err,omitempty"`
 }
@@ -246,7 +247,9 @@ func handleControlExec(w http.ResponseWriter, r *http.Request) {
 		for {
 			n, readErr := src.Read(buf)
 			if n > 0 {
-				emit(controlExecEvent{Type: stream, Data: string(buf[:n])})
+				chunk := make([]byte, n)
+				copy(chunk, buf[:n])
+				emit(controlExecEvent{Type: stream, Data: chunk})
 			}
 			if readErr != nil {
 				return
@@ -286,13 +289,17 @@ func handleControlStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := runStop([]string{sid}); err != nil {
-		writeControlJSON(w, http.StatusOK, map[string]any{"stopped": false, "error": err.Error()})
+		writeControlJSON(w, http.StatusInternalServerError, map[string]any{"stopped": false, "error": err.Error()})
 		return
 	}
 	writeControlJSON(w, http.StatusOK, map[string]any{"stopped": true})
 }
 
 func runControlToken(stdin io.Reader) error {
+	return runControlTokenToSocket(stdin, controlTokenSocket)
+}
+
+func runControlTokenToSocket(stdin io.Reader, socketPath string) error {
 	raw, err := io.ReadAll(io.LimitReader(stdin, 4096))
 	if err != nil {
 		return fmt.Errorf("read control token: %w", err)
@@ -301,7 +308,7 @@ func runControlToken(stdin io.Reader) error {
 	if len(token) < minControlTokenLen {
 		return fmt.Errorf("control token must be at least %d bytes", minControlTokenLen)
 	}
-	conn, err := net.DialTimeout("unix", controlTokenSocket, 3*time.Second)
+	conn, err := net.DialTimeout("unix", socketPath, 3*time.Second)
 	if err != nil {
 		return fmt.Errorf("dial control token socket: %w", err)
 	}
@@ -310,26 +317,39 @@ func runControlToken(stdin io.Reader) error {
 	if _, err := io.WriteString(conn, token+"\n"); err != nil {
 		return fmt.Errorf("send control token: %w", err)
 	}
-	reply := make([]byte, 16)
-	n, _ := conn.Read(reply)
-	if strings.TrimSpace(string(reply[:n])) != "ok" {
+	if uc, ok := conn.(*net.UnixConn); ok {
+		_ = uc.CloseWrite()
+	}
+	reply, err := bufio.NewReader(io.LimitReader(conn, 64)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read control token reply: %w", err)
+	}
+	if strings.TrimSpace(reply) != "ok" {
 		return fmt.Errorf("control server rejected token")
 	}
 	return nil
 }
 
 func startControlTokenSocket(store *controlTokenStore) func() {
-	if err := os.MkdirAll(socketDir, 0o700); err != nil {
+	return startControlTokenSocketAt(controlTokenSocket, store)
+}
+
+func startControlTokenSocketAt(socketPath string, store *controlTokenStore) func() {
+	dir := socketDir
+	if idx := strings.LastIndex(socketPath, "/"); idx > 0 {
+		dir = socketPath[:idx]
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "Control socket dir error: %v\n", err)
 		return func() {}
 	}
-	_ = os.Remove(controlTokenSocket)
-	ln, err := net.Listen("unix", controlTokenSocket)
+	_ = os.Remove(socketPath)
+	ln, err := net.Listen("unix", socketPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Control socket listen error: %v\n", err)
 		return func() {}
 	}
-	_ = os.Chmod(controlTokenSocket, 0o600)
+	_ = os.Chmod(socketPath, 0o600)
 	go func() {
 		for {
 			conn, acceptErr := ln.Accept()
@@ -341,19 +361,19 @@ func startControlTokenSocket(store *controlTokenStore) func() {
 	}()
 	return func() {
 		_ = ln.Close()
-		_ = os.Remove(controlTokenSocket)
+		_ = os.Remove(socketPath)
 	}
 }
 
 func handleControlTokenConn(conn net.Conn, store *controlTokenStore) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	raw, err := io.ReadAll(io.LimitReader(conn, 4096))
-	if err != nil {
+	line, err := bufio.NewReader(io.LimitReader(conn, 4096)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
 		_, _ = io.WriteString(conn, "err\n")
 		return
 	}
-	if err := store.Set(string(raw)); err != nil {
+	if err := store.Set(line); err != nil {
 		_, _ = io.WriteString(conn, "err\n")
 		return
 	}

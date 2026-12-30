@@ -26,9 +26,12 @@ type RunnerControlFile struct {
 	Mode    string `json:"mode,omitempty"`
 }
 
+// errRunnerExecNotStarted marks ExecStream failures that happened before the remote command started.
+var errRunnerExecNotStarted = errors.New("runner exec not started")
+
 type runnerControlExecEvent struct {
 	Type string `json:"type"`
-	Data string `json:"data,omitempty"`
+	Data []byte `json:"data,omitempty"`
 	Code int    `json:"code,omitempty"`
 	Err  string `json:"err,omitempty"`
 }
@@ -129,12 +132,12 @@ func (c *RunnerControlClient) ExecStream(
 		"stdin":   stdin,
 	})
 	if err != nil {
-		return 1, fmt.Errorf("marshal exec request: %w", err)
+		return 1, fmt.Errorf("%w: marshal exec request: %w", errRunnerExecNotStarted, err)
 	}
 	url := strings.TrimRight(baseURL, "/") + "/v1/exec"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
-		return 1, err
+		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
@@ -142,12 +145,13 @@ func (c *RunnerControlClient) ExecStream(
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 1, err
+		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 1, fmt.Errorf("runner control /v1/exec returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return 1, fmt.Errorf("%w: runner control /v1/exec returned HTTP %d: %s",
+			errRunnerExecNotStarted, resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -159,12 +163,12 @@ func (c *RunnerControlClient) ExecStream(
 		}
 		switch ev.Type {
 		case "stdout":
-			if stdout != nil && ev.Data != "" {
-				_, _ = io.WriteString(stdout, ev.Data)
+			if stdout != nil && len(ev.Data) > 0 {
+				_, _ = stdout.Write(ev.Data)
 			}
 		case "stderr":
-			if stderr != nil && ev.Data != "" {
-				_, _ = io.WriteString(stderr, ev.Data)
+			if stderr != nil && len(ev.Data) > 0 {
+				_, _ = stderr.Write(ev.Data)
 			}
 		case "exit":
 			if ev.Err != "" {

@@ -107,9 +107,9 @@ func TestControlServerAuthAndEndpoints(t *testing.T) {
 			}
 			switch ev.Type {
 			case "stdout":
-				stdout.WriteString(ev.Data)
+				stdout.Write(ev.Data)
 			case "stderr":
-				stderr.WriteString(ev.Data)
+				stderr.Write(ev.Data)
 			case "exit":
 				gotExit = true
 				if ev.Code != 0 {
@@ -157,5 +157,21 @@ func TestControlTokenStoreRotation(t *testing.T) {
 	}
 	if !store.Match(tok) || store.Match("wrong-token-value-123456") {
 		t.Fatalf("unexpected Match results after Set")
+	}
+}
+
+func TestControlTokenSocketEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "control.sock")
+	store := newControlTokenStore("")
+	closeSock := startControlTokenSocketAt(sockPath, store)
+	t.Cleanup(closeSock)
+
+	const tok = "0123456789abcdef0123456789abcdef"
+	if err := runControlTokenToSocket(strings.NewReader(tok+"\n"), sockPath); err != nil {
+		t.Fatalf("runControlTokenToSocket: %v", err)
+	}
+	if !store.Match(tok) {
+		t.Fatalf("expected token store to match bootstrapped token")
 	}
 }
