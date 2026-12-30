@@ -732,6 +732,9 @@ type TaskDispatcher struct {
 	customHarnesses           CustomHarnessConfig
 	client                    client.Client
 	executor                  RemoteStreamExecutor
+	controlInitOnce           sync.Once
+	controlClient             *RunnerControlClient
+	controlCache              runnerControlCache
 	workerID                  string
 	runnerFunc                TaskRunnerFunc
 	providerCredentials       credentials.ProviderCredentialPolicy
@@ -2489,7 +2492,14 @@ func (d *TaskDispatcher) stopHarnessIfNeeded(ctx, harnessCtx context.Context, ru
 	// Clean up any lingering supervisor process
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopCancel()
-	stopCmd := []string{buddyRunnerBinary, "stop", fmt.Sprintf("harness-%s", cleanExecID)}
+	sessionID := fmt.Sprintf("harness-%s", cleanExecID)
+	if ep, ok := d.ensureRunnerControl(stopCtx, runner); ok {
+		if err := d.getRunnerControlClient().Stop(stopCtx, ep.baseURL, ep.token, sessionID); err == nil {
+			return
+		}
+		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+	}
+	stopCmd := []string{buddyRunnerBinary, "stop", sessionID}
 	_, _ = d.executor.StreamExec(stopCtx, runner.Namespace(), runner.PodName(), stopCmd, false, nil, nil, io.Discard, nil)
 }
 
@@ -2569,7 +2579,7 @@ func (d *TaskDispatcher) streamHarnessExec(
 	prefix string,
 ) (int, error, bool) {
 	if d.inputs == nil {
-		code, err := d.executor.StreamExec(harnessCtx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
+		code, err := d.streamHarnessNoInput(harnessCtx, runner, cmd, stdout, stderr)
 		return code, err, false
 	}
 	streamCtx, cancelStream := context.WithCancel(harnessCtx)
@@ -2774,6 +2784,16 @@ func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podN
 	}
 	snapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
+
+	if ep, ok := d.ensureRunnerControl(snapCtx, &staticRunnerRef{namespace: namespace, podName: podName}); ok {
+		snap, err := d.getRunnerControlClient().FinishSnapshot(
+			snapCtx, ep.baseURL, ep.token, agents.DefaultResultFile, "/workspace", includeDiff,
+		)
+		if err == nil {
+			return snap, true
+		}
+		d.controlCache.delete(namespace + "/" + podName)
+	}
 
 	cmd := []string{
 		"/opt/buddy/bin/buddy-runner", "finish-snapshot",
@@ -3243,6 +3263,16 @@ func (d *TaskDispatcher) deliverControlFiles(ctx context.Context, runner RunnerI
 	}
 	if len(toWrite) == 0 {
 		return store.ExecutionResult{}, nil
+	}
+	if ep, ok := d.ensureRunnerControl(ctx, runner); ok {
+		files := make([]RunnerControlFile, 0, len(toWrite))
+		for _, in := range toWrite {
+			files = append(files, RunnerControlFile{Path: in.path, Content: in.data})
+		}
+		if err := d.getRunnerControlClient().WriteFiles(ctx, ep.baseURL, ep.token, files); err == nil {
+			return store.ExecutionResult{}, nil
+		}
+		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
 	}
 	tarBytes, relPaths, packErr := packControlFilesTar(toWrite)
 	if packErr != nil {

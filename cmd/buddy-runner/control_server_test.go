@@ -19,7 +19,7 @@ func TestControlServerAuthAndEndpoints(t *testing.T) {
 	t.Cleanup(func() { allowedWritePrefix = origPrefix })
 
 	const token = "test-control-token"
-	srv := httptest.NewServer(newControlHandler(token))
+	srv := httptest.NewServer(newControlHandler(newControlTokenStore(token)))
 	t.Cleanup(srv.Close)
 
 	t.Run("healthz is open", func(t *testing.T) {
@@ -141,4 +141,21 @@ func TestControlServerAuthAndEndpoints(t *testing.T) {
 			t.Fatalf("traversal file should not exist")
 		}
 	})
+}
+
+func TestControlTokenStoreRotation(t *testing.T) {
+	store := newControlTokenStore("")
+	if store.Match("anything") {
+		t.Fatalf("empty store must reject tokens")
+	}
+	if err := store.Set("short"); err == nil {
+		t.Fatalf("expected error for short token")
+	}
+	const tok = "0123456789abcdef0123456789abcdef"
+	if err := store.Set(tok); err != nil {
+		t.Fatalf("Set valid token: %v", err)
+	}
+	if !store.Match(tok) || store.Match("wrong-token-value-123456") {
+		t.Fatalf("unexpected Match results after Set")
+	}
 }

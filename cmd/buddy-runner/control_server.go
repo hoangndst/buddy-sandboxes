@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,11 +22,47 @@ import (
 )
 
 const (
-	controlAddrEnv   = "BUDDY_RUNNER_CONTROL_ADDR"
-	controlTokenEnv  = "BUDDY_RUNNER_CONTROL_TOKEN"
-	controlTokenHdr  = "X-Buddy-Runner-Token"
-	maxControlBodySz = 16 << 20 // 16 MiB
+	controlAddrEnv     = "BUDDY_RUNNER_CONTROL_ADDR"
+	controlTokenEnv    = "BUDDY_RUNNER_CONTROL_TOKEN"
+	controlTokenHdr    = "X-Buddy-Runner-Token"
+	controlTokenSocket = "/tmp/buddy/control.sock"
+	minControlTokenLen = 16
+	maxControlBodySz   = 16 << 20 // 16 MiB
 )
+
+type controlTokenStore struct {
+	ptr atomic.Pointer[[]byte]
+}
+
+func newControlTokenStore(initial string) *controlTokenStore {
+	s := &controlTokenStore{}
+	if trimmed := strings.TrimSpace(initial); trimmed != "" {
+		b := []byte(trimmed)
+		s.ptr.Store(&b)
+	}
+	return s
+}
+
+func (s *controlTokenStore) Set(token string) error {
+	trimmed := strings.TrimSpace(token)
+	if len(trimmed) < minControlTokenLen {
+		return fmt.Errorf("control token must be at least %d bytes", minControlTokenLen)
+	}
+	b := []byte(trimmed)
+	s.ptr.Store(&b)
+	return nil
+}
+
+func (s *controlTokenStore) Match(got string) bool {
+	if s == nil {
+		return false
+	}
+	exp := s.ptr.Load()
+	if exp == nil || len(*exp) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), *exp) == 1
+}
 
 type controlFileItem struct {
 	Path    string `json:"path"`
@@ -60,23 +97,21 @@ type controlStopRequest struct {
 	SessionID string `json:"sessionId"`
 }
 
-func newControlHandler(token string) http.Handler {
-	tokenBytes := []byte(token)
+func newControlHandler(store *controlTokenStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeControlJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /v1/files", requireControlAuth(tokenBytes, handleControlFiles))
-	mux.HandleFunc("POST /v1/finish-snapshot", requireControlAuth(tokenBytes, handleControlFinishSnapshot))
-	mux.HandleFunc("POST /v1/exec", requireControlAuth(tokenBytes, handleControlExec))
-	mux.HandleFunc("POST /v1/stop", requireControlAuth(tokenBytes, handleControlStop))
+	mux.HandleFunc("POST /v1/files", requireControlAuth(store, handleControlFiles))
+	mux.HandleFunc("POST /v1/finish-snapshot", requireControlAuth(store, handleControlFinishSnapshot))
+	mux.HandleFunc("POST /v1/exec", requireControlAuth(store, handleControlExec))
+	mux.HandleFunc("POST /v1/stop", requireControlAuth(store, handleControlStop))
 	return mux
 }
 
-func requireControlAuth(expected []byte, next http.HandlerFunc) http.HandlerFunc {
+func requireControlAuth(store *controlTokenStore, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := []byte(r.Header.Get(controlTokenHdr))
-		if len(expected) == 0 || subtle.ConstantTimeCompare(got, expected) != 1 {
+		if !store.Match(r.Header.Get(controlTokenHdr)) {
 			writeControlJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -257,21 +292,92 @@ func handleControlStop(w http.ResponseWriter, r *http.Request) {
 	writeControlJSON(w, http.StatusOK, map[string]any{"stopped": true})
 }
 
+func runControlToken(stdin io.Reader) error {
+	raw, err := io.ReadAll(io.LimitReader(stdin, 4096))
+	if err != nil {
+		return fmt.Errorf("read control token: %w", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if len(token) < minControlTokenLen {
+		return fmt.Errorf("control token must be at least %d bytes", minControlTokenLen)
+	}
+	conn, err := net.DialTimeout("unix", controlTokenSocket, 3*time.Second)
+	if err != nil {
+		return fmt.Errorf("dial control token socket: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.WriteString(conn, token+"\n"); err != nil {
+		return fmt.Errorf("send control token: %w", err)
+	}
+	reply := make([]byte, 16)
+	n, _ := conn.Read(reply)
+	if strings.TrimSpace(string(reply[:n])) != "ok" {
+		return fmt.Errorf("control server rejected token")
+	}
+	return nil
+}
+
+func startControlTokenSocket(store *controlTokenStore) func() {
+	if err := os.MkdirAll(socketDir, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "Control socket dir error: %v\n", err)
+		return func() {}
+	}
+	_ = os.Remove(controlTokenSocket)
+	ln, err := net.Listen("unix", controlTokenSocket)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Control socket listen error: %v\n", err)
+		return func() {}
+	}
+	_ = os.Chmod(controlTokenSocket, 0o600)
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			handleControlTokenConn(conn, store)
+		}
+	}()
+	return func() {
+		_ = ln.Close()
+		_ = os.Remove(controlTokenSocket)
+	}
+}
+
+func handleControlTokenConn(conn net.Conn, store *controlTokenStore) {
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	raw, err := io.ReadAll(io.LimitReader(conn, 4096))
+	if err != nil {
+		_, _ = io.WriteString(conn, "err\n")
+		return
+	}
+	if err := store.Set(string(raw)); err != nil {
+		_, _ = io.WriteString(conn, "err\n")
+		return
+	}
+	_, _ = io.WriteString(conn, "ok\n")
+}
+
 func startControlServerFromEnv() func() {
 	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
 	token := strings.TrimSpace(os.Getenv(controlTokenEnv))
 	_ = os.Unsetenv(controlAddrEnv)
 	_ = os.Unsetenv(controlTokenEnv)
-	if addr == "" || token == "" {
+	if addr == "" {
 		return func() {}
 	}
+	store := newControlTokenStore(token)
+	closeSock := startControlTokenSocket(store)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		closeSock()
 		fmt.Fprintf(os.Stderr, "Control server listen error on %q: %v\n", addr, err)
 		return func() {}
 	}
 	srv := &http.Server{
-		Handler:           newControlHandler(token),
+		Handler:           newControlHandler(store),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -280,6 +386,7 @@ func startControlServerFromEnv() func() {
 		}
 	}()
 	return func() {
+		closeSock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)

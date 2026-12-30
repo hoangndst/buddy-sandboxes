@@ -146,7 +146,12 @@ var _ = Describe("Sandbox Controller", func() {
 			netpol := &networkingv1.NetworkPolicy{}
 			netpolKey := types.NamespacedName{Namespace: namespace, Name: fmt.Sprintf("%s-netpol", resourceName)}
 			Expect(k8sClient.Get(ctx, netpolKey, netpol)).To(Succeed())
-			Expect(netpol.Spec.Ingress).To(BeEmpty())
+			Expect(netpol.Spec.Ingress).To(HaveLen(1))
+			Expect(netpol.Spec.Ingress[0].Ports).To(HaveLen(1))
+			Expect(netpol.Spec.Ingress[0].Ports[0].Port.IntVal).To(Equal(int32(9095)))
+			Expect(netpol.Spec.Ingress[0].From).To(HaveLen(1))
+			Expect(netpol.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "buddy-sandboxes-system"))
+			Expect(netpol.Spec.Ingress[0].From[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/name", "buddy-api"))
 			Expect(netpol.Spec.Egress).To(HaveLen(2))
 			Expect(netpol.Spec.Egress[0].To).To(HaveLen(1))
 			Expect(netpol.Spec.Egress[0].To[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "kube-system"))

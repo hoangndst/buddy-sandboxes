@@ -47,13 +47,20 @@ func (b *cappedBuffer) String() string {
 }
 
 func dispatchUtilityCommand(cmd string, args []string) error {
-	if cmd == "finish-snapshot" {
+	switch cmd {
+	case "finish-snapshot":
 		if err := runFinishSnapshot(args, os.Stdout); err != nil {
 			return fmt.Errorf("finish snapshot error: %w", err)
 		}
 		return nil
+	case "control-token":
+		if err := runControlToken(os.Stdin); err != nil {
+			return fmt.Errorf("control token error: %w", err)
+		}
+		return nil
+	default:
+		return dispatchSkillsCommand(cmd, args)
 	}
-	return dispatchSkillsCommand(cmd, args)
 }
 
 func runFinishSnapshot(args []string, stdout io.Writer) error {
