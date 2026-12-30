@@ -410,7 +410,7 @@ Precedence for name collisions is explicit `agent_skills` > `connectorSlug` > `d
 - **Token separation:** Executions receive a dedicated `bmcp_` token in `BUDDY_PLATFORM_MCP_TOKEN` sent via `X-Buddy-Platform-MCP-Token`. Only the SHA-256 hash is stored in `platform_mcp_capabilities` (`055_platform_mcp.sql`). User, session, CLI, and `BUDDY_BROKER_TOKEN` credentials are rejected with `401` on `:8082`; `bmcp_` tokens are rejected with `401` on `:8080`.
 - **Lifecycle:** Capabilities are issued in `pending` state before launch, activated with `sandbox_uid` once the sandbox UID is known, and revoked on release across dedicated, warm thread, and pool scratch runners as well as budget cleanup, orphan reaping, execution sweeps, and sandbox invalidation.
 - **Read-only tools:** v1 exposes `list_connectors`, `describe_connector`, and `list_schedules`. Outputs omit secrets, credential IDs, upstream URLs, and schedule prompts. Audit events are recorded in append-only `platform_mcp_audit_events`; audit write failures fail closed with HTTP `503`.
-- **Startup index:** Bound connectors are rendered as a sanitized `<buddy_connectors>` block (capped at 4 KiB) appended to `plan.SystemPromptText` after `agents.PlanWithExecution` so `SessionFingerprint` remains invariant for warm threads. The same summary list is written to `/run/buddy/connectors.json`.
+- **Startup index:** Bound connectors are rendered as a sanitized `## Bound Connectors` Markdown section (capped at 4 KiB) appended to `plan.SystemPromptText` after `agents.PlanWithExecution` so `SessionFingerprint` remains invariant for warm threads. The same summary list is written to `/run/buddy/connectors.json`.
 
 ## OAuth 2.1 + PKCE for Remote MCP Connectors
 
