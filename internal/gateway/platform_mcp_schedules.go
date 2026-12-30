@@ -38,6 +38,54 @@ type scheduleMCPSummary struct {
 	NextRunLocal string `json:"nextRunLocal,omitempty"`
 }
 
+type scheduleGetter interface {
+	GetSchedule(ctx context.Context, namespace, id string) (*store.Schedule, error)
+}
+
+func (h *PlatformMCPHandler) getScheduleReader() scheduleGetter {
+	if h.scheduleWriter != nil {
+		return h.scheduleWriter
+	}
+	if r, ok := h.store.(scheduleGetter); ok {
+		return r
+	}
+	return nil
+}
+
+func scheduleReadableByCapability(s *store.Schedule, capRow *store.PlatformMCPCapability) bool {
+	if s == nil || capRow == nil {
+		return false
+	}
+	if s.Namespace != capRow.Namespace {
+		return false
+	}
+	if s.UserID == nil || *s.UserID != capRow.UserID {
+		return false
+	}
+	aid := strings.TrimSpace(capRow.AgentID)
+	return aid == "" || s.AgentID == aid
+}
+
+func execGetSchedule(r *mcpToolRequest) mcpToolResult {
+	if err := checkAllowedKeys(r.args, "id"); err != nil {
+		return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, err.Error())
+	}
+	id, _ := r.args["id"].(string)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, "id is required")
+	}
+	reader := r.handler.getScheduleReader()
+	if reader == nil {
+		return mcpRPCErrorResult(id, store.PlatformMCPDecisionError, "schedule_lookup_failed", jsonRPCErrorInvalidRequest, "schedule lookup is not configured")
+	}
+	existing, err := reader.GetSchedule(r.ctx, r.capRow.Namespace, id)
+	if err != nil || !scheduleReadableByCapability(existing, r.capRow) {
+		return mcpRPCErrorResult(id, store.PlatformMCPDecisionDeny, "schedule_not_found", jsonRPCErrorNotFoundOrNotBound, "schedule not found or not owned by this execution")
+	}
+	return mcpAllowResult(id, "", scheduleMCPResponse(existing))
+}
+
 func execListSchedules(r *mcpToolRequest) mcpToolResult {
 	includeSuspended, err := parseListSchedulesArgs(r.args)
 	if err != nil {
