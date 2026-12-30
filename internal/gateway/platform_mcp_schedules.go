@@ -5,9 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
+
+func formatScheduleNextRunLocal(nextRunAt time.Time, tz string) string {
+	if nextRunAt.IsZero() {
+		return ""
+	}
+	loc := time.UTC
+	if trimmed := strings.TrimSpace(tz); trimmed != "" {
+		if loaded, err := time.LoadLocation(trimmed); err == nil {
+			loc = loaded
+		}
+	}
+	return nextRunAt.In(loc).Format("Mon 2006-01-02 15:04:05 MST")
+}
+
+func scheduleMCPResponse(s *store.Schedule) map[string]any {
+	resp := map[string]any{"schedule": s}
+	if s != nil {
+		if local := formatScheduleNextRunLocal(s.NextRunAt, s.Timezone); local != "" {
+			resp["nextRunLocal"] = local
+		}
+	}
+	return resp
+}
 
 func execListSchedules(r *mcpToolRequest) mcpToolResult {
 	includeSuspended, err := parseListSchedulesArgs(r.args)
@@ -165,7 +189,7 @@ func execCreateSchedule(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpToolErrResult("", "create_schedule_failed", err.Error())
 	}
-	return mcpAllowResult(created.ID, "", map[string]any{"schedule": created})
+	return mcpAllowResult(created.ID, "", scheduleMCPResponse(created))
 }
 
 func execUpdateSchedule(r *mcpToolRequest) mcpToolResult {
@@ -218,7 +242,7 @@ func execUpdateSchedule(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpToolErrResult(id, "update_schedule_failed", err.Error())
 	}
-	return mcpAllowResult(id, "", map[string]any{"schedule": updated})
+	return mcpAllowResult(id, "", scheduleMCPResponse(updated))
 }
 
 func execDeleteSchedule(r *mcpToolRequest) mcpToolResult {

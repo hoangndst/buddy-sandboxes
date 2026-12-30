@@ -302,7 +302,7 @@ func init() {
 				"type": "object",
 				"properties": map[string]any{
 					"name":                    map[string]any{"type": "string"},
-					"cronExpr":                map[string]any{"type": "string"},
+					"cronExpr":                map[string]any{"type": "string", "description": "Cron expression evaluated in timezone (do not pre-convert to UTC)."},
 					"timezone":                map[string]any{"type": "string"},
 					"prompt":                  map[string]any{"type": "string"},
 					"concurrencyPolicy":       map[string]any{"type": "string", "enum": []string{store.ConcurrencyAllow, store.ConcurrencyForbid, store.ConcurrencyReplace}},
@@ -329,7 +329,7 @@ func init() {
 				"properties": map[string]any{
 					"id":                      map[string]any{"type": "string"},
 					"name":                    map[string]any{"type": "string"},
-					"cronExpr":                map[string]any{"type": "string"},
+					"cronExpr":                map[string]any{"type": "string", "description": "Cron expression evaluated in timezone (do not pre-convert to UTC)."},
 					"timezone":                map[string]any{"type": "string"},
 					"prompt":                  map[string]any{"type": "string"},
 					"concurrencyPolicy":       map[string]any{"type": "string", "enum": []string{store.ConcurrencyAllow, store.ConcurrencyForbid, store.ConcurrencyReplace}},
