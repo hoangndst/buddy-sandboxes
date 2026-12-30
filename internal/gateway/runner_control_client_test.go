@@ -25,8 +25,9 @@ func TestRunnerControlClient(t *testing.T) {
 			_, _ = w.Write([]byte(`{"written":1}`))
 		case "/v1/finish-snapshot":
 			w.Header().Set("Content-Type", "application/json")
+			hasRes := true
 			_ = json.NewEncoder(w).Encode(runnerFinishSnapshot{
-				HasResult: true,
+				HasResult: &hasRes,
 				Result:    json.RawMessage(`{"status":"succeeded","exitCode":0}`),
 				DiffStat:  "a.txt | 1 +",
 			})
@@ -61,7 +62,7 @@ func TestRunnerControlClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FinishSnapshot: %v", err)
 	}
-	if !snap.HasResult || !strings.Contains(snap.DiffStat, "a.txt") {
+	if snap.HasResult == nil || !*snap.HasResult || !strings.Contains(snap.DiffStat, "a.txt") {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 

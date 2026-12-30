@@ -82,7 +82,6 @@ func (c *runnerControlCache) set(key string, ep runnerControlEndpoint) {
 	for k, v := range c.entries {
 		if now.After(v.expiresAt) {
 			delete(c.entries, k)
-			delete(c.locks, k)
 		}
 	}
 	c.entries[key] = ep

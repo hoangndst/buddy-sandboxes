@@ -2771,7 +2771,7 @@ func (d *TaskDispatcher) finishHarnessExecution(
 }
 
 type runnerFinishSnapshot struct {
-	HasResult bool            `json:"hasResult"`
+	HasResult *bool           `json:"hasResult,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
 	DiffStat  string          `json:"diffStat,omitempty"`
 	Diff      string          `json:"diff,omitempty"`
@@ -2789,7 +2789,7 @@ func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podN
 		snap, err := d.getRunnerControlClient().FinishSnapshot(
 			snapCtx, ep.baseURL, ep.token, agents.DefaultResultFile, "/workspace", includeDiff,
 		)
-		if err == nil {
+		if err == nil && snap.HasResult != nil {
 			return snap, true
 		}
 		d.controlCache.delete(namespace + "/" + podName)
@@ -2807,7 +2807,7 @@ func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podN
 		return runnerFinishSnapshot{}, false
 	}
 	var snap runnerFinishSnapshot
-	if err := json.Unmarshal(out.Bytes(), &snap); err != nil {
+	if err := json.Unmarshal(out.Bytes(), &snap); err != nil || snap.HasResult == nil {
 		return runnerFinishSnapshot{}, false
 	}
 	return snap, true
