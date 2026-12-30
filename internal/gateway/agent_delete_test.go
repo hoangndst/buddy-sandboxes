@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
@@ -105,6 +107,26 @@ func TestDeleteAgentHandlerOutcomes(t *testing.T) {
 		}
 		if body.Status != "deleted" {
 			t.Fatalf("expected status=deleted, got %q", body.Status)
+		}
+	})
+
+	t.Run("unexpected store error returns generic 500", func(t *testing.T) {
+		fs := &fakeDeleteAgentStore{
+			memTaskStore: newStore(),
+			err:          errors.New("pq: secret database detail"),
+		}
+		h := NewTaskHandlers(nil, fs, nil)
+		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-del-1", nil), owner, ns, "owner")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 Internal Server Error, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret database detail") {
+			t.Fatalf("response leaked internal error: %q", rec.Body.String())
+		}
+		if strings.TrimSpace(rec.Body.String()) != msgInternalServerError {
+			t.Fatalf("expected %q, got %q", msgInternalServerError, rec.Body.String())
 		}
 	})
 }

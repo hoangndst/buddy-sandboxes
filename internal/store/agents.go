@@ -679,7 +679,7 @@ func (p *Postgres) DeleteAgentWithResult(ctx context.Context, id string) (*Agent
 	if len(warmSandboxes) > 0 {
 		if _, err := tx.Exec(ctx, `
 			UPDATE threads
-			SET warm_sandbox_name = NULL, warm_state = 'none', updated_at = NOW()
+			SET warm_sandbox_name = '', warm_state = 'none', updated_at = NOW()
 			WHERE agent_id = $1 AND warm_sandbox_name IS NOT NULL AND warm_sandbox_name <> ''
 		`, id); err != nil {
 			return nil, fmt.Errorf("clear agent warm sandboxes: %w", err)

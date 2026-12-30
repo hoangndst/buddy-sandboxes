@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -636,7 +638,8 @@ func (h *TaskHandlers) DeleteAgentHandler(w http.ResponseWriter, r *http.Request
 				http.Error(w, "Agent not found", http.StatusNotFound)
 				return
 			}
-			http.Error(w, fmt.Sprintf("Delete agent: %v", err), http.StatusInternalServerError)
+			slog.Error("delete agent failed", "agent_id", id, "err", err)
+			http.Error(w, msgInternalServerError, http.StatusInternalServerError)
 			return
 		}
 		warmDeleted := 0
@@ -645,13 +648,21 @@ func (h *TaskHandlers) DeleteAgentHandler(w http.ResponseWriter, r *http.Request
 				if sbx.Namespace == "" || sbx.Name == "" {
 					continue
 				}
-				if delErr := h.dispatcher.client.Delete(r.Context(), &sandboxesv1alpha1.Sandbox{
+				delErr := h.dispatcher.client.Delete(r.Context(), &sandboxesv1alpha1.Sandbox{
 					ObjectMeta: metav1.ObjectMeta{
 						Namespace: sbx.Namespace,
 						Name:      sbx.Name,
 					},
-				}); delErr == nil {
+				})
+				if delErr == nil {
 					warmDeleted++
+				} else if !apierrors.IsNotFound(delErr) {
+					slog.Warn("failed to delete warm sandbox for deleted agent",
+						"agent_id", id,
+						"namespace", sbx.Namespace,
+						"sandbox", sbx.Name,
+						"err", delErr,
+					)
 				}
 			}
 		}
@@ -673,11 +684,14 @@ func (h *TaskHandlers) DeleteAgentHandler(w http.ResponseWriter, r *http.Request
 			http.Error(w, "Agent not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, fmt.Sprintf("Delete agent: %v", err), http.StatusInternalServerError)
+		slog.Error("delete agent failed", "agent_id", id, "err", err)
+		http.Error(w, msgInternalServerError, http.StatusInternalServerError)
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "deleted",
+	})
 }
 
 func agentToResponse(a *store.Agent) apiv1.AgentResponse {

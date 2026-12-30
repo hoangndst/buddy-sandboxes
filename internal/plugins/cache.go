@@ -59,14 +59,23 @@ func getRecentFetchFailure(key string) error {
 }
 
 func recordFetchFailure(key string, err error) {
-	if err == nil || fetchFailureTTL <= 0 {
+	if err == nil {
 		return
 	}
 	fetchFailureMu.Lock()
 	defer fetchFailureMu.Unlock()
+	if fetchFailureTTL <= 0 {
+		return
+	}
+	now := fetchFailureNow()
+	for k, entry := range fetchFailureCache {
+		if !now.Before(entry.expiresAt) {
+			delete(fetchFailureCache, k)
+		}
+	}
 	fetchFailureCache[key] = fetchFailureEntry{
 		err:       err,
-		expiresAt: fetchFailureNow().Add(fetchFailureTTL),
+		expiresAt: now.Add(fetchFailureTTL),
 	}
 }
 

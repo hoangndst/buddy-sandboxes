@@ -164,6 +164,24 @@ func TestFetchFailureBackoffCache(t *testing.T) {
 	if err := getRecentFetchFailure(key); err != nil {
 		t.Fatalf("expected manually cleared cache entry, got %v", err)
 	}
+
+	// Recording a new entry sweeps expired entries from the map.
+	staleKey := "repo/stale.tar.gz|" + strings.Repeat("b", 64)
+	freshKey := "repo/fresh.tar.gz|" + strings.Repeat("c", 64)
+	recordFetchFailure(staleKey, ErrDigestMismatch)
+	now = now.Add(DefaultFetchFailureBackoff + time.Second)
+	recordFetchFailure(freshKey, ErrDigestMismatch)
+
+	fetchFailureMu.Lock()
+	_, stalePresent := fetchFailureCache[staleKey]
+	_, freshPresent := fetchFailureCache[freshKey]
+	fetchFailureMu.Unlock()
+	if stalePresent {
+		t.Fatalf("expected expired entry %q to be swept on recordFetchFailure", staleKey)
+	}
+	if !freshPresent {
+		t.Fatalf("expected new entry %q to remain in cache", freshKey)
+	}
 }
 
 func TestValidateFetchURL(t *testing.T) {
