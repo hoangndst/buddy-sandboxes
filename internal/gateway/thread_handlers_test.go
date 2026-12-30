@@ -432,7 +432,7 @@ func (m *memThreadTaskStore) PutAgentMemoryWithKindAndActor(_ context.Context, a
 
 func TestPutAgentMemoryHandlerTopicDefaultPinned(t *testing.T) {
 	st := newMemThreadTaskStore()
-	ns := "team-a"
+	ns := "ns-topic-mem"
 	harnessCodex := testHarnessCodex
 	st.agents["agent-1"] = &store.Agent{
 		ID:             "agent-1",
