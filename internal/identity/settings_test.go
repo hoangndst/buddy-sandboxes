@@ -3,9 +3,44 @@ package identity
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestValidatePlatformInstructions(t *testing.T) {
+	if _, err := validatePlatformInstructions("   "); !errors.Is(err, ErrInvalidSetting) {
+		t.Fatalf("expected ErrInvalidSetting for empty instructions, got %v", err)
+	}
+	if _, err := validatePlatformInstructions(string([]byte{0xff, 0xfe})); !errors.Is(err, ErrInvalidSetting) {
+		t.Fatalf("expected ErrInvalidSetting for invalid UTF-8, got %v", err)
+	}
+	if _, err := validatePlatformInstructions(strings.Repeat("a", MaxPlatformInstructionsBytes+1)); !errors.Is(err, ErrInvalidSetting) {
+		t.Fatalf("expected ErrInvalidSetting for oversized instructions, got %v", err)
+	}
+	got, err := validatePlatformInstructions("  follow repository conventions  ")
+	if err != nil || got != "follow repository conventions" {
+		t.Fatalf("got (%q, %v), want (%q, nil)", got, err, "follow repository conventions")
+	}
+}
+
+func TestDecodePlatformInstructions(t *testing.T) {
+	if content, ok, err := decodePlatformInstructions([]byte("null")); err != nil || ok || content != "" {
+		t.Fatalf("null: got (%q, %v, %v), want (\"\", false, nil)", content, ok, err)
+	}
+	if content, ok, err := decodePlatformInstructions([]byte(`""`)); err != nil || ok || content != "" {
+		t.Fatalf("empty string: got (%q, %v, %v), want (\"\", false, nil)", content, ok, err)
+	}
+	if content, ok, err := decodePlatformInstructions([]byte(`"   "`)); err != nil || ok || content != "" {
+		t.Fatalf("whitespace string: got (%q, %v, %v), want (\"\", false, nil)", content, ok, err)
+	}
+	if content, ok, err := decodePlatformInstructions([]byte(`"custom policy"`)); err != nil || !ok || content != "custom policy" {
+		t.Fatalf("valid string: got (%q, %v, %v), want (\"custom policy\", true, nil)", content, ok, err)
+	}
+	if _, _, err := decodePlatformInstructions([]byte(`{invalid}`)); err == nil {
+		t.Fatalf("expected error for invalid JSON")
+	}
+}
 
 func openIdentitySettingsTestStore(t *testing.T) (*Store, string) {
 	t.Helper()
@@ -98,5 +133,56 @@ func TestSystemSettingsAndUserQuotaPostgres(t *testing.T) {
 	}
 	if !capEnabled || capLimit != 25 || capConcurrent != 3 {
 		t.Fatalf("personal_tenant_capacity = (%v, %d, %d), want (true, 25, 3)", capEnabled, capLimit, capConcurrent)
+	}
+}
+
+func TestPlatformInstructionsSettingsPostgres(t *testing.T) {
+	store, userID := openIdentitySettingsTestStore(t)
+	ctx := t.Context()
+
+	t.Cleanup(func() {
+		_, _ = store.pool.Exec(t.Context(), `DELETE FROM system_settings WHERE key=$1`, SettingKeyPlatformInstructions)
+	})
+
+	rec, err := store.GetPlatformInstructions(ctx)
+	if err != nil {
+		t.Fatalf("GetPlatformInstructions(initial): %v", err)
+	}
+	if rec.HasOverride || rec.Content != "" {
+		t.Fatalf("expected empty default record, got %+v", rec)
+	}
+
+	if _, err := store.SetPlatformInstructions(ctx, userID, "   "); !errors.Is(err, ErrInvalidSetting) {
+		t.Fatalf("expected ErrInvalidSetting on empty content, got %v", err)
+	}
+	if _, err := store.SetPlatformInstructions(ctx, userID, strings.Repeat("x", MaxPlatformInstructionsBytes+1)); !errors.Is(err, ErrInvalidSetting) {
+		t.Fatalf("expected ErrInvalidSetting on oversized content, got %v", err)
+	}
+
+	saved, err := store.SetPlatformInstructions(ctx, userID, "Use structured logging and concise commit messages.")
+	if err != nil {
+		t.Fatalf("SetPlatformInstructions: %v", err)
+	}
+	if !saved.HasOverride || saved.UpdatedBy != userID || saved.UpdatedAt == nil {
+		t.Fatalf("unexpected saved record: %+v", saved)
+	}
+
+	fetched, err := store.GetPlatformInstructions(ctx)
+	if err != nil {
+		t.Fatalf("GetPlatformInstructions(saved): %v", err)
+	}
+	if !fetched.HasOverride || fetched.Content != saved.Content || fetched.UpdatedBy != userID {
+		t.Fatalf("unexpected fetched record: %+v", fetched)
+	}
+
+	if err := store.ResetPlatformInstructions(ctx, userID); err != nil {
+		t.Fatalf("ResetPlatformInstructions: %v", err)
+	}
+	resetRec, err := store.GetPlatformInstructions(ctx)
+	if err != nil {
+		t.Fatalf("GetPlatformInstructions(reset): %v", err)
+	}
+	if resetRec.HasOverride || resetRec.Content != "" {
+		t.Fatalf("expected empty record after reset, got %+v", resetRec)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -519,22 +520,21 @@ func TestListScheduleRunsAndTaskScheduleFilter(t *testing.T) {
 
 func TestScheduleTimezoneContextInjection(t *testing.T) {
 	const testTZ = "Asia/Ho_Chi_Minh"
-	loc, err := time.LoadLocation(testTZ)
-	if err != nil {
-		t.Fatalf("load tz: %v", err)
-	}
 	now := time.Date(2026, 12, 25, 18, 30, 0, 0, time.UTC)
 	orig := &store.Task{
 		ID:     "task-tz-1",
 		Prompt: "Summarize today's commits",
 	}
-	got := applyScheduleTimezoneContext(orig, testTZ, loc, now)
+	got := applyVolatileTurnHeader(orig, testTZ, "scheduled", now)
 	if orig.Prompt != "Summarize today's commits" {
 		t.Fatalf("original task prompt mutated: %q", orig.Prompt)
 	}
-	wantPrefix := `[Schedule context: timezone=Asia/Ho_Chi_Minh, local_date=2026-12-26, local_time=2026-12-26T01:30:00+07:00, utc_time=2026-12-25T18:30:00Z. Resolve "today" and relative dates in this timezone unless stated otherwise.]`
+	wantPrefix := agents.FormatVolatileTurnHeader(now, testTZ, "scheduled")
 	if got.Prompt != wantPrefix+"\n\nSummarize today's commits" {
 		t.Fatalf("unexpected injected prompt: %q", got.Prompt)
+	}
+	if !strings.Contains(wantPrefix, testTZ) || !strings.Contains(wantPrefix, "[mode=scheduled]") {
+		t.Fatalf("expected timezone and mode in header, got %q", wantPrefix)
 	}
 
 	ms := newMemScheduleStore()

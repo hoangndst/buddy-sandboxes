@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	"github.com/jackc/pgx/v5"
@@ -15,7 +17,34 @@ import (
 
 const (
 	DefaultMaxOwnedNamespaces = 3
+
+	// SettingKeyPlatformInstructions stores the platform-wide instructions override in system_settings.
+	SettingKeyPlatformInstructions = "platform.instructions"
+	// MaxPlatformInstructionsBytes is the maximum byte length for platform instructions overrides.
+	MaxPlatformInstructionsBytes = 16384
 )
+
+// PlatformInstructionsRecord represents the stored platform instructions override and audit metadata.
+type PlatformInstructionsRecord struct {
+	Content     string     `json:"content"`
+	UpdatedBy   string     `json:"updatedBy,omitempty"`
+	UpdatedAt   *time.Time `json:"updatedAt,omitempty"`
+	HasOverride bool       `json:"hasOverride"`
+}
+
+func validatePlatformInstructions(content string) (string, error) {
+	if !utf8.ValidString(content) {
+		return "", fmt.Errorf("%w: platform instructions must be valid UTF-8", ErrInvalidSetting)
+	}
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: platform instructions cannot be empty", ErrInvalidSetting)
+	}
+	if len(trimmed) > MaxPlatformInstructionsBytes {
+		return "", fmt.Errorf("%w: platform instructions exceed %d bytes", ErrInvalidSetting, MaxPlatformInstructionsBytes)
+	}
+	return trimmed, nil
+}
 
 const (
 	settingKeyDefaultMaxOwnedNamespaces   = "defaultMaxOwnedNamespaces"
@@ -307,6 +336,134 @@ func (s *Store) UpdateUserQuota(ctx context.Context, actorID, targetUserID strin
 		return User{}, fmt.Errorf("commit user quota update: %w", err)
 	}
 	return s.GetUser(ctx, strings.TrimSpace(targetUserID))
+}
+
+func decodePlatformInstructions(raw []byte) (string, bool, error) {
+	var content *string
+	if err := json.Unmarshal(raw, &content); err != nil {
+		return "", false, fmt.Errorf("decode platform instructions: %w", err)
+	}
+	if content == nil || strings.TrimSpace(*content) == "" {
+		return "", false, nil
+	}
+	return *content, true, nil
+}
+
+// GetPlatformInstructions returns the stored platform instructions override, if any.
+func (s *Store) GetPlatformInstructions(ctx context.Context) (PlatformInstructionsRecord, error) {
+	var (
+		raw       []byte
+		updatedBy string
+		updatedAt time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT value, COALESCE(updated_by, ''), updated_at
+		FROM system_settings
+		WHERE key = $1`, SettingKeyPlatformInstructions).Scan(&raw, &updatedBy, &updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PlatformInstructionsRecord{}, nil
+	}
+	if err != nil {
+		return PlatformInstructionsRecord{}, fmt.Errorf("get platform instructions: %w", err)
+	}
+	content, hasOverride, err := decodePlatformInstructions(raw)
+	if err != nil {
+		return PlatformInstructionsRecord{}, err
+	}
+	if !hasOverride {
+		return PlatformInstructionsRecord{}, nil
+	}
+	return PlatformInstructionsRecord{
+		Content:     content,
+		UpdatedBy:   updatedBy,
+		UpdatedAt:   &updatedAt,
+		HasOverride: true,
+	}, nil
+}
+
+// SetPlatformInstructions validates and persists the platform instructions override in system_settings.
+func (s *Store) SetPlatformInstructions(ctx context.Context, actorID, content string) (PlatformInstructionsRecord, error) {
+	trimmed, err := validatePlatformInstructions(content)
+	if err != nil {
+		return PlatformInstructionsRecord{}, err
+	}
+	encoded, err := json.Marshal(trimmed)
+	if err != nil {
+		return PlatformInstructionsRecord{}, fmt.Errorf("encode platform instructions: %w", err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return PlatformInstructionsRecord{}, fmt.Errorf("begin platform instructions update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	actor := strings.TrimSpace(actorID)
+	var (
+		updatedBy string
+		updatedAt time.Time
+	)
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO system_settings(key, value, updated_by, updated_at)
+		VALUES($1, $2::jsonb, NULLIF($3, ''), now())
+		ON CONFLICT(key) DO UPDATE SET
+			value = EXCLUDED.value,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = now()
+		RETURNING COALESCE(updated_by, ''), updated_at`,
+		SettingKeyPlatformInstructions, string(encoded), actor,
+	).Scan(&updatedBy, &updatedAt); err != nil {
+		return PlatformInstructionsRecord{}, fmt.Errorf("update platform instructions: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO audit_events(actor_user_id, action, target, succeeded)
+		VALUES(NULLIF($1, ''), 'admin.platform_instructions.update', 'system_settings', true)`, actor); err != nil {
+		return PlatformInstructionsRecord{}, fmt.Errorf("audit platform instructions update: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return PlatformInstructionsRecord{}, fmt.Errorf("commit platform instructions update: %w", err)
+	}
+
+	return PlatformInstructionsRecord{
+		Content:     trimmed,
+		UpdatedBy:   updatedBy,
+		UpdatedAt:   &updatedAt,
+		HasOverride: true,
+	}, nil
+}
+
+// ResetPlatformInstructions clears the platform instructions override in system_settings
+// by writing JSON null so the least-privilege runtime role does not require DELETE.
+func (s *Store) ResetPlatformInstructions(ctx context.Context, actorID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin platform instructions reset: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	actor := strings.TrimSpace(actorID)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO system_settings(key, value, updated_by, updated_at)
+		VALUES($1, 'null'::jsonb, NULLIF($2, ''), now())
+		ON CONFLICT(key) DO UPDATE SET
+			value = 'null'::jsonb,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = now()`, SettingKeyPlatformInstructions, actor); err != nil {
+		return fmt.Errorf("reset platform instructions: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO audit_events(actor_user_id, action, target, succeeded)
+		VALUES(NULLIF($1, ''), 'admin.platform_instructions.reset', 'system_settings', true)`, actor); err != nil {
+		return fmt.Errorf("audit platform instructions reset: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit platform instructions reset: %w", err)
+	}
+	return nil
 }
 
 // GetUserNamespaceQuota returns owned namespace count, effective quota, and any per-user override.

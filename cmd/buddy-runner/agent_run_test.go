@@ -917,7 +917,7 @@ func TestAgentRunClearsStaleResultArtifactBeforeHarness(t *testing.T) {
 func TestResolveRunSystemPromptPrefersFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "system-prompt.txt")
-	want := "base persona\n\n<buddy_connectors>\n- neon (mcp, lazy)\n</buddy_connectors>"
+	want := "base persona\n\n## Bound Connectors\n- neon (mcp, lazy)"
 	if err := os.WriteFile(path, []byte(want+"\n"), 0o600); err != nil {
 		t.Fatalf("write system prompt file: %v", err)
 	}
@@ -927,7 +927,7 @@ func TestResolveRunSystemPromptPrefersFile(t *testing.T) {
 		SystemPromptFile: path,
 	})
 	if got != want {
-		t.Fatalf("expected file prompt with <buddy_connectors>, got %q", got)
+		t.Fatalf("expected file prompt with ## Bound Connectors, got %q", got)
 	}
 
 	// Empty file falls back to inline SystemPrompt.

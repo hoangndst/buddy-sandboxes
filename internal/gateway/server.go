@@ -374,6 +374,9 @@ func NewServer(cfg Config) *Server {
 			s.taskDispatcher.SetHarnesses(hr)
 		}
 		s.taskDispatcher.SetCustomHarnesses(cfg.CustomHarnesses)
+		if pis, ok := s.identityStore.(platformInstructionsStore); ok {
+			s.taskDispatcher.SetPlatformInstructionsStore(pis)
+		}
 		s.taskHandlers = NewTaskHandlers(s, s.taskStore, s.taskDispatcher)
 		if s.taskDispatcher != nil && s.taskDispatcher.inputs != nil {
 			s.taskHandlers.inputs = s.taskDispatcher.inputs
@@ -687,6 +690,42 @@ func NewServer(cfg Config) *Server {
 				}
 				actor, _ := PrincipalFromContext(r.Context())
 				s.identityHandlers.UpdateSystemSettings(w, r, actor.ID)
+			})
+		})
+
+		sub.Route("/admin/platform-instructions", func(pi chi.Router) {
+			pi.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					actor, ok := PrincipalFromContext(r.Context())
+					if !ok || actor.Role != roleAdmin {
+						http.Error(w, "Forbidden", http.StatusForbidden)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			pi.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				if s.identityHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				s.identityHandlers.GetPlatformInstructions(w, r)
+			})
+			pi.Put("/", func(w http.ResponseWriter, r *http.Request) {
+				if s.identityHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				actor, _ := PrincipalFromContext(r.Context())
+				s.identityHandlers.UpdatePlatformInstructions(w, r, actor.ID)
+			})
+			pi.Post("/reset", func(w http.ResponseWriter, r *http.Request) {
+				if s.identityHandlers == nil {
+					http.NotFound(w, r)
+					return
+				}
+				actor, _ := PrincipalFromContext(r.Context())
+				s.identityHandlers.ResetPlatformInstructions(w, r, actor.ID)
 			})
 		})
 

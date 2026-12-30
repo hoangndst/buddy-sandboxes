@@ -14,7 +14,7 @@ const (
 	maxConnectorIndexDescChars = 120
 )
 
-// ConnectorIndexEntry is a secret-free summary written into <buddy_connectors> and /run/buddy/connectors.json.
+// ConnectorIndexEntry is a secret-free summary written into the bound connectors prompt section and /run/buddy/connectors.json.
 type ConnectorIndexEntry struct {
 	Slug        string `json:"slug"`
 	DisplayName string `json:"displayName,omitempty"`
@@ -56,7 +56,7 @@ func sanitizeConnectorIndexText(s string, maxChars int) string {
 	return out
 }
 
-// RenderBuddyConnectorsIndex renders the compact <buddy_connectors> startup block (max 4 KiB)
+// RenderBuddyConnectorsIndex renders the compact bound connectors startup section (max 4 KiB)
 // assuming the standard read/proxy Platform MCP tools are enabled and HasScheduleWrite is false.
 // Returns nil when entries is empty.
 func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
@@ -69,7 +69,7 @@ func RenderBuddyConnectorsIndex(entries []ConnectorIndexEntry) []byte {
 	})
 }
 
-// RenderBuddyConnectorsIndexWithCaps renders the compact <buddy_connectors> startup block (max 4 KiB),
+// RenderBuddyConnectorsIndexWithCaps renders the compact bound connectors startup section (max 4 KiB),
 // tailoring the footer strictly to the active Platform MCP capabilities.
 // Returns nil when entries is empty.
 func RenderBuddyConnectorsIndexWithCaps(entries []ConnectorIndexEntry, caps PlatformMCPCapabilities) []byte {
@@ -77,7 +77,7 @@ func RenderBuddyConnectorsIndexWithCaps(entries []ConnectorIndexEntry, caps Plat
 		return nil
 	}
 	const (
-		header = "<buddy_connectors>\nBound connectors:\n"
+		header = "## Bound Connectors\n"
 		trunc  = "- ... (truncated; call list_connectors for full list)\n"
 	)
 
@@ -146,8 +146,7 @@ func renderConnectorsIndexFooter(hasHTTP, hasMCP, hasGit bool, caps PlatformMCPC
 		tailBuf.WriteString(strings.Join(activeTools, ", "))
 		tailBuf.WriteString(".\n")
 	}
-	tailBuf.WriteString("Connectors are for configured external services; public URLs can be accessed directly.\n")
-	tailBuf.WriteString("</buddy_connectors>")
+	tailBuf.WriteString("Connectors are for configured external services; public URLs can be accessed directly.")
 	return tailBuf.String()
 }
 
@@ -189,7 +188,7 @@ func formatConnectorIndexLine(e ConnectorIndexEntry, caps PlatformMCPCapabilitie
 	return fmt.Sprintf("- %s (%s) | url=%s\n", e.Slug, kind, urlPart)
 }
 
-// AppendBuddyConnectorsIndexWithCaps appends <buddy_connectors> tailored to caps to systemPromptText
+// AppendBuddyConnectorsIndexWithCaps appends the bound connectors section tailored to caps to systemPromptText
 // without altering SessionFingerprint.
 func AppendBuddyConnectorsIndexWithCaps(systemPromptText []byte, entries []ConnectorIndexEntry, caps PlatformMCPCapabilities) []byte {
 	block := RenderBuddyConnectorsIndexWithCaps(entries, caps)
@@ -207,7 +206,7 @@ func AppendBuddyConnectorsIndexWithCaps(systemPromptText []byte, entries []Conne
 	return out
 }
 
-// AppendBuddyConnectorsIndex appends <buddy_connectors> to systemPromptText without altering SessionFingerprint.
+// AppendBuddyConnectorsIndex appends the bound connectors section to systemPromptText without altering SessionFingerprint.
 // It uses the legacy default capability set with HasScheduleWrite disabled.
 func AppendBuddyConnectorsIndex(systemPromptText []byte, entries []ConnectorIndexEntry) []byte {
 	return AppendBuddyConnectorsIndexWithCaps(systemPromptText, entries, PlatformMCPCapabilities{

@@ -6,10 +6,37 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// MaxAgentIdentityBytes is the maximum byte length for an agent's identity field.
+const MaxAgentIdentityBytes = 2048
+
+// MaxAgentSoulBytes is the maximum byte length for an agent's system prompt (soul) field.
+const MaxAgentSoulBytes = 8192
+
+func validateAgentIdentity(identity string) error {
+	if !utf8.ValidString(identity) {
+		return fmt.Errorf("%w: identity must be valid UTF-8", ErrInvalidInput)
+	}
+	if len(identity) > MaxAgentIdentityBytes {
+		return fmt.Errorf("%w: identity exceeds %d bytes", ErrInvalidInput, MaxAgentIdentityBytes)
+	}
+	return nil
+}
+
+func validateAgentSoul(systemPrompt string) error {
+	if !utf8.ValidString(systemPrompt) {
+		return fmt.Errorf("%w: systemPrompt must be valid UTF-8", ErrInvalidInput)
+	}
+	if len(systemPrompt) > MaxAgentSoulBytes {
+		return fmt.Errorf("%w: systemPrompt exceeds %d bytes", ErrInvalidInput, MaxAgentSoulBytes)
+	}
+	return nil
+}
 
 // Agent represents a persisted agent configuration.
 type Agent struct {
@@ -26,6 +53,7 @@ type Agent struct {
 	Enabled                    bool       `json:"enabled"`
 	ModelName                  string     `json:"modelName"`
 	SystemPrompt               string     `json:"systemPrompt,omitempty"`
+	Identity                   string     `json:"identity,omitempty"`
 	VerificationCommand        string     `json:"verificationCommand,omitempty"`
 	MaxSteps                   int        `json:"maxSteps"`
 	TimeoutSeconds             int        `json:"timeoutSeconds"`
@@ -49,6 +77,7 @@ type AgentUpdate struct {
 	CredentialID               *string
 	ModelName                  *string
 	SystemPrompt               *string
+	Identity                   *string
 	VerificationCommand        *string
 	MaxSteps                   *int
 	TimeoutSeconds             *int
@@ -57,9 +86,9 @@ type AgentUpdate struct {
 	UpdatedBy                  *string
 }
 
-const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at, COALESCE(created_by, '') AS created_by, COALESCE(updated_by, '') AS updated_by`
+const agentSelectCols = `id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled, model_name, system_prompt, identity, verification_command, max_steps, timeout_seconds, verification_timeout_seconds, created_at, updated_at, COALESCE(created_by, '') AS created_by, COALESCE(updated_by, '') AS updated_by`
 
-const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, COALESCE(th_agg.cnt, 0), COALESCE(tk_agg.cnt, 0), CASE WHEN th_agg.last_at IS NULL THEN tk_agg.last_at WHEN tk_agg.last_at IS NULL THEN th_agg.last_at ELSE GREATEST(th_agg.last_at, tk_agg.last_at) END, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
+const agentEnrichedCols = `a.id, a.name, a.description, a.harness_id, a.owner_kind, a.owner_namespace, a.credential_id, NULLIF(sc.target_key, ''), NULLIF(sc.service, ''), a.enabled, a.model_name, a.system_prompt, a.identity, a.verification_command, a.max_steps, a.timeout_seconds, a.verification_timeout_seconds, COALESCE(th_agg.cnt, 0), COALESCE(tk_agg.cnt, 0), CASE WHEN th_agg.last_at IS NULL THEN tk_agg.last_at WHEN tk_agg.last_at IS NULL THEN th_agg.last_at ELSE GREATEST(th_agg.last_at, tk_agg.last_at) END, a.created_at, a.updated_at, COALESCE(a.created_by, ''), COALESCE(cu.display_name, ''), COALESCE(a.updated_by, ''), COALESCE(uu.display_name, '')`
 
 func agentEnrichedJoinForNS(nsExpr string) string {
 	return fmt.Sprintf(
@@ -88,7 +117,7 @@ func canonicalAgentHarnessID(harnessID *string, harnessType string) string {
 	}
 }
 
-func populateAgentFields(agent *Agent, harnessID string, desc, sysPrompt, verifyCmd, credID *string) {
+func populateAgentFields(agent *Agent, harnessID string, desc, sysPrompt, identity, verifyCmd, credID *string) {
 	agent.HarnessID = &harnessID
 	agent.HarnessType = harnessID
 	if credID != nil && strings.TrimSpace(*credID) != "" {
@@ -101,6 +130,9 @@ func populateAgentFields(agent *Agent, harnessID string, desc, sysPrompt, verify
 	if sysPrompt != nil {
 		agent.SystemPrompt = *sysPrompt
 	}
+	if identity != nil {
+		agent.Identity = *identity
+	}
 	if verifyCmd != nil {
 		agent.VerificationCommand = *verifyCmd
 	}
@@ -109,34 +141,34 @@ func populateAgentFields(agent *Agent, harnessID string, desc, sysPrompt, verify
 func scanAgent(row pgx.Row) (*Agent, error) {
 	var agent Agent
 	var harnessID string
-	var desc, sysPrompt, verifyCmd, credID *string
+	var desc, sysPrompt, identity, verifyCmd, credID *string
 	err := row.Scan(
 		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &agent.Enabled,
-		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
+		&agent.ModelName, &sysPrompt, &identity, &verifyCmd, &agent.MaxSteps,
 		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.CreatedAt, &agent.UpdatedAt,
 		&agent.CreatedBy, &agent.UpdatedBy,
 	)
 	if err != nil {
 		return nil, err
 	}
-	populateAgentFields(&agent, harnessID, desc, sysPrompt, verifyCmd, credID)
+	populateAgentFields(&agent, harnessID, desc, sysPrompt, identity, verifyCmd, credID)
 	return &agent, nil
 }
 
 func scanEnrichedAgent(row pgx.Row) (*Agent, error) {
 	var agent Agent
 	var harnessID string
-	var desc, sysPrompt, verifyCmd, credID, credName, credService *string
+	var desc, sysPrompt, identity, verifyCmd, credID, credName, credService *string
 	err := row.Scan(
 		&agent.ID, &agent.Name, &desc, &harnessID, &agent.OwnerKind, &agent.OwnerNamespace, &credID, &credName, &credService, &agent.Enabled,
-		&agent.ModelName, &sysPrompt, &verifyCmd, &agent.MaxSteps,
+		&agent.ModelName, &sysPrompt, &identity, &verifyCmd, &agent.MaxSteps,
 		&agent.TimeoutSeconds, &agent.VerificationTimeoutSeconds, &agent.ThreadCount, &agent.TaskCount, &agent.LastActiveAt, &agent.CreatedAt, &agent.UpdatedAt,
 		&agent.CreatedBy, &agent.CreatedByDisplayName, &agent.UpdatedBy, &agent.UpdatedByDisplayName,
 	)
 	if err != nil {
 		return nil, err
 	}
-	populateAgentFields(&agent, harnessID, desc, sysPrompt, verifyCmd, credID)
+	populateAgentFields(&agent, harnessID, desc, sysPrompt, identity, verifyCmd, credID)
 	agent.CredentialName = credName
 	agent.CredentialService = credService
 	return &agent, nil
@@ -180,6 +212,12 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 	if agent.VerificationTimeoutSeconds <= 0 {
 		agent.VerificationTimeoutSeconds = 300
 	}
+	if err := validateAgentIdentity(agent.Identity); err != nil {
+		return err
+	}
+	if err := validateAgentSoul(agent.SystemPrompt); err != nil {
+		return err
+	}
 
 	var credID *string
 	if agent.CredentialID != nil && strings.TrimSpace(*agent.CredentialID) != "" {
@@ -191,14 +229,14 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 		WITH a AS (
 			INSERT INTO agents (
 				id, name, description, harness_id, owner_kind, owner_namespace, credential_id, enabled,
-				model_name, system_prompt, verification_command, max_steps,
+				model_name, system_prompt, identity, verification_command, max_steps,
 				timeout_seconds, verification_timeout_seconds, created_by, updated_by, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''), NOW(), NOW())
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULLIF($16, ''), NULLIF($17, ''), NOW(), NOW())
 			RETURNING `+agentSelectCols+`
 		)
 		SELECT `+agentEnrichedCols+` FROM a `+agentEnrichedJoin,
 		agent.ID, agent.Name, agent.Description, harnessID, ownerKind, agent.OwnerNamespace, credID, agent.Enabled,
-		agent.ModelName, agent.SystemPrompt, agent.VerificationCommand, agent.MaxSteps,
+		agent.ModelName, agent.SystemPrompt, agent.Identity, agent.VerificationCommand, agent.MaxSteps,
 		agent.TimeoutSeconds, agent.VerificationTimeoutSeconds, agent.CreatedBy, agent.UpdatedBy,
 	))
 	if err != nil {
@@ -378,6 +416,7 @@ type agentPatchValues struct {
 	credentialID  *string
 	modelName     string
 	systemPrompt  string
+	identity      string
 	verifyCmd     string
 	maxSteps      int
 	timeoutSecs   int
@@ -391,6 +430,7 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 		description:   existing.Description,
 		modelName:     existing.ModelName,
 		systemPrompt:  existing.SystemPrompt,
+		identity:      existing.Identity,
 		verifyCmd:     existing.VerificationCommand,
 		maxSteps:      existing.MaxSteps,
 		timeoutSecs:   existing.TimeoutSeconds,
@@ -436,7 +476,16 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 		out.modelName = strings.TrimSpace(*patch.ModelName)
 	}
 	if patch.SystemPrompt != nil {
+		if err := validateAgentSoul(*patch.SystemPrompt); err != nil {
+			return agentPatchValues{}, err
+		}
 		out.systemPrompt = *patch.SystemPrompt
+	}
+	if patch.Identity != nil {
+		if err := validateAgentIdentity(*patch.Identity); err != nil {
+			return agentPatchValues{}, err
+		}
+		out.identity = *patch.Identity
 	}
 	if patch.VerificationCommand != nil {
 		out.verifyCmd = *patch.VerificationCommand
@@ -483,7 +532,7 @@ func applyAgentNumericPatch(out *agentPatchValues, patch AgentUpdate) error {
 func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate) (*Agent, error) {
 	if patch.Name == nil && patch.Description == nil && patch.HarnessID == nil &&
 		patch.CredentialID == nil && patch.ModelName == nil && patch.SystemPrompt == nil &&
-		patch.VerificationCommand == nil && patch.MaxSteps == nil &&
+		patch.Identity == nil && patch.VerificationCommand == nil && patch.MaxSteps == nil &&
 		patch.TimeoutSeconds == nil && patch.VerificationTimeoutSeconds == nil &&
 		patch.Enabled == nil {
 		return nil, fmt.Errorf("%w: no updatable fields provided", ErrInvalidInput)
@@ -521,19 +570,20 @@ func (p *Postgres) UpdateAgent(ctx context.Context, id string, patch AgentUpdate
 			    credential_id = $5,
 			    model_name = $6,
 			    system_prompt = $7,
-			    verification_command = $8,
-			    max_steps = $9,
-			    timeout_seconds = $10,
-			    verification_timeout_seconds = $11,
-			    enabled = $12,
-			    updated_by = COALESCE(NULLIF($13, ''), updated_by),
+			    identity = $8,
+			    verification_command = $9,
+			    max_steps = $10,
+			    timeout_seconds = $11,
+			    verification_timeout_seconds = $12,
+			    enabled = $13,
+			    updated_by = COALESCE(NULLIF($14, ''), updated_by),
 			    updated_at = NOW()
 			WHERE id = $1
 			RETURNING `+agentSelectCols+`
 		)
 		SELECT `+agentEnrichedCols+` FROM a `+agentEnrichedJoin,
 		id, vals.name, vals.description, vals.harnessID, vals.credentialID, vals.modelName, vals.systemPrompt,
-		vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled, updatedBy,
+		vals.identity, vals.verifyCmd, vals.maxSteps, vals.timeoutSecs, vals.verifyTimeout, vals.enabled, updatedBy,
 	))
 	if err != nil {
 		var pgErr *pgconn.PgError

@@ -156,6 +156,21 @@ type UpdateSystemSettingsRequest struct {
 	ApplyToExisting             bool          `json:"applyToExisting,omitempty"`
 }
 
+// PlatformInstructionsResponse represents the active platform instructions and embedded default.
+type PlatformInstructionsResponse struct {
+	Content        string     `json:"content"`
+	IsDefault      bool       `json:"isDefault"`
+	DefaultContent string     `json:"defaultContent"`
+	UpdatedBy      string     `json:"updatedBy,omitempty"`
+	UpdatedAt      *time.Time `json:"updatedAt,omitempty"`
+	MaxBytes       int        `json:"maxBytes"`
+}
+
+// UpdatePlatformInstructionsRequest updates the admin-managed platform instructions override.
+type UpdatePlatformInstructionsRequest struct {
+	Content string `json:"content"`
+}
+
 // NamespacePolicyResponse describes the effective quota policy and live usage for a namespace.
 type NamespacePolicyResponse struct {
 	Namespace      string            `json:"namespace"`
@@ -574,6 +589,8 @@ type AgentMemoryResponse struct {
 	Key               string    `json:"key"`
 	Content           string    `json:"content"`
 	Summary           string    `json:"summary,omitempty"`
+	Kind              string    `json:"kind,omitempty"`
+	UpdatedBy         string    `json:"updatedBy,omitempty"`
 	Pinned            bool      `json:"pinned"`
 	SourceTaskID      string    `json:"sourceTaskId,omitempty"`
 	SourceExecutionID string    `json:"sourceExecutionId,omitempty"`
@@ -592,6 +609,7 @@ type PutAgentMemoryRequest struct {
 	Key           string `json:"key"`
 	Content       string `json:"content"`
 	Summary       string `json:"summary,omitempty"`
+	Kind          string `json:"kind,omitempty"`
 	Pinned        *bool  `json:"pinned,omitempty"`
 }
 
@@ -649,6 +667,7 @@ type AgentResponse struct {
 	CredentialService          *string    `json:"credentialService,omitempty"`
 	Enabled                    bool       `json:"enabled"`
 	ModelName                  string     `json:"modelName"`
+	Identity                   string     `json:"identity,omitempty"`
 	SystemPrompt               string     `json:"systemPrompt,omitempty"`
 	VerificationCommand        string     `json:"verificationCommand,omitempty"`
 	MaxSteps                   int        `json:"maxSteps"`
@@ -673,6 +692,7 @@ type CreateAgentRequest struct {
 	CredentialID               *string `json:"credentialId,omitempty"`
 	Enabled                    *bool   `json:"enabled,omitempty"`
 	ModelName                  string  `json:"modelName,omitempty"`
+	Identity                   string  `json:"identity,omitempty"`
 	SystemPrompt               string  `json:"systemPrompt,omitempty"`
 	VerificationCommand        string  `json:"verificationCommand,omitempty"`
 	MaxSteps                   *int    `json:"maxSteps,omitempty"`
@@ -687,6 +707,7 @@ type UpdateAgentRequest struct {
 	HarnessID                  *string `json:"harnessId,omitempty"`
 	CredentialID               *string `json:"credentialId,omitempty"`
 	ModelName                  *string `json:"modelName,omitempty"`
+	Identity                   *string `json:"identity,omitempty"`
 	SystemPrompt               *string `json:"systemPrompt,omitempty"`
 	VerificationCommand        *string `json:"verificationCommand,omitempty"`
 	MaxSteps                   *int    `json:"maxSteps,omitempty"`

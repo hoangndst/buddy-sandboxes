@@ -38,11 +38,11 @@ func TestPlanWithExecutionInjectsBoundedThreadHistory(t *testing.T) {
 	}
 
 	sys := string(plan.SystemPromptText)
-	if !strings.Contains(sys, "Be concise.") {
-		t.Fatalf("expected base system prompt")
+	if !strings.Contains(sys, "## Identity\nName: Coder") {
+		t.Fatalf("expected identity section in system prompt, got %q", sys)
 	}
-	if sys != "Be concise." {
-		t.Fatalf("unexpected persona %q", sys)
+	if !strings.Contains(sys, "## Soul\nBe concise.") {
+		t.Fatalf("expected soul section in system prompt, got %q", sys)
 	}
 	sys = string(plan.HistoryPrompt)
 	if !strings.Contains(sys, "# Prior Thread Conversation") {

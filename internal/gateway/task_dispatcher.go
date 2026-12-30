@@ -23,6 +23,7 @@ import (
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents/prompts"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
@@ -726,41 +727,42 @@ func (d *TaskDispatcher) issuePlatformMCPCapabilityForSandbox(
 // TaskDispatcher manages worker claiming, heartbeat updates, execution dispatching,
 // and orphan sweeping.
 type TaskDispatcher struct {
-	store                TaskStore
-	harnesses            HarnessReader
-	customHarnesses      CustomHarnessConfig
-	client               client.Client
-	executor             RemoteStreamExecutor
-	workerID             string
-	runnerFunc           TaskRunnerFunc
-	providerCredentials  credentials.ProviderCredentialPolicy
-	brokerCapabilities   credentials.ProviderCapabilityLifecycle
-	connectorStore       ConnectorCapabilityLifecycle
-	platformMCPStore     PlatformMCPCapabilityLifecycle
-	platformMCPURL       string
-	pluginCache          plugins.ArchiveCache
-	catalogStore         ConnectorCatalogStore
-	pollInterval         time.Duration
-	sweepInterval        time.Duration
-	orphanTimeout        time.Duration
-	budgetCleanupTimeout time.Duration
-	stopCh               chan struct{}
-	wg                   sync.WaitGroup
-	mu                   sync.Mutex
-	running              bool
-	workerSem            chan struct{}
-	activeCancels        map[string]activeCancelEntry
-	detachDone           map[string]chan struct{}
-	nextCancelToken      uint64
-	activity             *SandboxActivityTracker
-	inputs               *execInputRouter
-	inputNotifier        *store.InputNotifier
-	inputPollInterval    time.Duration
-	inputWaitWarmTimeout time.Duration
-	baseCtx              context.Context
-	parsedSkillsMu       sync.Mutex
-	parsedSkillsCache    map[string]cachedParsedSkills
-	parsedSkillsOrder    []string
+	store                     TaskStore
+	harnesses                 HarnessReader
+	customHarnesses           CustomHarnessConfig
+	client                    client.Client
+	executor                  RemoteStreamExecutor
+	workerID                  string
+	runnerFunc                TaskRunnerFunc
+	providerCredentials       credentials.ProviderCredentialPolicy
+	brokerCapabilities        credentials.ProviderCapabilityLifecycle
+	connectorStore            ConnectorCapabilityLifecycle
+	platformMCPStore          PlatformMCPCapabilityLifecycle
+	platformMCPURL            string
+	platformInstructionsStore platformInstructionsStore
+	pluginCache               plugins.ArchiveCache
+	catalogStore              ConnectorCatalogStore
+	pollInterval              time.Duration
+	sweepInterval             time.Duration
+	orphanTimeout             time.Duration
+	budgetCleanupTimeout      time.Duration
+	stopCh                    chan struct{}
+	wg                        sync.WaitGroup
+	mu                        sync.Mutex
+	running                   bool
+	workerSem                 chan struct{}
+	activeCancels             map[string]activeCancelEntry
+	detachDone                map[string]chan struct{}
+	nextCancelToken           uint64
+	activity                  *SandboxActivityTracker
+	inputs                    *execInputRouter
+	inputNotifier             *store.InputNotifier
+	inputPollInterval         time.Duration
+	inputWaitWarmTimeout      time.Duration
+	baseCtx                   context.Context
+	parsedSkillsMu            sync.Mutex
+	parsedSkillsCache         map[string]cachedParsedSkills
+	parsedSkillsOrder         []string
 }
 
 const maxParsedSkillsCacheEntries = 64
@@ -927,6 +929,31 @@ func (d *TaskDispatcher) getPlatformMCPURL() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.platformMCPURL
+}
+
+// SetPlatformInstructionsStore sets the store used to load admin-managed platform instructions.
+func (d *TaskDispatcher) SetPlatformInstructionsStore(pis platformInstructionsStore) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.platformInstructionsStore = pis
+}
+
+func (d *TaskDispatcher) loadPlatformInstructions(ctx context.Context) string {
+	d.mu.Lock()
+	pis := d.platformInstructionsStore
+	d.mu.Unlock()
+	if pis == nil {
+		return prompts.PlatformInstructions()
+	}
+	rec, err := pis.GetPlatformInstructions(ctx)
+	if err != nil {
+		slog.Warn("failed to load platform instructions override; using embedded default", "error", err)
+		return prompts.PlatformInstructions()
+	}
+	if !rec.HasOverride || strings.TrimSpace(rec.Content) == "" {
+		return prompts.PlatformInstructions()
+	}
+	return rec.Content
 }
 
 // SetHarnesses sets the harness reader used to resolve harnesses and record execution snapshots.
@@ -2180,34 +2207,36 @@ func (d *TaskDispatcher) resolveScheduleTimezone(ctx context.Context, namespace,
 	return tz, loc
 }
 
-func applyScheduleTimezoneContext(task *store.Task, tz string, loc *time.Location, now time.Time) *store.Task {
-	if task == nil || tz == "" || loc == nil {
+func applyVolatileTurnHeader(task *store.Task, tz, mode string, now time.Time) *store.Task {
+	if task == nil {
 		return task
 	}
-	utc := now.UTC()
-	local := utc.In(loc)
-	prefix := fmt.Sprintf(
-		`[Schedule context: timezone=%s, local_date=%s, local_time=%s, utc_time=%s. Resolve "today" and relative dates in this timezone unless stated otherwise.]`,
-		tz, local.Format("2006-01-02"), local.Format(time.RFC3339), utc.Format(time.RFC3339),
-	)
+	header := agents.FormatVolatileTurnHeader(now, tz, mode)
 	copied := *task
-	copied.Prompt = prefix + "\n\n" + copied.Prompt
+	if strings.TrimSpace(copied.Prompt) == "" {
+		copied.Prompt = header
+	} else {
+		copied.Prompt = header + "\n\n" + copied.Prompt
+	}
 	return &copied
 }
 
 func (d *TaskDispatcher) prepareScheduleRuntimeContext(ctx context.Context, namespace string, task *store.Task, resume *resumeSpec) (*store.Task, string) {
-	if resume != nil || task == nil || task.ScheduleID == nil {
+	if resume != nil || task == nil {
 		return task, ""
 	}
-	schedID := strings.TrimSpace(*task.ScheduleID)
-	if schedID == "" {
-		return task, ""
+	mode := agents.TurnModeInteractive
+	tz := ""
+	if task.ScheduleID != nil {
+		if schedID := strings.TrimSpace(*task.ScheduleID); schedID != "" {
+			mode = agents.TurnModeScheduled
+			resolvedTZ, loc := d.resolveScheduleTimezone(ctx, namespace, schedID)
+			if resolvedTZ != "" && loc != nil {
+				tz = resolvedTZ
+			}
+		}
 	}
-	tz, loc := d.resolveScheduleTimezone(ctx, namespace, schedID)
-	if tz == "" || loc == nil {
-		return task, ""
-	}
-	return applyScheduleTimezoneContext(task, tz, loc, time.Now().UTC()), tz
+	return applyVolatileTurnHeader(task, tz, mode, time.Now().UTC()), tz
 }
 
 func applyScheduleTZEnv(plan *agents.RunPlan, tz string) {
@@ -2278,6 +2307,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	}
 
 	agent := agents.AgentFromStore(profile)
+	agent.PlatformInstructions = d.loadPlatformInstructions(ctx)
 	credID := resolveTaskCredentialID(task, profile)
 	credMeta, credErr := d.resolveTaskCredentialMeta(ctx, task, credID)
 	if credErr != nil {
@@ -2837,6 +2867,7 @@ func (d *TaskDispatcher) loadAgentMemoriesForPlan(ctx context.Context, agent *ag
 		agent.Memories = append(agent.Memories, agents.ProposedMemory{
 			Key:     m.Key,
 			Content: m.Content,
+			Kind:    m.Kind,
 		})
 	}
 }
@@ -3339,7 +3370,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace, works
 			HasMemoriesWrite:  !isScheduled && hasAgent,
 		}
 	}
-	// Append <buddy_connectors> and unpinned <buddy_memories> topic index after
+	// Append bound connectors and unpinned topic memory index after
 	// agents.PlanWithExecution so SessionFingerprint stays invariant.
 	topicMemories := d.loadTopicMemoriesForDelivery(writeCtx, plan.AgentID, namespace, workspaceName)
 	systemPromptText := AppendBuddyConnectorsIndexWithCaps(plan.SystemPromptText, connectorsEntries, caps)

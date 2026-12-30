@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents/prompts"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -180,6 +182,10 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if err := validateAgentTextFields(req.Identity, req.SystemPrompt); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	ownerKind := agents.NormalizeOwnerKind(req.OwnerKind)
 	if !agents.IsValidOwnerKind(ownerKind) {
@@ -240,6 +246,7 @@ func (h *TaskHandlers) CreateAgentHandler(w http.ResponseWriter, r *http.Request
 		CredentialID:               credID,
 		Enabled:                    enabled,
 		ModelName:                  req.ModelName,
+		Identity:                   req.Identity,
 		SystemPrompt:               req.SystemPrompt,
 		VerificationCommand:        req.VerificationCommand,
 		MaxSteps:                   maxSteps,
@@ -506,12 +513,25 @@ func (h *TaskHandlers) UpdateAgentHandler(w http.ResponseWriter, r *http.Request
 		Description:                req.Description,
 		CredentialID:               req.CredentialID,
 		ModelName:                  req.ModelName,
+		Identity:                   req.Identity,
 		SystemPrompt:               req.SystemPrompt,
 		VerificationCommand:        req.VerificationCommand,
 		MaxSteps:                   req.MaxSteps,
 		TimeoutSeconds:             req.TimeoutSeconds,
 		VerificationTimeoutSeconds: req.VerificationTimeoutSeconds,
 		Enabled:                    req.Enabled,
+	}
+	if req.Identity != nil {
+		if err := validateAgentTextField("identity", *req.Identity, store.MaxAgentIdentityBytes); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if req.SystemPrompt != nil {
+		if err := validateAgentTextField("systemPrompt", *req.SystemPrompt, prompts.MaxAgentSoulBytes); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 
 	effectiveHarnessID := agents.CanonicalHarnessID(existing.HarnessType)
@@ -629,6 +649,7 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 		CredentialService:          a.CredentialService,
 		Enabled:                    a.Enabled,
 		ModelName:                  a.ModelName,
+		Identity:                   a.Identity,
 		SystemPrompt:               a.SystemPrompt,
 		VerificationCommand:        a.VerificationCommand,
 		MaxSteps:                   a.MaxSteps,
@@ -646,6 +667,23 @@ func agentToResponse(a *store.Agent) apiv1.AgentResponse {
 			UpdatedByDisplayName: a.UpdatedByDisplayName,
 		},
 	}
+}
+
+func validateAgentTextField(name, value string, maxBytes int) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%s must be valid UTF-8", name)
+	}
+	if len(value) > maxBytes {
+		return fmt.Errorf("%s exceeds %d bytes", name, maxBytes)
+	}
+	return nil
+}
+
+func validateAgentTextFields(identityText, systemPrompt string) error {
+	if err := validateAgentTextField("identity", identityText, store.MaxAgentIdentityBytes); err != nil {
+		return err
+	}
+	return validateAgentTextField("systemPrompt", systemPrompt, prompts.MaxAgentSoulBytes)
 }
 
 func applyCreateAgentDefaults(req apiv1.CreateAgentRequest) (enabled bool, maxSteps, timeout, verifyTimeout int) {

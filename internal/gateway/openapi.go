@@ -386,6 +386,8 @@ type ListAgentMemoriesInput struct {
 	ID        string `path:"id" doc:"Unique agent identifier" minLength:"1"`
 	Workspace string `query:"workspace" doc:"Optional workspace name filter"`
 	Global    string `query:"global" doc:"Set to true to return only namespace-global memories"`
+	Pinned    string `query:"pinned" doc:"Optional filter: true or false"`
+	Kind      string `query:"kind" doc:"Optional memory kind filter (user, convention, tool_note, fact, preference, topic)"`
 }
 
 type ListAgentMemoriesOutput struct {
@@ -631,6 +633,14 @@ type SystemSettingsOutput struct {
 
 type UpdateSystemSettingsInput struct {
 	Body apiv1.UpdateSystemSettingsRequest
+}
+
+type PlatformInstructionsOutput struct {
+	Body apiv1.PlatformInstructionsResponse
+}
+
+type UpdatePlatformInstructionsInput struct {
+	Body apiv1.UpdatePlatformInstructionsRequest
 }
 
 type NamespacePolicyInput struct {
@@ -1619,6 +1629,39 @@ func RegisterOpenAPIOperations(api huma.API) {
 		Tags:        []string{"Admin"},
 	}, func(ctx context.Context, input *UpdateSystemSettingsInput) (*SystemSettingsOutput, error) {
 		return &SystemSettingsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getPlatformInstructions",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/admin/platform-instructions",
+		Summary:     "Get platform instructions (Admin)",
+		Description: "Returns the active platform instructions, whether the embedded default is in use, and the embedded default text.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *struct{}) (*PlatformInstructionsOutput, error) {
+		return &PlatformInstructionsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "updatePlatformInstructions",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/admin/platform-instructions",
+		Summary:     "Update platform instructions (Admin)",
+		Description: "Saves an admin-managed override for platform instructions (non-empty UTF-8 up to 16 KiB).",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *UpdatePlatformInstructionsInput) (*PlatformInstructionsOutput, error) {
+		return &PlatformInstructionsOutput{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "resetPlatformInstructions",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/admin/platform-instructions/reset",
+		Summary:     "Reset platform instructions to default (Admin)",
+		Description: "Removes any admin-managed override and restores the embedded default platform instructions.",
+		Tags:        []string{"Admin"},
+	}, func(ctx context.Context, input *struct{}) (*PlatformInstructionsOutput, error) {
+		return &PlatformInstructionsOutput{}, nil
 	})
 
 	huma.Register(api, huma.Operation{
