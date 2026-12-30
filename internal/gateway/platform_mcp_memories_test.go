@@ -288,3 +288,43 @@ func TestRenderBuddyMemoriesIndexCapsAndSanitizes(t *testing.T) {
 		t.Fatalf("expected tool footer on empty topics: %s", empty)
 	}
 }
+
+func TestPlatformMCPDeleteUserManagedMemoryPreservesBudget(t *testing.T) {
+	memStore := newFakeMemoryStore(1)
+	memStore.rows[fakeMemKey("agent-1", "ns-a", "ws-1", "user-note")] = &store.AgentMemory{
+		AgentID:       "agent-1",
+		Namespace:     "ns-a",
+		WorkspaceName: "ws-1",
+		Key:           "user-note",
+		Content:       "user-managed",
+		UpdatedBy:     store.AgentMemoryUpdatedByUser,
+	}
+	capRow := &store.PlatformMCPCapability{
+		ID:                 "pmcp_mem_user",
+		Namespace:          "ns-a",
+		UserID:             "user-1",
+		AgentID:            "agent-1",
+		WorkspaceName:      "ws-1",
+		TaskID:             "task-1",
+		ExecutionID:        "exec-1",
+		Scopes:             []string{store.PlatformMCPScopeMemoriesRead, store.PlatformMCPScopeMemoriesWrite},
+		MaxMemoryMutations: 1,
+		State:              store.PlatformMCPStateActive,
+		ExpiresAt:          time.Now().Add(time.Hour),
+	}
+	h := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:       &fakePlatformMCPStoreSimple{capRow: capRow},
+		MemoryStore: memStore,
+	})
+
+	rec := postPlatformMCPBody(h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_memory","arguments":{"key":"user-note"}}}`)
+	if !strings.Contains(rec.Body.String(), "-32003") {
+		t.Fatalf("expected forbidden for user-managed delete, got %s", rec.Body.String())
+	}
+	if memStore.memMutCalls != 0 {
+		t.Fatalf("user-managed delete_memory burned mutation budget: %d", memStore.memMutCalls)
+	}
+	if _, ok := memStore.rows[fakeMemKey("agent-1", "ns-a", "ws-1", "user-note")]; !ok {
+		t.Fatal("user-managed memory was unexpectedly deleted")
+	}
+}

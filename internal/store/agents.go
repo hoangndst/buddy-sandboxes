@@ -15,12 +15,25 @@ import (
 // MaxAgentIdentityBytes is the maximum byte length for an agent's identity field.
 const MaxAgentIdentityBytes = 2048
 
+// MaxAgentSoulBytes is the maximum byte length for an agent's system prompt (soul) field.
+const MaxAgentSoulBytes = 8192
+
 func validateAgentIdentity(identity string) error {
 	if !utf8.ValidString(identity) {
 		return fmt.Errorf("%w: identity must be valid UTF-8", ErrInvalidInput)
 	}
 	if len(identity) > MaxAgentIdentityBytes {
 		return fmt.Errorf("%w: identity exceeds %d bytes", ErrInvalidInput, MaxAgentIdentityBytes)
+	}
+	return nil
+}
+
+func validateAgentSoul(systemPrompt string) error {
+	if !utf8.ValidString(systemPrompt) {
+		return fmt.Errorf("%w: systemPrompt must be valid UTF-8", ErrInvalidInput)
+	}
+	if len(systemPrompt) > MaxAgentSoulBytes {
+		return fmt.Errorf("%w: systemPrompt exceeds %d bytes", ErrInvalidInput, MaxAgentSoulBytes)
 	}
 	return nil
 }
@@ -200,6 +213,9 @@ func (p *Postgres) CreateAgent(ctx context.Context, agent *Agent) error {
 		agent.VerificationTimeoutSeconds = 300
 	}
 	if err := validateAgentIdentity(agent.Identity); err != nil {
+		return err
+	}
+	if err := validateAgentSoul(agent.SystemPrompt); err != nil {
 		return err
 	}
 
@@ -460,6 +476,9 @@ func validateAndApplyAgentPatch(existing *Agent, patch AgentUpdate) (agentPatchV
 		out.modelName = strings.TrimSpace(*patch.ModelName)
 	}
 	if patch.SystemPrompt != nil {
+		if err := validateAgentSoul(*patch.SystemPrompt); err != nil {
+			return agentPatchValues{}, err
+		}
 		out.systemPrompt = *patch.SystemPrompt
 	}
 	if patch.Identity != nil {

@@ -521,11 +521,13 @@ func (h *TaskHandlers) PutAgentMemoryHandler(w http.ResponseWriter, r *http.Requ
 		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
 		return
 	}
+	kind := strings.TrimSpace(req.Kind)
 	pinned := true
 	if req.Pinned != nil {
 		pinned = *req.Pinned
+	} else if kind == store.AgentMemoryKindTopic {
+		pinned = false
 	}
-	kind := strings.TrimSpace(req.Kind)
 	if kind == "" {
 		if pinned {
 			kind = store.AgentMemoryKindFact

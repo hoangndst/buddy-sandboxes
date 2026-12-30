@@ -2225,11 +2225,11 @@ func (d *TaskDispatcher) prepareScheduleRuntimeContext(ctx context.Context, name
 	if resume != nil || task == nil {
 		return task, ""
 	}
-	mode := "interactive"
+	mode := agents.TurnModeInteractive
 	tz := ""
 	if task.ScheduleID != nil {
 		if schedID := strings.TrimSpace(*task.ScheduleID); schedID != "" {
-			mode = "scheduled"
+			mode = agents.TurnModeScheduled
 			resolvedTZ, loc := d.resolveScheduleTimezone(ctx, namespace, schedID)
 			if resolvedTZ != "" && loc != nil {
 				tz = resolvedTZ
@@ -2308,7 +2308,6 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 
 	agent := agents.AgentFromStore(profile)
 	agent.PlatformInstructions = d.loadPlatformInstructions(ctx)
-	agent.Identity = profile.Identity
 	credID := resolveTaskCredentialID(task, profile)
 	credMeta, credErr := d.resolveTaskCredentialMeta(ctx, task, credID)
 	if credErr != nil {

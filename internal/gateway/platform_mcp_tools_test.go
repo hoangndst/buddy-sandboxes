@@ -577,60 +577,71 @@ func TestDiscoverAndCacheConnectorSingleflightDetachedContext(t *testing.T) {
 	}
 }
 
-func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
-	var (
-		mu             sync.Mutex
-		initCount      int
-		notifCount     int
-		deleteCount    int
-		callSessions   []string
-		callProtoVers  []string
-		staleSessionID string
-	)
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			mu.Lock()
-			deleteCount++
-			mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
+func assertPlatformMCPFencedOK(t *testing.T, rr *httptest.ResponseRecorder, label string) {
+	t.Helper()
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ok") || !strings.Contains(rr.Body.String(), "[BEGIN EXTERNAL CONTENT]") {
+		t.Fatalf("%s failed: status=%d body=%s", label, rr.Code, rr.Body.String())
+	}
+}
+
+type fakeSessionBroker struct {
+	mu             sync.Mutex
+	initCount      int
+	notifCount     int
+	deleteCount    int
+	callSessions   []string
+	callProtoVers  []string
+	staleSessionID string
+}
+
+func (b *fakeSessionBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodDelete {
+		b.mu.Lock()
+		b.deleteCount++
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var req map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	switch req["method"] {
+	case mcpMethodInitialize:
+		b.mu.Lock()
+		b.initCount++
+		sid := fmt.Sprintf("sess-%d", b.initCount)
+		b.mu.Unlock()
+		w.Header().Set(mcpSessionIDHeader, sid)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+	case mcpMethodNotificationsInitialized:
+		b.mu.Lock()
+		b.notifCount++
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	case mcpMethodToolsCall:
+		sid := r.Header.Get(mcpSessionIDHeader)
+		pv := r.Header.Get(mcpProtocolVersionHeader)
+		b.mu.Lock()
+		b.callSessions = append(b.callSessions, sid)
+		b.callProtoVers = append(b.callProtoVers, pv)
+		isStale := b.staleSessionID != "" && sid == b.staleSessionID
+		if isStale {
+			b.staleSessionID = ""
+		}
+		b.mu.Unlock()
+		if isStale {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Session not found"}}`))
 			return
 		}
-		var req map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		switch req["method"] {
-		case mcpMethodInitialize:
-			mu.Lock()
-			initCount++
-			sid := fmt.Sprintf("sess-%d", initCount)
-			mu.Unlock()
-			w.Header().Set(mcpSessionIDHeader, sid)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
-		case mcpMethodNotificationsInitialized:
-			mu.Lock()
-			notifCount++
-			mu.Unlock()
-			w.WriteHeader(http.StatusAccepted)
-		case mcpMethodToolsCall:
-			sid := r.Header.Get(mcpSessionIDHeader)
-			pv := r.Header.Get(mcpProtocolVersionHeader)
-			mu.Lock()
-			callSessions = append(callSessions, sid)
-			callProtoVers = append(callProtoVers, pv)
-			isStale := staleSessionID != "" && sid == staleSessionID
-			if isStale {
-				staleSessionID = ""
-			}
-			mu.Unlock()
-			if isStale {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Session not found"}}`))
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
-		}
-	}))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+	}
+}
+
+func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
+	state := &fakeSessionBroker{}
+	broker := httptest.NewServer(state)
 	defer broker.Close()
 
 	capRow := &store.PlatformMCPCapability{
@@ -670,41 +681,37 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 	// First two calls for exec-1 should initialize once and reuse sess-1 without DELETE.
 	for i := 0; i < 2; i++ {
 		rr := postPlatformMCPBody(h, testCallNeonListProjectsBody)
-		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ok") || !strings.Contains(rr.Body.String(), "[BEGIN EXTERNAL CONTENT]") {
-			t.Fatalf("call %d failed: status=%d body=%s", i+1, rr.Code, rr.Body.String())
-		}
+		assertPlatformMCPFencedOK(t, rr, fmt.Sprintf("call %d", i+1))
 	}
-	mu.Lock()
-	if initCount != 1 || notifCount != 1 || deleteCount != 0 {
-		t.Fatalf("expected 1 init, 1 notif, 0 delete; got init=%d notif=%d delete=%d", initCount, notifCount, deleteCount)
+	state.mu.Lock()
+	if state.initCount != 1 || state.notifCount != 1 || state.deleteCount != 0 {
+		t.Fatalf("expected 1 init, 1 notif, 0 delete; got init=%d notif=%d delete=%d", state.initCount, state.notifCount, state.deleteCount)
 	}
-	if len(callSessions) != 2 || callSessions[0] != testSessionID1 || callSessions[1] != testSessionID1 {
-		t.Fatalf("expected reused sess-1, got %v", callSessions)
+	if len(state.callSessions) != 2 || state.callSessions[0] != testSessionID1 || state.callSessions[1] != testSessionID1 {
+		t.Fatalf("expected reused sess-1, got %v", state.callSessions)
 	}
-	if callProtoVers[0] != "2025-03-26" || callProtoVers[1] != "2025-03-26" {
-		t.Fatalf("expected protocol version header 2025-03-26, got %v", callProtoVers)
+	if state.callProtoVers[0] != "2025-03-26" || state.callProtoVers[1] != "2025-03-26" {
+		t.Fatalf("expected protocol version header 2025-03-26, got %v", state.callProtoVers)
 	}
-	mu.Unlock()
+	state.mu.Unlock()
 	if caller.issued != 2 || caller.activated != 2 || caller.revoked != 2 {
 		t.Fatalf("expected fresh capability token per call, got %+v", caller)
 	}
 
 	// Simulate 404 on sess-1: should evict, re-initialize once (sess-2), and succeed.
-	mu.Lock()
-	staleSessionID = testSessionID1
-	mu.Unlock()
+	state.mu.Lock()
+	state.staleSessionID = testSessionID1
+	state.mu.Unlock()
 	rr3 := postPlatformMCPBody(h, testCallNeonListProjectsBody)
-	if rr3.Code != http.StatusOK || !strings.Contains(rr3.Body.String(), "ok") || !strings.Contains(rr3.Body.String(), "[BEGIN EXTERNAL CONTENT]") {
-		t.Fatalf("call 3 after 404 failed: status=%d body=%s", rr3.Code, rr3.Body.String())
+	assertPlatformMCPFencedOK(t, rr3, "call 3 after 404")
+	state.mu.Lock()
+	if state.initCount != 2 || state.notifCount != 2 || state.deleteCount != 0 {
+		t.Fatalf("after 404 expected 2 inits, 2 notifs, 0 deletes; got init=%d notif=%d delete=%d", state.initCount, state.notifCount, state.deleteCount)
 	}
-	mu.Lock()
-	if initCount != 2 || notifCount != 2 || deleteCount != 0 {
-		t.Fatalf("after 404 expected 2 inits, 2 notifs, 0 deletes; got init=%d notif=%d delete=%d", initCount, notifCount, deleteCount)
+	if len(state.callSessions) != 4 || state.callSessions[2] != testSessionID1 || state.callSessions[3] != "sess-2" {
+		t.Fatalf("expected stale sess-1 then retry sess-2, got %v", state.callSessions)
 	}
-	if len(callSessions) != 4 || callSessions[2] != testSessionID1 || callSessions[3] != "sess-2" {
-		t.Fatalf("expected stale sess-1 then retry sess-2, got %v", callSessions)
-	}
-	mu.Unlock()
+	state.mu.Unlock()
 }
 
 func TestPlatformMCPCallToolSessionIsolationAcrossExecutions(t *testing.T) {

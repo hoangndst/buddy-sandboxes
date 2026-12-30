@@ -414,3 +414,60 @@ func TestDeleteThreadHandlerCleansUpRetainedPVC(t *testing.T) {
 		t.Fatalf("expected unrelated named workspace PVC to remain, got err=%v", err)
 	}
 }
+
+func (m *memThreadTaskStore) PutAgentMemoryWithKindAndActor(_ context.Context, agentID, namespace, workspaceName, key, content, summary, sourceTaskID, sourceExecID, kind, updatedBy string, pinned bool) (*store.AgentMemory, error) {
+	return &store.AgentMemory{
+		ID:            "mem-kind-1",
+		AgentID:       agentID,
+		Namespace:     namespace,
+		WorkspaceName: workspaceName,
+		Key:           key,
+		Content:       content,
+		Summary:       summary,
+		Kind:          kind,
+		UpdatedBy:     updatedBy,
+		Pinned:        pinned,
+	}, nil
+}
+
+func TestPutAgentMemoryHandlerTopicDefaultPinned(t *testing.T) {
+	st := newMemThreadTaskStore()
+	ns := "team-a"
+	harnessCodex := testHarnessCodex
+	st.agents["agent-1"] = &store.Agent{
+		ID:             "agent-1",
+		Name:           "Codex",
+		HarnessID:      &harnessCodex,
+		OwnerKind:      "namespace",
+		OwnerNamespace: ns,
+		Enabled:        true,
+	}
+
+	h := NewTaskHandlers(nil, st, nil)
+	nsOwner := identity.Principal{ID: "owner-1", Role: "user"}
+
+	// Omitting pinned with kind: "topic" defaults pinned to false and succeeds.
+	reqDefault := httptest.NewRequest(http.MethodPut, "/api/v1/agents/agent-1/memories", bytes.NewBufferString(`{"key":"notes","content":"topic body","kind":"topic"}`))
+	reqDefault = withGatewayAuth(reqDefault, nsOwner, ns, "owner")
+	recDefault := httptest.NewRecorder()
+	h.ServeHTTP(recDefault, reqDefault)
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("expected 200 for kind=topic with omitted pinned, got %d (%s)", recDefault.Code, recDefault.Body.String())
+	}
+	var resp apiv1.AgentMemoryResponse
+	if err := json.Unmarshal(recDefault.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Kind != store.AgentMemoryKindTopic || resp.Pinned {
+		t.Fatalf("expected kind=%q pinned=false, got kind=%q pinned=%v", store.AgentMemoryKindTopic, resp.Kind, resp.Pinned)
+	}
+
+	// Explicit pinned: true with kind: "topic" is rejected with 400.
+	reqPinned := httptest.NewRequest(http.MethodPut, "/api/v1/agents/agent-1/memories", bytes.NewBufferString(`{"key":"notes","content":"topic body","kind":"topic","pinned":true}`))
+	reqPinned = withGatewayAuth(reqPinned, nsOwner, ns, "owner")
+	recPinned := httptest.NewRecorder()
+	h.ServeHTTP(recPinned, reqPinned)
+	if recPinned.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for kind=topic with pinned=true, got %d (%s)", recPinned.Code, recPinned.Body.String())
+	}
+}

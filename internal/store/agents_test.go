@@ -24,6 +24,21 @@ func TestValidateAgentIdentity(t *testing.T) {
 	}
 }
 
+func TestValidateAgentSoul(t *testing.T) {
+	if err := validateAgentSoul(""); err != nil {
+		t.Fatalf("empty soul should be valid, got %v", err)
+	}
+	if err := validateAgentSoul(strings.Repeat("a", MaxAgentSoulBytes)); err != nil {
+		t.Fatalf("max-length soul should be valid, got %v", err)
+	}
+	if err := validateAgentSoul(strings.Repeat("a", MaxAgentSoulBytes+1)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for oversized soul, got %v", err)
+	}
+	if err := validateAgentSoul(string([]byte{0xff, 0xfe})); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for invalid UTF-8 soul, got %v", err)
+	}
+}
+
 func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 	db, userID := newTasksTestDatabase(t)
 	ctx := t.Context()
@@ -70,6 +85,19 @@ func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput on oversized identity create, got %v", err)
 	}
 
+	// Oversized systemPrompt (soul) rejected on create.
+	oversizedSoul := strings.Repeat("s", MaxAgentSoulBytes+1)
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:           unreferencedID + "_bad_soul",
+		Name:         "Bad Soul",
+		HarnessID:    &harnessID,
+		Enabled:      true,
+		ModelName:    "gpt-5",
+		SystemPrompt: oversizedSoul,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on oversized soul create, got %v", err)
+	}
+
 	// Duplicate ID returns ErrConflict.
 	if err := db.CreateAgent(ctx, &Agent{
 		ID:        unreferencedID,
@@ -98,6 +126,9 @@ func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 	}
 	if _, err := db.UpdateAgent(ctx, unreferencedID, AgentUpdate{Identity: &oversized}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput on oversized identity update, got %v", err)
+	}
+	if _, err := db.UpdateAgent(ctx, unreferencedID, AgentUpdate{SystemPrompt: &oversizedSoul}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on oversized soul update, got %v", err)
 	}
 
 	// DeleteAgent on unreferenced agent hard-deletes it.

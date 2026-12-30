@@ -385,11 +385,15 @@ func execDeleteMemory(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, err.Error())
 	}
-	if _, err := r.handler.memoryStore.GetAgentMemory(r.ctx, agentID, capRow.Namespace, wsName, key); err != nil {
+	existing, err := r.handler.memoryStore.GetAgentMemory(r.ctx, agentID, capRow.Namespace, wsName, key)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return mcpRPCErrorResult(scopeLabel+":"+key, store.PlatformMCPDecisionDeny, "not_found", jsonRPCErrorNotFoundOrNotBound, "memory not found")
 		}
 		return mcpToolErrResult(scopeLabel+":"+key, "delete_memory_failed", err.Error())
+	}
+	if existing.UpdatedBy == store.AgentMemoryUpdatedByUser {
+		return mcpRPCErrorResult(scopeLabel+":"+key, store.PlatformMCPDecisionDeny, "user_managed_memory", jsonRPCErrorForbidden, "cannot delete user-managed memory")
 	}
 	if err := r.handler.memoryStore.ConsumePlatformMCPMemoryMutation(r.ctx, capRow.ID); err != nil {
 		if errors.Is(err, store.ErrPlatformMCPMutationLimit) {

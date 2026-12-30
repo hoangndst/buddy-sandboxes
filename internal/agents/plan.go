@@ -25,6 +25,10 @@ const (
 	DefaultMemoryFile       = "/run/buddy/memory.md"
 	DefaultResponseFile     = "/run/buddy/response.md"
 	DefaultEntrypoint       = "/etc/buddy/agent/run.sh"
+
+	TurnModeInteractive = "interactive"
+	TurnModeScheduled   = "scheduled"
+	TurnModeChannel     = "channel"
 )
 
 // TaskSpec represents the input contract payload delivered at /run/buddy/task.json.
@@ -137,6 +141,7 @@ func AgentFromStore(p *store.Agent) *Agent {
 		Name:                       p.Name,
 		HarnessType:                harnessType,
 		Model:                      p.ModelName,
+		Identity:                   p.Identity,
 		SystemPrompt:               p.SystemPrompt,
 		MaxSteps:                   p.MaxSteps,
 		VerificationCommand:        p.VerificationCommand,
@@ -709,7 +714,7 @@ func FormatVolatileTurnHeader(now time.Time, timezone, mode string) string {
 	}
 	m := strings.TrimSpace(mode)
 	if m == "" {
-		m = "interactive"
+		m = TurnModeInteractive
 	}
 	return fmt.Sprintf("[%s] [timezone=%s] [mode=%s]", now.In(loc).Format("Mon 2006-01-02 15:04:05 MST"), tz, m)
 }
