@@ -410,7 +410,7 @@ func init() {
 				"properties": map[string]any{
 					"key":     map[string]any{"type": "string", "description": "Slug-safe key matching ^[a-z0-9][a-z0-9_-]{0,127}$"},
 					"content": map[string]any{"type": "string", "description": "Durable memory content (max 2 KiB if pinned, 16 KiB otherwise)"},
-					"summary": map[string]any{"type": "string", "description": "Optional 1-line index summary (max 160 chars)"},
+					"summary": map[string]any{"type": "string", "description": "Optional 1-line index summary stating what the note covers and when to read it (max 160 chars)"},
 					"pinned":  map[string]any{"type": "boolean", "description": "Always include full content in system prompt (default false)"},
 					"scope":   map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
 				},

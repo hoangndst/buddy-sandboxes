@@ -115,6 +115,12 @@ func TestPlatformMCPCapabilityIssueActivateVerifyPostgres(t *testing.T) {
 	userID := "usr-pmcp-verify-test"
 	ns := "pmcp-verify-ns"
 	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO namespace_registry (name)
+		VALUES ($1)
+		ON CONFLICT (name) DO NOTHING`, ns); err != nil {
+		t.Fatalf("seed namespace: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
 		INSERT INTO users (id, display_name, email, role, disabled)
 		VALUES ($1, $1, $1 || '@example.com', 'admin', false)
 		ON CONFLICT (id) DO NOTHING`, userID); err != nil {
@@ -140,6 +146,7 @@ func TestPlatformMCPCapabilityIssueActivateVerifyPostgres(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.Pool.Exec(context.Background(), `DELETE FROM platform_mcp_capabilities WHERE id = $1`, issued.ID)
 		_, _ = db.Pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+		_, _ = db.Pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name = $1`, ns)
 	})
 
 	if err := db.ActivatePlatformMCPCapability(ctx, issued.TokenHash, "uid-pmcp-verify-test"); err != nil {
