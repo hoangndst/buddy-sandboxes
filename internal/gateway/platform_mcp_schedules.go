@@ -33,6 +33,11 @@ func scheduleMCPResponse(s *store.Schedule) map[string]any {
 	return resp
 }
 
+type scheduleMCPSummary struct {
+	store.PlatformMCPScheduleSummary
+	NextRunLocal string `json:"nextRunLocal,omitempty"`
+}
+
 func execListSchedules(r *mcpToolRequest) mcpToolResult {
 	includeSuspended, err := parseListSchedulesArgs(r.args)
 	if err != nil {
@@ -49,10 +54,14 @@ func execListSchedules(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpRPCErrorResult("", store.PlatformMCPDecisionError, "schedule_lookup_failed", jsonRPCErrorInvalidRequest, "failed to load schedules")
 	}
-	if schedules == nil {
-		schedules = []store.PlatformMCPScheduleSummary{}
+	out := make([]scheduleMCPSummary, 0, len(schedules))
+	for _, s := range schedules {
+		out = append(out, scheduleMCPSummary{
+			PlatformMCPScheduleSummary: s,
+			NextRunLocal:               formatScheduleNextRunLocal(s.NextRunAt, s.Timezone),
+		})
 	}
-	return mcpAllowResult("", "", map[string]any{"schedules": schedules})
+	return mcpAllowResult("", "", map[string]any{"schedules": out})
 }
 
 func parseListSchedulesArgs(args map[string]any) (bool, error) {

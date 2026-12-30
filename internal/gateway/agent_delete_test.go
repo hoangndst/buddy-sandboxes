@@ -44,10 +44,15 @@ func TestDeleteAgentHandlerOutcomes(t *testing.T) {
 		return s
 	}
 
+	const (
+		delPath   = "/api/v1/agents/agent-del-1"
+		ownerRole = "owner"
+	)
+
 	t.Run("active tasks returns 409 conflict", func(t *testing.T) {
 		fs := &fakeDeleteAgentStore{memTaskStore: newStore(), err: store.ErrAgentHasActiveTasks}
 		h := NewTaskHandlers(nil, fs, nil)
-		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-del-1", nil), owner, ns, "owner")
+		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, delPath, nil), owner, ns, ownerRole)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusConflict {
@@ -65,7 +70,7 @@ func TestDeleteAgentHandlerOutcomes(t *testing.T) {
 			},
 		}
 		h := NewTaskHandlers(nil, fs, nil)
-		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-del-1", nil), owner, ns, "owner")
+		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, delPath, nil), owner, ns, ownerRole)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -93,7 +98,7 @@ func TestDeleteAgentHandlerOutcomes(t *testing.T) {
 			},
 		}
 		h := NewTaskHandlers(nil, fs, nil)
-		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-del-1", nil), owner, ns, "owner")
+		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, delPath, nil), owner, ns, ownerRole)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -116,7 +121,7 @@ func TestDeleteAgentHandlerOutcomes(t *testing.T) {
 			err:          errors.New("pq: secret database detail"),
 		}
 		h := NewTaskHandlers(nil, fs, nil)
-		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-del-1", nil), owner, ns, "owner")
+		req := withGatewayAuth(httptest.NewRequest(http.MethodDelete, delPath, nil), owner, ns, ownerRole)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusInternalServerError {
