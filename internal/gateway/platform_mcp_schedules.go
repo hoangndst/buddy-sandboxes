@@ -5,9 +5,86 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
+
+func formatScheduleNextRunLocal(nextRunAt time.Time, tz string) string {
+	if nextRunAt.IsZero() {
+		return ""
+	}
+	loc := time.UTC
+	if trimmed := strings.TrimSpace(tz); trimmed != "" {
+		if loaded, err := time.LoadLocation(trimmed); err == nil {
+			loc = loaded
+		}
+	}
+	return nextRunAt.In(loc).Format("Mon 2006-01-02 15:04:05 MST")
+}
+
+func scheduleMCPResponse(s *store.Schedule) map[string]any {
+	resp := map[string]any{"schedule": s}
+	if s != nil {
+		if local := formatScheduleNextRunLocal(s.NextRunAt, s.Timezone); local != "" {
+			resp["nextRunLocal"] = local
+		}
+	}
+	return resp
+}
+
+type scheduleMCPSummary struct {
+	store.PlatformMCPScheduleSummary
+	NextRunLocal string `json:"nextRunLocal,omitempty"`
+}
+
+type scheduleGetter interface {
+	GetSchedule(ctx context.Context, namespace, id string) (*store.Schedule, error)
+}
+
+func (h *PlatformMCPHandler) getScheduleReader() scheduleGetter {
+	if h.scheduleWriter != nil {
+		return h.scheduleWriter
+	}
+	if r, ok := h.store.(scheduleGetter); ok {
+		return r
+	}
+	return nil
+}
+
+func scheduleReadableByCapability(s *store.Schedule, capRow *store.PlatformMCPCapability) bool {
+	if s == nil || capRow == nil {
+		return false
+	}
+	if s.Namespace != capRow.Namespace {
+		return false
+	}
+	if s.UserID == nil || *s.UserID != capRow.UserID {
+		return false
+	}
+	aid := strings.TrimSpace(capRow.AgentID)
+	return aid == "" || s.AgentID == aid
+}
+
+func execGetSchedule(r *mcpToolRequest) mcpToolResult {
+	if err := checkAllowedKeys(r.args, "id"); err != nil {
+		return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, err.Error())
+	}
+	id, _ := r.args["id"].(string)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, "id is required")
+	}
+	reader := r.handler.getScheduleReader()
+	if reader == nil {
+		return mcpRPCErrorResult(id, store.PlatformMCPDecisionError, "schedule_lookup_failed", jsonRPCErrorInvalidRequest, "schedule lookup is not configured")
+	}
+	existing, err := reader.GetSchedule(r.ctx, r.capRow.Namespace, id)
+	if err != nil || !scheduleReadableByCapability(existing, r.capRow) {
+		return mcpRPCErrorResult(id, store.PlatformMCPDecisionDeny, "schedule_not_found", jsonRPCErrorNotFoundOrNotBound, "schedule not found or not owned by this execution")
+	}
+	return mcpAllowResult(id, "", scheduleMCPResponse(existing))
+}
 
 func execListSchedules(r *mcpToolRequest) mcpToolResult {
 	includeSuspended, err := parseListSchedulesArgs(r.args)
@@ -25,10 +102,14 @@ func execListSchedules(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpRPCErrorResult("", store.PlatformMCPDecisionError, "schedule_lookup_failed", jsonRPCErrorInvalidRequest, "failed to load schedules")
 	}
-	if schedules == nil {
-		schedules = []store.PlatformMCPScheduleSummary{}
+	out := make([]scheduleMCPSummary, 0, len(schedules))
+	for _, s := range schedules {
+		out = append(out, scheduleMCPSummary{
+			PlatformMCPScheduleSummary: s,
+			NextRunLocal:               formatScheduleNextRunLocal(s.NextRunAt, s.Timezone),
+		})
 	}
-	return mcpAllowResult("", "", map[string]any{"schedules": schedules})
+	return mcpAllowResult("", "", map[string]any{"schedules": out})
 }
 
 func parseListSchedulesArgs(args map[string]any) (bool, error) {
@@ -165,7 +246,7 @@ func execCreateSchedule(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpToolErrResult("", "create_schedule_failed", err.Error())
 	}
-	return mcpAllowResult(created.ID, "", map[string]any{"schedule": created})
+	return mcpAllowResult(created.ID, "", scheduleMCPResponse(created))
 }
 
 func execUpdateSchedule(r *mcpToolRequest) mcpToolResult {
@@ -218,7 +299,7 @@ func execUpdateSchedule(r *mcpToolRequest) mcpToolResult {
 	if err != nil {
 		return mcpToolErrResult(id, "update_schedule_failed", err.Error())
 	}
-	return mcpAllowResult(id, "", map[string]any{"schedule": updated})
+	return mcpAllowResult(id, "", scheduleMCPResponse(updated))
 }
 
 func execDeleteSchedule(r *mcpToolRequest) mcpToolResult {

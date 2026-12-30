@@ -886,12 +886,12 @@ func TestAgentHandlers(t *testing.T) {
 		t.Fatalf("expected 200 OK on patch, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// Alice deletes unreferenced agent -> 204 No Content, hard-deleted
+	// Alice deletes unreferenced agent -> 200 OK, hard-deleted
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-alice", nil).WithContext(aliceCtx)
 	w = httptest.NewRecorder()
 	handlers.ServeHTTP(w, req)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 No Content on delete, got %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on delete, got %d", w.Code)
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-alice", nil).WithContext(aliceCtx)
 	w = httptest.NewRecorder()
@@ -900,7 +900,7 @@ func TestAgentHandlers(t *testing.T) {
 		t.Fatalf("expected 404 after hard delete, got %d", w.Code)
 	}
 
-	// 5. Delete referenced agent -> 204 No Content, soft-disabled
+	// 5. Delete referenced agent -> 200 OK, soft-disabled
 	taskBody, _ := json.Marshal(apiv1.CreateTaskRequest{
 		WorkspaceName: "repo-auth",
 		AgentID:       "agent-golang",
@@ -917,8 +917,8 @@ func TestAgentHandlers(t *testing.T) {
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/agents/agent-golang", nil).WithContext(adminCtx)
 	w = httptest.NewRecorder()
 	handlers.ServeHTTP(w, req)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 No Content on soft-disable delete, got %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on soft-disable delete, got %d", w.Code)
 	}
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/agents/agent-golang", nil).WithContext(adminCtx)
 	w = httptest.NewRecorder()

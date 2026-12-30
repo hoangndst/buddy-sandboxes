@@ -294,7 +294,7 @@ func (c *Client) DeleteAgent(ctx context.Context, agentID string) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		respBody, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("delete agent failed (status %d): %s", resp.StatusCode, string(respBody))
 	}

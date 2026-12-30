@@ -291,6 +291,24 @@ func init() {
 			Execute: execListSchedules,
 		},
 		{
+			Name:          "get_schedule",
+			Description:   "Get full details for a single schedule owned by this user and agent, including its prompt and nextRunLocal.",
+			Annotations:   mcpToolAnnotations(true, false, true, false),
+			RequiredScope: store.PlatformMCPScopeSchedulesRead,
+			Available: func(h *PlatformMCPHandler, _ *mcpExecEnv) bool {
+				return h.getScheduleReader() != nil
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string"},
+				},
+				"required":             []string{"id"},
+				"additionalProperties": false,
+			},
+			Execute: execGetSchedule,
+		},
+		{
 			Name:          "create_schedule",
 			Description:   "Create a recurring schedule owned by this user and agent.",
 			Annotations:   mcpToolAnnotations(false, false, false, false),
@@ -302,7 +320,7 @@ func init() {
 				"type": "object",
 				"properties": map[string]any{
 					"name":                    map[string]any{"type": "string"},
-					"cronExpr":                map[string]any{"type": "string"},
+					"cronExpr":                map[string]any{"type": "string", "description": "Cron expression evaluated in timezone (do not pre-convert to UTC)."},
 					"timezone":                map[string]any{"type": "string"},
 					"prompt":                  map[string]any{"type": "string"},
 					"concurrencyPolicy":       map[string]any{"type": "string", "enum": []string{store.ConcurrencyAllow, store.ConcurrencyForbid, store.ConcurrencyReplace}},
@@ -318,7 +336,7 @@ func init() {
 		},
 		{
 			Name:          "update_schedule",
-			Description:   "Pause, resume, or update a schedule owned by this user and agent. Omit unchanged fields. Note that list_schedules omits prompt.",
+			Description:   "Pause, resume, or update a schedule owned by this user and agent. Omit unchanged fields. Call get_schedule first if you need to read the current prompt.",
 			Annotations:   mcpToolAnnotations(false, false, true, false),
 			RequiredScope: store.PlatformMCPScopeSchedulesWrite,
 			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
@@ -329,7 +347,7 @@ func init() {
 				"properties": map[string]any{
 					"id":                      map[string]any{"type": "string"},
 					"name":                    map[string]any{"type": "string"},
-					"cronExpr":                map[string]any{"type": "string"},
+					"cronExpr":                map[string]any{"type": "string", "description": "Cron expression evaluated in timezone (do not pre-convert to UTC)."},
 					"timezone":                map[string]any{"type": "string"},
 					"prompt":                  map[string]any{"type": "string"},
 					"concurrencyPolicy":       map[string]any{"type": "string", "enum": []string{store.ConcurrencyAllow, store.ConcurrencyForbid, store.ConcurrencyReplace}},

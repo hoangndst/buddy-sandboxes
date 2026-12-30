@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,12 +13,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents/prompts"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const msgInternalServerError = "Internal server error"
@@ -620,16 +624,74 @@ func (h *TaskHandlers) DeleteAgentHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	type agentDeleterWithResult interface {
+		DeleteAgentWithResult(ctx context.Context, id string) (*store.AgentDeleteResult, error)
+	}
+	if dr, ok := h.store.(agentDeleterWithResult); ok {
+		res, err := dr.DeleteAgentWithResult(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, store.ErrAgentHasActiveTasks) {
+				http.Error(w, "Conflict: cannot delete agent while tasks are active", http.StatusConflict)
+				return
+			}
+			if errors.Is(err, store.ErrNotFound) {
+				http.Error(w, "Agent not found", http.StatusNotFound)
+				return
+			}
+			slog.Error("delete agent failed", "agent_id", id, "err", err)
+			http.Error(w, msgInternalServerError, http.StatusInternalServerError)
+			return
+		}
+		warmDeleted := 0
+		if h.dispatcher != nil && h.dispatcher.client != nil {
+			for _, sbx := range res.WarmSandboxes {
+				if sbx.Namespace == "" || sbx.Name == "" {
+					continue
+				}
+				delErr := h.dispatcher.client.Delete(r.Context(), &sandboxesv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: sbx.Namespace,
+						Name:      sbx.Name,
+					},
+				})
+				if delErr == nil {
+					warmDeleted++
+				} else if !apierrors.IsNotFound(delErr) {
+					slog.Warn("failed to delete warm sandbox for deleted agent",
+						"agent_id", id,
+						"namespace", sbx.Namespace,
+						"sandbox", sbx.Name,
+						"err", delErr,
+					)
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               res.Status,
+			"reason":               res.Reason,
+			"suspendedSchedules":   res.SuspendedSchedules,
+			"warmSandboxesDeleted": warmDeleted,
+		})
+		return
+	}
+
 	if err := h.store.DeleteAgent(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrAgentHasActiveTasks) {
+			http.Error(w, "Conflict: cannot delete agent while tasks are active", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "Agent not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, fmt.Sprintf("Delete agent: %v", err), http.StatusInternalServerError)
+		slog.Error("delete agent failed", "agent_id", id, "err", err)
+		http.Error(w, msgInternalServerError, http.StatusInternalServerError)
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "deleted",
+	})
 }
 
 func agentToResponse(a *store.Agent) apiv1.AgentResponse {

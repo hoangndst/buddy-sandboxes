@@ -3370,11 +3370,11 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace, works
 			HasMemoriesWrite:  !isScheduled && hasAgent,
 		}
 	}
-	// Append bound connectors and unpinned topic memory index after
+	// Append unpinned topic memory index and bound connectors after
 	// agents.PlanWithExecution so SessionFingerprint stays invariant.
 	topicMemories := d.loadTopicMemoriesForDelivery(writeCtx, plan.AgentID, namespace, workspaceName)
-	systemPromptText := AppendBuddyConnectorsIndexWithCaps(plan.SystemPromptText, connectorsEntries, caps)
-	systemPromptText = AppendBuddyMemoriesIndexWithCaps(systemPromptText, topicMemories, caps)
+	systemPromptText := AppendBuddyMemoriesIndexWithCaps(plan.SystemPromptText, topicMemories, caps)
+	systemPromptText = AppendBuddyConnectorsIndexWithCaps(systemPromptText, connectorsEntries, caps)
 	memoryFileText := AppendBuddyMemoriesIndexWithCaps(plan.MemoryText, topicMemories, caps)
 
 	inputs := []controlFileInput{
