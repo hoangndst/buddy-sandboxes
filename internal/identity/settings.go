@@ -338,6 +338,17 @@ func (s *Store) UpdateUserQuota(ctx context.Context, actorID, targetUserID strin
 	return s.GetUser(ctx, strings.TrimSpace(targetUserID))
 }
 
+func decodePlatformInstructions(raw []byte) (string, bool, error) {
+	var content *string
+	if err := json.Unmarshal(raw, &content); err != nil {
+		return "", false, fmt.Errorf("decode platform instructions: %w", err)
+	}
+	if content == nil || strings.TrimSpace(*content) == "" {
+		return "", false, nil
+	}
+	return *content, true, nil
+}
+
 // GetPlatformInstructions returns the stored platform instructions override, if any.
 func (s *Store) GetPlatformInstructions(ctx context.Context) (PlatformInstructionsRecord, error) {
 	var (
@@ -355,9 +366,12 @@ func (s *Store) GetPlatformInstructions(ctx context.Context) (PlatformInstructio
 	if err != nil {
 		return PlatformInstructionsRecord{}, fmt.Errorf("get platform instructions: %w", err)
 	}
-	var content string
-	if err := json.Unmarshal(raw, &content); err != nil {
-		return PlatformInstructionsRecord{}, fmt.Errorf("decode platform instructions: %w", err)
+	content, hasOverride, err := decodePlatformInstructions(raw)
+	if err != nil {
+		return PlatformInstructionsRecord{}, err
+	}
+	if !hasOverride {
+		return PlatformInstructionsRecord{}, nil
 	}
 	return PlatformInstructionsRecord{
 		Content:     content,
@@ -420,7 +434,8 @@ func (s *Store) SetPlatformInstructions(ctx context.Context, actorID, content st
 	}, nil
 }
 
-// ResetPlatformInstructions removes the platform instructions override from system_settings.
+// ResetPlatformInstructions clears the platform instructions override in system_settings
+// by writing JSON null so the least-privilege runtime role does not require DELETE.
 func (s *Store) ResetPlatformInstructions(ctx context.Context, actorID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -429,7 +444,13 @@ func (s *Store) ResetPlatformInstructions(ctx context.Context, actorID string) e
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	actor := strings.TrimSpace(actorID)
-	if _, err := tx.Exec(ctx, `DELETE FROM system_settings WHERE key = $1`, SettingKeyPlatformInstructions); err != nil {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO system_settings(key, value, updated_by, updated_at)
+		VALUES($1, 'null'::jsonb, NULLIF($2, ''), now())
+		ON CONFLICT(key) DO UPDATE SET
+			value = 'null'::jsonb,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = now()`, SettingKeyPlatformInstructions, actor); err != nil {
 		return fmt.Errorf("reset platform instructions: %w", err)
 	}
 

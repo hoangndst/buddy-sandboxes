@@ -24,6 +24,24 @@ func TestValidatePlatformInstructions(t *testing.T) {
 	}
 }
 
+func TestDecodePlatformInstructions(t *testing.T) {
+	if content, ok, err := decodePlatformInstructions([]byte("null")); err != nil || ok || content != "" {
+		t.Fatalf("null: got (%q, %v, %v), want (\"\", false, nil)", content, ok, err)
+	}
+	if content, ok, err := decodePlatformInstructions([]byte(`""`)); err != nil || ok || content != "" {
+		t.Fatalf("empty string: got (%q, %v, %v), want (\"\", false, nil)", content, ok, err)
+	}
+	if content, ok, err := decodePlatformInstructions([]byte(`"   "`)); err != nil || ok || content != "" {
+		t.Fatalf("whitespace string: got (%q, %v, %v), want (\"\", false, nil)", content, ok, err)
+	}
+	if content, ok, err := decodePlatformInstructions([]byte(`"custom policy"`)); err != nil || !ok || content != "custom policy" {
+		t.Fatalf("valid string: got (%q, %v, %v), want (\"custom policy\", true, nil)", content, ok, err)
+	}
+	if _, _, err := decodePlatformInstructions([]byte(`{invalid}`)); err == nil {
+		t.Fatalf("expected error for invalid JSON")
+	}
+}
+
 func openIdentitySettingsTestStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	store, userID := identityTestStore(t)
