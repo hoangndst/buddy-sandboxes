@@ -133,10 +133,16 @@
           "namespace": {
             "type": "string"
           },
+          "pinned": {
+            "type": "boolean"
+          },
           "sourceExecutionId": {
             "type": "string"
           },
           "sourceTaskId": {
+            "type": "string"
+          },
+          "summary": {
             "type": "string"
           },
           "updatedAt": {
@@ -153,6 +159,7 @@
           "namespace",
           "key",
           "content",
+          "pinned",
           "createdAt",
           "updatedAt"
         ],
@@ -3456,6 +3463,12 @@
             "type": "string"
           },
           "key": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "summary": {
             "type": "string"
           },
           "workspaceName": {
