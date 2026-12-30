@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -23,6 +23,7 @@ const (
 // PlatformMCPMemoryStore defines the persistence operations required by the memory MCP tools.
 type PlatformMCPMemoryStore interface {
 	ListAgentMemoriesForAPIWithFilter(ctx context.Context, agentID, namespace, workspaceName string, globalOnly bool, pinnedFilter *bool, limit int) ([]store.AgentMemory, error)
+	ListAgentMemoriesForScopeWithFilter(ctx context.Context, agentID, namespace, workspaceName string, pinnedFilter *bool, limit int) ([]store.AgentMemory, error)
 	GetAgentMemory(ctx context.Context, agentID, namespace, workspaceName, key string) (*store.AgentMemory, error)
 	PutAgentMemoryWithMeta(ctx context.Context, agentID, namespace, workspaceName, key, content, summary, sourceTaskID, sourceExecID string, pinned bool) (*store.AgentMemory, error)
 	DeleteAgentMemory(ctx context.Context, agentID, namespace, workspaceName, key string) error
@@ -109,27 +110,35 @@ func execListMemories(r *mcpToolRequest) mcpToolResult {
 		pinnedFilter = &b
 	}
 
-	var wsName string
-	globalOnly := false
+	capWS := strings.TrimSpace(capRow.WorkspaceName)
+	var rows []store.AgentMemory
 	if strings.TrimSpace(rawScope) != "" {
 		_, resolvedWS, err := resolveMemoryToolScope(capRow, rawScope, false)
 		if err != nil {
 			return mcpRPCErrorResult("", store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, err.Error())
 		}
-		if resolvedWS == "" {
-			globalOnly = true
-		} else {
-			wsName = resolvedWS
+		globalOnly := resolvedWS == ""
+		rows, err = r.handler.memoryStore.ListAgentMemoriesForAPIWithFilter(
+			r.ctx, agentID, capRow.Namespace, resolvedWS, globalOnly, pinnedFilter, store.DefaultAgentMemoryIndexLimit,
+		)
+		if err != nil {
+			return mcpToolErrResult("", "list_memories_failed", err.Error())
+		}
+	} else if capWS == "" {
+		rows, err = r.handler.memoryStore.ListAgentMemoriesForAPIWithFilter(
+			r.ctx, agentID, capRow.Namespace, "", true, pinnedFilter, store.DefaultAgentMemoryIndexLimit,
+		)
+		if err != nil {
+			return mcpToolErrResult("", "list_memories_failed", err.Error())
+		}
+	} else {
+		rows, err = r.handler.memoryStore.ListAgentMemoriesForScopeWithFilter(
+			r.ctx, agentID, capRow.Namespace, capWS, pinnedFilter, store.DefaultAgentMemoryIndexLimit,
+		)
+		if err != nil {
+			return mcpToolErrResult("", "list_memories_failed", err.Error())
 		}
 	}
-
-	rows, err := r.handler.memoryStore.ListAgentMemoriesForAPIWithFilter(
-		r.ctx, agentID, capRow.Namespace, wsName, globalOnly, pinnedFilter, store.DefaultAgentMemoryIndexLimit,
-	)
-	if err != nil {
-		return mcpToolErrResult("", "list_memories_failed", err.Error())
-	}
-	capWS := strings.TrimSpace(capRow.WorkspaceName)
 	items := make([]platformMCPMemorySummary, 0, len(rows))
 	for _, m := range rows {
 		// Never expose memories from a different workspace than the capability's own.
@@ -239,6 +248,9 @@ func execSaveMemory(r *mcpToolRequest) mcpToolResult {
 	if pinned {
 		maxBytes = store.MaxAgentMemoryPinnedBytes
 	}
+	if !utf8.ValidString(content) {
+		return mcpRPCErrorResult(scopeLabel+":"+key, store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, "content must be valid UTF-8")
+	}
 	if len(strings.TrimSpace(content)) > maxBytes {
 		return mcpRPCErrorResult(scopeLabel+":"+key, store.PlatformMCPDecisionDeny, "invalid_params", jsonRPCErrorInvalidParams, fmt.Sprintf("content exceeds %d bytes", maxBytes))
 	}
@@ -312,36 +324,6 @@ func execDeleteMemory(r *mcpToolRequest) mcpToolResult {
 
 const maxMemoriesIndexBytes = 4096
 
-func sanitizeMemoryIndexLineText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	lastSpace := false
-	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' || unicode.IsControl(r) {
-			if !lastSpace && b.Len() > 0 {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-			continue
-		}
-		switch r {
-		case '<':
-			b.WriteString("&lt;")
-		case '>':
-			b.WriteString("&gt;")
-		default:
-			b.WriteRune(r)
-		}
-		lastSpace = r == ' '
-	}
-	out := strings.TrimSpace(b.String())
-	runes := []rune(out)
-	if len(runes) > store.MaxAgentMemorySummaryRunes {
-		out = strings.TrimSpace(string(runes[:store.MaxAgentMemorySummaryRunes]))
-	}
-	return out
-}
-
 // RenderBuddyMemoriesIndexWithCaps renders the compact <buddy_memories> startup block
 // (unpinned topic index capped at 4 KiB + active memory tool hints).
 // Returns nil when there are no topic entries and no memory tools enabled.
@@ -376,9 +358,9 @@ func RenderBuddyMemoriesIndexWithCaps(topics []store.AgentMemory, caps PlatformM
 	budget := maxMemoriesIndexBytes - len(tail) - truncRoom
 	remaining := 0
 	for i, m := range topics {
-		summary := sanitizeMemoryIndexLineText(m.Summary)
+		summary := store.SanitizeAgentMemorySummary(m.Summary)
 		if summary == "" {
-			summary = sanitizeMemoryIndexLineText(store.DeriveAgentMemorySummary(m.Content))
+			summary = store.SanitizeAgentMemorySummary(store.DeriveAgentMemorySummary(m.Content))
 		}
 		line := fmt.Sprintf("- %s: %s\n", m.Key, summary)
 		if summary == "" {

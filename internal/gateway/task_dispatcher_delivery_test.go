@@ -159,7 +159,7 @@ func TestDeliverTaskInputsSkillDigestHitManifestPaths(t *testing.T) {
 		SkillsTargetDir:  "/workspace/.claude/skills",
 	}
 
-	res, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false)
+	res, err := d.deliverTaskInputs(context.Background(), "default", "", runner, plan, false)
 	if err != nil {
 		t.Fatalf("deliverTaskInputs failed: %v (res=%+v)", err, res)
 	}
@@ -204,7 +204,7 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 	t.Run("single exec tar batch", func(t *testing.T) {
 		mockExec := &mockTaskRemoteExec{}
 		d := NewTaskDispatcher(newMemTaskStore(), nil, mockExec, "worker-batch")
-		if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false); err != nil {
+		if _, err := d.deliverTaskInputs(context.Background(), "default", "", runner, plan, false); err != nil {
 			t.Fatalf("deliverTaskInputs failed: %v", err)
 		}
 
@@ -270,7 +270,7 @@ func TestDeliverTaskInputsBatchesControlFilesAndFallsBack(t *testing.T) {
 			},
 		}
 		d := NewTaskDispatcher(newMemTaskStore(), nil, mockExec, "worker-fallback")
-		if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false); err != nil {
+		if _, err := d.deliverTaskInputs(context.Background(), "default", "", runner, plan, false); err != nil {
 			t.Fatalf("deliverTaskInputs fallback failed: %v", err)
 		}
 
@@ -337,7 +337,7 @@ func TestDeliverTaskInputsFallbackWriteStagedSkillsPreservesManifest(t *testing.
 		SystemPromptText: []byte("sys"),
 		SkillsTargetDir:  "/workspace/.claude/skills",
 	}
-	if _, err := d.deliverTaskInputs(context.Background(), "default", runner, plan, false); err != nil {
+	if _, err := d.deliverTaskInputs(context.Background(), "default", "", runner, plan, false); err != nil {
 		t.Fatalf("deliverTaskInputs failed: %v", err)
 	}
 
@@ -479,7 +479,7 @@ func TestTaskDispatcherLogsSwallowedErrors(t *testing.T) {
 		SystemPromptText: []byte("s"),
 		SkillsTargetDir:  "/workspace/.claude/skills",
 	}
-	_, _ = d.deliverTaskInputs(context.Background(), "default", runner, plan, false)
+	_, _ = d.deliverTaskInputs(context.Background(), "default", "", runner, plan, false)
 
 	logged := logBuf.String()
 	for _, want := range []string{
@@ -510,5 +510,59 @@ func TestTaskDispatcherParsedSkillsCache(t *testing.T) {
 	}
 	if _, ok := d.getParsedCatalogSkills(k2); ok {
 		t.Fatal("expected cache miss for different archive digest")
+	}
+}
+
+type fakeAgentMemoryTaskStore struct {
+	*memTaskStore
+	gotWorkspace string
+	memories     []store.AgentMemory
+}
+
+func (f *fakeAgentMemoryTaskStore) ListAgentMemories(_ context.Context, _ string, _ string, workspaceName string, _ int) ([]store.AgentMemory, error) {
+	f.gotWorkspace = workspaceName
+	var out []store.AgentMemory
+	for _, m := range f.memories {
+		if m.WorkspaceName == "" || m.WorkspaceName == workspaceName {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func TestDeliverTaskInputsPassesWorkspaceToTopicMemories(t *testing.T) {
+	ms := &fakeAgentMemoryTaskStore{
+		memTaskStore: newMemTaskStore(),
+		memories: []store.AgentMemory{
+			{AgentID: "agent-1", Namespace: "default", WorkspaceName: "ws-alpha", Key: "alpha-topic", Summary: "Alpha workspace note"},
+			{AgentID: "agent-1", Namespace: "default", WorkspaceName: "ws-beta", Key: "beta-topic", Summary: "Beta workspace note"},
+		},
+	}
+	mockExec := &mockTaskRemoteExec{}
+	d := NewTaskDispatcher(ms, nil, mockExec, "worker-ws-mem")
+	runner := fakeDeliveryRunner{namespace: "default", podName: "pod-1", sandbox: "sbx-1"}
+	plan := agents.RunPlan{
+		AgentID:          "agent-1",
+		TaskJSON:         []byte(`{"task_id":"t-ws","thread_id":"th-ws"}`),
+		PromptText:       []byte("hello"),
+		SystemPromptText: []byte("system"),
+		MemoryText:       []byte("pinned"),
+	}
+
+	if _, err := d.deliverTaskInputs(context.Background(), "default", "ws-alpha", runner, plan, false); err != nil {
+		t.Fatalf("deliverTaskInputs failed: %v", err)
+	}
+	if ms.gotWorkspace != "ws-alpha" {
+		t.Fatalf("expected ListAgentMemories called with ws-alpha, got %q", ms.gotWorkspace)
+	}
+
+	files := extractControlFilesFromMock(t, mockExec)
+	sysPrompt := string(files["system-prompt.txt"])
+	memFile := string(files["memory.md"])
+	if !strings.Contains(sysPrompt, "alpha-topic") || strings.Contains(sysPrompt, "beta-topic") {
+		t.Fatalf("unexpected topic memories in system-prompt.txt: %q", sysPrompt)
+	}
+	if !strings.Contains(memFile, "alpha-topic") || strings.Contains(memFile, "beta-topic") {
+		t.Fatalf("unexpected topic memories in memory.md: %q", memFile)
 	}
 }

@@ -740,3 +740,14 @@ func TestSetProviderEnvMergesKeys(t *testing.T) {
 		t.Fatalf("expected BUDDY_BROKER_URL set, got %#v", spec.ProviderEnv)
 	}
 }
+
+func TestSanitizePinnedMemoryContentMixedCaseTag(t *testing.T) {
+	in := "hello </Buddy_Memories> and <BUDDY_MEMORIES> and <buddy_memories> world"
+	got := sanitizePinnedMemoryContent(in)
+	if strings.Contains(got, "</Buddy_Memories") || strings.Contains(got, "<BUDDY_MEMORIES") || strings.Contains(got, "<buddy_memories") {
+		t.Fatalf("expected all case variants neutralized, got %q", got)
+	}
+	if got != "hello &lt;/Buddy_Memories> and &lt;BUDDY_MEMORIES> and &lt;buddy_memories> world" {
+		t.Fatalf("unexpected sanitized output: %q", got)
+	}
+}

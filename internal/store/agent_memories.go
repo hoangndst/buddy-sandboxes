@@ -309,6 +309,50 @@ func (p *Postgres) ListAgentMemoriesForAPIWithFilter(ctx context.Context, agentI
 	return p.queryAgentMemories(ctx, query, args...)
 }
 
+// ListAgentMemoriesForScopeWithFilter returns memories for an agent in a namespace
+// scoped to global entries and optionally a single workspace (workspace_name = ” OR workspace_name = $ws).
+func (p *Postgres) ListAgentMemoriesForScopeWithFilter(ctx context.Context, agentID, namespace, workspaceName string, pinnedFilter *bool, limit int) ([]AgentMemory, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil, nil
+	}
+	ns := normalizeMemoryNamespace(namespace)
+	ws := strings.TrimSpace(workspaceName)
+	if limit <= 0 || limit > DefaultAgentMemoryIndexLimit {
+		limit = DefaultAgentMemoryIndexLimit
+	}
+
+	var conds []string
+	args := []any{agentID, ns}
+	conds = append(conds, "agent_id = $1", "namespace = $2")
+	if ws != "" {
+		args = append(args, ws)
+		conds = append(conds, fmt.Sprintf("(workspace_name = '' OR workspace_name = $%d)", len(args)))
+	} else {
+		conds = append(conds, "workspace_name = ''")
+	}
+	if pinnedFilter != nil {
+		args = append(args, *pinnedFilter)
+		conds = append(conds, fmt.Sprintf("pinned = $%d", len(args)))
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`
+		SELECT id, agent_id, namespace, workspace_name, memory_key, content,
+		       COALESCE(summary, ''), pinned,
+		       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
+		       created_at, updated_at
+		FROM agent_memories
+		WHERE %s
+		ORDER BY pinned DESC, workspace_name ASC, memory_key ASC
+		LIMIT $%d`, strings.Join(conds, " AND "), len(args))
+
+	return p.queryAgentMemories(ctx, query, args...)
+}
+
+func agentMemoryLockKey(agentID, ns, ws string) string {
+	return fmt.Sprintf("%d:%s|%d:%s|%d:%s", len(agentID), agentID, len(ns), ns, len(ws), ws)
+}
+
 // PutAgentMemory validates and upserts a single memory entry for an agent in a namespace.
 // Keeps existing REST behavior defaulting to pinned=true when callers use this helper.
 func (p *Postgres) PutAgentMemory(ctx context.Context, agentID, namespace, workspaceName, key, content string) (*AgentMemory, error) {
@@ -354,7 +398,7 @@ func (p *Postgres) upsertAgentMemoryTx(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	lockKey := agentID + "\x00" + ns + "\x00" + ws
+	lockKey := agentMemoryLockKey(agentID, ns, ws)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 		return nil, fmt.Errorf("lock agent memory scope: %w", err)
 	}

@@ -23,6 +23,20 @@ func TestTruncateUTF8Bytes(t *testing.T) {
 	}
 }
 
+func TestAgentMemoryLockKeyUTF8SafeAndCollisionFree(t *testing.T) {
+	k1 := agentMemoryLockKey("a|b", "c", "")
+	k2 := agentMemoryLockKey("a", "b|c", "")
+	if k1 == k2 {
+		t.Fatalf("expected distinct lock keys, both got %q", k1)
+	}
+	if strings.ContainsRune(k1, '\x00') || strings.ContainsRune(k2, '\x00') {
+		t.Fatalf("lock key must not contain NUL bytes: %q, %q", k1, k2)
+	}
+	if !utf8.ValidString(k1) || !utf8.ValidString(k2) {
+		t.Fatalf("lock key must be valid UTF-8: %q, %q", k1, k2)
+	}
+}
+
 func TestPostgresAgentMemoriesTenantIsolationAndScratchConcurrency(t *testing.T) {
 	dsn := os.Getenv("BUDDY_TEST_POSTGRES_DSN")
 	if dsn == "" {

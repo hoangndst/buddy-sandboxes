@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -676,6 +677,8 @@ func appendPromptSection(base, section string) string {
 
 const maxPinnedMemoriesRenderBytes = 4096
 
+var buddyMemoriesTagRe = regexp.MustCompile("(?i)<(/?buddy_memories)")
+
 func sanitizePinnedMemoryContent(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -687,13 +690,7 @@ func sanitizePinnedMemoryContent(s string) string {
 	}
 	out := b.String()
 	// Neutralize any closing/opening <buddy_memories> tags inside user/agent memory text.
-	lower := strings.ToLower(out)
-	if strings.Contains(lower, "buddy_memories") {
-		out = strings.ReplaceAll(out, "<buddy_memories", "&lt;buddy_memories")
-		out = strings.ReplaceAll(out, "</buddy_memories", "&lt;/buddy_memories")
-		out = strings.ReplaceAll(out, "<BUDDY_MEMORIES", "&lt;BUDDY_MEMORIES")
-		out = strings.ReplaceAll(out, "</BUDDY_MEMORIES", "&lt;/BUDDY_MEMORIES")
-	}
+	out = buddyMemoriesTagRe.ReplaceAllString(out, "&lt;$1")
 	return strings.TrimSpace(out)
 }
 

@@ -2403,7 +2403,7 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	d.applySkillDeliveryPlan(task, profile, harnessID, &plan)
 	// 1-3b. Deliver task inputs (/run/buddy/task.json, prompt.txt, system-prompt.txt, memory.md, skills)
 	isScheduled := task.ScheduleID != nil && strings.TrimSpace(*task.ScheduleID) != ""
-	if res, err := d.deliverTaskInputs(ctx, task.Namespace, runner, plan, isScheduled); err != nil {
+	if res, err := d.deliverTaskInputs(ctx, task.Namespace, task.WorkspaceName, runner, plan, isScheduled); err != nil {
 		return res, err
 	}
 
@@ -3195,7 +3195,7 @@ func (d *TaskDispatcher) deliverControlFiles(ctx context.Context, runner RunnerI
 	return store.ExecutionResult{}, nil
 }
 
-func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string, runner RunnerInstance, plan agents.RunPlan, isScheduled bool) (store.ExecutionResult, error) {
+func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace, workspaceName string, runner RunnerInstance, plan agents.RunPlan, isScheduled bool) (store.ExecutionResult, error) {
 	writeCtx, writeCancel := context.WithTimeout(ctx, 120*time.Second)
 	defer writeCancel()
 
@@ -3210,10 +3210,9 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 	var connectorsEntries []ConnectorIndexEntry
 	var boundCatalogSlugs []string
 	var taskMeta struct {
-		TaskID        string            `json:"task_id"`
-		ThreadID      string            `json:"thread_id"`
-		WorkspaceName string            `json:"workspace_name"`
-		ProviderEnv   map[string]string `json:"provider_env"`
+		TaskID      string            `json:"task_id"`
+		ThreadID    string            `json:"thread_id"`
+		ProviderEnv map[string]string `json:"provider_env"`
 	}
 	if len(plan.TaskJSON) > 0 {
 		if uErr := json.Unmarshal(plan.TaskJSON, &taskMeta); uErr != nil {
@@ -3342,7 +3341,7 @@ func (d *TaskDispatcher) deliverTaskInputs(ctx context.Context, namespace string
 	}
 	// Append <buddy_connectors> and unpinned <buddy_memories> topic index after
 	// agents.PlanWithExecution so SessionFingerprint stays invariant.
-	topicMemories := d.loadTopicMemoriesForDelivery(writeCtx, plan.AgentID, namespace, taskMeta.WorkspaceName)
+	topicMemories := d.loadTopicMemoriesForDelivery(writeCtx, plan.AgentID, namespace, workspaceName)
 	systemPromptText := AppendBuddyConnectorsIndexWithCaps(plan.SystemPromptText, connectorsEntries, caps)
 	systemPromptText = AppendBuddyMemoriesIndexWithCaps(systemPromptText, topicMemories, caps)
 	memoryFileText := AppendBuddyMemoriesIndexWithCaps(plan.MemoryText, topicMemories, caps)

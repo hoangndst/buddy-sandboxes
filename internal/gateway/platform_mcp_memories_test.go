@@ -11,9 +11,12 @@ import (
 )
 
 type fakePlatformMCPMemoryStore struct {
-	rows        map[string]*store.AgentMemory
-	memMutCalls int
-	maxMemMut   int
+	rows           map[string]*store.AgentMemory
+	memMutCalls    int
+	maxMemMut      int
+	lastListMethod string
+	lastListWS     string
+	lastGlobalOnly bool
 }
 
 func newFakeMemoryStore(maxMemMut int) *fakePlatformMCPMemoryStore {
@@ -28,6 +31,9 @@ func fakeMemKey(agentID, ns, ws, key string) string {
 }
 
 func (f *fakePlatformMCPMemoryStore) ListAgentMemoriesForAPIWithFilter(_ context.Context, agentID, ns, ws string, globalOnly bool, pinnedFilter *bool, _ int) ([]store.AgentMemory, error) {
+	f.lastListMethod = "api"
+	f.lastListWS = ws
+	f.lastGlobalOnly = globalOnly
 	out := make([]store.AgentMemory, 0, len(f.rows))
 	for _, m := range f.rows {
 		if m.AgentID != agentID || m.Namespace != ns {
@@ -37,6 +43,30 @@ func (f *fakePlatformMCPMemoryStore) ListAgentMemoriesForAPIWithFilter(_ context
 			continue
 		}
 		if globalOnly && m.WorkspaceName != "" {
+			continue
+		}
+		if pinnedFilter != nil && m.Pinned != *pinnedFilter {
+			continue
+		}
+		out = append(out, *m)
+	}
+	return out, nil
+}
+
+func (f *fakePlatformMCPMemoryStore) ListAgentMemoriesForScopeWithFilter(_ context.Context, agentID, ns, ws string, pinnedFilter *bool, _ int) ([]store.AgentMemory, error) {
+	f.lastListMethod = "scope"
+	f.lastListWS = ws
+	f.lastGlobalOnly = ws == ""
+	out := make([]store.AgentMemory, 0, len(f.rows))
+	for _, m := range f.rows {
+		if m.AgentID != agentID || m.Namespace != ns {
+			continue
+		}
+		if ws != "" {
+			if m.WorkspaceName != "" && m.WorkspaceName != ws {
+				continue
+			}
+		} else if m.WorkspaceName != "" {
 			continue
 		}
 		if pinnedFilter != nil && m.Pinned != *pinnedFilter {
@@ -147,6 +177,20 @@ func TestPlatformMCPMemoryToolsIsolationAndBudget(t *testing.T) {
 		t.Fatalf("invalid save_memory burned mutation budget: %d", memStore.memMutCalls)
 	}
 
+	// 1b. Invalid UTF-8 content must NOT burn memory mutation budget.
+	badUTF8Result := execSaveMemory(&mcpToolRequest{
+		ctx:     context.Background(),
+		handler: h,
+		capRow:  capRow,
+		args:    map[string]any{"key": "bad-utf8", "content": string([]byte{0xff, 0xfe, 'a'})},
+	})
+	if badUTF8Result.rpcErrCode != jsonRPCErrorInvalidParams {
+		t.Fatalf("expected invalid params for invalid UTF-8 content, got %+v", badUTF8Result)
+	}
+	if memStore.memMutCalls != 0 {
+		t.Fatalf("invalid UTF-8 save_memory burned mutation budget: %d", memStore.memMutCalls)
+	}
+
 	// 2. delete_memory on missing key must NOT burn budget.
 	rec = postPlatformMCPBody(h, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_memory","arguments":{"key":"missing"}}}`)
 	if !strings.Contains(rec.Body.String(), "-32004") {
@@ -174,6 +218,24 @@ func TestPlatformMCPMemoryToolsIsolationAndBudget(t *testing.T) {
 	}
 	if !strings.Contains(body, "deploy-notes") || !strings.Contains(body, "Legacy Note.v1") {
 		t.Fatalf("list_memories missing expected keys: %s", body)
+	}
+	if memStore.lastListMethod != "scope" || memStore.lastListWS != "ws-1" {
+		t.Fatalf("expected scope-filtered query for ws-1, got method=%q ws=%q", memStore.lastListMethod, memStore.lastListWS)
+	}
+
+	// 4b. When capability has no workspace and scope is omitted, list_memories requests globalOnly in SQL.
+	globalCap := *capRow
+	globalCap.WorkspaceName = ""
+	hGlobal := NewPlatformMCPHandler(PlatformMCPHandlerConfig{
+		Store:       &fakePlatformMCPStoreSimple{capRow: &globalCap},
+		MemoryStore: memStore,
+	})
+	rec = postPlatformMCPBody(hGlobal, `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"list_memories","arguments":{}}}`)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"error"`) {
+		t.Fatalf("global list_memories failed: %s", rec.Body.String())
+	}
+	if memStore.lastListMethod != "api" || !memStore.lastGlobalOnly || memStore.lastListWS != "" {
+		t.Fatalf("expected globalOnly query when workspace empty, got method=%q ws=%q globalOnly=%v", memStore.lastListMethod, memStore.lastListWS, memStore.lastGlobalOnly)
 	}
 
 	// 5. get_memory falls back to global for legacy key when scope omitted.
