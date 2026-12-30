@@ -2732,15 +2732,65 @@ func (d *TaskDispatcher) finishHarnessExecution(
 			LogBuffer:    fullLog,
 		}, false, execErr
 	}
-	result, ok, err := d.evaluateInGuestResult(ctx, task, exec.ID, profile, runner, exitCode, fullLog)
+	includeDiff := strings.TrimSpace(task.WorkspaceName) != ""
+	var (
+		snapRaw  []byte
+		diffStat string
+		diff     string
+		usedSnap bool
+	)
+	if snap, okSnap := d.readFinishSnapshot(ctx, runner.Namespace(), runner.PodName(), includeDiff); okSnap {
+		usedSnap = true
+		snapRaw = snap.Result
+		diffStat = snap.DiffStat
+		diff = snap.Diff
+	}
+	result, ok, err := d.evaluateInGuestResultWithRaw(ctx, task, exec.ID, profile, runner, exitCode, fullLog, usedSnap, snapRaw)
 	if !ok || err != nil {
 		return result, false, err
 	}
-	if strings.TrimSpace(task.WorkspaceName) != "" {
-		result.DiffStat, result.Diff = d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
+	if includeDiff {
+		if usedSnap {
+			result.DiffStat, result.Diff = diffStat, diff
+		} else {
+			result.DiffStat, result.Diff = d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
+		}
 	}
 	result.Status = statusSucceeded
 	return result, true, nil
+}
+
+type runnerFinishSnapshot struct {
+	HasResult bool            `json:"hasResult"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	DiffStat  string          `json:"diffStat,omitempty"`
+	Diff      string          `json:"diff,omitempty"`
+}
+
+func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podName string, includeDiff bool) (runnerFinishSnapshot, bool) {
+	timeout := 10 * time.Second
+	if includeDiff {
+		timeout = 30 * time.Second
+	}
+	snapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	cmd := []string{
+		"/opt/buddy/bin/buddy-runner", "finish-snapshot",
+		"--result-file", agents.DefaultResultFile,
+		"--workdir", "/workspace",
+		fmt.Sprintf("--include-diff=%t", includeDiff),
+	}
+	var out bytes.Buffer
+	code, err := d.executor.StreamExec(snapCtx, namespace, podName, cmd, false, nil, &out, io.Discard, nil)
+	if err != nil || code != 0 || out.Len() == 0 {
+		return runnerFinishSnapshot{}, false
+	}
+	var snap runnerFinishSnapshot
+	if err := json.Unmarshal(out.Bytes(), &snap); err != nil {
+		return runnerFinishSnapshot{}, false
+	}
+	return snap, true
 }
 
 func (d *TaskDispatcher) evaluateInGuestResult(
@@ -2752,18 +2802,36 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 	exitCode int,
 	fullLog string,
 ) (store.ExecutionResult, bool, error) {
+	return d.evaluateInGuestResultWithRaw(ctx, task, execID, profile, runner, exitCode, fullLog, false, nil)
+}
+
+func (d *TaskDispatcher) evaluateInGuestResultWithRaw(
+	ctx context.Context,
+	task *store.Task,
+	execID string,
+	profile *store.Agent,
+	runner RunnerInstance,
+	exitCode int,
+	fullLog string,
+	usedSnap bool,
+	snapRaw []byte,
+) (store.ExecutionResult, bool, error) {
 	result := store.ExecutionResult{
 		ExitCode:  &exitCode,
 		LogBuffer: fullLog,
 	}
 
-	// Inspect in-guest result record from /run/buddy/result.json
-	readResultCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer readCancel()
-	var resultBuf bytes.Buffer
-	_, _ = d.executor.StreamExec(readResultCtx, runner.Namespace(), runner.PodName(), []string{"cat", agents.DefaultResultFile}, false, nil, &resultBuf, nil, nil)
+	rawResult := snapRaw
+	if !usedSnap {
+		// Fallback for older sandbox images without buddy-runner finish-snapshot.
+		readResultCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer readCancel()
+		var resultBuf bytes.Buffer
+		_, _ = d.executor.StreamExec(readResultCtx, runner.Namespace(), runner.PodName(), []string{"cat", agents.DefaultResultFile}, false, nil, &resultBuf, nil, nil)
+		rawResult = resultBuf.Bytes()
+	}
 
-	if resultBuf.Len() == 0 {
+	if len(rawResult) == 0 {
 		failCode := exitCode
 		if failCode == 0 {
 			failCode = 1
@@ -2775,7 +2843,7 @@ func (d *TaskDispatcher) evaluateInGuestResult(
 	}
 
 	var resSpec agents.ResultSpec
-	if err := json.Unmarshal(resultBuf.Bytes(), &resSpec); err != nil {
+	if err := json.Unmarshal(rawResult, &resSpec); err != nil {
 		failCode := exitCode
 		if failCode == 0 {
 			failCode = 1
@@ -3702,12 +3770,12 @@ func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName 
 	}
 
 	// Diff stat
-	statCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", "--stat", diffRef, "--", ".", ":(exclude).buddy"}
+	statCmd := []string{"git", "-C", "/workspace", "-c", "core.fsmonitor=", "diff", "--no-ext-diff", "--stat", diffRef, "--", ".", ":(exclude).buddy"}
 	statOut := newLimitedBuffer(64 * 1024)
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, statCmd, false, nil, statOut, nil, nil)
 
 	// Diff patch
-	patchCmd := []string{"git", "-C", "/workspace", "-c", "diff.external=", "-c", "core.fsmonitor=", "diff", diffRef, "--", ".", ":(exclude).buddy"}
+	patchCmd := []string{"git", "-C", "/workspace", "-c", "core.fsmonitor=", "diff", "--no-ext-diff", diffRef, "--", ".", ":(exclude).buddy"}
 	patchOut := newLimitedBuffer(64 * 1024)
 	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, patchCmd, false, nil, patchOut, nil, nil)
 

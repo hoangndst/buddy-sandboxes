@@ -66,8 +66,8 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "sync-skills", "unpack-skills":
-		if err := dispatchSkillsCommand(os.Args[1], os.Args[2:]); err != nil {
+	case "sync-skills", "unpack-skills", "finish-snapshot":
+		if err := dispatchUtilityCommand(os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
