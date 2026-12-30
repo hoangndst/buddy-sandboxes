@@ -274,7 +274,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
     ...(oauth && credential.oauthExpiresAt ? [[credential.oauthStatus === "expired" ? "Expired" : "Expires", <RelativeTime key="e" value={credential.oauthExpiresAt} />] as [string, React.ReactNode]] : []),
     ...(oauth && credential.oauthScope?.trim() ? [["Scope", <OAuthScopes key="s" scope={credential.oauthScope} />] as [string, React.ReactNode]] : []),
     ["Last used", credential.lastUsedAt ? <RelativeTime key="u" value={credential.lastUsedAt} /> : "Never"],
-  ] : [["Credential", <span key="c" className="font-mono">{connector.credentialId || "-"}</span>]];
+  ] : [["Credential", <span key="c" className="font-mono">{connector.credentialId || "None"}</span>]];
 
   const detailRows: [string, React.ReactNode][] = [
     ["Template", connector.catalogSlug ? <span key="cat" className="font-mono">{connector.catalogSlug}</span> : "Custom"],

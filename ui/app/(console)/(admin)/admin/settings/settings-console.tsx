@@ -32,7 +32,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TableSkeleton } from "@/components/loading-content";
 import { StatusBadge } from "@/components/status-badge";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -212,15 +214,15 @@ export function AdminSettingsConsole() {
           ? {}
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
       });
-      if (!response.ok) throw new Error((await response.text()) || `Request failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const data = response.status === 204 ? null : await response.json().catch(() => null);
       if (data?.token) {
         setIssued({ id: data.id, token: data.token });
         setShowIssuedToken(false);
         setRevokeTokenID("");
       }
-      await refresh();
       toast.add({ title: data?.token ? "API token issued" : success, type: "success" });
+      await reloadAfterSave(refresh);
       return true;
     } catch (cause) {
       toast.add({
@@ -262,8 +264,7 @@ export function AdminSettingsConsole() {
         `/api/gateway/admin/users/${encodeURIComponent(user.id)}/sandboxes`,
         { cache: "no-store" },
       );
-      if (!response.ok)
-        throw new Error((await response.text()) || `Could not list sandboxes (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const data = (await response.json()) as { items?: UserSandbox[]; sandboxes?: UserSandbox[] };
       setSandboxes(data.items ?? data.sandboxes ?? []);
     } catch (cause) {
@@ -332,12 +333,11 @@ export function AdminSettingsConsole() {
           provisioningConcurrentLimit: Number(provConcurrentLimit),
         }),
       });
-      if (!response.ok)
-        throw new Error((await response.text()) || `Could not save settings (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const updated = (await response.json()) as SystemSettings;
       setSettings(updated);
-      await refresh();
       toast.add({ title: "Platform settings updated", type: "success" });
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({
         title: "Could not update settings",
@@ -523,6 +523,7 @@ export function AdminSettingsConsole() {
                       id="sys-default-quota"
                       type="number"
                       min="0"
+                      required
                       value={defaultQuota}
                       onChange={(event) => setDefaultQuota(event.target.value)}
                     />
@@ -533,6 +534,7 @@ export function AdminSettingsConsole() {
                       id="sys-tenant-limit"
                       type="number"
                       min="0"
+                      required
                       value={provTenantLimit}
                       onChange={(event) => setProvTenantLimit(event.target.value)}
                     />
@@ -543,6 +545,7 @@ export function AdminSettingsConsole() {
                       id="sys-concurrent-limit"
                       type="number"
                       min="0"
+                      required
                       value={provConcurrentLimit}
                       onChange={(event) => setProvConcurrentLimit(event.target.value)}
                     />

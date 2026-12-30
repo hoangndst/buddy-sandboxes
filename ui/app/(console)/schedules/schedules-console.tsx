@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ClockIcon, DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import { LoadError } from "@/components/load-error";
@@ -39,6 +40,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { formatRelativeTime } from "@/lib/relative-time";
@@ -47,6 +49,7 @@ import { describeCron, type Schedule } from "@/lib/schedule";
 type StatusFilter = "all" | "active" | "paused";
 
 export function SchedulesConsole() {
+  const router = useRouter();
   const [schedules, setSchedules] = useState<Schedule[]>();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [error, setError] = useState("");
@@ -120,7 +123,9 @@ export function SchedulesConsole() {
         body: JSON.stringify({ suspended }),
       });
       if (!response.ok) throw new Error(await readGatewayError(response));
-      await refresh();
+      // Drop the edit pages that Next.js keeps for Back. They still hold the old status.
+      router.refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       setSchedules((current) =>
         current?.map((item) => (item.id === schedule.id ? { ...item, suspended: schedule.suspended } : item)),
@@ -144,7 +149,7 @@ export function SchedulesConsole() {
       );
       if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: "Schedule run started", type: "success" });
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({
         title: "Could not run schedule",
@@ -166,7 +171,7 @@ export function SchedulesConsole() {
       if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: "Schedule deleted", type: "success" });
       setTarget(undefined);
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({
         title: "Could not delete schedule",

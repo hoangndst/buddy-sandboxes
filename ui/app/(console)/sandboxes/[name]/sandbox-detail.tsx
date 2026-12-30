@@ -37,8 +37,9 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
+import { useRefreshWhile } from "@/hooks/use-refresh-while";
 import { readGatewayError } from "@/lib/gateway-error";
-import { sandboxDisplayStatus } from "@/lib/sandbox-status";
+import { sandboxDisplayStatus, sandboxIsChanging } from "@/lib/sandbox-status";
 import { shortSandboxImage } from "@/lib/sandbox-image";
 import { toast } from "@/components/ui/toast";
 
@@ -131,6 +132,7 @@ export function SandboxDetail({
   }
 
   const displayStatus = sandboxDisplayStatus({ phase, suspensionPhase, suspend });
+  useRefreshWhile(sandboxIsChanging({ phase, suspensionPhase, suspend }));
   const suspended = suspensionPhase?.toLowerCase() === "suspended" || phase?.toLowerCase() === "suspended";
   const suspending = Boolean(suspend && !suspended);
   const resuming = [suspensionPhase, phase].some((v) => ["resuming", "waking"].includes(v?.toLowerCase() ?? ""));

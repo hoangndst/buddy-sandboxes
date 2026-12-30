@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { GithubMark } from "@/components/icons/github-mark";
 import { UserCircle, ArrowRight, Trash } from "@phosphor-icons/react";
 import { AppearanceControls } from "@/components/appearance";
@@ -40,7 +39,6 @@ async function responseError(response: Response) {
 }
 
 export function AccountSettings({ identity }: { identity: UserIdentity }) {
-  const router = useRouter();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,8 +51,7 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
       const response = await fetch("/api/auth/me", { method: "DELETE" });
       if (!response.ok) throw new Error(await responseError(response));
       toast.add({ title: "Account deleted", type: "success" });
-      router.replace("/login");
-      router.refresh();
+      window.location.replace("/login");
     } catch (cause) {
       toast.add({
         title: "Could not delete account",

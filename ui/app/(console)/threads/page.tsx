@@ -11,7 +11,10 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { getConsoleIdentity } from "@/lib/console-identity";
 import { gatewayGet } from "@/lib/gateway";
+import { getSession } from "@/lib/session";
+import { threadsApiPath, threadStatusFilter } from "@/lib/thread-list";
 import type { Thread } from "./thread-state";
 import { ThreadsBrowser } from "./threads-browser";
 
@@ -21,25 +24,22 @@ export const metadata = { title: "Threads" };
 export default async function Threads({
   searchParams,
 }: {
-  searchParams: Promise<{ agent?: string; page?: string }>;
+  searchParams: Promise<{ agent?: string; status?: string; page?: string }>;
 }) {
   await connection();
   const query = await searchParams;
   const requestedAgent = typeof query.agent === "string" ? query.agent : "";
   const page = Math.max(1, Number.parseInt(query.page ?? "", 10) || 1);
-  const offset = (page - 1) * 20;
+  const status = threadStatusFilter(query.status);
 
-  const [agentsRes, recentRes, prefetchedThreadsRes] = await Promise.all([
+  const [session, freshIdentity, agentsRes, recentRes, prefetchedThreadsRes] = await Promise.all([
+    getSession(),
+    getConsoleIdentity(),
     gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents"),
     gatewayGet<{ threads: Thread[] }>("threads?limit=100"),
     requestedAgent
       ? gatewayGet<{ threads: Thread[]; total: number }>(
-          "threads?" +
-            new URLSearchParams({
-              agentId: requestedAgent,
-              limit: "20",
-              offset: String(offset),
-            }),
+          threadsApiPath({ agentId: requestedAgent, status, page }),
         )
       : Promise.resolve(undefined),
   ]);
@@ -69,15 +69,11 @@ export default async function Threads({
       ? prefetchedThreadsRes
       : agent
         ? await gatewayGet<{ threads: Thread[]; total: number }>(
-            "threads?" +
-              new URLSearchParams({
-                agentId: agent,
-                limit: "20",
-                offset: String(offset),
-              }),
+            threadsApiPath({ agentId: agent, status, page }),
           )
         : { threads: [] as Thread[], total: 0 };
   if (!threadsRes) redirect("/login");
+  const identity = freshIdentity ?? session.identity;
 
   return (
     <ConsoleLayout
@@ -107,6 +103,8 @@ export default async function Threads({
         threads={threadsRes.threads}
         total={threadsRes.total}
         selectedAgentId={agent}
+        namespace={session.activeNamespace || identity?.activeNamespace || identity?.namespace || ""}
+        status={status}
         page={page}
       />
     </ConsoleLayout>

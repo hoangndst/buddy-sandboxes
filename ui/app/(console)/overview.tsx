@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Plus } from "@phosphor-icons/react";
+import { ArrowRight, CaretRight, CheckCircle, Clock, MoonStars, Plus, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
+import { ActivityChart } from "@/components/activity-chart";
 import { Buddy } from "@/components/buddy";
 import { LoadError } from "@/components/load-error";
 import { RelativeTime } from "@/components/local-time";
@@ -11,11 +12,46 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { UsageChart } from "@/components/usage-chart";
 import { useSystemOverview, type OverviewData } from "@/hooks/use-system-status";
-import { systemSnapshot, systemStatus } from "@/lib/buddy-mood";
+import { systemSnapshot, systemStatus, type BuddyMood } from "@/lib/buddy-mood";
 import { shortSandboxImage } from "@/lib/sandbox-image";
 import { sandboxDisplayStatus } from "@/lib/sandbox-status";
+import { cn } from "@/lib/utils";
+
+// The mark next to the status line. Same state as Buddy's face, for people who read faster than they look.
+const marks: Record<BuddyMood, { icon: typeof Clock; className: string }> = {
+  idle: { icon: CheckCircle, className: "text-success" },
+  happy: { icon: CheckCircle, className: "text-success" },
+  working: { icon: SpinnerGap, className: "animate-spin text-primary" },
+  busy: { icon: SpinnerGap, className: "animate-spin text-primary" },
+  waiting: { icon: Clock, className: "text-warning" },
+  worried: { icon: WarningCircle, className: "text-destructive" },
+  lost: { icon: WarningCircle, className: "text-destructive" },
+  sleeping: { icon: MoonStars, className: "text-muted-foreground" },
+  shy: { icon: CheckCircle, className: "text-success" },
+};
+
+function SandboxPanel({ total, running, mood }: { total?: number; running?: number; mood: BuddyMood }) {
+  const known = total !== undefined && running !== undefined;
+  const rest = known ? Math.max(0, total - running) : 0;
+  return (
+    <div className="ink-panel relative min-h-40 overflow-clip px-5 pt-4 pb-5">
+      <Link prefetch={false} href="/sandboxes" className="rounded-sm text-sm font-medium outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">Sandboxes</Link>
+      <strong className="block text-4xl/tight font-semibold tracking-tight">{known ? <Ticker value={total.toLocaleString("en")} /> : "-"}</strong>
+      <div className="mt-3 max-w-[55%]">
+        {known && total > 0 && (
+          <div className="grow-x flex h-1.5 gap-0.5" aria-hidden="true">
+            {running > 0 && <span className="rounded-full bg-primary transition-[flex-grow] duration-300" style={{ flexGrow: running }} />}
+            {rest > 0 && <span className="rounded-full bg-foreground/25 transition-[flex-grow] duration-300" style={{ flexGrow: rest }} />}
+          </div>
+        )}
+        <p className="mt-2 text-xs text-muted-foreground">{!known ? "Waiting for the API" : total ? <><span className="font-medium text-foreground">{running.toLocaleString("en")} running</span>, {rest.toLocaleString("en")} not running</> : "None yet"}</p>
+      </div>
+      {/* Above the panel's link, so a stroke reaches Buddy. */}
+      <Buddy mood={mood} follow className="peek absolute -right-2 bottom-1 z-10 h-36" />
+    </div>
+  );
+}
 
 // Renders the server's data first, then follows the shared poller.
 export function Overview({ initial, namespace }: { initial: OverviewData | null; namespace: string }) {
@@ -24,46 +60,40 @@ export function Overview({ initial, namespace }: { initial: OverviewData | null;
   const system = data && systemSnapshot(data);
   const status = systemStatus(system);
   const celebrate = live.finished && status.mood !== "worried";
+  const mood = celebrate ? "happy" : status.mood;
+  const mark = marks[mood];
   const sandboxes = data?.recentSandboxes ?? [];
 
-  const facts: { label: string; value?: number; of?: number; href: string }[] = [
-    { label: "Running sandboxes", value: system?.running, of: system?.sandboxes, href: "/sandboxes" },
+  const facts: { label: string; value?: number; href: string }[] = [
     { label: "Active tasks", value: data?.tasksActive, href: "/tasks" },
+    { label: "Tasks, all time", value: data?.tasksTotal, href: "/tasks" },
     { label: "Agents", value: data?.agentsTotal, href: "/agents" },
     { label: "Credentials", value: data?.credentialsTotal, href: "/credentials" },
   ];
 
   return (
     <div className="flex flex-col gap-6">
-      <section aria-label="System status" className="overflow-hidden rounded-lg border">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 p-4">
-          <Buddy mood={celebrate ? "happy" : status.mood} follow className="h-24" />
-          <div className="min-w-0 flex-1 basis-48" aria-live="polite">
-            <h2 className="wrap-anywhere text-base font-semibold">{celebrate ? "All tasks finished" : status.title}</h2>
-            <p className="text-sm text-muted-foreground">{status.detail}</p>
-          </div>
-          {status.action && (
-            <Link prefetch={false} href={status.href} className={buttonVariants({ variant: "outline" })}>{status.action}</Link>
-          )}
-        </div>
-        <dl className="-mb-px grid grid-cols-2 border-t lg:grid-cols-4">
-          {facts.map((fact) => (
-            <div key={fact.label} className="relative border-b px-4 py-3 odd:border-r hover:bg-muted/50 lg:border-r lg:last:border-r-0">
-              <dt className="text-xs text-muted-foreground">
-                <Link prefetch={false} href={fact.href} className="after:absolute after:inset-0">{fact.label}</Link>
-              </dt>
-              <dd className="text-lg font-semibold">
-                {fact.value === undefined ? "-" : <Ticker value={fact.value.toLocaleString("en")} />}
-                {fact.of !== undefined && <span className="ml-1 text-sm font-normal text-muted-foreground">of {fact.of.toLocaleString("en")}</span>}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-
-      <section aria-label="Usage" className="grid gap-4 lg:grid-cols-2">
-        <UsageChart title="Tasks" measure="tasks" data={data?.series24h} />
-        <UsageChart title="Tokens" measure="tokens" data={data?.series24h} />
+      <section aria-label="Workspace summary" className="grid items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_19rem]">
+        <ActivityChart data={data?.series24h} />
+        <Card className="gap-0 overflow-hidden py-0">
+          <SandboxPanel total={system?.sandboxes} running={system?.running} mood={mood} />
+          <Link prefetch={false} href={status.href} aria-live="polite" title={status.action} className="group/fact flex items-center gap-2 border-b bg-muted/40 px-5 py-2.5 text-sm outline-none hover:bg-muted focus-visible:bg-muted">
+            <mark.icon weight="bold" aria-hidden="true" className={cn("size-4 shrink-0", mark.className)} />
+            <span className="min-w-0 flex-1 truncate font-medium">{celebrate ? "All tasks finished" : status.title}</span>
+            <CaretRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover/fact:translate-x-0.5" />
+          </Link>
+          <ul className="flex flex-1 flex-col divide-y">
+            {facts.map((fact) => (
+              <li key={fact.label} className="flex flex-1">
+                <Link prefetch={false} href={fact.href} className="group/fact flex w-full items-center gap-2 px-5 py-2.5 text-sm outline-none hover:bg-muted/50 focus-visible:bg-muted">
+                  <span className="text-muted-foreground">{fact.label}</span>
+                  <span className="ml-auto font-semibold tabular-nums">{fact.value === undefined ? "-" : <Ticker value={fact.value.toLocaleString("en")} />}</span>
+                  <CaretRight aria-hidden="true" className="size-3.5 text-muted-foreground transition-transform group-hover/fact:translate-x-0.5" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
       </section>
 
       <section aria-labelledby="recent-sandboxes" className="flex flex-col gap-2">

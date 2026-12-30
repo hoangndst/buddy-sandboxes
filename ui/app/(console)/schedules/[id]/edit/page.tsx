@@ -67,7 +67,7 @@ export default async function EditSchedulePage({ params }: { params: Promise<{ i
             ]}
           />
         </header>
-        <ScheduleForm schedule={schedule} />
+        <ScheduleForm key={schedule.updatedAt} namespace={schedule.namespace} schedule={schedule} />
       </div>
     </ConsoleLayout>
   );

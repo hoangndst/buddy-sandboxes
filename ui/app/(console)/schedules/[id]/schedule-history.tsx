@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClockIcon } from "@phosphor-icons/react";
 import { LoadError } from "@/components/load-error";
@@ -70,48 +70,35 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
   const [status, setStatus] = useState("all");
   const [error, setError] = useState("");
   const [agentName, setAgentName] = useState(schedule.agentId);
-  const loadController = useRef<AbortController | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const timeZone = resolveScheduleTimeZone(schedule.timezone);
 
-  const load = useCallback(
-    async (cursor: string, statusFilter: string, signal?: AbortSignal) => {
-      const query = new URLSearchParams({ limit: "50", includeTotal: "true" });
-      if (cursor) query.set("cursor", cursor);
-      if (statusFilter !== "all") query.set("status", statusFilter);
-      const response = await gatewayClientFetch(
-        `/api/gateway/schedules/${encodeURIComponent(schedule.id)}/runs?${query}`,
-        { cache: "no-store", signal },
-      );
-      if (!response.ok) throw new Error(await readGatewayError(response));
-      const body = (await response.json()) as RunsPage;
-      if (signal?.aborted) return;
-      setRuns(body.tasks ?? []);
-      setTotal(typeof body.total === "number" ? body.total : undefined);
-      setNextCursor(body.nextCursor ?? "");
-      setError("");
-    },
-    [schedule.id],
-  );
-
-  const startLoad = useCallback(
-    (cursor: string, statusFilter: string) => {
-      loadController.current?.abort();
-      const controller = new AbortController();
-      loadController.current = controller;
-      void load(cursor, statusFilter, controller.signal).catch((cause) => {
-        if (!controller.signal.aborted) {
-          setRuns(undefined);
-          setError(cause instanceof Error ? cause.message : String(cause));
-        }
-      });
-    },
-    [load],
-  );
-
+  const cursor = cursors[cursors.length - 1] ?? "";
   useEffect(() => {
-    startLoad(cursors[cursors.length - 1] ?? "", status);
-    return () => loadController.current?.abort();
-  }, [cursors, startLoad, status]);
+    const controller = new AbortController();
+    const query = new URLSearchParams({ limit: "50", includeTotal: "true" });
+    if (cursor) query.set("cursor", cursor);
+    if (status !== "all") query.set("status", status);
+    gatewayClientFetch(`/api/gateway/schedules/${encodeURIComponent(schedule.id)}/runs?${query}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readGatewayError(response));
+        const body = (await response.json()) as RunsPage;
+        if (controller.signal.aborted) return;
+        setRuns(body.tasks ?? []);
+        setTotal(typeof body.total === "number" ? body.total : undefined);
+        setNextCursor(body.nextCursor ?? "");
+        setError("");
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        setRuns(undefined);
+        setError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => controller.abort();
+  }, [schedule.id, cursor, status, attempt]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -130,7 +117,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
   const retry = () => {
     setError("");
     setRuns(undefined);
-    startLoad(cursors[cursors.length - 1] ?? "", status);
+    setAttempt((count) => count + 1);
   };
 
   const hasFilter = status !== "all";

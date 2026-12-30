@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { getSession, buddyApiUrl } from "@/lib/session";
 import { getOAuthFlow, safeReturnTo } from "@/lib/auth-flow";
-import { hasSameOrigin } from "@/lib/request-origin";
+import { hasSameOrigin, requestOrigin } from "@/lib/request-origin";
 
 export async function POST(request: Request) {
   if (!hasSameOrigin(request)) return Response.json({ error: "Invalid request origin" }, { status: 403 });
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
     response = await fetch(buddyApiUrl("/api/v1/auth/github/transactions"), {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", ...(session?.buddyToken ? { authorization: `Bearer ${session.buddyToken}` } : {}) },
-      body: JSON.stringify({ intent, state, handoffChallenge, uiCallback: `${new URL(request.url).origin}/auth/github/callback` }),
+      body: JSON.stringify({ intent, state, handoffChallenge, uiCallback: `${requestOrigin(request)}/auth/github/callback` }),
       cache: "no-store", signal: AbortSignal.timeout(10000),
     });
   } catch {

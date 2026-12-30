@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
-import type { ActivityPoint } from "@/components/usage-chart";
+import type { ActivityPoint } from "@/components/activity-chart";
 
 export type OverviewSandbox = { name: string; phase?: string; suspensionPhase?: string; suspend?: boolean; image?: string; createdAt?: string };
 export type OverviewData = {
@@ -55,6 +55,11 @@ async function refresh() {
   }
 }
 
+// One function for every reader, so the last one to leave removes the listener that the first one added.
+function wake() {
+  void refresh();
+}
+
 function subscribe(notify: () => void) {
   listeners.add(notify);
   return () => listeners.delete(notify);
@@ -70,7 +75,6 @@ export function useSystemOverview(namespace: string) {
   }, [namespace]);
 
   useEffect(() => {
-    const wake = () => void refresh();
     if (++users === 1) {
       timer = window.setInterval(wake, refreshEvery);
       document.addEventListener("visibilitychange", wake);

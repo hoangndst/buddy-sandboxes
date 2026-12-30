@@ -100,10 +100,12 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  const reusable = credentials.filter((item) => kind === "mcp" || item.authType !== "oauth2");
+  // The API refuses a credential for a template that needs none.
+  const noCredential = template?.defaultAuthType === "none";
+  const reusable = noCredential ? [] : credentials.filter((item) => kind === "mcp" || item.authType !== "oauth2");
   const existing = reusable.find((item) => item.id === credentialId);
   const useExisting = Boolean(existing);
-  const effectiveAuth = existing?.authType ?? authType;
+  const effectiveAuth = noCredential ? "none" : existing?.authType ?? authType;
   const oauth = effectiveAuth === "oauth2";
   const suggestedCredential = defaultCredentialName(slug, oauth, credentials.map((item) => item.name), template?.slug);
   const credentialName = credName?.trim() || suggestedCredential;
@@ -146,7 +148,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
     let createdCredential: string | undefined;
     try {
       let nextCredentialId = existing?.id ?? "";
-      if (!useExisting) {
+      if (!useExisting && !noCredential) {
         const type = authType;
         const created = await connectorSend<ConnectorCredential>("connector-credentials", "POST", {
           name: credentialName,
@@ -167,7 +169,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
         description: description.trim(),
         kind,
         upstreamUrl: upstreamUrl.trim(),
-        credentialId: nextCredentialId,
+        ...(nextCredentialId ? { credentialId: nextCredentialId } : {}),
         enabled: oauth ? true : enabled,
         ...(rate ? { rateLimitRps: rate } : {}),
         ...(template ? { catalogSlug: template.slug } : {}),
@@ -214,7 +216,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
     ["Kind", kindLabel(kind)],
     ["Upstream", upstreamUrl.trim() || "-"],
     ["Auth", authTypeLabel(effectiveAuth)],
-    ["Credential", (existing?.name ?? credentialName) || "-"],
+    ...(noCredential ? [] : [["Credential", (existing?.name ?? credentialName) || "-"] as [string, string]]),
     ["Rate limit", rate ? `${rate} req/s` : "Default"],
     ["Policy", "Deny all"],
   ];
@@ -265,9 +267,9 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
           </Field>
         </FieldSet>
 
-        <Separator />
+        {!noCredential && <Separator />}
 
-        <FieldSet data-section="" className="min-w-0">
+        {!noCredential && <FieldSet data-section="" className="min-w-0">
           <FieldLegend>Authentication</FieldLegend>
           <div className="grid gap-4 sm:grid-cols-2">
             {reusable.length > 0 && (
@@ -322,7 +324,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
             </div>
           )}
           {startsOAuth && <OAuthAdvanced value={oauthClient} onChange={setOAuthClient} open={advanced} onOpenChange={setAdvanced} disabled={busy} requireClient={Boolean(pendingSlug)} template={template} />}
-        </FieldSet>
+        </FieldSet>}
       </FieldGroup>
 
       <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { LocalTime } from "@/components/local-time";
 import { Button } from "@/components/ui/button";
 import {
   Breadcrumb,
@@ -16,6 +17,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
 import { invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 
 type Preview = {
   namespace: string;
@@ -53,8 +55,7 @@ export function AcceptInvitation({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ token }),
       });
-      if (!response.ok)
-        throw new Error((await response.text()) || `Could not accept invitation (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const result = (await response.json()) as { namespace: string; switched?: boolean };
       setAccepted(true);
       if (!result.switched) {
@@ -125,7 +126,7 @@ export function AcceptInvitation({
               <Separator />
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <dt className="text-sm text-muted-foreground">Expires</dt>
-                <dd className="text-sm">{new Date(preview.expiresAt).toLocaleString()}</dd>
+                <dd className="text-sm"><LocalTime value={preview.expiresAt} /></dd>
               </div>
             </dl>
           ) : (

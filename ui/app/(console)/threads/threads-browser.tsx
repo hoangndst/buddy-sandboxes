@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -12,6 +12,7 @@ import {
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
+import { RelativeTime } from "@/components/local-time";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
@@ -48,31 +49,30 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
+import { agentChoices } from "@/lib/agent-choices";
 import { readGatewayError } from "@/lib/gateway-error";
+import { threadPageSize, threadsHref, threadStatusFilter, type ThreadStatusFilter } from "@/lib/thread-list";
 import { cn } from "cn";
 import { ThreadState, type Thread } from "./thread-state";
 
-function relativeTime(iso?: string): string {
-  if (!iso) return "";
-  const ms = Date.now() - new Date(iso).getTime();
-  if (!Number.isFinite(ms)) return "";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h`;
-  const days = Math.floor(hrs / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(iso).toLocaleDateString();
-}
+const emptyTitles: Record<ThreadStatusFilter, string> = {
+  active: "No active threads",
+  archived: "No archived threads",
+  all: "No threads yet",
+};
 
 function CreateThreadDialog({
-  agents,
-  defaultAgentId,
+  agents: allAgents,
+  namespace,
+  currentAgentId,
 }: {
   agents: Agent[];
-  defaultAgentId: string;
+  namespace: string;
+  currentAgentId: string;
 }) {
+  const agents = useMemo(() => agentChoices(allAgents, namespace), [allAgents, namespace]);
+  // Without a default the dialog asks for the agent, for example when the current one is disabled.
+  const defaultAgentId = agents.some((agent) => agent.id === currentAgentId) ? currentAgentId : "";
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -139,6 +139,7 @@ function CreateThreadDialog({
                   error instanceof Error ? error.message : String(error),
                 type: "error",
               });
+            } finally {
               setBusy(false);
             }
           }}
@@ -203,29 +204,30 @@ export function ThreadsBrowser({
   threads,
   total,
   selectedAgentId,
+  namespace,
+  status,
   page,
 }: {
   agents: Agent[];
   threads: Thread[];
   total: number;
   selectedAgentId: string;
+  namespace: string;
+  status: ThreadStatusFilter;
   page: number;
 }) {
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "active" | "archived">("active");
 
   const activeAgent = agents.find((a) => a.id === selectedAgentId);
   const filteredThreads = useMemo(() => {
     const q = search.trim().toLowerCase();
     return threads.filter((t) => {
-      if (filter === "active" && t.status === "archived") return false;
-      if (filter === "archived" && t.status !== "archived") return false;
       if (!q) return true;
       return [t.title, t.id, t.agentName]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q));
     });
-  }, [threads, search, filter]);
+  }, [threads, search]);
 
   const countsByAgent = useMemo(() => {
     const map = new Map<string, number>();
@@ -237,17 +239,12 @@ export function ThreadsBrowser({
     return map;
   }, [threads]);
 
-  const agentHref = (id: string) =>
-    id ? "/threads?" + new URLSearchParams({ agent: id }) : "/threads";
   const pageHref = (p: number) =>
-    "/threads?" +
-    new URLSearchParams({
-      ...(selectedAgentId ? { agent: selectedAgentId } : {}),
-      page: String(p),
-    });
+    threadsHref({ agentId: selectedAgentId, status, page: p });
 
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
+  const [displayedStatus, setDisplayedStatus] = useOptimistic(status);
   const [collapsed, setCollapsed] = useState(false);
   const collapsedPreference = useRef<boolean | null>(null);
   const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
@@ -270,7 +267,14 @@ export function ThreadsBrowser({
     if (id === selectedAgentId && !isPending) return;
     setPendingAgentId(id);
     startTransition(() => {
-      router.push(agentHref(id));
+      router.push(threadsHref({ agentId: id, status: displayedStatus }));
+    });
+  };
+  const selectStatus = (next: ThreadStatusFilter) => {
+    if (next === displayedStatus) return;
+    startTransition(() => {
+      setDisplayedStatus(next);
+      router.push(threadsHref({ agentId: displayedAgentId, status: next }));
     });
   };
 
@@ -402,7 +406,8 @@ export function ThreadsBrowser({
             )}
             <CreateThreadDialog
               agents={agents}
-              defaultAgentId={displayedAgentId}
+              namespace={namespace}
+              currentAgentId={displayedAgentId}
             />
           </div>
         </header>
@@ -421,10 +426,8 @@ export function ThreadsBrowser({
             />
           </InputGroup>
           <Tabs
-            value={filter}
-            onValueChange={(v) =>
-              setFilter((v as "all" | "active" | "archived") || "active")
-            }
+            value={displayedStatus}
+            onValueChange={(value) => selectStatus(threadStatusFilter(value))}
           >
             <TabsList>
               <TabsTrigger value="active">
@@ -480,8 +483,8 @@ export function ThreadsBrowser({
                   </div>
                   <div className="flex shrink-0 items-center gap-2.5">
                     <ThreadState thread={t} />
-                    <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
-                      {relativeTime(t.updatedAt)}
+                    <span className="w-14 whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">
+                      <RelativeTime value={t.updatedAt} />
                     </span>
                   </div>
                 </Link>
@@ -494,7 +497,7 @@ export function ThreadsBrowser({
                   <ChatCircleDotsIcon />
                 </EmptyMedia>
                 <EmptyTitle>
-                  {search ? "No matching threads" : "No threads yet"}
+                  {search ? "No matching threads" : emptyTitles[status]}
                 </EmptyTitle>
                 <EmptyDescription>
                   {search
@@ -508,7 +511,8 @@ export function ThreadsBrowser({
                 <EmptyContent>
                   <CreateThreadDialog
                     agents={agents}
-                    defaultAgentId={displayedAgentId}
+                    namespace={namespace}
+                    currentAgentId={displayedAgentId}
                   />
                 </EmptyContent>
               )}
@@ -516,7 +520,7 @@ export function ThreadsBrowser({
           )}
         </div>
 
-        {(page > 1 || page * 20 < total) && (
+        {(page > 1 || page * threadPageSize < total) && (
           <div className="flex items-center justify-end gap-2 border-t px-4 py-2.5">
             {page > 1 && (
               <Link
@@ -526,7 +530,7 @@ export function ThreadsBrowser({
                 Previous
               </Link>
             )}
-            {page * 20 < total && (
+            {page * threadPageSize < total && (
               <Link
                 className={buttonVariants({ variant: "outline", size: "sm" })}
                 href={pageHref(page + 1)}

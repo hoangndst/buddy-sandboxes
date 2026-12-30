@@ -86,8 +86,7 @@ export function NamespaceSwitcher({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ namespace }),
       });
-      if (!response.ok)
-        throw new Error((await response.text()) || `Could not switch namespace (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       invalidatePendingGetsForNamespaceChange();
       const selected = items.find((item) => item.name === namespace);
       toast.add({
@@ -209,7 +208,7 @@ function clearPendingCreate(name: string) {
       setCreateOpen(false);
       setOpenMobile(false);
       if (!switchRes.ok) {
-        const reason = (await switchRes.text().catch(() => "")) || `Could not switch namespace (${switchRes.status})`;
+        const reason = await readGatewayError(switchRes).catch(() => `Could not switch namespace (${switchRes.status})`);
         toast.add({
           title: `Created ${trimmed}, but could not switch to it`,
           description: `${reason}. Select it from the namespace switcher.`,

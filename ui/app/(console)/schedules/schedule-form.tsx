@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretDownIcon } from "@phosphor-icons/react";
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import type { Thread } from "@/app/(console)/threads/thread-state";
 import { LoadError } from "@/components/load-error";
+import { LocalTime, RelativeTime } from "@/components/local-time";
 import { StatusBadge } from "@/components/status-badge";
 import {
   AlertDialog,
@@ -36,14 +37,15 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { agentChoices } from "@/lib/agent-choices";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
-import { formatRelativeTime } from "@/lib/relative-time";
 import {
   SCHEDULE_PRESETS,
   concurrencyLabel,
   describeCron,
   presetForCron,
+  startingDeadline,
   timezoneItems,
   type Schedule,
 } from "@/lib/schedule";
@@ -91,18 +93,30 @@ function fromSchedule(schedule?: Schedule, defaultAgentId = ""): FormState {
   };
 }
 
-export function ScheduleForm({
-  schedule,
-  defaultAgentId = "",
-}: {
+type ScheduleFormProps = {
+  namespace: string;
   schedule?: Schedule;
   defaultAgentId?: string;
-}) {
+};
+
+// Cache Components keep the page mounted after navigation. A new key empties the form for the next schedule.
+export function ScheduleForm(props: ScheduleFormProps) {
+  const [formKey, clearForm] = useReducer((key: number) => key + 1, 0);
+  return <ScheduleFields key={formKey} {...props} onCreated={clearForm} />;
+}
+
+function ScheduleFields({
+  namespace,
+  schedule,
+  defaultAgentId = "",
+  onCreated,
+}: ScheduleFormProps & { onCreated: () => void }) {
   const router = useRouter();
   const editing = Boolean(schedule);
+  const savedAgentId = schedule?.agentId;
   const [form, setForm] = useState<FormState>(() => fromSchedule(schedule, defaultAgentId));
   const [agents, setAgents] = useState<Agent[]>();
-  const [threads, setThreads] = useState<Thread[]>();
+  const [loadedThreads, setLoadedThreads] = useState<{ agentId: string; items: Thread[] }>();
   const [resolvedThread, setResolvedThread] = useState<Thread | null>(null);
   const [resolvedThreadId, setResolvedThreadId] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -119,10 +133,11 @@ export function ScheduleForm({
         if (!agentResponse.ok) throw new Error(await readGatewayError(agentResponse));
         const agentBody = (await agentResponse.json()) as { agents?: Agent[]; items?: Agent[] };
         const nextAgents = agentBody.agents ?? agentBody.items ?? [];
-        setAgents(nextAgents);
+        const choices = agentChoices(nextAgents, namespace, savedAgentId);
+        setAgents(choices);
         setForm((current) => ({
           ...current,
-          agentId: current.agentId || nextAgents[0]?.id || "",
+          agentId: savedAgentId || choices.some((agent) => agent.id === current.agentId) ? current.agentId : choices[0]?.id ?? "",
         }));
         setLoadError("");
       })
@@ -130,25 +145,29 @@ export function ScheduleForm({
         if (!controller.signal.aborted) setLoadError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => controller.abort();
-  }, []);
+  }, [namespace, savedAgentId]);
 
+  const threads = useMemo(
+    () => (!form.agentId ? [] : loadedThreads?.agentId === form.agentId ? loadedThreads.items : undefined),
+    [form.agentId, loadedThreads],
+  );
   useEffect(() => {
-    if (!form.agentId) {
-      setThreads([]);
-      return;
-    }
+    const agentId = form.agentId;
+    if (!agentId) return;
     const controller = new AbortController();
-    setThreads(undefined);
-    const query = new URLSearchParams({ limit: "100", agentId: form.agentId });
+    const query = new URLSearchParams({ limit: "100", agentId });
     gatewayClientFetch(`/api/gateway/threads?${query}`, { cache: "no-store", signal: controller.signal })
       .then(async (threadResponse) => {
         if (!threadResponse.ok) throw new Error(await readGatewayError(threadResponse));
         const threadBody = (await threadResponse.json()) as { threads?: Thread[] };
         if (controller.signal.aborted) return;
-        setThreads((threadBody.threads ?? []).filter((thread) => !thread.agentId || thread.agentId === form.agentId));
+        setLoadedThreads({
+          agentId,
+          items: (threadBody.threads ?? []).filter((thread) => !thread.agentId || thread.agentId === agentId),
+        });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setThreads([]);
+        if (!controller.signal.aborted) setLoadedThreads({ agentId, items: [] });
       });
     return () => controller.abort();
   }, [form.agentId]);
@@ -255,7 +274,7 @@ export function ScheduleForm({
         preWakeSeconds,
         suspended: !form.active,
         ...(form.threadId ? { threadId: form.threadId } : editing ? { threadId: "" } : {}),
-        ...(startingDeadlineSeconds ? { startingDeadlineSeconds } : {}),
+        ...startingDeadline(startingDeadlineSeconds, editing),
       };
       const response = await gatewayClientFetch(
         editing ? `/api/gateway/schedules/${encodeURIComponent(schedule!.id)}` : "/api/gateway/schedules",
@@ -267,6 +286,7 @@ export function ScheduleForm({
       );
       if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: editing ? "Schedule updated" : "Schedule created", type: "success" });
+      if (!editing) onCreated();
       router.push("/schedules");
       router.refresh();
     } catch (cause) {
@@ -586,14 +606,14 @@ export function ScheduleForm({
             {editing && schedule?.lastRunAt ? (
               <div className="flex items-start justify-between gap-3">
                 <dt className="text-muted-foreground">Last run</dt>
-                <dd>{formatRelativeTime(schedule.lastRunAt)}</dd>
+                <dd><RelativeTime value={schedule.lastRunAt} /></dd>
               </div>
             ) : null}
             {editing && schedule?.nextRunAt ? (
               <div className="flex items-start justify-between gap-3">
                 <dt className="text-muted-foreground">Next run</dt>
                 <dd className="text-right">
-                  {schedule.suspended ? "Paused" : new Date(schedule.nextRunAt).toLocaleString()}
+                  {schedule.suspended ? "Paused" : <LocalTime value={schedule.nextRunAt} />}
                 </dd>
               </div>
             ) : null}

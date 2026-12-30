@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { StatusBadge } from "@/components/status-badge";
+import { useMounted } from "@/hooks/use-mounted";
 
 function formatRemaining(ms: number) {
   if (ms <= 0) return "0m";
@@ -108,7 +109,9 @@ export function ThreadComputePill({
   workspaceName?: string | null;
 }) {
   const state = warmState?.trim().toLowerCase() || "none";
-  const remaining = useCountdown(state === "idle_warm" ? idleExpiresAt : null);
+  // The server clock differs from the browser clock, so the countdown starts after hydration.
+  const mounted = useMounted();
+  const remaining = useCountdown(mounted && state === "idle_warm" ? idleExpiresAt : null);
   const presentation = computePresentation(state, remaining, workspaceName);
 
   if (!presentation) return null;

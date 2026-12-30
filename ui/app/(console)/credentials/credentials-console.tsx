@@ -5,6 +5,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { attributionLabel, type Attribution } from "@/lib/credential-label";
@@ -300,7 +301,7 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       });
       if (!response.ok) throw new Error(await readGatewayError(response));
       setProviderTest(await response.json() as ProviderConnectionResult);
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({ title: "Connection test failed", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     } finally {
@@ -361,8 +362,8 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       setEditing(null);
       setEditValue("");
       setEditErrors({});
-      await refresh();
       toast.add({ title: "Provider credential updated", type: "success" });
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({ title: "Could not update credential", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     } finally {
@@ -398,8 +399,8 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
     setBusy(true);
     try {
       const response = await fetch(`/api/gateway/credentials/${encodeURIComponent(service)}?scope=namespace`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, value, ...(service === "openai" && baseUrl.trim() ? { baseUrl } : {}), ...(service === "openai" && defaultModel.trim() ? { defaultModel: defaultModel.trim() } : {}), ...(service === "openai" ? { apiMode: apiMode || "auto" } : {}), ...(authType.trim() ? { authType: authType.trim() } : {}), ...(requestsPerMinute ? { requestsPerMinute: Number(requestsPerMinute) } : {}), ...(tokensPerMinute ? { tokensPerMinute: Number(tokensPerMinute) } : {}), ...(maxConcurrent ? { maxConcurrent: Number(maxConcurrent) } : {}) }) });
-      if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
-      setName(""); setValue(""); setBaseUrl(""); setDefaultModel(""); setApiMode("auto"); setAuthType(""); setRequestsPerMinute(""); setTokensPerMinute(""); setMaxConcurrent(""); setProviderErrors({}); setProviderOpen(false); await refresh(); toast.add({ title: "Provider credential saved", type: "success" });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      setName(""); setValue(""); setBaseUrl(""); setDefaultModel(""); setApiMode("auto"); setAuthType(""); setRequestsPerMinute(""); setTokensPerMinute(""); setMaxConcurrent(""); setProviderErrors({}); setProviderOpen(false); toast.add({ title: "Provider credential saved", type: "success" }); await reloadAfterSave(refresh);
     } catch (cause) { toast.add({ title: "Could not save credential", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -418,8 +419,8 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
     try {
       const query = new URLSearchParams({ repository: repository.trim(), scope: "namespace" });
       const response = await fetch(`/api/gateway/git-credentials?${query}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: gitValue }) });
-      if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
-      setGitValue(""); setRepository(""); setGitErrors({}); setGitOpen(false); await refresh(); toast.add({ title: "Git credential saved", type: "success" });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      setGitValue(""); setRepository(""); setGitErrors({}); setGitOpen(false); toast.add({ title: "Git credential saved", type: "success" }); await reloadAfterSave(refresh);
     } catch (cause) { toast.add({ title: "Could not save Git credential", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -431,8 +432,8 @@ export function CredentialsConsole({ canManageNamespace = false }: { canManageNa
       const query = new URLSearchParams(isGit ? { repository: item.repository!, scope: "namespace" } : { id: item.id });
       const path = isGit ? "/api/gateway/git-credentials" : "/api/gateway/credentials";
       const response = await fetch(`${path}?${query}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Remove failed (${response.status})`);
-      await refresh(); toast.add({ title: "Credential removed", type: "success" });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      toast.add({ title: "Credential removed", type: "success" }); await reloadAfterSave(refresh);
     } catch (cause) { toast.add({ title: "Could not remove credential", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }

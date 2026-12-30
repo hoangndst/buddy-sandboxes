@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { CaretUpDown, Desktop, Gear, Key, Moon, SignOut, Sun, UserCircle } from "@phosphor-icons/react";
 import { useAppearance, type Mode } from "@/hooks/use-appearance";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,15 +17,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { toast } from "@/components/ui/toast";
+import { readGatewayError } from "@/lib/gateway-error";
 
 export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: string | null }) {
-  const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const { mode, setMode } = useAppearance();
   async function logout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.replace("/login");
-    router.refresh();
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      // Load the page again. Next.js keeps the state of earlier pages, and it belongs to this user.
+      window.location.replace("/login");
+    } catch (cause) {
+      toast.add({ title: "Could not sign out", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    }
   }
   return (
     <SidebarMenu>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretDown } from "@phosphor-icons/react";
@@ -26,7 +26,15 @@ type Agent = CredentialBinding & { id: string; name: string; harnessId?: string;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 type CreatedTask = { id: string };
 
-export function TaskForm({ namespace, canManageNamespace = false }: { namespace: string; canManageNamespace?: boolean }) {
+type TaskFormProps = { namespace: string; canManageNamespace?: boolean };
+
+// Cache Components keep the page mounted after navigation. A new key empties the form for the next task.
+export function TaskForm(props: TaskFormProps) {
+  const [formKey, clearForm] = useReducer((key: number) => key + 1, 0);
+  return <TaskFields key={formKey} {...props} onCreated={clearForm} />;
+}
+
+function TaskFields({ namespace, canManageNamespace = false, onCreated }: TaskFormProps & { onCreated: () => void }) {
   const router = useRouter();
   const [agents, setAgents] = useState<Agent[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
@@ -143,10 +151,10 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
       const key = submissionRef.current?.payload === payload ? submissionRef.current.key : crypto.randomUUID();
       submissionRef.current = { payload, key };
       const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
-      if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const created = await response.json() as CreatedTask;
-      submissionRef.current = null;
       toast.add({ title: "Task submitted", type: "success" });
+      onCreated();
       router.push(`/tasks/${encodeURIComponent(created.id)}`);
       router.refresh();
     } catch (cause) {

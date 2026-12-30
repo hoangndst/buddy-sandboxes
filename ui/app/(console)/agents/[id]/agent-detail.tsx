@@ -81,6 +81,7 @@ export function AgentEnabledSwitch({ id, enabled: initial }: { id: string; enabl
 
 export function RemoveAgentButton({ id, name }: { id: string; name: string }) {
   const router = useRouter();
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   async function remove() {
     setBusy(true);
@@ -88,15 +89,18 @@ export function RemoveAgentButton({ id, name }: { id: string; name: string }) {
       const response = await fetch(`/api/gateway/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: "Agent removed or disabled", type: "success" });
+      // An agent with task history is only disabled, so this page can come back.
+      setOpen(false);
       router.push("/agents");
       router.refresh();
     } catch (cause) {
       toast.add({ title: "Could not remove agent", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
       setBusy(false);
     }
   }
   return (
-    <AlertDialog>
+    <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogTrigger render={<Button variant="destructive-outline" className="w-full" disabled={busy} />}>
         <TrashIcon data-icon="inline-start" aria-hidden="true" />
         Remove agent

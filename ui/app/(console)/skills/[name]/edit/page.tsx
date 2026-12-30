@@ -39,7 +39,7 @@ export default async function EditSkillPage({ params }: { params: Promise<{ name
           <h1 className="wrap-anywhere text-page-title">Edit {skill.name}</h1>
           <p className="text-sm text-muted-foreground">Changes apply to tasks started after you save.</p>
         </header>
-        <SkillForm skill={skill} />
+        <SkillForm key={skill.updatedAt} skill={skill} />
       </div>
     </ConsoleLayout>
   );

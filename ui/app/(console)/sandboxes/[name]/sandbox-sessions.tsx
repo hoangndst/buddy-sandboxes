@@ -6,7 +6,9 @@ import { StatusBadge } from "@/components/status-badge";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -59,11 +61,11 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
     setBusy(true);
     try {
       const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ command: argv, workingDir, tty: true }) });
-      if (!response.ok) throw new Error((await response.text()) || `Create failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       setCommand("/bin/sh"); setArgs(""); setCreateOpen(false);
-      await refresh();
-      router.refresh();
       toast.add({ title: "Process session started", type: "success" });
+      await reloadAfterSave(refresh);
+      router.refresh();
     } catch (cause) { toast.add({ title: "Could not create session", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }
@@ -72,9 +74,9 @@ export function SandboxSessions({ name, enabled, workingDir: defaultWorkingDir =
     setBusy(true);
     try {
       const response = await fetch(`/api/gateway/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Stop failed (${response.status})`);
-      await refresh();
+      if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: "Process stopped", type: "success" });
+      await reloadAfterSave(refresh);
     } catch (cause) { toast.add({ title: "Could not stop session", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }

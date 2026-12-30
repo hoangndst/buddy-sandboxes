@@ -12,6 +12,7 @@ import { formatRelativeTime } from "@/lib/relative-time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { reloadAfterSave } from "@/lib/after-save";
 import { readGatewayError } from "@/lib/gateway-error";
 import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
@@ -191,10 +192,12 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     try {
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
-      if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
-      const refreshed = await fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter);
-      if (requestGenRef.current === gen) resetTasks(refreshed);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: "Task cancellation requested", type: "success" });
+      await reloadAfterSave(async () => {
+        const refreshed = await fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter);
+        if (requestGenRef.current === gen) resetTasks(refreshed);
+      });
     } catch (cause) {
       toast.add({ title: "Could not cancel task", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     }

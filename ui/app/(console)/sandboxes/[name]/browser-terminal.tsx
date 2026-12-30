@@ -2,7 +2,7 @@
 
 import { StatusBadge } from "@/components/status-badge";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTheme } from "@teispace/next-themes";
 import { ArrowClockwise, ArrowsIn, ArrowsOut, Minus, Plus, SlidersHorizontal, TerminalWindow } from "@phosphor-icons/react";
@@ -20,6 +20,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { readGatewayError } from "@/lib/gateway-error";
 import { cn } from "@/lib/utils";
 
 const shells = [
@@ -66,6 +67,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
   const [attempt, setAttempt] = useState(0);
   const [command, setCommand] = useState("/bin/sh");
   const [starting, setStarting] = useState(false);
+  const [opening, startOpening] = useTransition();
   const [fontSize, setFontSize] = useState(12);
   const [font, setFont] = useState<keyof typeof terminalFonts>("system");
   const [fullscreen, setFullscreen] = useState(false);
@@ -79,12 +81,14 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ command: [command], workingDir, tty: true }),
       });
-      if (!response.ok) throw new Error((await response.text()) || `Could not start terminal (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const session = await response.json() as { id?: string };
       if (!session.id) throw new Error("The API did not return a terminal session ID");
-      router.replace(`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`);
+      const href = `/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`;
+      startOpening(() => router.replace(href));
     } catch (error) {
       toast.add({ title: "Could not start terminal", description: error instanceof Error ? error.message : undefined, type: "error" });
+    } finally {
       setStarting(false);
     }
   }
@@ -160,7 +164,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
           sendResize();
         };
         ws.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-          if (!(event.data instanceof ArrayBuffer)) return;
+          if (disposed || !(event.data instanceof ArrayBuffer)) return;
           const frame = new Uint8Array(event.data);
           if (frame.length < 1) return;
           if (frame[0] === 1 || frame[0] === 2) terminal.write(frame.subarray(1));
@@ -174,7 +178,10 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
             setStatus("exited");
           }
         };
-        ws.onerror = () => toast.add({ title: "Terminal connection failed", description: "Check the API's allowed origins and try again.", type: "error" });
+        // Closing a socket that is still connecting also fires an error.
+        ws.onerror = () => {
+          if (!disposed) toast.add({ title: "Terminal connection failed", description: "Check the API's allowed origins and try again.", type: "error" });
+        };
         ws.onclose = () => {
           if (!disposed) setStatus((current) => current === "exited" ? current : "disconnected");
         };
@@ -261,9 +268,9 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         </Field>
       </CardContent>
       <CardFooter className="justify-end">
-        <Button disabled={starting} onClick={() => void startSession()}>
-          {starting ? <Spinner data-icon="inline-start" /> : <TerminalWindow data-icon="inline-start" aria-hidden="true" />}
-          {starting ? "Connecting…" : "Connect"}
+        <Button disabled={starting || opening} onClick={() => void startSession()}>
+          {starting || opening ? <Spinner data-icon="inline-start" /> : <TerminalWindow data-icon="inline-start" aria-hidden="true" />}
+          {starting || opening ? "Connecting…" : "Connect"}
         </Button>
       </CardFooter>
     </Card>

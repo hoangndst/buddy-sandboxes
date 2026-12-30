@@ -115,6 +115,7 @@
     --chart-4: oklch(0.6 0.16 350);
     --chart-5: oklch(0.55 0.012 265);
     --radius: 0.5rem;
+    --ink: color-mix(in oklch, var(--primary) 30%, oklch(0.13 0.012 265));
     --terminal: oklch(0.19 0.008 265);
     --terminal-foreground: oklch(0.92 0.004 265);
     --popover-shadow: 0 0 0 1px oklch(0 0 0 / 4%), 0 8px 24px -6px oklch(0 0 0 / 16%);
@@ -174,6 +175,15 @@
     --typeset-size: 0.8125rem;
     --typeset-leading: 1.65;
     --typeset-flow: 0.875em;
+  }
+
+  /* The overview's dark panel. It takes a hint of the theme's accent and stays dark in both modes. */
+  .ink-panel {
+    --foreground: oklch(0.97 0.004 265);
+    --muted-foreground: oklch(0.8 0.012 265);
+    --primary: oklch(0.8 0.13 75);
+    background-color: var(--ink);
+    color: var(--foreground);
   }
 
   /* The terminal stays dark in every theme. xterm reads --background and --foreground from its host. */

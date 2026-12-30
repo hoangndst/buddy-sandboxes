@@ -5,8 +5,9 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 import { DotsThreeIcon, LinkSimple, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,7 +39,6 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState("");
   const [linking, setLinking] = useState(false);
-  const router = useRouter();
   const notificationShown = useRef(false);
   const pageSize = 10;
 
@@ -68,13 +68,13 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
     setBusy(token.id);
     try {
       const response = await fetch(`/api/gateway/auth/tokens/${encodeURIComponent(token.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Revoke failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: token.current ? "Signed out" : "Token revoked", type: "success" });
       if (token.current) {
-        await fetch("/api/auth/logout", { method: "POST" });
-        router.replace("/login");
-        router.refresh();
-      } else await refresh();
+        // The token is already revoked, so leave even if the sign-out call fails.
+        await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+        window.location.replace("/login");
+      } else await reloadAfterSave(refresh);
     } catch (cause) { toast.add({ title: "Could not revoke token", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(""); }
   }
@@ -141,13 +141,13 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           failed++;
         }
       }
-      await refresh();
       setPage(0);
       if (failed === 0) {
         toast.add({ title: `Revoked ${revoked} ${revoked === 1 ? "session" : "sessions"}`, type: "success" });
       } else {
         toast.add({ title: `Revoked ${revoked}, failed ${failed}`, type: "warning" });
       }
+      await reloadAfterSave(refresh);
     } finally {
       setBusy("");
     }

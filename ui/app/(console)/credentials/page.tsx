@@ -9,10 +9,10 @@ import { canManageNamespace as canManage } from "@/lib/console-access";
 
 export const metadata = { title: "Credentials" };
 
-export default async function CredentialsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+export default async function CredentialsPage() {
   await connection();
-  const [session, identity, params] = await Promise.all([getSession(), getConsoleIdentity(), searchParams]);
+  const [session, identity] = await Promise.all([getSession(), getConsoleIdentity()]);
   const currentIdentity = identity ?? session.identity;
   const canManageNamespace = canManage(currentIdentity);
-  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><header className="mb-8"><h1 className="text-page-title">Credentials</h1></header><CredentialsHub canManageNamespace={canManageNamespace} initialTab={params.tab === "connectors" ? "connectors" : "keys"}/></div></ConsoleLayout>;
+  return <ConsoleLayout><div className="mx-auto w-full max-w-7xl"><header className="mb-8"><h1 className="text-page-title">Credentials</h1></header><CredentialsHub canManageNamespace={canManageNamespace}/></div></ConsoleLayout>;
 }

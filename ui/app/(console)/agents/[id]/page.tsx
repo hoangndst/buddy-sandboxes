@@ -112,7 +112,7 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
         <Card>
           <CardHeader><CardTitle>Details</CardTitle></CardHeader>
           <CardContent className="flex flex-col gap-4">
-            {canEdit && <><AgentEnabledSwitch id={agent.id} enabled={agent.enabled !== false}/><Separator /></>}
+            {canEdit && <><AgentEnabledSwitch key={String(agent.enabled !== false)} id={agent.id} enabled={agent.enabled !== false}/><Separator /></>}
             <dl className="flex flex-col gap-3 text-xs">
               {rows.map(([label, value]) => <div key={label} className="flex items-start justify-between gap-3"><dt className="shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 wrap-anywhere text-right">{value}</dd></div>)}
             </dl>

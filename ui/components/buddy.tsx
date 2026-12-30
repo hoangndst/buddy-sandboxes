@@ -108,6 +108,7 @@ function Body({ mood }: { mood: BuddyMood }) {
   const typing = mood === "working" || mood === "busy";
   return (
     <>
+      <ellipse cx="376" cy={typing ? 692 : 674} rx="222" ry="15" fill="#000" opacity=".2" />
       <g className="buddy-tail">
         <path d="M250 440c-14-48-78-74-106-28c-42-2-62 44-32 78c-10 42 26 72 62 66z" fill={cream} stroke={ink} strokeWidth={9} strokeLinejoin="round" />
         <path d="M232 436c-24-26-60-14-62 16c-30 4-36 34-22 52c6 12 14 18 24 22z" fill={coat} />

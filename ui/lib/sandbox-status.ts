@@ -11,6 +11,14 @@ export function sandboxDisplayStatus(sandbox: {
   return sandbox.phase?.trim() || "Unknown";
 }
 
+// True while the controller still has work to do, so the status changes without another action here.
+export function sandboxIsChanging(sandbox: Parameters<typeof sandboxDisplayStatus>[0]): boolean {
+  if (["succeeded", "failed"].includes(sandbox.phase?.trim().toLowerCase() ?? "")) return false;
+  // The controller reports the old phase until it sees a new suspend or resume request.
+  if (typeof sandbox.suspend === "boolean" && sandbox.suspend !== sandboxIsSleeping(sandbox)) return true;
+  return ["pending", "suspending", "waking"].includes(sandboxDisplayStatus(sandbox).toLowerCase());
+}
+
 export function sandboxIsSleeping(sandbox: {
   suspensionPhase?: string | null;
 }): boolean {

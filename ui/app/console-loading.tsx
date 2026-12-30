@@ -49,12 +49,15 @@ function Content({ view }: { view: View }) {
       return (
         <>
           {view === "overview" && (
-            <div className="mb-8 grid gap-4 sm:grid-cols-3">
-              {[0, 1, 2].map((index) => (
-                <Card key={index}><CardContent className="grid gap-3">
-                  <Skeleton className="h-4 w-24" /><Skeleton className="h-8 w-12" /><Skeleton className="h-3 w-2/3" />
-                </CardContent></Card>
-              ))}
+            <div className="mb-6 grid items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_19rem]">
+              <Card><CardContent className="grid gap-4">
+                <div className="grid grid-cols-2 gap-6">{[0, 1].map((index) => <div key={index} className="grid gap-2"><Skeleton className="h-4 w-24" /><Skeleton className="h-8 w-20" /></div>)}</div>
+                <Skeleton className="h-56 w-full" />
+              </CardContent></Card>
+              <Card className="gap-0 overflow-hidden py-0">
+                <div className="ink-panel h-36" />
+                <CardContent className="grid gap-4 py-4">{[0, 1, 2, 3, 4].map((index) => <Skeleton key={index} className="h-4 w-full" />)}</CardContent>
+              </Card>
             </div>
           )}
           <Card><CardContent><TableSkeleton label="Loading rows" /></CardContent></Card>

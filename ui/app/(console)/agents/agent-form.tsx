@@ -3,7 +3,7 @@
 import { CredentialSelect } from "@/components/credential-select";
 import type { ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton } from "@/components/loading-content";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -37,7 +37,15 @@ type HarnessSummary = {
   preferredApiMode?: string;
 };
 
-export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean }) {
+type AgentFormProps = { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean };
+
+// Cache Components keep the page mounted after navigation. A new key empties the form for the next agent.
+export function AgentForm(props: AgentFormProps) {
+  const [formKey, clearForm] = useReducer((key: number) => key + 1, 0);
+  return <AgentFields key={formKey} {...props} onCreated={clearForm} />;
+}
+
+function AgentFields({ agent, canManage = false, namespace = "", onCreated }: AgentFormProps & { onCreated: () => void }) {
   const router = useRouter();
   const [harnesses, setHarnesses] = useState<HarnessSummary[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
@@ -49,6 +57,13 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   const [modelName, setModelName] = useState(agent?.modelName ?? "");
   const [description, setDescription] = useState(agent?.description ?? "");
   const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt ?? "");
+  // The advanced inputs unmount when their panel closes, so their values live here.
+  const [advanced, setAdvanced] = useState({
+    verificationCommand: agent?.verificationCommand ?? "",
+    maxSteps: String(agent?.maxSteps ?? ""),
+    timeoutSeconds: String(agent?.timeoutSeconds ?? ""),
+    verificationTimeoutSeconds: String(agent?.verificationTimeoutSeconds ?? ""),
+  });
   const [busy, setBusy] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
@@ -87,15 +102,18 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
       ...(!agent ? { ownerKind, ...(ownerKind !== "platform" && namespace ? { ownerNamespace: namespace } : {}) } : {}),
       credentialId,
       modelName: value("modelName"), description: description.trim(),
-      systemPrompt: systemPrompt.trim(), verificationCommand: value("verificationCommand"), enabled,
-      ...(value("maxSteps") ? { maxSteps: Number(value("maxSteps")) } : {}), ...(value("timeoutSeconds") ? { timeoutSeconds: Number(value("timeoutSeconds")) } : {}),
-      ...(value("verificationTimeoutSeconds") ? { verificationTimeoutSeconds: Number(value("verificationTimeoutSeconds")) } : {}),
+      systemPrompt: systemPrompt.trim(), verificationCommand: advanced.verificationCommand.trim(), enabled,
+      ...(advanced.maxSteps ? { maxSteps: Number(advanced.maxSteps) } : {}), ...(advanced.timeoutSeconds ? { timeoutSeconds: Number(advanced.timeoutSeconds) } : {}),
+      ...(advanced.verificationTimeoutSeconds ? { verificationTimeoutSeconds: Number(advanced.verificationTimeoutSeconds) } : {}),
     };
     try {
       const response = await fetch(agent ? `/api/gateway/agents/${encodeURIComponent(agent.id)}` : "/api/gateway/agents", { method: agent ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-      if (!response.ok) throw new Error((await response.text()) || `Could not ${agent ? "save" : "create"} agent (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: agent ? "Agent updated" : "Agent created", type: "success" });
+      if (agent) setBusy(false);
+      else onCreated();
       router.push(agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents");
+      router.refresh();
     } catch (cause) { toast.add({ title: "Could not save agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); setBusy(false); }
   }
   const choices = useMemo(() => {
@@ -270,13 +288,13 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
               <FieldLegend>Execution</FieldLegend>
               <Field>
                 <FieldLabel htmlFor="agent-verification">Verification command</FieldLabel>
-                <Input id="agent-verification" name="verificationCommand" className="font-mono" defaultValue={agent?.verificationCommand} placeholder="npm test"/>
+                <Input id="agent-verification" className="font-mono" value={advanced.verificationCommand} onChange={(event) => setAdvanced({ ...advanced, verificationCommand: event.target.value })} placeholder="npm test"/>
               </Field>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 {([["maxSteps", "Max steps"], ["timeoutSeconds", "Timeout (sec)"], ["verificationTimeoutSeconds", "Verify timeout (sec)"]] as const).map(([key, label]) => (
                   <Field key={key}>
                     <FieldLabel htmlFor={`agent-${key}`}>{label}</FieldLabel>
-                    <Input id={`agent-${key}`} name={key} type="number" min="1" defaultValue={agent?.[key]}/>
+                    <Input id={`agent-${key}`} type="number" min="1" value={advanced[key]} onChange={(event) => setAdvanced({ ...advanced, [key]: event.target.value })}/>
                   </Field>
                 ))}
               </div>

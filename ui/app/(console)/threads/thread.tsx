@@ -1,14 +1,13 @@
 "use client";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FolderOpenIcon, PlusIcon } from "@phosphor-icons/react";
+import { FolderOpenIcon } from "@phosphor-icons/react";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,14 +19,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogHeader,
-  DialogTrigger,
-  DialogFooter,
-} from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import {
   ResizableHandle,
@@ -35,8 +26,8 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { toast } from "@/components/ui/toast";
+import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { isActiveStatus } from "@/lib/status";
 import { ThreadState, type Thread } from "./thread-state";
@@ -81,62 +72,69 @@ async function request(path: string, method: string, body?: object, idempotencyK
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 }
-function post(path: string, body: object, idempotencyKey?: string) {
-  return request(path, "POST", body, idempotencyKey);
-}
-export function NewThread({ agentId }: { agentId: string }) {
+// Polls the thread from the browser. A failed poll keeps the last answer on screen, while a failed
+// router.refresh() would replace the page and lose the unsent draft.
+function useThreadData(rendered: ThreadData) {
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  return (
-    <Dialog>
-      <DialogTrigger render={<Button />}><PlusIcon data-icon="inline-start" aria-hidden="true" />New thread</DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>New thread</DialogTitle>
-        </DialogHeader>
-        <form
-          className="grid gap-4"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setBusy(true);
-            try {
-              const t = await post("threads", {
-                agentId,
-                title: new FormData(e.currentTarget).get("title"),
-              });
-              router.push("/threads/" + encodeURIComponent(t.id));
-            } catch (error) {
-              toast.add({
-                title: "Could not create thread",
-                description: String(error),
-                type: "error",
-              });
-              setBusy(false);
-            }
-          }}
-        >
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="title">Title</FieldLabel>
-              <Input required name="title" id="title" maxLength={120} />
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button type="submit" disabled={busy}>
-              Create thread
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+  const [source, setSource] = useState(rendered.thread);
+  const [data, setData] = useState(rendered);
+  if (source !== rendered.thread) {
+    setSource(rendered.thread);
+    setData(rendered);
+  }
+  const { id, status, warmState } = data.thread;
+  const reload = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const response = await gatewayClientFetch(
+          "/api/gateway/threads/" + encodeURIComponent(id),
+          { cache: "no-store", signal },
+        );
+        // The server page handles an ended session and a deleted thread.
+        if (response.status === 401 || response.status === 404) {
+          router.refresh();
+          return;
+        }
+        if (!response.ok) return;
+        const next = (await response.json()) as ThreadData;
+        if (!signal?.aborted) setData(next);
+      } catch {
+        // The next poll tries again.
+      }
+    },
+    [id, router],
   );
+  const running = data.turns.some(
+    (turn) => !turn.completedAt && isActiveStatus(turn.status),
+  );
+  const warmActive =
+    status !== "archived" &&
+    ["waking", "running_turn", "idle_warm", "suspending"].includes(
+      (warmState ?? "").toLowerCase(),
+    );
+  useEffect(() => {
+    if (!running && !warmActive) return;
+    const controller = new AbortController();
+    const every = running ? 3000 : 30000;
+    let timer = window.setTimeout(poll, every);
+    async function poll() {
+      await reload(controller.signal);
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, every);
+    }
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [running, warmActive, reload]);
+  return { ...data, reload };
 }
+
 export function Transcript({
-  thread,
-  turns,
   agentHarnessId,
+  ...rendered
 }: ThreadData & { agentHarnessId?: string }) {
   const router = useRouter();
+  const { thread, turns, reload } = useThreadData(rendered);
   const [busyAction, setBusyAction] = useState<"archive" | "delete" | null>(
     null,
   );
@@ -148,19 +146,6 @@ export function Transcript({
     getServerDesktopSnapshot,
   );
   const archived = thread.status === "archived";
-  const running = turns.some(
-    (turn) => !turn.completedAt && isActiveStatus(turn.status),
-  );
-  const warmActive =
-    !archived &&
-    ["waking", "running_turn", "idle_warm", "suspending"].includes(
-      (thread.warmState ?? "").toLowerCase(),
-    );
-  useEffect(() => {
-    if (!running && !warmActive) return;
-    const timer = setInterval(() => router.refresh(), running ? 3000 : 30000);
-    return () => clearInterval(timer);
-  }, [running, warmActive, router]);
   const title = thread.title?.trim() || "Untitled thread";
   const sandboxName =
     thread.warmSandboxName?.trim() || thread.workspaceName?.trim() || "";
@@ -171,6 +156,7 @@ export function Transcript({
       agentName={thread.agentName}
       archived={thread.status === "archived"}
       turns={turns}
+      onReload={reload}
       headerActions={
         <Button
           type="button"

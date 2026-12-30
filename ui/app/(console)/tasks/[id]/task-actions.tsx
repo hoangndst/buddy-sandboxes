@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
+import { useRefreshWhile } from "@/hooks/use-refresh-while";
 import { readGatewayError } from "@/lib/gateway-error";
 
 export function TaskActions({
@@ -36,6 +37,7 @@ export function TaskActions({
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  useRefreshWhile(!terminal);
 
   async function copyId() {
     try {

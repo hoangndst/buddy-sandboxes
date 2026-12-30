@@ -21,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { readGatewayError } from "@/lib/gateway-error";
 
 export type Harness = {
   id: string;
@@ -79,7 +80,7 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
     try {
       const path = editing ? `/api/gateway/admin/harnesses/${encodeURIComponent(editing.id)}` : "/api/gateway/admin/harnesses";
       const response = await fetch(path, { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-      if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       setDialogOpen(false); router.refresh(); toast.add({ title: editing ? "Runtime updated" : "Runtime added", type: "success" });
     } catch (cause) { toast.add({ title: "Could not save runtime", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
@@ -90,7 +91,7 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
     setBusy(true);
     try {
       const response = await fetch(`/api/gateway/admin/harnesses/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       setDeleteTarget(null); router.refresh(); toast.add({ title: "Runtime deleted", type: "success" });
     } catch (cause) { toast.add({ title: "Could not delete runtime", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }

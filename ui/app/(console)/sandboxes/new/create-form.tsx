@@ -3,7 +3,7 @@
 import { CredentialSelect } from "@/components/credential-select";
 import type { ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton } from "@/components/loading-content";
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { shortSandboxImage } from "@/lib/sandbox-image";
 import { readGatewayError } from "@/lib/gateway-error";
@@ -65,7 +65,15 @@ function envEntries(rows: KeyValue[], field: string): { name: string; value: str
   return values.filter(({ name }) => name);
 }
 
-export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
+type CreateSandboxFormProps = { namespace?: string };
+
+// Cache Components keep the page mounted after navigation. A new key empties the form for the next sandbox.
+export function CreateSandboxForm(props: CreateSandboxFormProps) {
+  const [formKey, clearForm] = useReducer((key: number) => key + 1, 0);
+  return <SandboxFields key={formKey} {...props} onCreated={clearForm} />;
+}
+
+function SandboxFields({ namespace = "", onCreated }: CreateSandboxFormProps & { onCreated: () => void }) {
   const [name, setName] = useState("");
   const [imageChoice, setImageChoice] = useState("codex");
   const [customImage, setCustomImage] = useState("");
@@ -178,9 +186,10 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         },
       };
       const response = await fetch("/api/gateway/sandboxes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.error || result.detail || `Could not create sandbox (${response.status})`); }
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const result = await response.json();
       toast.add({ title: "Sandbox created", type: "success" });
+      onCreated();
       router.push(`/sandboxes/${encodeURIComponent(result.name || name)}`); router.refresh();
     } catch (cause) { toast.add({ title: "Could not create sandbox", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }

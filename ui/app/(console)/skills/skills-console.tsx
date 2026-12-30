@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { formatRelativeTime } from "@/lib/relative-time";
@@ -76,7 +77,9 @@ export function SkillsConsole() {
     setSkills((current) => current?.map((item) => (item.id === skill.id ? { ...item, enabled } : item)));
     try {
       await skillRequest(skill.name, "PATCH", { enabled });
-      await refresh();
+      // Drop the edit pages that Next.js keeps for Back. They still hold the old status.
+      router.refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       setSkills((current) => current?.map((item) => (item.id === skill.id ? { ...item, enabled: skill.enabled } : item)));
       toast.add({ title: "Could not update skill", description: cause instanceof Error ? cause.message : undefined, type: "error" });
@@ -92,7 +95,7 @@ export function SkillsConsole() {
       await skillRequest(target.name, "DELETE");
       toast.add({ title: "Skill deleted", type: "success" });
       setTarget(undefined);
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({ title: "Could not delete skill", description: cause instanceof Error ? cause.message : undefined, type: "error" });
     } finally {

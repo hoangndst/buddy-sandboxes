@@ -6,11 +6,11 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { useRouter } from "next/navigation";
 import { AgentsConsole } from "@/app/(console)/agents/agents-console";
 import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
+import { RelativeTime } from "@/components/local-time";
 import { StatusBadge } from "@/components/status-badge";
 import { sandboxDisplayStatus } from "@/lib/sandbox-status";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
-import { formatRelativeTime } from "@/lib/relative-time";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Select,
@@ -185,8 +185,8 @@ export function Resources({
                     <TableCell>
                       <StatusBadge status={sandboxDisplayStatus(item)} />
                     </TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell" title={item.createdAt ? new Date(item.createdAt).toLocaleString() : undefined}>
-                      {item.createdAt ? formatRelativeTime(item.createdAt) : "-"}
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">
+                      <RelativeTime value={item.createdAt} />
                     </TableCell>
                   </TableRow>
                 ))}

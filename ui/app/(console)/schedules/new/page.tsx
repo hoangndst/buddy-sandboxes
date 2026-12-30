@@ -9,6 +9,8 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { getConsoleIdentity } from "@/lib/console-identity";
+import { getSession } from "@/lib/session";
 import { ScheduleForm } from "../schedule-form";
 
 export const instant = false;
@@ -20,7 +22,9 @@ export default async function NewSchedulePage({
   searchParams: Promise<{ agent?: string }>;
 }) {
   await connection();
-  const query = await searchParams;
+  const [query, session, freshIdentity] = await Promise.all([searchParams, getSession(), getConsoleIdentity()]);
+  const identity = freshIdentity ?? session.identity;
+  const namespace = session.activeNamespace || identity?.activeNamespace || identity?.namespace || "";
   const agentId = typeof query.agent === "string" ? query.agent : "";
   const breadcrumb = (
     <Breadcrumb>
@@ -44,7 +48,7 @@ export default async function NewSchedulePage({
             Run an agent on a cron schedule. A thread can be pre-woken before the next run.
           </p>
         </header>
-        <ScheduleForm defaultAgentId={agentId} />
+        <ScheduleForm key={agentId} namespace={namespace} defaultAgentId={agentId} />
       </div>
     </ConsoleLayout>
   );

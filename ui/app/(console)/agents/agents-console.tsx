@@ -6,6 +6,7 @@ import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { reloadAfterSave } from "@/lib/after-save";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { inWorkspace } from "./agent-types";
@@ -96,8 +97,8 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
     setBusy(true);
     try {
       const response = await fetch(`/api/gateway/agents/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
-      setDeleteTarget(null); await refresh(); toast.add({ title: "Agent removed or disabled", type: "success" });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      setDeleteTarget(null); toast.add({ title: "Agent removed or disabled", type: "success" }); await reloadAfterSave(refresh);
     } catch (cause) { toast.add({ title: "Could not delete agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
   }

@@ -19,6 +19,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
+import { reloadAfterSave } from "@/lib/after-save";
 import { connectorGet, connectorSend, disconnectOAuth, errorMessage, errorStatus, oauthErrorMessage } from "@/lib/connector-client";
 import { authTypeLabel, connectorHref, connectorLabel, connectorOptionLabel, credentialAuthTypes, credentialDetail, staticAuthTypes, type Connector, type ConnectorCredential } from "@/lib/connector-types";
 
@@ -92,7 +93,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
         toast.add({ title: "Credential created", type: "success" });
       }
       setOpen(false);
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({ title: editing ? "Could not update credential" : "Could not create credential", description: oauth ? oauthErrorMessage(cause) : errorMessage(cause), type: "error" });
     } finally {
@@ -107,7 +108,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       await connectorSend(`connector-credentials/${encodeURIComponent(target.id)}`, "DELETE");
       toast.add({ title: "Credential deleted", type: "success" });
       setTarget(undefined);
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({ title: "Could not delete credential", description: errorStatus(cause) === 409 ? "A connector still uses this credential." : errorMessage(cause), type: "error" });
     } finally {
@@ -122,7 +123,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       await disconnectOAuth(disconnecting.id);
       toast.add({ title: "OAuth disconnected", type: "success" });
       setDisconnecting(undefined);
-      await refresh();
+      await reloadAfterSave(refresh);
     } catch (cause) {
       toast.add({ title: "Could not disconnect OAuth", description: oauthErrorMessage(cause), type: "error" });
     } finally {

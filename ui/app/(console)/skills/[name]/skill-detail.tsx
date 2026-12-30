@@ -1,9 +1,9 @@
 "use client";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CopySimpleIcon, PencilSimpleIcon, TrashIcon } from "@phosphor-icons/react";
-import { formatRelativeTime } from "@/lib/relative-time";
+import { RelativeTime } from "@/components/local-time";
 import { CopyButton } from "@/components/copy-button";
 import { MarkdownContent } from "@/components/markdown-content";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
@@ -112,17 +112,17 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
     }
   }
 
-  const rows: [string, string, string?][] = [
+  const rows: [string, ReactNode, string?][] = [
     ...(skill.sourceType === "git_pointer" ? [["Source", "Git"] as [string, string]] : []),
     ...(skill.defaultForNamespace ? [["Namespace default", "Yes"] as [string, string]] : []),
     ...(skill.connectorSlug ? [["Connector", skill.connectorSlug, skill.connectorSlug] as [string, string, string]] : []),
     ...(skill.sourceRepo ? [["Repository", skill.sourceRepo, skill.sourceRepo] as [string, string, string]] : []),
     ...(skill.pinnedCommitSha ? [["Commit", shortSha(skill.pinnedCommitSha), skill.pinnedCommitSha] as [string, string, string]] : []),
     ...(skill.subpath ? [["Subpath", skill.subpath, skill.subpath] as [string, string, string]] : []),
-    ["Lines", lines.toLocaleString()],
+    ["Lines", lines.toLocaleString("en-US")],
     ["Size", formatBytes(bytes)],
-    ...(skill.createdAt ? [["Created", formatRelativeTime(skill.createdAt), new Date(skill.createdAt).toLocaleString()] as [string, string, string]] : []),
-    ["Updated", formatRelativeTime(skill.updatedAt), new Date(skill.updatedAt).toLocaleString()],
+    ...(skill.createdAt ? [["Created", <RelativeTime key="created" value={skill.createdAt} />] as [string, ReactNode]] : []),
+    ["Updated", <RelativeTime key="updated" value={skill.updatedAt} />],
   ];
 
   return (

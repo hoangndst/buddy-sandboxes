@@ -46,7 +46,7 @@ export default async function SkillDetailPage({ params }: { params: Promise<{ na
         <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
           <SkillContentView skill={skill} />
           <aside className="min-w-0 xl:sticky xl:top-18" aria-label="Skill details">
-            <SkillDetailsCard skill={skill} />
+            <SkillDetailsCard key={`${skill.id}:${skill.enabled}`} skill={skill} />
           </aside>
         </div>
       </article>

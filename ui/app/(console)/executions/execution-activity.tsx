@@ -72,9 +72,12 @@ import {
   isTurnActivityType,
   turnDurationSeconds,
 } from "@/lib/activity-summary";
+import { createSlots, streamFailures } from "@/lib/event-stream";
 
-function useExecutionEvents(id: string, live: boolean) {
-  const router = useRouter();
+// A long thread mounts one stream per finished turn, and the API allows 20 streams per user.
+const takeHistorySlot = createSlots(4);
+
+function useExecutionEvents(id: string, live: boolean, onEnd: () => void) {
   const [rows, setRows] = useState<[string, Frame][]>([]);
   const [status, setStatus] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -95,7 +98,10 @@ function useExecutionEvents(id: string, live: boolean) {
     let failures = 0;
     async function read() {
       let ended = false;
+      let openedAt: number | undefined;
+      let release: (() => void) | undefined;
       try {
+        if (!live) release = await takeHistorySlot(signal);
         const response = await fetch(
           "/api/gateway/executions/" +
             encodeURIComponent(id) +
@@ -118,6 +124,7 @@ function useExecutionEvents(id: string, live: boolean) {
           setStatus("Activity unavailable");
           return;
         }
+        openedAt = Date.now();
         setStatus("");
         const parser = createParser({
           onEvent(event) {
@@ -170,13 +177,16 @@ function useExecutionEvents(id: string, live: boolean) {
         if (signal.aborted) return;
         if (ended || !live) {
           setStatus("");
-          if (live) router.refresh();
+          if (live) onEnd();
           return;
         }
       } catch {
         if (signal.aborted) return;
+      } finally {
+        release?.();
       }
-      if (++failures > 5) {
+      failures = streamFailures(failures, openedAt ? Date.now() - openedAt : 0);
+      if (failures > 5) {
         setStatus("Activity unavailable");
         return;
       }
@@ -192,7 +202,7 @@ function useExecutionEvents(id: string, live: boolean) {
       clearTimeout(timer);
       if (paint !== undefined) cancelAnimationFrame(paint);
     };
-  }, [id, live, router, attempt]);
+  }, [id, live, onEnd, attempt]);
   return { rows, status, retry: () => setAttempt((n) => n + 1) };
 }
 
@@ -203,6 +213,7 @@ export function ExecutionActivity({
   initialStatus,
   fallbackResponse,
   onSuggestion,
+  onEnd,
   debugDetails = false,
 }: {
   id: string;
@@ -211,11 +222,14 @@ export function ExecutionActivity({
   initialStatus?: string;
   fallbackResponse?: string;
   onSuggestion?: (text: string) => void;
+  // Runs when a live stream ends. The default refreshes the page.
+  onEnd?: () => void;
   debugDetails?: boolean;
 }) {
+  const router = useRouter();
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
-  const { rows, status, retry } = useExecutionEvents(id, live || resuming);
+  const { rows, status, retry } = useExecutionEvents(id, live || resuming, onEnd ?? router.refresh);
   const {
     responseSeqs,
     inputLabels,

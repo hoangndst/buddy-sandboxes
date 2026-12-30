@@ -153,12 +153,14 @@ function ThreadComposer({
   onDraftChange,
   disabled,
   busyTaskId,
+  onReload,
 }: {
   threadId: string;
   draft: string;
   onDraftChange: (value: string) => void;
   disabled?: boolean;
   busyTaskId?: string;
+  onReload: () => void;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const wasPending = useRef(false);
@@ -271,7 +273,7 @@ function ThreadComposer({
                     { method: "DELETE" },
                   );
                   if (!res.ok) throw new Error(await readGatewayError(res));
-                  router.refresh();
+                  onReload();
                 } catch (cause) {
                   toast.add({
                     title: "Could not stop turn",
@@ -314,6 +316,7 @@ export function ThreadChat({
   agentName,
   archived,
   turns,
+  onReload,
   details,
   header,
   headerActions,
@@ -322,6 +325,7 @@ export function ThreadChat({
   agentName?: string | null;
   archived: boolean;
   turns: ThreadTurn[];
+  onReload: () => void;
   details: ReactNode;
   header: ReactNode;
   headerActions?: ReactNode;
@@ -474,6 +478,7 @@ export function ThreadChat({
                                 initialStatus={turn.executionStatus || turn.status}
                                 fallbackResponse={turn.response ?? undefined}
                                 onSuggestion={setDraft}
+                                onEnd={onReload}
                               />
                               {turn !== busyTurn && turn.response ? (
                                 <MessageFooter className="px-0 opacity-70 transition-opacity hover:opacity-100">
@@ -528,6 +533,7 @@ export function ThreadChat({
               draft={draft}
               disabled={Boolean(busyTurn)}
               busyTaskId={busyTurn?.taskId}
+              onReload={onReload}
               onDraftChange={setDraft}
             />
           </div>

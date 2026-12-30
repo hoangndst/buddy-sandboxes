@@ -44,7 +44,7 @@ export default async function NewSkillPage({ searchParams }: { searchParams: Pro
         <header className="flex flex-col gap-2">
           <h1 className="text-page-title">{from ? "Duplicate skill" : "Create skill"}</h1>
         </header>
-        <SkillForm key={connector} initial={initial} fromImport={single(params.source) === "import"} />
+        <SkillForm key={`${connector}:${template ?? ""}:${from ?? ""}`} initial={initial} fromImport={single(params.source) === "import"} />
       </div>
     </ConsoleLayout>
   );

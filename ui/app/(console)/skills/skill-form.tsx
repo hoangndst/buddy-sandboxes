@@ -89,7 +89,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
 
   const summaryRows: [string, string][] = [
     ["Path", skillPath(draft.name)],
-    ["Lines", lines.toLocaleString()],
+    ["Lines", lines.toLocaleString("en-US")],
     ["Size", formatBytes(bytes)],
     ["Status", draft.enabled ? "Enabled" : "Disabled"],
     ...(draft.connectorSlug ? [["Connector", draft.connectorSlug] as [string, string]] : []),
