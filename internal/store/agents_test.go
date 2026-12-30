@@ -4,9 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestValidateAgentIdentity(t *testing.T) {
+	if err := validateAgentIdentity(""); err != nil {
+		t.Fatalf("empty identity should be valid, got %v", err)
+	}
+	if err := validateAgentIdentity(strings.Repeat("a", MaxAgentIdentityBytes)); err != nil {
+		t.Fatalf("max-length identity should be valid, got %v", err)
+	}
+	if err := validateAgentIdentity(strings.Repeat("a", MaxAgentIdentityBytes+1)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for oversized identity, got %v", err)
+	}
+	if err := validateAgentIdentity(string([]byte{0xff, 0xfe})); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for invalid UTF-8 identity, got %v", err)
+	}
+}
 
 func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 	db, userID := newTasksTestDatabase(t)
@@ -25,12 +41,34 @@ func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 		OwnerNamespace: "team-alpha",
 		Enabled:        true,
 		ModelName:      "gpt-5",
+		Identity:       "Focus on backend reliability.",
 	}); err != nil {
 		t.Fatalf("CreateAgent(unreferenced): %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.Pool.Exec(context.WithoutCancel(ctx), "DELETE FROM agents WHERE id=$1", unreferencedID)
 	})
+
+	created, err := db.GetAgent(ctx, unreferencedID)
+	if err != nil {
+		t.Fatalf("GetAgent(unreferenced): %v", err)
+	}
+	if created.Identity != "Focus on backend reliability." {
+		t.Fatalf("Identity = %q, want %q", created.Identity, "Focus on backend reliability.")
+	}
+
+	// Oversized or invalid UTF-8 identity rejected on create.
+	oversized := strings.Repeat("x", MaxAgentIdentityBytes+1)
+	if err := db.CreateAgent(ctx, &Agent{
+		ID:        unreferencedID + "_bad_len",
+		Name:      "Bad Len",
+		HarnessID: &harnessID,
+		Enabled:   true,
+		ModelName: "gpt-5",
+		Identity:  oversized,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on oversized identity create, got %v", err)
+	}
 
 	// Duplicate ID returns ErrConflict.
 	if err := db.CreateAgent(ctx, &Agent{
@@ -43,18 +81,23 @@ func TestAgentCRUDAndDeleteSemanticsPostgres(t *testing.T) {
 		t.Fatalf("expected ErrConflict on duplicate create, got %v", err)
 	}
 
-	// UpdateAgent patches fields and preserves untouched ones.
+	// UpdateAgent patches fields including Identity and preserves untouched ones.
 	newName := "Updated Agent"
 	newSteps := 50
+	newIdentity := "Prioritize minimal, tested changes."
 	updated, err := db.UpdateAgent(ctx, unreferencedID, AgentUpdate{
 		Name:     &newName,
 		MaxSteps: &newSteps,
+		Identity: &newIdentity,
 	})
 	if err != nil {
 		t.Fatalf("UpdateAgent: %v", err)
 	}
-	if updated.Name != newName || updated.MaxSteps != newSteps || !updated.Enabled {
+	if updated.Name != newName || updated.MaxSteps != newSteps || updated.Identity != newIdentity || !updated.Enabled {
 		t.Fatalf("unexpected updated agent: %+v", updated)
+	}
+	if _, err := db.UpdateAgent(ctx, unreferencedID, AgentUpdate{Identity: &oversized}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on oversized identity update, got %v", err)
 	}
 
 	// DeleteAgent on unreferenced agent hard-deletes it.
