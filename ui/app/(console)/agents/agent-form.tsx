@@ -37,15 +37,6 @@ type HarnessSummary = {
   preferredApiMode?: string;
 };
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2.5">
-      <span data-step="" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-primary">{step}</span>
-      {title}
-    </FieldLegend>
-  );
-}
-
 export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean }) {
   const router = useRouter();
   const [harnesses, setHarnesses] = useState<HarnessSummary[]>();
@@ -158,8 +149,8 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   return (
     <form onSubmit={save} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
-        <FieldSet className="min-w-0">
-          <SectionLegend step={1} title="Identity" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Identity</FieldLegend>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="agent-name">Name</FieldLabel>
@@ -185,8 +176,8 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={2} title="Runtime" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Runtime</FieldLegend>
           {harnesses === undefined ? <ControlSkeleton label="Loading runtimes" /> : (
             <ToggleGroup
               aria-label="Runtime"
@@ -219,8 +210,8 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={3} title="Access" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Access</FieldLegend>
           {ownerChoices.length > 0 && (
             <Field>
               <FieldLabel>Ownership</FieldLabel>
@@ -264,8 +255,8 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={4} title="Instructions" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Instructions</FieldLegend>
           <FieldDescription>Supports Markdown.</FieldDescription>
           <MarkdownField id="agent-description" label="Description" value={description} onChange={setDescription} rows={2} />
           <MarkdownField id="agent-system-prompt" label="System prompt" value={systemPrompt} onChange={setSystemPrompt} rows={6} />
@@ -305,7 +296,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
               {summaryRows.map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere font-mono sm:text-right" title={value}>{value}</dd>
+                  <dd className="min-w-0 wrap-anywhere sm:text-right" title={value}>{value}</dd>
                 </div>
               ))}
             </dl>
@@ -318,7 +309,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
             <Button className="w-full" variant="outline" nativeButton={false} render={<Link href={cancelHref}/>}>Cancel</Button>
           </CardFooter>
         </Card>
-        {namespace && ownerKind !== "platform" && <p className="truncate text-center font-mono text-xs text-muted-foreground">{agent ? "Owned by" : "Creates in"} {agent?.ownerNamespace || namespace}</p>}
+        {namespace && ownerKind !== "platform" && <p className="truncate text-center text-xs text-muted-foreground">{agent ? "Owned by" : "Creates in"} {agent?.ownerNamespace || namespace}</p>}
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
         <div className="flex gap-2">

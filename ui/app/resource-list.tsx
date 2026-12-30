@@ -33,7 +33,7 @@ export async function ResourceList({ title, description, endpoint, rowsKey = "it
           <p className="mt-3 max-w-prose text-sm text-muted-foreground">{description}</p>
         </header>
         <div className="mb-3 flex items-baseline justify-between gap-4">
-          <h2 className="text-base font-medium">Records</h2>
+          <h2 className="text-sm font-semibold">Records</h2>
           {!failed && <p className="text-sm text-muted-foreground">{String(data.total ?? rows.length)} total</p>}
         </div>
         {failed ? (

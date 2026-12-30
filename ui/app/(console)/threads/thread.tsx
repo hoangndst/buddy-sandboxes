@@ -199,7 +199,7 @@ export function Transcript({
               </AvatarFallback>
             </Avatar>
           )}
-          <h1 className="min-w-0 max-w-full wrap-anywhere text-base font-semibold" title={title}>
+          <h1 className="min-w-0 max-w-full wrap-anywhere text-sm font-semibold" title={title}>
             {title}
           </h1>
           <ThreadComputePill

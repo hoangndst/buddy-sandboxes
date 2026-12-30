@@ -116,7 +116,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
         </Empty>
       ) : (
         <>
-          <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+          <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
             <Table className="table-fixed" aria-label="Connector audit log">
               <TableHeader>
                 <TableRow>
@@ -139,7 +139,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
                         {event.reason && <span className="block truncate font-mono text-muted-foreground" title={event.reason}>{event.reason}</span>}
                         <span className={`flex min-w-0 flex-wrap items-center gap-x-3 text-muted-foreground ${metaHidden}`}>
                           {!fixedSlug && <Link className="max-w-full truncate font-mono hover:underline @xl:hidden" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>}
-                          <span className="shrink-0 font-mono tabular-nums @lg:hidden">{event.statusCode}</span>
+                          <span className="shrink-0 tabular-nums @lg:hidden">{event.statusCode}</span>
                           <RelativeTime className="shrink-0 whitespace-nowrap @lg:hidden" value={event.createdAt} />
                           {hasRun && (
                             <span className="flex w-full min-w-0 gap-3 @xl:w-auto">
@@ -160,7 +160,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
                         {!event.taskId && !event.executionId && "-"}
                       </TableCell>
                       <TableCell><DecisionBadge decision={event.decision} /></TableCell>
-                      <TableCell className="hidden font-mono tabular-nums @lg:table-cell">{event.statusCode}</TableCell>
+                      <TableCell className="hidden tabular-nums @lg:table-cell">{event.statusCode}</TableCell>
                       <TableCell className="hidden whitespace-nowrap text-muted-foreground @lg:table-cell"><RelativeTime value={event.createdAt} /></TableCell>
                     </TableRow>
                   );

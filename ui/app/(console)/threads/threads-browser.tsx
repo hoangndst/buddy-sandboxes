@@ -275,7 +275,7 @@ export function ThreadsBrowser({
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col md:flex-row">
+    <div className="-mx-4 -my-4 flex min-h-0 flex-1 flex-col md:flex-row lg:-mx-6">
       {/* Collapsible agent rail */}
       <aside
         aria-label="Agents"
@@ -340,7 +340,7 @@ export function ThreadsBrowser({
                 title={collapsed ? agent.name : undefined}
                 aria-current={active ? "true" : undefined}
                 onClick={() => selectAgent(agent.id)}
-                className={cn("shrink-0 justify-start gap-2.5 text-left text-sm md:h-10", active && "bg-accent", collapsed && "md:justify-center")}
+                className={cn("shrink-0 justify-start gap-2 text-left text-sm font-normal md:h-8", active && "bg-accent", collapsed && "md:justify-center")}
               >
                 <span className="flex size-5 shrink-0 items-center justify-center">
                   <HarnessIcon id={agent.harnessId} />
@@ -365,15 +365,15 @@ export function ThreadsBrowser({
       <Separator className="md:hidden" />
       
       {/* Main threads pane */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pt-2 md:ml-3 md:rounded-xl md:border md:bg-card md:shadow-xs">
-        <header className="flex min-h-12 shrink-0 flex-col items-stretch gap-2 px-4 py-2 lg:h-16 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-3 lg:py-0">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pt-2 md:border-l">
+        <header className="flex min-h-12 shrink-0 flex-col items-stretch gap-2 px-4 py-2 lg:h-14 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-3 lg:py-0">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex size-5 shrink-0 items-center justify-center">
                 <HarnessIcon id={displayedAgent.harnessId} />
               </span>
               <div className="min-w-0">
-                <h1 className="wrap-anywhere text-base font-semibold leading-tight" title={displayedAgent.name}>
+                <h1 className="wrap-anywhere text-sm font-semibold leading-tight" title={displayedAgent.name}>
                   {displayedAgent.name}
                 </h1>
                 <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">

@@ -18,7 +18,7 @@ export function DetailMeta({
   const visible = items.filter((item) => item.value !== null && item.value !== undefined && item.value !== "");
   if (!visible.length) return null;
   return (
-    <dl className={cn("flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-muted-foreground", className)}>
+    <dl className={cn("flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground", className)}>
       {visible.map((item) => (
         <div key={item.label} className="flex min-w-0 items-center gap-1.5">
           <dt className="flex shrink-0 items-center">

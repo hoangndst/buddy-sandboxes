@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
@@ -247,15 +246,8 @@ function clearPendingCreate(name: string) {
               />
             }
           >
-            <span className="flex size-8 shrink-0 items-center justify-center">
-              <Image
-                src="/buddy.svg"
-                width={28}
-                height={28}
-                alt=""
-                aria-hidden="true"
-                className="object-contain"
-              />
+            <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-md border bg-background text-xs font-semibold">
+              {label.trim().slice(0, 1).toUpperCase()}
             </span>
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{label}</span>

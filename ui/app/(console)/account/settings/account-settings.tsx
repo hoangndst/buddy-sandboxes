@@ -104,7 +104,7 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
       <Card>
         <CardHeader>
           <CardTitle>Appearance</CardTitle>
-          <CardDescription>Pick a mode and a color theme. Your choice is saved in this browser.</CardDescription>
+          <CardDescription>Saved in this browser.</CardDescription>
         </CardHeader>
         <CardContent>
           <AppearanceControls wide />

@@ -306,14 +306,14 @@ function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex min-w-0 flex-col gap-2">
-        <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal tabular-nums text-muted-foreground">{skills?.length ?? 0}</span></p>
+        <p className="flex items-center gap-2 font-medium">Skills <span className="font-normal tabular-nums text-muted-foreground">{skills?.length ?? 0}</span></p>
         {skills?.length ? (
           <div className="flex max-h-48 flex-wrap gap-1 overflow-y-auto">{skills.map((skill) => <Badge key={skill} variant="outline" className="max-w-full font-mono" title={skill}><span className="truncate">{skill}</span></Badge>)}</div>
         ) : null}
       </div>
       {skipped?.length ? (
         <div className="flex min-w-0 flex-col gap-2">
-          <p className="flex items-center gap-2 font-medium">Skipped paths <span className="font-mono font-normal tabular-nums text-muted-foreground">{skipped.length}</span></p>
+          <p className="flex items-center gap-2 font-medium">Skipped paths <span className="font-normal tabular-nums text-muted-foreground">{skipped.length}</span></p>
           <ul className="flex max-h-40 min-w-0 flex-col divide-y overflow-y-auto rounded-lg border bg-card font-mono text-muted-foreground">
             {skipped.map((path) => <li key={path} className="block min-w-0 truncate px-3 py-1.5" title={path}>{path}</li>)}
           </ul>

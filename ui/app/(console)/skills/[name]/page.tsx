@@ -38,7 +38,7 @@ export default async function SkillDetailPage({ params }: { params: Promise<{ na
             <div>
               <StatusBadge status={skill.enabled ? "enabled" : "disabled"} label={skill.enabled ? "Enabled" : "Disabled"} />
             </div>
-            <h1 className="wrap-anywhere font-mono text-page-title">{skill.name}</h1>
+            <h1 className="wrap-anywhere text-page-title">{skill.name}</h1>
             {skill.description && <p className="text-sm text-muted-foreground">{skill.description}</p>}
           </div>
           <SkillHeaderActions skill={skill} />

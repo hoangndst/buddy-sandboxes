@@ -11,7 +11,7 @@ export function WakeSandbox({ name }: { name: string }) {
   const router = useRouter();
   return (
     <Button
-      variant="outline"
+      variant="ghost"
       size="sm"
       disabled={busy}
       onClick={async () => {

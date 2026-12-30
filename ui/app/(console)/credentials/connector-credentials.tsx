@@ -160,7 +160,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
           <EmptyHeader><EmptyTitle>{items.length ? "No matching credentials" : "No connector credentials"}</EmptyTitle></EmptyHeader>
         </Empty>
       ) : (
-        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+        <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
           <Table className="table-fixed" aria-label="Connector credentials">
             <TableHeader>
               <TableRow>
@@ -216,7 +216,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                           <Link className="min-w-0 truncate hover:underline" href={connectorHref(users[0].slug)} title={connectorLabel(users[0])}>{connectorLabel(users[0])}</Link>
                           {users.length > 1 && (
                             <DropdownMenu>
-                              <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="shrink-0 font-mono tabular-nums text-muted-foreground" aria-label={`${users.length - 1} more connectors using ${item.name}`} />}>
+                              <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="shrink-0 tabular-nums text-muted-foreground" aria-label={`${users.length - 1} more connectors using ${item.name}`} />}>
                                 +{users.length - 1}
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="start">

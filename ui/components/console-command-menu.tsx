@@ -113,7 +113,7 @@ export function ConsoleCommandMenu() {
       <Button
         type="button"
         variant="outline"
-        className="hidden w-56 justify-start text-muted-foreground sm:inline-flex lg:w-72"
+        className="hidden w-56 justify-start font-normal text-muted-foreground sm:inline-flex"
         onClick={() => setOpen(true)}
         aria-label="Open command search"
       >

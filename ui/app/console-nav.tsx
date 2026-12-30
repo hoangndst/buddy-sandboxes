@@ -34,7 +34,7 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
         <DropdownMenu>
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" />}>
             <Avatar>
-              <AvatarFallback className="bg-sidebar-primary font-semibold text-sidebar-primary-foreground">{user.slice(0, 1).toUpperCase()}</AvatarFallback>
+              <AvatarFallback>{user.slice(0, 1).toUpperCase()}</AvatarFallback>
             </Avatar>
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{user}</span>
@@ -51,7 +51,7 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
               <DropdownMenuLabel className="p-0 font-normal">
                 <div className="flex items-center gap-2 px-2 py-1.5 text-left text-sm">
                   <Avatar>
-                    <AvatarFallback className="bg-sidebar-primary font-semibold text-sidebar-primary-foreground">{user.slice(0, 1).toUpperCase()}</AvatarFallback>
+                    <AvatarFallback>{user.slice(0, 1).toUpperCase()}</AvatarFallback>
                   </Avatar>
                   <div className="grid min-w-0">
                     <span className="truncate font-medium">{user}</span>

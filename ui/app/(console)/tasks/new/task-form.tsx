@@ -26,15 +26,6 @@ type Agent = CredentialBinding & { id: string; name: string; harnessId?: string;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 type CreatedTask = { id: string };
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2.5">
-      <span data-step="" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-primary">{step}</span>
-      {title}
-    </FieldLegend>
-  );
-}
-
 export function TaskForm({ namespace, canManageNamespace = false }: { namespace: string; canManageNamespace?: boolean }) {
   const router = useRouter();
   const [agents, setAgents] = useState<Agent[]>();
@@ -175,15 +166,15 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
   return (
     <form className="grid min-w-0 gap-6 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0" onSubmit={create}>
       <FieldGroup>
-        <FieldSet className="min-w-0">
-          <SectionLegend step={1} title="Prompt" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Prompt</FieldLegend>
           <MarkdownField id="task-prompt" label="Prompt" value={prompt} onChange={setPrompt} rows={8} required />
         </FieldSet>
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={2} title="Agent" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Agent</FieldLegend>
           <Field>
             <FieldLabel htmlFor="task-agent">Agent</FieldLabel>
             {agents === undefined ? <ControlSkeleton id="task-agent" label="Loading agents" /> : (
@@ -204,8 +195,8 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={3} title="Workspace" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Workspace</FieldLegend>
           <Field>
             <FieldLabel htmlFor="task-workspace">Workspace name</FieldLabel>
             <Input id="task-workspace" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="Scratch" autoComplete="off" />
@@ -219,8 +210,8 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={4} title="Access" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Access</FieldLegend>
           {selectedAgent && (selectedHarness !== "shell" || selectedAgent.credentialId) && (
             <Field>
               <FieldLabel htmlFor="task-credential">Provider credential{needsCredential ? "" : " override"}</FieldLabel>
@@ -296,7 +287,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
               {summaryRows.map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere font-mono sm:text-right" title={value}>{value}</dd>
+                  <dd className="min-w-0 wrap-anywhere sm:text-right" title={value}>{value}</dd>
                 </div>
               ))}
             </dl>
@@ -309,7 +300,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
             <Button className="w-full" variant="outline" nativeButton={false} render={<Link href="/tasks" />}>Cancel</Button>
           </CardFooter>
         </Card>
-        {namespace && <p className="truncate text-center font-mono text-xs text-muted-foreground">Runs in {namespace}</p>}
+        {namespace && <p className="truncate text-center text-xs text-muted-foreground">Runs in {namespace}</p>}
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
         <div className="flex gap-2">

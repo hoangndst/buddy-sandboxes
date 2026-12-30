@@ -1,0 +1,91 @@
+/*
+ * Buddy's body language. Poses apply at every motion level, so the mood always reads.
+ * Loops run only with full motion. Coordinates are in the SVG's own units.
+ */
+
+.buddy-head { transform-origin: 420px 420px; }
+.buddy-ear-left { transform-origin: 292px 236px; }
+.buddy-ear-right { transform-origin: 506px 226px; }
+.buddy-tail { transform-origin: 236px 486px; }
+.buddy-eyes { transform-origin: 424px 276px; }
+.buddy-gaze { transform: translate(var(--gaze-x, 0), var(--gaze-y, 0)); }
+
+.buddy[data-mood="worried"] .buddy-ear-left,
+.buddy[data-mood="lost"] .buddy-ear-left { transform: rotate(-20deg); }
+.buddy[data-mood="worried"] .buddy-ear-right { transform: rotate(20deg); }
+.buddy[data-mood="sleeping"] .buddy-ear-left,
+.buddy[data-mood="shy"] .buddy-ear-left { transform: rotate(-12deg); }
+.buddy[data-mood="sleeping"] .buddy-ear-right,
+.buddy[data-mood="shy"] .buddy-ear-right { transform: rotate(12deg); }
+.buddy[data-mood="sleeping"] .buddy-head { transform: translateY(10px) rotate(-3deg); }
+.buddy[data-mood="shy"] .buddy-head { transform: translateY(6px); }
+.buddy[data-mood="waiting"] .buddy-head { transform: rotate(5deg); }
+.buddy[data-mood="lost"] .buddy-head { transform: rotate(-6deg); }
+.buddy[data-mood="worried"] .buddy-tail,
+.buddy[data-mood="lost"] .buddy-tail { transform: rotate(-16deg); }
+
+@keyframes buddy-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.06); } }
+@keyframes buddy-breathe { 50% { transform: translateY(4px); } }
+@keyframes buddy-snooze { 0%, 100% { transform: translateY(10px) rotate(-3deg); } 50% { transform: translateY(20px) rotate(-4deg); } }
+@keyframes buddy-wag { from { transform: rotate(-7deg); } to { transform: rotate(11deg); } }
+@keyframes buddy-twitch { 0%, 88%, 100% { transform: rotate(0); } 91% { transform: rotate(9deg); } 94% { transform: rotate(-3deg); } }
+@keyframes buddy-read { 0%, 100% { transform: translateX(-7px); } 45% { transform: translateX(8px); } 55% { transform: translateX(-7px); } }
+@keyframes buddy-tap { 50% { transform: translateY(-12px); } }
+@keyframes buddy-focus { 50% { transform: translateY(3px) rotate(1deg); } }
+@keyframes buddy-pant { 50% { transform: scaleY(1.12); } }
+@keyframes buddy-hop { 0%, 60%, 100% { transform: none; } 20% { transform: translateY(-26px) rotate(-3deg); } 40% { transform: translateY(0) rotate(2deg); } }
+@keyframes buddy-tilt { 0%, 40%, 100% { transform: rotate(5deg); } 50%, 90% { transform: rotate(-5deg); } }
+@keyframes buddy-search { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
+@keyframes buddy-glance { 0%, 30%, 100% { transform: translateX(-10px); } 45%, 80% { transform: translateX(10px); } }
+@keyframes buddy-tremble { 0%, 84%, 100% { transform: none; } 87%, 93% { transform: translateX(-4px); } 90%, 96% { transform: translateX(4px); } }
+@keyframes buddy-drip { 0% { opacity: 0; transform: translateY(-14px); } 25%, 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(36px); } }
+@keyframes buddy-zzz { 0% { opacity: 0; transform: translate(-14px, 20px); } 30%, 70% { opacity: 1; } 100% { opacity: 0; transform: translate(12px, -22px); } }
+@keyframes buddy-bob { 50% { transform: translateY(-14px); } }
+@keyframes buddy-cursor { 50% { opacity: 0; } }
+
+[data-motion="full"] .buddy {
+  .buddy-ear, .buddy-tail { transition: transform 320ms var(--ease-standard); }
+  .buddy-gaze { transition: transform 140ms ease-out; }
+  .buddy-eyes { animation: buddy-blink 5.2s linear infinite; }
+  .buddy-tongue { transform-box: fill-box; transform-origin: 50% 0; animation: buddy-pant 420ms ease-in-out infinite; }
+
+  &[data-mood="idle"] {
+    .buddy-head { animation: buddy-breathe 3.8s ease-in-out infinite; }
+    .buddy-tail { animation: buddy-wag 900ms ease-in-out infinite alternate; }
+    .buddy-ear-right { animation: buddy-twitch 7s linear infinite; }
+  }
+  &[data-mood="working"], &[data-mood="busy"] {
+    .buddy-head { animation: buddy-focus 2.4s ease-in-out infinite; }
+    .buddy-gaze { animation: buddy-read 2.6s ease-in-out infinite; }
+    .buddy-paw { animation: buddy-tap 340ms ease-in-out infinite; }
+    .buddy-paw-2 { animation-delay: 170ms; }
+    .buddy-cursor { animation: buddy-cursor 1s steps(1) infinite; }
+  }
+  &[data-mood="busy"] {
+    .buddy-paw { animation-duration: 200ms; }
+    .buddy-paw-2 { animation-delay: 100ms; }
+    .buddy-gaze { animation-duration: 1.3s; }
+    .buddy-tail { animation: buddy-wag 320ms ease-in-out infinite alternate; }
+  }
+  &[data-mood="waiting"] .buddy-head { animation: buddy-tilt 4.5s ease-in-out infinite; }
+  &[data-mood="happy"] {
+    .buddy-head { animation: buddy-hop 900ms ease-in-out infinite; }
+    .buddy-tail { animation: buddy-wag 180ms ease-in-out infinite alternate; }
+    .buddy-spark { animation: buddy-cursor 600ms steps(1) infinite; }
+  }
+  &[data-mood="sleeping"] {
+    .buddy-head { animation: buddy-snooze 4.6s ease-in-out infinite; }
+    .buddy-zzz > * { animation: buddy-zzz 3.6s ease-in-out infinite backwards; }
+    .buddy-zzz > :nth-child(2) { animation-delay: 700ms; }
+    .buddy-zzz > :nth-child(3) { animation-delay: 1.4s; }
+  }
+  &[data-mood="worried"] {
+    .buddy-head { animation: buddy-tremble 4s linear infinite; }
+    .buddy-gaze { animation: buddy-glance 4s ease-in-out infinite; }
+    .buddy-sweat { animation: buddy-drip 2.6s ease-in infinite; }
+  }
+  &[data-mood="lost"] {
+    .buddy-head { animation: buddy-search 5s ease-in-out infinite; }
+    .buddy-ask { animation: buddy-bob 2.2s ease-in-out infinite; }
+  }
+}

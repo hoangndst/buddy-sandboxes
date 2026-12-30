@@ -234,7 +234,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
       </AlertDialog>
     <section className="flex min-w-0 flex-col gap-4" aria-labelledby="tokens-table-title">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="tokens-table-title" className="text-sm font-medium">Active sessions and tokens{tokens ? <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{tokens.length}</span> : null}</h2>
+        <h2 id="tokens-table-title" className="text-sm font-medium">Active sessions and tokens{tokens ? <span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">{tokens.length}</span> : null}</h2>
         {revocableOthers.length > 0 && (
           <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setRevokeOthersOpen(true)}>
             {busy === "all-others" && <Spinner data-icon="inline-start" />}
@@ -264,7 +264,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           {visibleTokens.map((token) => {
             const canRevoke = token.kind === "session" || token.kind === "cli";
             return (
-              <div key={token.id} className="flex flex-col gap-2 rounded-xl border bg-card p-4">
+              <div key={token.id} className="flex flex-col gap-2 rounded-lg border bg-card p-4">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant="outline">{token.kind}</Badge>
                   {token.current && <Badge variant="secondary">Current</Badge>}
@@ -287,7 +287,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
             );
           })}
         </div>
-        <div className="hidden min-w-0 overflow-x-auto rounded-xl border bg-card md:block">
+        <div className="hidden min-w-0 overflow-x-auto rounded-lg border bg-card md:block">
           <Table className="table-fixed">
             <TableHeader>
               <TableRow>

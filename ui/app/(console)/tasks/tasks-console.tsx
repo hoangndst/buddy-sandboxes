@@ -397,7 +397,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       return <Empty className="border"><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle></EmptyHeader></Empty>;
     }
     return (
-      <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+      <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
         <Table className="table-fixed" aria-label={table === history ? "Task history" : "Active runs"}>
           <TableHeader>
             {table.getHeaderGroups().map(group => (
@@ -524,17 +524,17 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
             </Button>
           )}
           {total !== null && (
-            <span className="ml-auto font-mono text-xs tabular-nums text-muted-foreground">
+            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
               {total.toLocaleString()} total
             </span>
           )}
         </form>
       )}
       {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={retryLoad} /> : tasks.length ? <div className="grid min-w-0 gap-8">
-        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
+        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="task-history-heading" className="text-sm font-medium">History<span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{finishedTasks.length}{hasMore ? "+" : ""}</span></h2>
+            <h2 id="task-history-heading" className="text-sm font-medium">History<span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">{finishedTasks.length}{hasMore ? "+" : ""}</span></h2>
           </div>
           {taskTable(history, hasActiveFilter ? "No matching finished runs" : "No finished runs")}
           {(finishedTasks.length > 0 || hasMore) && (

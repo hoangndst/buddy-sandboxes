@@ -35,7 +35,7 @@ const ALL = "__all__";
 
 function ConnectAction({ item, count, size }: { item: ConnectorCatalogItem; count: number; size?: "default" | "sm" }) {
   return (
-    <Button variant={count ? "outline" : "default"} size={size} nativeButton={false} render={<Link href={`/connectors/new?catalog=${encodeURIComponent(item.slug)}`} />}>
+    <Button variant="outline" size={size} nativeButton={false} render={<Link href={`/connectors/new?catalog=${encodeURIComponent(item.slug)}`} />}>
       {count ? "Add another" : "Connect"}
     </Button>
   );
@@ -117,7 +117,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           )}
           {skills.length > 0 && (
             <div className="flex min-w-0 flex-col gap-2">
-              <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal tabular-nums text-muted-foreground">{skills.length}</span></p>
+              <p className="flex items-center gap-2 font-medium">Skills <span className="font-normal tabular-nums text-muted-foreground">{skills.length}</span></p>
               <ul className="flex max-h-60 flex-col divide-y overflow-y-auto rounded-lg border bg-card">
                 {skills.map((skill) => (
                   <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
@@ -298,7 +298,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
             <TabsTrigger value="catalog">Catalog</TabsTrigger>
             <TabsTrigger value="connected">
               Connected
-              {connectors && <span className="font-mono tabular-nums text-muted-foreground">{connectors.length}</span>}
+              {connectors && <span className="tabular-nums text-muted-foreground">{connectors.length}</span>}
             </TabsTrigger>
             <TabsTrigger value="activity">Audit log</TabsTrigger>
           </TabsList>
@@ -338,7 +338,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div data-stagger="cards" className="grid gap-4 @[28rem]:grid-cols-2 @4xl:grid-cols-3">
+              <div className="grid gap-4 @[28rem]:grid-cols-2 @4xl:grid-cols-3">
                 {visibleCatalog.map((item) => {
                   const connected = connectedByCatalog.get(item.slug) ?? [];
                   return (
@@ -404,7 +404,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                 )}
               </Empty>
             ) : (
-              <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+              <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
                 <Table className="table-fixed" aria-label="Connected connectors">
                   <TableHeader>
                     <TableRow>

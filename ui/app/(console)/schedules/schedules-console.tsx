@@ -247,13 +247,13 @@ export function SchedulesConsole() {
               spacing={0}
             >
               <ToggleGroupItem value="all">
-                All <span className="font-mono tabular-nums text-muted-foreground">{counts.all}</span>
+                All <span className="tabular-nums text-muted-foreground">{counts.all}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="active">
-                Active <span className="font-mono tabular-nums text-muted-foreground">{counts.active}</span>
+                Active <span className="tabular-nums text-muted-foreground">{counts.active}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="paused">
-                Paused <span className="font-mono tabular-nums text-muted-foreground">{counts.paused}</span>
+                Paused <span className="tabular-nums text-muted-foreground">{counts.paused}</span>
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
@@ -266,7 +266,7 @@ export function SchedulesConsole() {
               </EmptyHeader>
             </Empty>
           ) : (
-            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+            <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>

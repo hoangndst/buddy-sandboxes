@@ -97,7 +97,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
       verification={hasVerificationOutput ? (
         <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
           <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] ink-panel rounded-lg p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
+            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border bg-muted/40 p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
           </CardContent>
         </Card>
       ) : undefined}

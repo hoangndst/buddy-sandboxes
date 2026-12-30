@@ -14,9 +14,14 @@ function stableDate(value: string) {
   return time === null ? value : new Date(time).toISOString().slice(0, 10);
 }
 
+const formats = {
+  date: { dateStyle: "medium" },
+  datetime: { dateStyle: "medium", timeStyle: "short" },
+} as const;
+
 function localLabel(value: string, variant: "date" | "datetime") {
   const date = new Date(value);
-  return variant === "date" ? date.toLocaleDateString() : date.toLocaleString();
+  return date.toLocaleString(undefined, formats[variant]);
 }
 
 export function LocalTime({
@@ -32,14 +37,13 @@ export function LocalTime({
 }) {
   const id = useId();
   if (!value || parsedTime(value) === null) return fallback;
-  const method = variant === "date" ? "toLocaleDateString" : "toLocaleString";
   return (
     <>
       <time id={id} dateTime={value} className={className} suppressHydrationWarning>
         {localLabel(value, variant)}
       </time>
       <InlineScript
-        html={`{var n=document.getElementById(${JSON.stringify(id)});if(n)n.textContent=new Date(${JSON.stringify(value)}).${method}()}`}
+        html={`{var n=document.getElementById(${JSON.stringify(id)});if(n){var d=new Date(${JSON.stringify(value)});n.textContent=d.toLocaleString(undefined,${JSON.stringify(formats[variant])});n.title=d.toLocaleString()}}`}
       />
     </>
   );

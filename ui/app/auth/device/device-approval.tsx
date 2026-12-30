@@ -78,7 +78,7 @@ export function DeviceApproval({ initialCode = "" }: { initialCode?: string }) {
       <CardHeader className={cn(reviewing ? "items-start text-left" : "items-center text-center")}>
         <CardTitle>{finished ? "Request complete" : details ? "Review access request" : "Enter your device code"}</CardTitle>
         <CardDescription>{finished ? "You can return to your terminal." : details ? "Confirm the account and access before authorizing this CLI." : "The code is shown in the terminal where you ran buddy-sbx login."}</CardDescription>
-        {details && <Badge variant="outline" className="font-mono tabular-nums">{formatCode(code)}</Badge>}
+        {details && <Badge variant="outline" className="tabular-nums">{formatCode(code)}</Badge>}
       </CardHeader>
       <CardContent className={cn("grid gap-6", reviewing ? "text-left" : "text-center")}>
         {finished ? <Alert className="justify-items-center text-center">

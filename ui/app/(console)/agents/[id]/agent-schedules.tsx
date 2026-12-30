@@ -50,7 +50,7 @@ export function AgentSchedules({ agentId }: { agentId: string }) {
         <CardTitle>
           Schedules
           {schedules ? (
-            <span className="ml-2 font-mono text-xs font-normal tabular-nums text-muted-foreground">{schedules.length}</span>
+            <span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">{schedules.length}</span>
           ) : null}
         </CardTitle>
         <CardAction className="flex flex-wrap items-center gap-2 max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-2 max-sm:justify-self-start">
@@ -79,7 +79,7 @@ export function AgentSchedules({ agentId }: { agentId: string }) {
             </EmptyContent>
           </Empty>
         ) : (
-          <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+          <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>

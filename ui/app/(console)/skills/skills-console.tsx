@@ -168,9 +168,9 @@ export function SkillsConsole() {
               size="sm"
               spacing={0}
             >
-              <ToggleGroupItem value="all">All <span className="font-mono tabular-nums text-muted-foreground">{counts.all}</span></ToggleGroupItem>
-              <ToggleGroupItem value="enabled">Enabled <span className="font-mono tabular-nums text-muted-foreground">{counts.enabled}</span></ToggleGroupItem>
-              <ToggleGroupItem value="disabled">Disabled <span className="font-mono tabular-nums text-muted-foreground">{counts.disabled}</span></ToggleGroupItem>
+              <ToggleGroupItem value="all">All <span className="tabular-nums text-muted-foreground">{counts.all}</span></ToggleGroupItem>
+              <ToggleGroupItem value="enabled">Enabled <span className="tabular-nums text-muted-foreground">{counts.enabled}</span></ToggleGroupItem>
+              <ToggleGroupItem value="disabled">Disabled <span className="tabular-nums text-muted-foreground">{counts.disabled}</span></ToggleGroupItem>
             </ToggleGroup>
           </div>
 
@@ -182,7 +182,7 @@ export function SkillsConsole() {
               </EmptyHeader>
             </Empty>
           ) : (
-            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+            <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
@@ -213,7 +213,7 @@ export function SkillsConsole() {
                           </div>
                         </TableCell>
                         <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
-                        <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
+                        <TableCell className="hidden whitespace-nowrap text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
                         <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
                         <TableCell>
                           <Switch aria-label={`${skill.enabled ? "Disable" : "Enable"} ${skill.name}`} checked={skill.enabled} disabled={pending === skill.name} onCheckedChange={(enabled) => void toggle(skill, enabled)} />

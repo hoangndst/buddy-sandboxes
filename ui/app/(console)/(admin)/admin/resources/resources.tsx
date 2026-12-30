@@ -165,7 +165,7 @@ export function Resources({
             Retry loading sandboxes
           </Button>
         ) : sandboxes.length ? (
-          <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+          <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
             <Table aria-label="Sandboxes" className="table-fixed">
               <TableHeader>
                 <TableRow>

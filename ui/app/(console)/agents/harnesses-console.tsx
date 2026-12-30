@@ -108,7 +108,7 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
         </Button>
       </header>
       {harnesses.length ? (
-        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+        <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
           <Table className="table-fixed" aria-label="Runtimes">
             <TableHeader>
               <TableRow>

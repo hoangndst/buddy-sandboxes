@@ -137,7 +137,7 @@ export function ConnectorPolicyTab({
         {hasSuggestions && (
           <Collapsible className="min-w-0 overflow-hidden rounded-lg border">
             <CollapsibleTrigger render={<Button type="button" variant="ghost" className="group h-auto w-full justify-between px-3 py-2" />}>
-              <span className="flex min-w-0 items-center gap-2">Suggested by template <span className="font-mono font-normal tabular-nums text-muted-foreground">{mcp ? suggestedTools.length : suggestedRules.length}</span></span>
+              <span className="flex min-w-0 items-center gap-2">Suggested by template <span className="font-normal tabular-nums text-muted-foreground">{mcp ? suggestedTools.length : suggestedRules.length}</span></span>
               <CaretDownIcon data-icon="inline-end" className="transition-transform group-data-panel-open:rotate-180" aria-hidden="true" />
             </CollapsibleTrigger>
             <CollapsibleContent className="flex flex-col gap-3 border-t p-3">
@@ -191,7 +191,7 @@ export function ConnectorPolicyTab({
                     disabled={saving}
                     onChange={(checked) => setTools((current) => setToolsAllowed(current, selectable, checked))}
                   >
-                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{allowedCount}/{discovered.length} allowed</span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">{allowedCount}/{discovered.length} allowed</span>
                   </SelectAllTools>
                   <ul className="flex max-h-[32rem] flex-col divide-y overflow-y-auto">
                     {visible.map((tool) => {

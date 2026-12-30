@@ -371,7 +371,7 @@ export function AuditLog({ namespace, namespaces }: {
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+        <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
           <Table aria-label="Audit log" className="table-fixed">
             <TableHeader>
               {table.getHeaderGroups().map((group) => (

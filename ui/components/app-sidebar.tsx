@@ -12,6 +12,7 @@ import { ConsoleUserMenu } from "@/app/console-nav";
 import { NamespaceSwitcher } from "@/components/namespace-switcher";
 import { NavMain } from "@/components/nav-main";
 import { NavSecondary } from "@/components/nav-secondary";
+import { SidebarStatus } from "@/components/system-status";
 import {
   Sidebar,
   SidebarContent,
@@ -79,7 +80,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
   ];
 
   return (
-    <Sidebar variant="inset" collapsible="icon" {...props}>
+    <Sidebar variant="sidebar" collapsible="icon" {...props}>
       <SidebarHeader>
         {identity ? (
           <NamespaceSwitcher key={identity.namespace} pending={pending} activeNamespace={identity.namespace} label={identity.namespaceLabel}
@@ -139,6 +140,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
         )}
       </SidebarContent>
       <SidebarFooter>
+        {identity && <SidebarStatus namespace={identity.namespace} />}
         {identity ? <ConsoleUserMenu user={identity.user} namespace={identity.namespaceLabel}/> : <IdentitySkeleton />}
       </SidebarFooter>
       <SidebarRail />

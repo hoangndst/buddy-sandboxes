@@ -146,7 +146,7 @@ export function SandboxDetail({
       <header className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
         <div className="flex min-w-0 flex-col gap-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h1 className="max-w-full wrap-anywhere font-mono text-xl font-medium tracking-tight sm:text-2xl" title={name}>
+            <h1 className="max-w-full wrap-anywhere text-page-title" title={name}>
               {name}
             </h1>
             <Button

@@ -13,11 +13,10 @@ export function NavHighlight() {
     const element = ref.current;
     if (!element) return;
     const top = element.getBoundingClientRect().top;
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (previousTop !== undefined && previousTop !== top && !still) {
+    if (previousTop !== undefined && previousTop !== top && document.documentElement.dataset.motion === "full") {
       element.animate(
         [{ translate: `0 ${previousTop - top}px` }, { translate: "0 0" }],
-        { duration: 340, easing: "cubic-bezier(0.3, 1.15, 0.4, 1)" },
+        { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
     }
     return () => {
@@ -29,7 +28,7 @@ export function NavHighlight() {
     <span
       ref={ref}
       aria-hidden="true"
-      className="absolute inset-0 rounded-lg bg-sidebar-accent group-data-[collapsible=icon]:size-9"
+      className="absolute inset-0 rounded-md bg-sidebar-accent group-data-[collapsible=icon]:size-8"
     />
   );
 }

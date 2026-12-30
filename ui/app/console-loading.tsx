@@ -66,7 +66,7 @@ function Content({ view }: { view: View }) {
 export function LoadingHeader() {
   return (
     <>
-      <div className="flex h-14 min-w-0 shrink-0 items-center justify-between gap-3 border-b px-4 lg:px-6">
+      <div className="flex h-12 min-w-0 shrink-0 items-center justify-between gap-3 border-b px-4">
         <div className="flex min-w-0 items-center gap-3 overflow-x-auto no-scrollbar">
           <SidebarTrigger className="-ml-1 shrink-0" />
           <Separator
@@ -77,7 +77,7 @@ export function LoadingHeader() {
             <RouteBreadcrumb />
           </Suspense>
         </div>
-        <div className="flex shrink-0 gap-2"><Skeleton className="h-9 w-9 sm:w-56 lg:w-72" /><Skeleton className="size-9" /></div>
+        <div className="flex shrink-0 gap-2"><Skeleton className="size-8 sm:w-56" /><Skeleton className="size-8" /></div>
       </div>
     </>
   );
@@ -88,8 +88,8 @@ export function ConsoleLoading({ view, label }: { view: View; label: string }) {
   return (
     <div
       className={cn(
-        "relative flex min-w-0 flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:overflow-clip md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",
-        fullWidth ? "h-[calc(100svh-1rem)] min-h-0 overflow-hidden" : "min-h-svh",
+        "relative flex min-w-0 flex-1 flex-col bg-background",
+        fullWidth ? "h-svh min-h-0 overflow-hidden" : "min-h-svh",
       )}
     >
       <LoadingHeader />
@@ -97,8 +97,8 @@ export function ConsoleLoading({ view, label }: { view: View; label: string }) {
         className={cn(
           "flex w-full min-w-0 flex-1 flex-col",
           fullWidth
-            ? "min-h-0 overflow-hidden px-4 py-4 lg:px-8 lg:py-5"
-            : "mx-auto max-w-[1680px] px-4 py-7 lg:px-8 2xl:px-10",
+            ? "min-h-0 overflow-hidden px-4 py-4 lg:px-6"
+            : "mx-auto max-w-[1680px] px-4 py-6 lg:px-6",
         )}
       >
         <div
@@ -114,7 +114,7 @@ export function ConsoleLoading({ view, label }: { view: View; label: string }) {
           <div aria-hidden="true">
             <div className="mb-8 flex items-end justify-between gap-4">
               <div className="grid gap-2">
-                <Skeleton className="h-9 w-48 max-w-full" />
+                <Skeleton className="h-7 w-40 max-w-full" />
                 {view !== "settings" && view !== "terminal" && view !== "list" && (
                   <Skeleton className="h-4 w-64 max-w-full" />
                 )}

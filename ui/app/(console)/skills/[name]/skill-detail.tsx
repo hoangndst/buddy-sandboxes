@@ -147,7 +147,7 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
           {rows.map(([label, value, title]) => (
             <div key={label} className="flex items-center justify-between gap-3">
               <dt className="shrink-0 text-muted-foreground">{label}</dt>
-              <dd className="min-w-0 truncate font-mono tabular-nums" title={title}>{value}</dd>
+              <dd className="min-w-0 truncate tabular-nums" title={title}>{value}</dd>
             </div>
           ))}
         </dl>

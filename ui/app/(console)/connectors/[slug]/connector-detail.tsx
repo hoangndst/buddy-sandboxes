@@ -316,10 +316,10 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             <TabsList variant="line" className="no-scrollbar w-full max-w-full justify-start overflow-x-auto">
               <TabsTrigger className="flex-none shrink-0" value="policy">Policy</TabsTrigger>
               <TabsTrigger className="flex-none shrink-0" value="bindings">
-                Bindings <span className="font-mono tabular-nums text-muted-foreground">{bindings.length}</span>
+                Bindings <span className="tabular-nums text-muted-foreground">{bindings.length}</span>
               </TabsTrigger>
               <TabsTrigger className="flex-none shrink-0" value="skills">
-                Skills {skillsLoaded && <span className="font-mono tabular-nums text-muted-foreground">{skillCount}</span>}
+                Skills {skillsLoaded && <span className="tabular-nums text-muted-foreground">{skillCount}</span>}
               </TabsTrigger>
               <TabsTrigger className="flex-none shrink-0" value="audit">Audit log</TabsTrigger>
             </TabsList>
@@ -339,7 +339,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   {canManageNamespace && (
                     <Button variant="outline" size="sm" className="self-end" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button>
                   )}
-                  <div className="@container min-w-0 overflow-x-auto rounded-xl border bg-card">
+                  <div className="@container min-w-0 overflow-x-auto rounded-lg border bg-card">
                     <Table className="table-fixed" aria-label="Connector bindings">
                       <TableHeader>
                         <TableRow>

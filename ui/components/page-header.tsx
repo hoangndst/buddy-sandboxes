@@ -28,7 +28,7 @@ export function PageHeader({
         ) : null}
       </div>
       {actions ? (
-        <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+        <div className="flex w-full shrink-0 items-center gap-2 *:flex-1 sm:w-auto sm:*:flex-none">
           {actions}
         </div>
       ) : null}

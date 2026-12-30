@@ -215,7 +215,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
             <h2 id="schedule-runs-heading" className="text-sm font-medium">
               Run history
               {typeof total === "number" ? (
-                <span className="ml-2 font-mono text-xs font-normal tabular-nums text-muted-foreground">{total}</span>
+                <span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">{total}</span>
               ) : null}
             </h2>
             <p className="text-xs text-muted-foreground">Times shown in {timeZone}.</p>
@@ -268,7 +268,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+            <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
@@ -320,7 +320,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                         <TableCell className="hidden w-40 whitespace-normal text-muted-foreground lg:table-cell xl:w-64">
                           {completed || "-"}
                         </TableCell>
-                        <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground xl:table-cell">
+                        <TableCell className="hidden whitespace-nowrap text-xs tabular-nums text-muted-foreground xl:table-cell">
                           {duration || "-"}
                         </TableCell>
                       </TableRow>

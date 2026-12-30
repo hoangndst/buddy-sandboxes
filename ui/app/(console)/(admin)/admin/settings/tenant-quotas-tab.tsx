@@ -274,7 +274,7 @@ export function TenantQuotasTab({
                 <CardTitle>Usage against hard limits</CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+                <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -297,7 +297,7 @@ export function TenantQuotasTab({
                                 {full ? <Badge variant="warning">At hard limit</Badge> : null}
                               </span>
                             </TableCell>
-                            <TableCell className="font-mono tabular-nums">
+                            <TableCell className="tabular-nums">
                               {used ?? "-"} / {hard ?? "-"}
                             </TableCell>
                             <TableCell className="hidden sm:table-cell">

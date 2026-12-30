@@ -10,7 +10,7 @@ import {
   Plus,
   TerminalWindow,
 } from "@phosphor-icons/react";
-import { LocalTime } from "@/components/local-time";
+import { RelativeTime } from "@/components/local-time";
 import { shortSandboxImage } from "@/lib/sandbox-image";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -88,7 +88,7 @@ function formatSandboxCredential(sandbox: SandboxListItem) {
 }
 
 function CreatedDate({ value }: { value?: string }) {
-  return <LocalTime value={value} variant="date" />;
+  return <RelativeTime value={value} />;
 }
 
 function shortImage(image?: string) {
@@ -175,6 +175,9 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
     return Array.from(unique).sort();
   }, [items]);
 
+  // Repeating one namespace on every row says nothing.
+  const mixed = useMemo(() => new Set(items.map((item) => item.namespace)).size > 1, [items]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
@@ -233,16 +236,16 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
               }}
             >
               <ToggleGroupItem value="all">
-                All <span className="font-mono text-muted-foreground">{counts.all}</span>
+                All <span className="tabular-nums text-muted-foreground">{counts.all}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="running">
-                Running <span className="font-mono text-muted-foreground">{counts.running}</span>
+                Running <span className="tabular-nums text-muted-foreground">{counts.running}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="sleeping">
-                Sleeping <span className="font-mono text-muted-foreground">{counts.sleeping}</span>
+                Sleeping <span className="tabular-nums text-muted-foreground">{counts.sleeping}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="failed">
-                Failed <span className="font-mono text-muted-foreground">{counts.failed}</span>
+                Failed <span className="tabular-nums text-muted-foreground">{counts.failed}</span>
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
@@ -318,15 +321,15 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                       <TableRow key={item.name}>
                         <TableCell className="min-w-0 whitespace-normal">
                           <Link
-                            className="block wrap-anywhere font-mono font-medium hover:text-primary hover:underline"
+                            className="block wrap-anywhere font-medium hover:underline"
                             href={`/sandboxes/${encoded}`}
                             title={item.name}
                           >
                             {item.name}
                           </Link>
-                          {item.namespace && (
+                          {mixed && item.namespace && (
                             <span
-                              className="block truncate font-mono text-xs text-muted-foreground"
+                              className="block truncate text-xs text-muted-foreground"
                               title={item.namespace}
                             >
                               {item.namespace}
@@ -334,7 +337,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                           )}
                         </TableCell>
                         <TableCell
-                          className="hidden truncate font-mono text-muted-foreground lg:table-cell"
+                          className="hidden truncate text-muted-foreground lg:table-cell"
                           title={item.image || undefined}
                         >
                           {shortImage(item.image)}
@@ -349,8 +352,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                           <StatusBadge status={status} />
                         </TableCell>
                         <TableCell
-                          className="hidden whitespace-nowrap text-right font-mono text-muted-foreground lg:table-cell"
-                          title={item.createdAt ? new Date(item.createdAt).toISOString() : undefined}
+                          className="hidden whitespace-nowrap text-right tabular-nums text-muted-foreground lg:table-cell"
                         >
                           <CreatedDate value={item.createdAt} />
                         </TableCell>
@@ -359,7 +361,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                             {isRunning ? (
                               <Button
                                 nativeButton={false}
-                                variant="outline"
+                                variant="ghost"
                                 size="sm"
                                 render={<Link href={`/sandboxes/${encoded}/terminal`} />}
                               >
@@ -371,7 +373,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                             ) : (
                               <Button
                                 nativeButton={false}
-                                variant="outline"
+                                variant="ghost"
                                 size="sm"
                                 render={<Link href={`/sandboxes/${encoded}`} />}
                               >
@@ -404,7 +406,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                   <CardHeader>
                     <CardTitle className="min-w-0">
                       <Link
-                        className="block wrap-anywhere font-mono hover:text-primary hover:underline"
+                        className="block wrap-anywhere hover:underline"
                         href={`/sandboxes/${encoded}`}
                         title={item.name}
                       >
@@ -419,7 +421,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                     </CardAction>
                   </CardHeader>
                   <Separator />
-                  <CardContent className="flex items-center justify-between gap-3 font-mono text-muted-foreground">
+                  <CardContent className="flex items-center justify-between gap-3 text-muted-foreground">
                     <span className="min-w-0 truncate" title={item.image || undefined}>
                       {shortImage(item.image)}
                     </span>

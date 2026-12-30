@@ -304,7 +304,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
                   <FieldLabel>Font size</FieldLabel>
                   <div className="flex items-center gap-1">
                     <Button size="icon-xs" variant="outline" aria-label="Decrease terminal font size" disabled={fontSize <= 10} onClick={() => setFontSize((size) => Math.max(10, size - 2))}><Minus aria-hidden="true"/></Button>
-                    <span aria-live="polite" className="min-w-10 text-center font-mono text-xs tabular-nums">{fontSize}px</span>
+                    <span aria-live="polite" className="min-w-10 text-center text-xs tabular-nums">{fontSize}px</span>
                     <Button size="icon-xs" variant="outline" aria-label="Increase terminal font size" disabled={fontSize >= 24} onClick={() => setFontSize((size) => Math.min(24, size + 2))}><Plus aria-hidden="true"/></Button>
                   </div>
                 </Field>
@@ -317,7 +317,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         </TooltipProvider>
       </div>
       <Separator />
-      <div ref={host} aria-label={`Terminal for ${name}`} className={cn(hostClassName, "w-full min-w-0 ink-panel overflow-hidden rounded-xl font-mono")} />
+      <div ref={host} aria-label={`Terminal for ${name}`} className={cn(hostClassName, "w-full min-w-0 terminal-surface overflow-hidden rounded-md font-mono")} />
     </CardContent></Card>
   </div>;
 }

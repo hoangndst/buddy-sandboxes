@@ -80,7 +80,7 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
       <PopoverContent align={align} className="max-h-(--available-height) w-80 max-w-[calc(100vw-2rem)]">
         <PopoverTitle className="flex items-center justify-between gap-2 text-xs">
           Scopes
-          <span className="font-mono font-normal tabular-nums text-muted-foreground">{needle ? `${visible.length}/${scopes.length}` : scopes.length}</span>
+          <span className="font-normal tabular-nums text-muted-foreground">{needle ? `${visible.length}/${scopes.length}` : scopes.length}</span>
         </PopoverTitle>
         <InputGroup>
           <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>

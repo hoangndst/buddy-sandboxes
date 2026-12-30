@@ -22,6 +22,7 @@ import {
 import { useRouter } from "next/navigation";
 import { readGatewayError } from "@/lib/gateway-error";
 import { ExecutionActivity } from "@/app/(console)/executions/execution-activity";
+import { Buddy } from "@/components/buddy";
 import { StatusIcon } from "@/components/status-badge";
 import { traceStatus, isActiveStatus } from "@/lib/status";
 import { MarkdownContent } from "@/components/markdown-content";
@@ -224,7 +225,7 @@ function ThreadComposer({
       noValidate
     >
       <input type="hidden" name="threadId" value={threadId} />
-      <PromptInputBody className="rounded-2xl shadow-xs">
+      <PromptInputBody className="rounded-lg">
         <PromptInputTextarea
           id="thread-prompt"
           name="prompt"
@@ -495,7 +496,7 @@ export function ThreadChat({
                               <MarkerContent className="inline-flex items-center gap-2">
                                 {turnTraceStatus(turn.status) === "running" ? (
                                   <>
-                                    <Spinner />
+                                    <Buddy mood="working" crop="head" className="size-6" />
                                     {assistant} is working…
                                   </>
                                 ) : (

@@ -250,8 +250,8 @@ export default async function SandboxPage({
                       <span
                         aria-hidden="true"
                         className={cn(
-                          "size-2.5 shrink-0 rounded-full",
-                          step.current ? "bg-success ring-4 ring-success/20" : step.done ? "bg-muted-foreground" : "border border-muted-foreground",
+                          "size-2 shrink-0 rounded-full",
+                          step.current ? "bg-success" : step.done ? "bg-muted-foreground" : "border border-muted-foreground",
                         )}
                       />
                       {!isLast && <Separator className="mx-3 hidden flex-1 sm:block" />}
@@ -259,7 +259,7 @@ export default async function SandboxPage({
                     <div className={cn("flex items-center gap-2", !isLast && "sm:pr-4")}>
                       <span className="text-sm font-medium">{step.label}</span>
                     </div>
-                    <span className={cn("font-mono text-xs text-muted-foreground", !isLast && "sm:pr-4")}>
+                    <span className={cn("text-xs tabular-nums text-muted-foreground", !isLast && "sm:pr-4")}>
                       {step.time ? <LocalTime value={step.time} /> : "Not recorded"}
                     </span>
                   </li>
@@ -289,14 +289,14 @@ export default async function SandboxPage({
               <>
               <ul className="flex flex-col @min-[28rem]:hidden">
                 {events.map((event, index) => (
-                  <li key={`${event.reason}-${event.lastSeen ?? ""}-${index}`} className="flex flex-col gap-1 border-b px-5 py-3 last:border-0">
+                  <li key={`${event.reason}-${event.lastSeen ?? ""}-${index}`} className="flex flex-col gap-1 border-b px-4 py-2.5 last:border-0">
                     <div className="flex items-center gap-2">
                       <Badge variant={event.type === "Warning" ? "warning" : "muted"}>{event.type}</Badge>
                       <span className="min-w-0 font-medium">{event.reason}</span>
-                      <span className="ml-auto font-mono text-muted-foreground">{event.count}</span>
+                      <span className="ml-auto tabular-nums text-muted-foreground">{event.count}</span>
                     </div>
                     {event.message ? <p className="break-words text-muted-foreground"><EventMessage value={event.message} /></p> : null}
-                    <p className="font-mono text-muted-foreground">{event.lastSeen ? <LocalTime value={event.lastSeen} /> : "Not recorded"}</p>
+                    <p className="text-xs text-muted-foreground">{event.lastSeen ? <LocalTime value={event.lastSeen} /> : "Not recorded"}</p>
                   </li>
                 ))}
               </ul>
@@ -321,8 +321,8 @@ export default async function SandboxPage({
                       <TableCell className="hidden min-w-0 whitespace-normal break-words text-muted-foreground @min-[34rem]:table-cell" title={event.message}>
                         <EventMessage value={event.message} />
                       </TableCell>
-                      <TableCell className="w-px text-right font-mono">{event.count}</TableCell>
-                      <TableCell className="w-px whitespace-nowrap text-right font-mono text-muted-foreground">
+                      <TableCell className="w-px text-right tabular-nums">{event.count}</TableCell>
+                      <TableCell className="w-px whitespace-nowrap text-right tabular-nums text-muted-foreground">
                         {event.lastSeen ? <LocalTime value={event.lastSeen} /> : "Not recorded"}
                       </TableCell>
                     </TableRow>
@@ -375,7 +375,7 @@ export default async function SandboxPage({
             <dl className="flex flex-col">
               {stackedRows.map(([label, value]) => (
                 <Fragment key={label}>
-                  <div className="flex flex-col gap-1 px-5 py-3">
+                  <div className="flex flex-col gap-1 px-4 py-2.5">
                     <dt className="text-xs text-muted-foreground">{label}</dt>
                     <dd className="flex items-start justify-between gap-2">
                       <span className="min-w-0 break-words font-mono text-xs">{wrapLong(value)}</span>
@@ -388,9 +388,9 @@ export default async function SandboxPage({
               {inlineRows.map(([label, value], index) => (
                 <Fragment key={label}>
                   {index > 0 && <Separator />}
-                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                  <div className="flex items-center justify-between gap-4 px-4 py-2.5">
                     <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
-                    <dd className="min-w-0 truncate text-right font-mono text-xs" title={typeof value === "string" && label !== "Storage" && label !== "Network" ? value : undefined}>
+                    <dd className="min-w-0 truncate text-right text-sm" title={typeof value === "string" && label !== "Storage" && label !== "Network" ? value : undefined}>
                       {label === "Storage" ? (
                         <span className="inline-flex items-center justify-end gap-1">
                           <span>{value}</span>
@@ -510,9 +510,9 @@ export default async function SandboxPage({
               .map(([label, value], index) => (
                 <Fragment key={label}>
                   {index > 0 && <Separator />}
-                  <div className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                  <div className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                     <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                    <dd className="min-w-0 break-all font-mono text-sm sm:text-right">{value}</dd>
+                    <dd className="min-w-0 break-all text-sm sm:text-right">{value}</dd>
                   </div>
                 </Fragment>
               ))}
@@ -580,9 +580,9 @@ export default async function SandboxPage({
             ].map(([label, value], index) => (
               <Fragment key={label}>
                 {index > 0 && <Separator />}
-                <div className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                <div className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 break-all font-mono text-sm sm:text-right">{value}</dd>
+                  <dd className="min-w-0 break-all text-sm sm:text-right">{value}</dd>
                 </div>
               </Fragment>
             ))}

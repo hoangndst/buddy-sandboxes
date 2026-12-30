@@ -4,17 +4,21 @@ import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { useTheme } from "@teispace/next-themes";
 import { useMounted } from "@/hooks/use-mounted";
-import { defaultPalette, paletteStorageKey, parsePalette, type PaletteId } from "@/lib/palettes";
+import { motionKey, paletteKey, parseMotion, parsePalette, type MotionId, type PaletteId } from "@/lib/appearance";
 
 export type Mode = "light" | "dark" | "system";
+export type RevealOrigin = { x: number; y: number };
 
-const changeEvent = "buddy-palette-change";
+const changeEvent = "buddy-appearance";
+const prefersReduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function subscribe(notify: () => void) {
-  // Another tab saved a palette: follow it.
+  // Another tab saved a setting: follow it.
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== paletteStorageKey) return;
-    document.documentElement.dataset.palette = parsePalette(event.newValue);
+    const root = document.documentElement.dataset;
+    if (event.key === paletteKey) root.palette = parsePalette(event.newValue);
+    else if (event.key === motionKey) root.motion = parseMotion(event.newValue, prefersReduced());
+    else return;
     notify();
   };
   window.addEventListener(changeEvent, notify);
@@ -25,43 +29,56 @@ function subscribe(notify: () => void) {
   };
 }
 
-const currentPalette = () => parsePalette(document.documentElement.dataset.palette);
+function save(attribute: "palette" | "motion", key: string, value: string) {
+  document.documentElement.dataset[attribute] = value;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage can be blocked. The setting still applies until the page closes.
+  }
+  window.dispatchEvent(new Event(changeEvent));
+}
 
-export type RevealOrigin = { x: number; y: number };
-
-// Spreads the new look out from the control that was pressed. Browsers without view transitions switch at once.
-function reveal(apply: () => void, origin?: RevealOrigin) {
+// Full motion spreads the new look out from the pressed control. Reduced motion fades it in.
+function transition(apply: () => void, origin?: RevealOrigin) {
   const root = document.documentElement;
-  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!origin || still || !document.startViewTransition) {
+  if (root.dataset.motion === "off" || !document.startViewTransition) {
     apply();
     return;
   }
-  root.style.setProperty("--reveal-x", `${origin.x}px`);
-  root.style.setProperty("--reveal-y", `${origin.y}px`);
-  root.classList.add("appearance-reveal");
-  const done = () => root.classList.remove("appearance-reveal");
+  if (origin) {
+    root.style.setProperty("--reveal-x", `${origin.x}px`);
+    root.style.setProperty("--reveal-y", `${origin.y}px`);
+  }
+  root.classList.add("appearance-change");
+  const done = () => root.classList.remove("appearance-change");
   document.startViewTransition(() => flushSync(apply)).finished.then(done, done);
+}
+
+export function useMotion(): MotionId {
+  return useSyncExternalStore(
+    subscribe,
+    () => parseMotion(document.documentElement.dataset.motion, false),
+    () => "full",
+  );
 }
 
 export function useAppearance() {
   const { theme, setTheme } = useTheme();
   const mounted = useMounted();
-  const palette = useSyncExternalStore(subscribe, currentPalette, () => defaultPalette);
+  const motion = useMotion();
+  const palette = useSyncExternalStore(
+    subscribe,
+    () => parsePalette(document.documentElement.dataset.palette),
+    () => "default" as const,
+  );
 
   return {
     mode: (mounted ? (theme as Mode | undefined) : undefined) ?? "system",
     palette,
-    setMode: (mode: Mode, origin?: RevealOrigin) => reveal(() => setTheme(mode), origin),
-    setPalette: (id: PaletteId, origin?: RevealOrigin) =>
-      reveal(() => {
-        document.documentElement.dataset.palette = id;
-        try {
-          localStorage.setItem(paletteStorageKey, id);
-        } catch {
-          // Storage can be blocked. The palette still applies until the page closes.
-        }
-        window.dispatchEvent(new Event(changeEvent));
-      }, origin),
+    motion,
+    setMode: (mode: Mode, origin?: RevealOrigin) => transition(() => setTheme(mode), origin),
+    setPalette: (id: PaletteId, origin?: RevealOrigin) => transition(() => save("palette", paletteKey, id), origin),
+    setMotion: (id: MotionId) => save("motion", motionKey, id),
   };
 }

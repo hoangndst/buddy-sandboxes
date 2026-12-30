@@ -12,8 +12,17 @@ import {
   SpinnerIcon,
   XCircleIcon,
 } from "@phosphor-icons/react";
-import { Badge } from "@/components/ui/badge";
-import { statusPresentation } from "@/lib/status";
+import { statusPresentation, type StatusKind } from "@/lib/status";
+import { cn } from "@/lib/utils";
+
+const tones: Record<StatusKind, string> = {
+  success: "text-success",
+  running: "text-success",
+  waiting: "text-warning",
+  error: "text-destructive",
+  paused: "text-muted-foreground",
+  neutral: "text-muted-foreground",
+};
 
 function statusKey(status?: string | null) {
   return (status?.trim() || "").toLowerCase().replace(/[\s_-]+/g, "");
@@ -27,9 +36,8 @@ export function StatusIcon({
   const key = statusKey(status);
   if (key === "running" || key === "runningturn") {
     return (
-      <span aria-hidden="true" data-icon="inline-start" className="relative mx-0.5 flex size-2 shrink-0">
-        <span className="absolute inset-0 rounded-full bg-success opacity-60 motion-safe:animate-ping" />
-        <span className="relative size-2 rounded-full bg-success" />
+      <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
+        <span className="status-pulse relative size-2 rounded-full bg-success" />
       </span>
     );
   }
@@ -55,11 +63,7 @@ export function StatusIcon({
     <Icon
       aria-hidden="true"
       {...props}
-      className={
-        kind === "running"
-          ? "animate-spin motion-reduce:animate-none"
-          : undefined
-      }
+      className={cn("size-3.5 shrink-0", tones[kind], kind === "running" && "animate-spin")}
     />
   );
 }
@@ -75,15 +79,16 @@ export function StatusBadge({
   title?: string;
 }) {
   const presentation = statusPresentation(status);
-  return (
-    <Badge
-      variant={presentation.tone}
-      title={title}
-      className="max-w-full"
-      render={href ? <Link href={href} /> : undefined}
-    >
-      <StatusIcon status={status} data-icon="inline-start" />
+  const content = (
+    <>
+      <StatusIcon status={status} />
       <span className="truncate">{label ?? presentation.label}</span>
-    </Badge>
+    </>
+  );
+  const className = "inline-flex max-w-full items-center gap-1.5 text-sm font-normal whitespace-nowrap text-foreground";
+  return href ? (
+    <Link href={href} title={title} className={cn(className, "hover:underline")}>{content}</Link>
+  ) : (
+    <span title={title} className={className}>{content}</span>
   );
 }

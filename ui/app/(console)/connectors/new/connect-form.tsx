@@ -37,15 +37,6 @@ import {
   type ConnectorCredential,
 } from "@/lib/connector-types";
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2.5">
-      <span data-step="" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-primary">{step}</span>
-      {title}
-    </FieldLegend>
-  );
-}
-
 type Loaded = { template?: ConnectorCatalogItem; credentials: ConnectorCredential[]; slugs: string[] };
 
 const NEW = "__new__";
@@ -231,8 +222,8 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
   return (
     <form onSubmit={(event) => void submit(event)} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
-        <FieldSet className="min-w-0">
-          <SectionLegend step={1} title="Connector" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Connector</FieldLegend>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="connector-name">Display name</FieldLabel>
@@ -276,8 +267,8 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
 
         <Separator />
 
-        <FieldSet className="min-w-0">
-          <SectionLegend step={2} title="Authentication" />
+        <FieldSet data-section="" className="min-w-0">
+          <FieldLegend>Authentication</FieldLegend>
           <div className="grid gap-4 sm:grid-cols-2">
             {reusable.length > 0 && (
               <Field className={useExisting ? "min-w-0 sm:col-span-2" : "min-w-0"}>
@@ -347,7 +338,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
               {summaryRows.map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 break-words font-mono sm:text-right" title={value}><SlashWrap value={value} /></dd>
+                  <dd className="min-w-0 break-words sm:text-right" title={value}><SlashWrap value={value} /></dd>
                 </div>
               ))}
             </dl>

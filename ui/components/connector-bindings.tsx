@@ -234,7 +234,7 @@ export function BindingDialog({
                           return checked ? [...rest, ...visibleIndexes] : rest;
                         })}
                       >
-                        <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{picked.length}/{allowed.length} selected</span>
+                        <span className="shrink-0 tabular-nums text-muted-foreground">{picked.length}/{allowed.length} selected</span>
                       </SelectAllTools>
                       <div className="flex max-h-64 flex-col divide-y overflow-y-auto">
                         {visible.map(({ label, index }) => (

@@ -65,15 +65,6 @@ function envEntries(rows: KeyValue[], field: string): { name: string; value: str
   return values.filter(({ name }) => name);
 }
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2.5">
-      <span data-step="" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-primary">{step}</span>
-      {title}
-    </FieldLegend>
-  );
-}
-
 export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
   const [name, setName] = useState("");
   const [imageChoice, setImageChoice] = useState("codex");
@@ -208,8 +199,8 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
   return (
     <form onSubmit={submit} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
-        <FieldSet>
-          <SectionLegend step={1} title="Image" />
+        <FieldSet data-section="">
+          <FieldLegend>Image</FieldLegend>
           <Field>
             <FieldLabel htmlFor="name">Sandbox name</FieldLabel>
             <Input id="name" autoComplete="off" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxLength={63} value={name} onChange={(event) => setName(event.target.value)} placeholder="payments-dev"/>
@@ -228,8 +219,8 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
 
         <Separator />
 
-        <FieldSet>
-          <SectionLegend step={2} title="Workspace" />
+        <FieldSet data-section="">
+          <FieldLegend>Workspace</FieldLegend>
           <FieldDescription>Storage is ephemeral.</FieldDescription>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
@@ -248,8 +239,8 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
 
         <Separator />
 
-        <FieldSet>
-          <SectionLegend step={3} title="Credential" />
+        <FieldSet data-section="">
+          <FieldLegend>Credential</FieldLegend>
             <Field><FieldLabel htmlFor="provider">Model provider</FieldLabel><Select value={provider} onValueChange={(value) => { if (value) { setProvider(value); setCredentialId(""); } }}><SelectTrigger id="provider" className="w-full sm:max-w-sm"><SelectValue>{provider === "anthropic" ? <><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</> : provider === "openai" ? <><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</> : "None (no provider)"}</SelectValue></SelectTrigger><SelectContent><SelectGroup><SelectItem value="openai"><Image className="dark:invert" src="/openai.svg" alt="" width={16} height={16} unoptimized/>OpenAI</SelectItem><SelectItem value="anthropic"><Image src="/claude.svg" alt="" width={16} height={16} unoptimized/>Anthropic</SelectItem><SelectItem value="none">None (no provider)</SelectItem></SelectGroup></SelectContent></Select></Field>
             {provider !== "none" && <Field><FieldLabel htmlFor="credential-id">Provider credential</FieldLabel>{providerCredentials === undefined ? <ControlSkeleton id="credential-id" label="Loading credentials" /> : (
           <CredentialSelect
@@ -264,8 +255,8 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
 
         <Separator />
 
-        <FieldSet>
-          <SectionLegend step={4} title="Network" />
+        <FieldSet data-section="">
+          <FieldLegend>Network</FieldLegend>
           <FieldDescription>More rules under Advanced options.</FieldDescription>
           <Field orientation="horizontal">
             <FieldContent>
@@ -347,14 +338,14 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>
-            <CardAction className="max-w-32 truncate font-mono text-xs text-muted-foreground">{name || "unnamed"}</CardAction>
+            <CardAction className="max-w-32 truncate text-xs text-muted-foreground">{name || "unnamed"}</CardAction>
           </CardHeader>
           <CardContent>
             <dl className="flex flex-col gap-3 text-xs">
               {summaryRows.map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                   <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere font-mono sm:text-right" title={value}>{value}</dd>
+                  <dd className="min-w-0 wrap-anywhere sm:text-right" title={value}>{value}</dd>
                 </div>
               ))}
             </dl>
@@ -367,7 +358,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
             <Button className="w-full" nativeButton={false} variant="outline" render={<Link href="/sandboxes"/>}>Cancel</Button>
           </CardFooter>
         </Card>
-        {namespace && <p className="truncate text-center font-mono text-xs text-muted-foreground">Creates in {namespace}</p>}
+        {namespace && <p className="truncate text-center text-xs text-muted-foreground">Creates in {namespace}</p>}
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
         <div className="flex gap-2">

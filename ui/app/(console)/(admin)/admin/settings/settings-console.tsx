@@ -71,10 +71,10 @@ const userColumnVisibility: Record<string, string> = {
   email: "hidden min-w-0 lg:table-cell lg:w-64",
   namespace: "hidden w-44 xl:table-cell",
   quota: "hidden w-28 xl:table-cell",
-  disabled: "w-24",
+  disabled: "w-28",
   role: "hidden w-20 sm:table-cell",
   created: "hidden w-24 min-[1440px]:table-cell",
-  actions: "w-12",
+  actions: "w-16",
 };
 
 function userColumnClass(id: string) {
@@ -679,7 +679,7 @@ export function AdminSettingsConsole() {
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
+            <div className="min-w-0 overflow-x-auto rounded-lg border bg-card">
               <Table aria-label="Tenant users" className="table-fixed">
                 <TableHeader>
                   {table.getHeaderGroups().map((group) => (

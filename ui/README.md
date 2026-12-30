@@ -8,7 +8,7 @@ It can:
 - Inspect sandbox configuration, runtime details, files, processes, and sessions.
 - Open an interactive terminal in a sandbox.
 - Submit tasks and inspect their executions.
-- Switch between light, dark, and system mode and eight color themes. The browser keeps the choice in local storage.
+- Choose a mode, a theme, and how much motion to show. The browser keeps these settings in local storage.
 - Manage provider and Git credentials, agents, API tokens, and users with the required permissions.
 - Send Buddy API requests through server-side handlers and keep the browser session in an HTTP-only cookie.
 

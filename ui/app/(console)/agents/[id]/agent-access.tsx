@@ -67,7 +67,7 @@ export function AgentAccessTabs({ agentId, canManage, overview }: { agentId: str
         <TabsTrigger className="flex-none shrink-0" value="overview">Overview</TabsTrigger>
         <TabsTrigger className="flex-none shrink-0" value="connectors">
           Connectors
-          {connectors && <span className="font-mono tabular-nums text-muted-foreground">{bindings.length}</span>}
+          {connectors && <span className="tabular-nums text-muted-foreground">{bindings.length}</span>}
         </TabsTrigger>
         <TabsTrigger className="flex-none shrink-0" value="skills">Skills</TabsTrigger>
       </TabsList>
@@ -93,7 +93,7 @@ export function AgentAccessTabs({ agentId, canManage, overview }: { agentId: str
             {canManage && (
               <Button variant="outline" size="sm" className="self-end" onClick={() => setAdding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add connector</Button>
             )}
-            <div className="@container min-w-0 overflow-x-auto rounded-xl border bg-card">
+            <div className="@container min-w-0 overflow-x-auto rounded-lg border bg-card">
               <Table className="table-fixed" aria-label="Agent connectors">
                 <TableHeader>
                   <TableRow>
