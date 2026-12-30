@@ -130,6 +130,9 @@ func sessionManagementRouteAllowed(method, path string) bool {
 		return sessionAdminCatalogRouteAllowed(method, path)
 	case routeInGroup(path, "/api/v1/admin/settings"):
 		return path == "/api/v1/admin/settings" && (method == http.MethodGet || method == http.MethodPatch)
+	case routeInGroup(path, "/api/v1/admin/platform-instructions"):
+		return (path == "/api/v1/admin/platform-instructions" && (method == http.MethodGet || method == http.MethodPut)) ||
+			(path == "/api/v1/admin/platform-instructions/reset" && method == http.MethodPost)
 	case routeInGroup(path, "/api/v1/admin/namespaces"):
 		return sessionAdminNamespaceRouteAllowed(method, path)
 	case path == "/api/v1/admin/agents" || path == "/api/v1/admin/tasks":
@@ -205,6 +208,7 @@ func sessionRouteRequiresAdmin(path string) bool {
 		routeInGroup(path, "/api/v1/admin/harnesses") ||
 		routeInGroup(path, "/api/v1/admin/connector-catalog") ||
 		routeInGroup(path, "/api/v1/admin/settings") ||
+		routeInGroup(path, "/api/v1/admin/platform-instructions") ||
 		routeInGroup(path, "/api/v1/admin/namespaces") ||
 		routeInGroup(path, "/api/v1/admin/agents") ||
 		routeInGroup(path, "/api/v1/admin/tasks")
@@ -288,7 +292,7 @@ func sessionRouteIsClassified(method, route string) bool {
 	switch {
 	case routeInGroup(route, "/api/v1/auth"):
 		return true
-	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/connector-catalog"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/namespaces"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
+	case routeInGroup(route, "/api/v1/admin/users"), routeInGroup(route, "/api/v1/admin/provisioning"), routeInGroup(route, "/api/v1/admin/harnesses"), routeInGroup(route, "/api/v1/admin/connector-catalog"), routeInGroup(route, "/api/v1/admin/settings"), routeInGroup(route, "/api/v1/admin/platform-instructions"), routeInGroup(route, "/api/v1/admin/namespaces"), routeInGroup(route, "/api/v1/admin/agents"), routeInGroup(route, "/api/v1/admin/tasks"):
 		return true
 	case routeInGroup(route, "/api/v1/credentials"):
 		return true

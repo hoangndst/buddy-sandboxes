@@ -442,18 +442,33 @@ func (h *TaskHandlers) ListAgentMemoriesHandler(w http.ResponseWriter, r *http.R
 	q := r.URL.Query()
 	workspace := strings.TrimSpace(q.Get("workspace"))
 	globalOnly := q.Get("global") == queryTrue
-	var memories []store.AgentMemory
-	var listErr error
+	kindFilter := strings.TrimSpace(q.Get("kind"))
+	if kindFilter != "" {
+		if err := store.ValidateAgentMemoryKind(kindFilter); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	var pinnedFilter *bool
 	if pinnedRaw := strings.TrimSpace(q.Get("pinned")); pinnedRaw != "" {
 		if pinnedRaw != queryTrue && pinnedRaw != queryFalse {
 			http.Error(w, "Invalid pinned filter (must be true or false)", http.StatusBadRequest)
 			return
 		}
 		pinnedVal := pinnedRaw == queryTrue
+		pinnedFilter = &pinnedVal
+	}
+	var memories []store.AgentMemory
+	var listErr error
+	if kfms, ok := ms.(interface {
+		ListAgentMemoriesForAPIWithKindFilter(ctx context.Context, agentID, namespace, workspaceName string, globalOnly bool, pinnedFilter *bool, kindFilter string, limit int) ([]store.AgentMemory, error)
+	}); ok && (kindFilter != "" || pinnedFilter != nil) {
+		memories, listErr = kfms.ListAgentMemoriesForAPIWithKindFilter(r.Context(), agent.ID, ns, workspace, globalOnly, pinnedFilter, kindFilter, store.DefaultAgentMemoryIndexLimit)
+	} else if pinnedFilter != nil {
 		if fms, ok := ms.(interface {
 			ListAgentMemoriesForAPIWithFilter(ctx context.Context, agentID, namespace, workspaceName string, globalOnly bool, pinnedFilter *bool, limit int) ([]store.AgentMemory, error)
 		}); ok {
-			memories, listErr = fms.ListAgentMemoriesForAPIWithFilter(r.Context(), agent.ID, ns, workspace, globalOnly, &pinnedVal, store.DefaultAgentMemoryIndexLimit)
+			memories, listErr = fms.ListAgentMemoriesForAPIWithFilter(r.Context(), agent.ID, ns, workspace, globalOnly, pinnedFilter, store.DefaultAgentMemoryIndexLimit)
 		} else {
 			memories, listErr = ms.ListAgentMemoriesForAPI(r.Context(), agent.ID, ns, workspace, globalOnly, store.DefaultAgentMemoryIndexLimit)
 		}
@@ -506,15 +521,35 @@ func (h *TaskHandlers) PutAgentMemoryHandler(w http.ResponseWriter, r *http.Requ
 		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
 		return
 	}
+	pinned := true
+	if req.Pinned != nil {
+		pinned = *req.Pinned
+	}
+	kind := strings.TrimSpace(req.Kind)
+	if kind == "" {
+		if pinned {
+			kind = store.AgentMemoryKindFact
+		} else {
+			kind = store.AgentMemoryKindTopic
+		}
+	}
+	if err := store.ValidateAgentMemoryKind(kind); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if kind == store.AgentMemoryKindTopic && pinned {
+		http.Error(w, "kind 'topic' cannot be pinned", http.StatusBadRequest)
+		return
+	}
 	var mem *store.AgentMemory
 	var putErr error
-	if mws, ok := ms.(interface {
+	if kws, ok := ms.(interface {
+		PutAgentMemoryWithKindAndActor(ctx context.Context, agentID, namespace, workspaceName, key, content, summary, sourceTaskID, sourceExecID, kind, updatedBy string, pinned bool) (*store.AgentMemory, error)
+	}); ok {
+		mem, putErr = kws.PutAgentMemoryWithKindAndActor(r.Context(), agent.ID, ns, req.WorkspaceName, req.Key, req.Content, req.Summary, "", "", kind, store.AgentMemoryUpdatedByUser, pinned)
+	} else if mws, ok := ms.(interface {
 		PutAgentMemoryWithMeta(ctx context.Context, agentID, namespace, workspaceName, key, content, summary, sourceTaskID, sourceExecID string, pinned bool) (*store.AgentMemory, error)
 	}); ok {
-		pinned := true
-		if req.Pinned != nil {
-			pinned = *req.Pinned
-		}
 		mem, putErr = mws.PutAgentMemoryWithMeta(r.Context(), agent.ID, ns, req.WorkspaceName, req.Key, req.Content, req.Summary, "", "", pinned)
 	} else {
 		mem, putErr = ms.PutAgentMemory(r.Context(), agent.ID, ns, req.WorkspaceName, req.Key, req.Content)
@@ -559,7 +594,14 @@ func (h *TaskHandlers) DeleteAgentMemoryHandler(w http.ResponseWriter, r *http.R
 	}
 
 	workspace := strings.TrimSpace(r.URL.Query().Get("workspace"))
-	if err := ms.DeleteAgentMemory(r.Context(), agent.ID, ns, workspace, key); err != nil {
+	if dms, ok := ms.(interface {
+		DeleteAgentMemoryByActor(ctx context.Context, agentID, namespace, workspaceName, key, callerUpdatedBy string) error
+	}); ok {
+		err = dms.DeleteAgentMemoryByActor(r.Context(), agent.ID, ns, workspace, key, store.AgentMemoryUpdatedByUser)
+	} else {
+		err = ms.DeleteAgentMemory(r.Context(), agent.ID, ns, workspace, key)
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "Agent memory not found", http.StatusNotFound)
 			return
@@ -646,6 +688,8 @@ func agentMemoryToResponse(m store.AgentMemory) apiv1.AgentMemoryResponse {
 		Key:               m.Key,
 		Content:           m.Content,
 		Summary:           m.Summary,
+		Kind:              m.Kind,
+		UpdatedBy:         m.UpdatedBy,
 		Pinned:            m.Pinned,
 		SourceTaskID:      m.SourceTaskID,
 		SourceExecutionID: m.SourceExecutionID,

@@ -9,14 +9,19 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hoangndst/buddy-sandboxes/internal/agents/prompts"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
-const maxIdentityRequestBytes = 8 << 10
+const (
+	maxIdentityRequestBytes             = 8 << 10
+	maxPlatformInstructionsRequestBytes = 32 << 10
+)
 
 var userIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 var operationIDPattern = regexp.MustCompile(`^op_[a-z2-7]{26}$`)
@@ -394,7 +399,11 @@ func (h *IdentityHandlers) UpdateQuota(w http.ResponseWriter, r *http.Request, a
 }
 
 func decodeIdentityRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxIdentityRequestBytes)
+	return decodeLimitedJSONRequest(w, r, maxIdentityRequestBytes, target)
+}
+
+func decodeLimitedJSONRequest(w http.ResponseWriter, r *http.Request, maxBytes int64, target any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
@@ -406,6 +415,107 @@ func decodeIdentityRequest(w http.ResponseWriter, r *http.Request, target any) b
 		return false
 	}
 	return true
+}
+
+type platformInstructionsStore interface {
+	GetPlatformInstructions(context.Context) (identity.PlatformInstructionsRecord, error)
+	SetPlatformInstructions(context.Context, string, string) (identity.PlatformInstructionsRecord, error)
+	ResetPlatformInstructions(context.Context, string) error
+}
+
+func defaultPlatformInstructionsResponse() apiv1.PlatformInstructionsResponse {
+	def := prompts.PlatformInstructions()
+	return apiv1.PlatformInstructionsResponse{
+		Content:        def,
+		IsDefault:      true,
+		DefaultContent: def,
+		MaxBytes:       prompts.MaxPlatformInstructionsBytes,
+	}
+}
+
+func platformInstructionsRecordToResponse(rec identity.PlatformInstructionsRecord) apiv1.PlatformInstructionsResponse {
+	def := prompts.PlatformInstructions()
+	if !rec.HasOverride {
+		return apiv1.PlatformInstructionsResponse{
+			Content:        def,
+			IsDefault:      true,
+			DefaultContent: def,
+			MaxBytes:       prompts.MaxPlatformInstructionsBytes,
+		}
+	}
+	return apiv1.PlatformInstructionsResponse{
+		Content:        rec.Content,
+		IsDefault:      false,
+		DefaultContent: def,
+		UpdatedBy:      rec.UpdatedBy,
+		UpdatedAt:      rec.UpdatedAt,
+		MaxBytes:       prompts.MaxPlatformInstructionsBytes,
+	}
+}
+
+// GetPlatformInstructions returns the effective platform instructions and embedded default.
+func (h *IdentityHandlers) GetPlatformInstructions(w http.ResponseWriter, r *http.Request) {
+	pis, ok := h.store.(platformInstructionsStore)
+	if !ok {
+		http.Error(w, "Platform instructions store is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	rec, err := pis.GetPlatformInstructions(r.Context())
+	if err != nil {
+		http.Error(w, "Unable to load platform instructions", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, platformInstructionsRecordToResponse(rec))
+}
+
+// UpdatePlatformInstructions sets or replaces the admin platform instructions override.
+func (h *IdentityHandlers) UpdatePlatformInstructions(w http.ResponseWriter, r *http.Request, actorID string) {
+	pis, ok := h.store.(platformInstructionsStore)
+	if !ok {
+		http.Error(w, "Platform instructions store is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req apiv1.UpdatePlatformInstructionsRequest
+	if !decodeLimitedJSONRequest(w, r, maxPlatformInstructionsRequestBytes, &req) {
+		return
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		http.Error(w, "Platform instructions content must be non-empty", http.StatusBadRequest)
+		return
+	}
+	if !utf8.ValidString(req.Content) {
+		http.Error(w, "Platform instructions content must be valid UTF-8", http.StatusBadRequest)
+		return
+	}
+	if len(req.Content) > prompts.MaxPlatformInstructionsBytes {
+		http.Error(w, "Platform instructions content exceeds maximum size", http.StatusBadRequest)
+		return
+	}
+	rec, err := pis.SetPlatformInstructions(r.Context(), actorID, req.Content)
+	if err != nil {
+		if errors.Is(err, identity.ErrInvalidSetting) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "Unable to update platform instructions", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, platformInstructionsRecordToResponse(rec))
+}
+
+// ResetPlatformInstructions deletes the platform instructions override and restores the embedded default.
+func (h *IdentityHandlers) ResetPlatformInstructions(w http.ResponseWriter, r *http.Request, actorID string) {
+	pis, ok := h.store.(platformInstructionsStore)
+	if !ok {
+		http.Error(w, "Platform instructions store is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := pis.ResetPlatformInstructions(r.Context(), actorID); err != nil {
+		http.Error(w, "Unable to reset platform instructions", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, defaultPlatformInstructionsResponse())
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

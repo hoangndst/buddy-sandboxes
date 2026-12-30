@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -472,8 +473,9 @@ func TestTruncateUTF8BytesAndFormatCallToolResult(t *testing.T) {
 	}
 	content := res["content"].([]map[string]any)
 	gotText := content[0]["text"].(string)
-	if !utf8.ValidString(gotText) || gotText != prefix {
-		t.Fatalf("expected clean UTF-8 truncation at rune boundary, valid=%v len=%d wantLen=%d", utf8.ValidString(gotText), len(gotText), len(prefix))
+	wantText := agents.FenceExternalContent(prefix)
+	if !utf8.ValidString(gotText) || gotText != wantText {
+		t.Fatalf("expected clean fenced UTF-8 truncation at rune boundary, valid=%v len=%d wantLen=%d", utf8.ValidString(gotText), len(gotText), len(wantText))
 	}
 
 	resourcePayload, _ := json.Marshal(map[string]any{
@@ -492,8 +494,9 @@ func TestTruncateUTF8BytesAndFormatCallToolResult(t *testing.T) {
 	}
 	content2 := res2["content"].([]map[string]any)
 	gotResText := content2[0]["text"].(string)
-	if !utf8.ValidString(gotResText) || gotResText != prefix {
-		t.Fatalf("expected clean UTF-8 truncation for resource.text, valid=%v len=%d wantLen=%d", utf8.ValidString(gotResText), len(gotResText), len(prefix))
+	wantResText := agents.FenceExternalContent(prefix)
+	if !utf8.ValidString(gotResText) || gotResText != wantResText {
+		t.Fatalf("expected clean fenced UTF-8 truncation for resource.text, valid=%v len=%d wantLen=%d", utf8.ValidString(gotResText), len(gotResText), len(wantResText))
 	}
 }
 
@@ -667,7 +670,7 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 	// First two calls for exec-1 should initialize once and reuse sess-1 without DELETE.
 	for i := 0; i < 2; i++ {
 		rr := postPlatformMCPBody(h, testCallNeonListProjectsBody)
-		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"ok"`) {
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ok") || !strings.Contains(rr.Body.String(), "[BEGIN EXTERNAL CONTENT]") {
 			t.Fatalf("call %d failed: status=%d body=%s", i+1, rr.Code, rr.Body.String())
 		}
 	}
@@ -691,7 +694,7 @@ func TestPlatformMCPCallToolSessionReuseAndEviction(t *testing.T) {
 	staleSessionID = testSessionID1
 	mu.Unlock()
 	rr3 := postPlatformMCPBody(h, testCallNeonListProjectsBody)
-	if rr3.Code != http.StatusOK || !strings.Contains(rr3.Body.String(), `"ok"`) {
+	if rr3.Code != http.StatusOK || !strings.Contains(rr3.Body.String(), "ok") || !strings.Contains(rr3.Body.String(), "[BEGIN EXTERNAL CONTENT]") {
 		t.Fatalf("call 3 after 404 failed: status=%d body=%s", rr3.Code, rr3.Body.String())
 	}
 	mu.Lock()
@@ -913,7 +916,7 @@ func TestPlatformMCPCallTool404RetriesOnceAnd200ErrorDoesNotRetry(t *testing.T) 
 
 	// Seed session cache.
 	rr := postPlatformMCPBody(h, callBody)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"ok"`) {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ok") || !strings.Contains(rr.Body.String(), "[BEGIN EXTERNAL CONTENT]") {
 		t.Fatalf("seed call failed: %d %s", rr.Code, rr.Body.String())
 	}
 

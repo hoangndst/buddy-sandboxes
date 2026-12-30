@@ -968,14 +968,14 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 	if err := json.Unmarshal(codexFiles["task.json"], &taskSpecCodex); err != nil {
 		t.Fatalf("failed to unmarshal task spec: %v", err)
 	}
-	if taskSpecCodex.Prompt != "Fix all unit tests" {
+	if !strings.HasSuffix(taskSpecCodex.Prompt, "\n\nFix all unit tests") || !strings.Contains(taskSpecCodex.Prompt, "[mode=interactive]") {
 		t.Fatalf("unexpected prompt: %q", taskSpecCodex.Prompt)
 	}
 	if taskSpecCodex.Model != "o3-mini" {
 		t.Fatalf("unexpected model: %+v", taskSpecCodex.Model)
 	}
 
-	if string(codexFiles["prompt.txt"]) != "Fix all unit tests" {
+	if string(codexFiles["prompt.txt"]) != taskSpecCodex.Prompt {
 		t.Fatalf("unexpected prompt file content: %q", string(codexFiles["prompt.txt"]))
 	}
 

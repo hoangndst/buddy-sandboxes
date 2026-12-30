@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -619,7 +620,7 @@ func (h *PlatformMCPHandler) executeCallConnectorHTTP(
 	result := map[string]any{
 		"status":      resp.StatusCode,
 		"contentType": contentType,
-		"body":        body,
+		"body":        agents.FenceExternalContent(body),
 		"truncated":   truncated,
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {

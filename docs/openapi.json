@@ -130,6 +130,9 @@
           "key": {
             "type": "string"
           },
+          "kind": {
+            "type": "string"
+          },
           "namespace": {
             "type": "string"
           },
@@ -147,6 +150,9 @@
           },
           "updatedAt": {
             "format": "date-time",
+            "type": "string"
+          },
+          "updatedBy": {
             "type": "string"
           },
           "workspaceName": {
@@ -197,6 +203,9 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "identity": {
             "type": "string"
           },
           "lastActiveAt": {
@@ -1000,6 +1009,9 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "identity": {
             "type": "string"
           },
           "maxSteps": {
@@ -3304,6 +3316,38 @@
         ],
         "type": "object"
       },
+      "PlatformInstructionsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "defaultContent": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "maxBytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "isDefault",
+          "defaultContent",
+          "maxBytes"
+        ],
+        "type": "object"
+      },
       "PodEventDiagnostic": {
         "additionalProperties": false,
         "properties": {
@@ -3463,6 +3507,9 @@
             "type": "string"
           },
           "key": {
+            "type": "string"
+          },
+          "kind": {
             "type": "string"
           },
           "pinned": {
@@ -4667,6 +4714,9 @@
           "harnessId": {
             "type": "string"
           },
+          "identity": {
+            "type": "string"
+          },
           "maxSteps": {
             "format": "int64",
             "type": "integer"
@@ -4917,6 +4967,18 @@
         },
         "required": [
           "displayName"
+        ],
+        "type": "object"
+      },
+      "UpdatePlatformInstructionsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
         ],
         "type": "object"
       },
@@ -6169,6 +6231,113 @@
         ]
       }
     },
+    "/api/v1/admin/platform-instructions": {
+      "get": {
+        "description": "Returns the active platform instructions, whether the embedded default is in use, and the embedded default text.",
+        "operationId": "getPlatformInstructions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformInstructionsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Get platform instructions (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      },
+      "put": {
+        "description": "Saves an admin-managed override for platform instructions (non-empty UTF-8 up to 16 KiB).",
+        "operationId": "updatePlatformInstructions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePlatformInstructionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformInstructionsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Update platform instructions (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/api/v1/admin/platform-instructions/reset": {
+      "post": {
+        "description": "Removes any admin-managed override and restores the embedded default platform instructions.",
+        "operationId": "resetPlatformInstructions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformInstructionsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "description": "Error message",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Reset platform instructions to default (Admin)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
     "/api/v1/admin/provisioning/{operationID}": {
       "get": {
         "description": "Returns the current state and safe failure code for a personal namespace operation.",
@@ -7116,6 +7285,26 @@
             "name": "global",
             "schema": {
               "description": "Set to true to return only namespace-global memories",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional filter: true or false",
+            "explode": false,
+            "in": "query",
+            "name": "pinned",
+            "schema": {
+              "description": "Optional filter: true or false",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional memory kind filter (user, convention, tool_note, fact, preference, topic)",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "description": "Optional memory kind filter (user, convention, tool_note, fact, preference, topic)",
               "type": "string"
             }
           }

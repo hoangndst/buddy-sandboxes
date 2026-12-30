@@ -190,7 +190,7 @@ func init() {
 		},
 		{
 			Name:          toolCallConnector,
-			Description:   "Call a bound HTTP connector through the gateway.",
+			Description:   "Call a bound HTTP connector through the gateway. Pass query parameters in query, never in path.",
 			Annotations:   mcpToolAnnotations(false, true, false, true),
 			RequiredScope: store.PlatformMCPScopeConnectorsRead,
 			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
@@ -318,7 +318,7 @@ func init() {
 		},
 		{
 			Name:          "update_schedule",
-			Description:   "Pause, resume, or update a schedule owned by this user and agent.",
+			Description:   "Pause, resume, or update a schedule owned by this user and agent. Omit unchanged fields. Note that list_schedules omits prompt.",
 			Annotations:   mcpToolAnnotations(false, false, true, false),
 			RequiredScope: store.PlatformMCPScopeSchedulesWrite,
 			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
@@ -362,7 +362,7 @@ func init() {
 		},
 		{
 			Name:          toolListMemories,
-			Description:   "List saved long-term memory keys and 1-line summaries for this agent.",
+			Description:   "List saved long-term memory keys and 1-line summaries for this agent. Supports optional scope, pinned, and kind filters.",
 			Annotations:   mcpToolAnnotations(true, false, true, false),
 			RequiredScope: store.PlatformMCPScopeMemoriesRead,
 			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
@@ -373,6 +373,17 @@ func init() {
 				"properties": map[string]any{
 					"scope":  map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
 					"pinned": map[string]any{"type": "boolean"},
+					"kind": map[string]any{
+						"type": "string",
+						"enum": []string{
+							store.AgentMemoryKindUser,
+							store.AgentMemoryKindConvention,
+							store.AgentMemoryKindToolNote,
+							store.AgentMemoryKindFact,
+							store.AgentMemoryKindPreference,
+							store.AgentMemoryKindTopic,
+						},
+					},
 				},
 				"additionalProperties": false,
 			},
@@ -399,7 +410,7 @@ func init() {
 		},
 		{
 			Name:          toolSaveMemory,
-			Description:   "Save or update a durable preference, fact, or topic note for this agent across threads.",
+			Description:   "Save or update a durable memory entry for this agent across threads. kind must be one of user, convention, tool_note, fact, preference, or topic (topic cannot be pinned). Caps: 2 KiB when pinned, 16 KiB when unpinned, 160-char summary. User-managed entries cannot be overwritten.",
 			Annotations:   mcpToolAnnotations(false, false, true, false),
 			RequiredScope: store.PlatformMCPScopeMemoriesWrite,
 			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
@@ -411,8 +422,20 @@ func init() {
 					"key":     map[string]any{"type": "string", "description": "Slug-safe key matching ^[a-z0-9][a-z0-9_-]{0,127}$"},
 					"content": map[string]any{"type": "string", "description": "Durable memory content (max 2 KiB if pinned, 16 KiB otherwise)"},
 					"summary": map[string]any{"type": "string", "description": "Optional 1-line index summary stating what the note covers and when to read it (max 160 chars)"},
-					"pinned":  map[string]any{"type": "boolean", "description": "Always include full content in system prompt (default false)"},
-					"scope":   map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
+					"kind": map[string]any{
+						"type":        "string",
+						"description": "Memory category (defaults to fact when pinned, topic when unpinned; topic cannot be pinned).",
+						"enum": []string{
+							store.AgentMemoryKindUser,
+							store.AgentMemoryKindConvention,
+							store.AgentMemoryKindToolNote,
+							store.AgentMemoryKindFact,
+							store.AgentMemoryKindPreference,
+							store.AgentMemoryKindTopic,
+						},
+					},
+					"pinned": map[string]any{"type": "boolean", "description": "Always include full content in system prompt (default false)"},
+					"scope":  map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
 				},
 				"required":             []string{"key", "content"},
 				"additionalProperties": false,
@@ -421,7 +444,7 @@ func init() {
 		},
 		{
 			Name:          toolDeleteMemory,
-			Description:   "Delete a saved memory for this agent by key.",
+			Description:   "Delete a saved memory for this agent by key. User-managed entries cannot be deleted.",
 			Annotations:   mcpToolAnnotations(false, true, true, false),
 			RequiredScope: store.PlatformMCPScopeMemoriesWrite,
 			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {

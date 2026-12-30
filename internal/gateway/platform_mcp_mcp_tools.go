@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -1055,7 +1056,7 @@ func formatCallToolResult(slug, toolName string, raw []byte) (map[string]any, bo
 				}
 				outContent = append(outContent, map[string]any{
 					"type": "text",
-					"text": txt,
+					"text": agents.FenceExternalContent(txt),
 				})
 			case "image", "audio":
 				mimeType, _ := obj["mimeType"].(string)
@@ -1081,7 +1082,7 @@ func formatCallToolResult(slug, toolName string, raw []byte) (map[string]any, bo
 					outContent = append(outContent, map[string]any{
 						"type": "resource",
 						"uri":  uri,
-						"text": txt,
+						"text": agents.FenceExternalContent(txt),
 					})
 				} else {
 					outContent = append(outContent, map[string]any{

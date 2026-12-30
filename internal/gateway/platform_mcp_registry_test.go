@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -412,7 +413,8 @@ func TestPlatformMCPExecuteCallConnectorHTTPTruncatesUTF8(t *testing.T) {
 	if !utf8.ValidString(body) {
 		t.Fatal("expected truncated response body to remain valid UTF-8")
 	}
-	if body != prefix {
-		t.Fatalf("len(body) = %d, want %d (prefix before split rune)", len(body), len(prefix))
+	wantBody := agents.FenceExternalContent(prefix)
+	if body != wantBody {
+		t.Fatalf("len(body) = %d, want %d (fenced prefix before split rune)", len(body), len(wantBody))
 	}
 }
