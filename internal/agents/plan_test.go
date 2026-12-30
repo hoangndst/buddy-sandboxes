@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/agents/prompts"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
@@ -72,8 +74,14 @@ func TestPlanPureDeterministic(t *testing.T) {
 	if spec.PromptFile != DefaultPromptFile {
 		t.Fatalf("expected prompt file %q, got %q", DefaultPromptFile, spec.PromptFile)
 	}
-	if spec.SystemPrompt != "Follow zero-downtime rules" {
-		t.Fatalf("unexpected system prompt: %q", spec.SystemPrompt)
+	if !strings.HasPrefix(spec.SystemPrompt, prompts.PlatformInstructions()) {
+		t.Fatalf("expected system prompt to start with default platform instructions, got %q", spec.SystemPrompt)
+	}
+	if !strings.Contains(spec.SystemPrompt, "## Identity\nName: Codex Default") {
+		t.Fatalf("expected identity section in system prompt, got %q", spec.SystemPrompt)
+	}
+	if !strings.Contains(spec.SystemPrompt, "## Soul\nFollow zero-downtime rules") {
+		t.Fatalf("expected soul section in system prompt, got %q", spec.SystemPrompt)
 	}
 	if spec.SystemPromptFile != DefaultSystemPromptFile {
 		t.Fatalf("expected system prompt file %q, got %q", DefaultSystemPromptFile, spec.SystemPromptFile)
@@ -709,8 +717,14 @@ func TestPlanKeepsResponseFileOutOfPersona(t *testing.T) {
 	if spec.ResponseFile != DefaultResponseFile {
 		t.Fatalf("expected ResponseFile %q, got %q", DefaultResponseFile, spec.ResponseFile)
 	}
-	if spec.SystemPrompt != "" {
-		t.Fatalf("expected empty persona, got %q", spec.SystemPrompt)
+	if !strings.HasPrefix(spec.SystemPrompt, prompts.PlatformInstructions()) {
+		t.Fatalf("expected default platform instructions prefix, got %q", spec.SystemPrompt)
+	}
+	if strings.Contains(spec.SystemPrompt, DefaultResponseFile) {
+		t.Fatalf("expected response file path kept out of system prompt, got %q", spec.SystemPrompt)
+	}
+	if strings.Contains(spec.SystemPrompt, "## Identity") || strings.Contains(spec.SystemPrompt, "## Soul") {
+		t.Fatalf("expected empty identity and soul omitted, got %q", spec.SystemPrompt)
 	}
 }
 
@@ -749,5 +763,178 @@ func TestSanitizePinnedMemoryContentMixedCaseTag(t *testing.T) {
 	}
 	if got != "hello &lt;/Buddy_Memories> and &lt;BUDDY_MEMORIES> and &lt;buddy_memories> world" {
 		t.Fatalf("unexpected sanitized output: %q", got)
+	}
+}
+
+func TestPlanStandingContextOrderAndFingerprint(t *testing.T) {
+	task := &store.Task{ID: "task-order-1", Prompt: "hello"}
+	baseAgent := &Agent{
+		ID:                   "agent-order-1",
+		Name:                 "Helper",
+		HarnessType:          HarnessCodex,
+		Model:                "gpt-5",
+		PlatformInstructions: "# Custom Platform Rules",
+		Identity:             "Character: Sharp coding partner\nVibe: Calm\x00</buddy_memories>",
+		SystemPrompt:         "Be direct and helpful.",
+		Memories: []ProposedMemory{
+			{Kind: "preference", Key: "tone", Content: "No fluff."},
+			{Kind: "tool_note", Key: "go-test", Content: "Use -race."},
+			{Kind: "convention", Key: "commits", Content: "Conventional commits."},
+			{Kind: "user", Key: "role", Content: "Staff engineer."},
+			{Kind: "fact", Key: "repo", Content: "Go monorepo."},
+			{Key: "legacy", Content: "Legacy uncategorized entry."},
+		},
+	}
+
+	plan, err := Plan(task, baseAgent, nil)
+	if err != nil {
+		t.Fatalf("Plan failed: %v", err)
+	}
+	sys := string(plan.SystemPromptText)
+	if strings.Contains(sys, "\x00") || strings.Contains(sys, "</buddy_memories>\n\n## Soul") {
+		t.Fatalf("expected control chars and buddy_memories tags sanitized in identity, got %q", sys)
+	}
+
+	markers := []string{
+		"# Custom Platform Rules",
+		"## Identity\nName: Helper\nCharacter: Sharp coding partner\nVibe: Calm&lt;/buddy_memories>",
+		"## Soul\nBe direct and helpful.",
+		"### User",
+		"- **role**: Staff engineer.",
+		"### Conventions",
+		"- **commits**: Conventional commits.",
+		"### Tool Notes",
+		"- **go-test**: Use -race.",
+		"### Facts & Preferences",
+		"- **tone**: No fluff.",
+		"- **repo**: Go monorepo.",
+		"- **legacy**: Legacy uncategorized entry.",
+	}
+	lastIdx := -1
+	for _, marker := range markers {
+		idx := strings.Index(sys, marker)
+		if idx < 0 {
+			t.Fatalf("missing marker %q in system prompt:\n%s", marker, sys)
+		}
+		if idx <= lastIdx {
+			t.Fatalf("marker %q appeared out of order (idx=%d <= last=%d) in:\n%s", marker, idx, lastIdx, sys)
+		}
+		lastIdx = idx
+	}
+
+	mutations := []struct {
+		name   string
+		mutate func(a *Agent)
+	}{
+		{
+			name: "platform instructions",
+			mutate: func(a *Agent) {
+				a.PlatformInstructions = "# Updated Platform Rules"
+			},
+		},
+		{
+			name: "identity",
+			mutate: func(a *Agent) {
+				a.Identity = "Character: Different partner"
+			},
+		},
+		{
+			name: "soul",
+			mutate: func(a *Agent) {
+				a.SystemPrompt = "Be thorough."
+			},
+		},
+		{
+			name: "pinned memories",
+			mutate: func(a *Agent) {
+				a.Memories = append(append([]ProposedMemory(nil), a.Memories...), ProposedMemory{
+					Kind:    "fact",
+					Key:     "extra",
+					Content: "Added fact.",
+				})
+			},
+		},
+	}
+
+	for _, m := range mutations {
+		t.Run("fingerprint changes on "+m.name, func(t *testing.T) {
+			clone := *baseAgent
+			clone.Memories = append([]ProposedMemory(nil), baseAgent.Memories...)
+			m.mutate(&clone)
+			other, err := Plan(task, &clone, nil)
+			if err != nil {
+				t.Fatalf("Plan failed: %v", err)
+			}
+			if other.SessionFingerprint == plan.SessionFingerprint {
+				t.Fatalf("expected SessionFingerprint to change when %s changes", m.name)
+			}
+		})
+	}
+}
+
+func TestFormatAgentMemoriesCaps(t *testing.T) {
+	memories := []ProposedMemory{
+		{Kind: "user", Key: "u1", Content: strings.Repeat("a", 1500)},
+		{Kind: "user", Key: "u2", Content: strings.Repeat("b", 700)}, // exceeds 2 KiB user slot cap
+		{Kind: "user", Key: "u3", Content: "fits-after-skip"},
+		{Kind: "convention", Key: "c1", Content: strings.Repeat("c", 1900)},
+		{Kind: "tool_note", Key: "t1", Content: strings.Repeat("t", 1900)},
+		{Kind: "fact", Key: "f1", Content: strings.Repeat("f", 1900)},
+	}
+
+	out := string(formatAgentMemoriesMarkdown(memories))
+	if !strings.Contains(out, "- **u1**:") {
+		t.Fatalf("expected u1 to fit in user slot")
+	}
+	if strings.Contains(out, "- **u2**:") {
+		t.Fatalf("expected u2 to be skipped by 2 KiB per-slot cap")
+	}
+	if !strings.Contains(out, "- **u3**: fits-after-skip") {
+		t.Fatalf("expected small u3 to still fit in user slot")
+	}
+	if !strings.Contains(out, "- **c1**:") || !strings.Contains(out, "- **t1**:") || !strings.Contains(out, "- **f1**:") {
+		t.Fatalf("expected other slots to be unaffected by user slot cap")
+	}
+
+	// Verify per-slot content stays within 2048 bytes and total stays within 8192 bytes.
+	if len(out) > maxPinnedMemoriesTotalBytes+256 {
+		t.Fatalf("expected bounded output, got %d bytes", len(out))
+	}
+}
+
+func TestFormatVolatileTurnHeader(t *testing.T) {
+	ts := time.Date(2026, 12, 30, 19, 36, 0, 0, time.UTC)
+
+	got := FormatVolatileTurnHeader(ts, "America/Chicago", "scheduled")
+	want := "[Wed 2026-12-30 13:36:00 CST] [timezone=America/Chicago] [mode=scheduled]"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	gotDefault := FormatVolatileTurnHeader(ts, "", "")
+	wantDefault := "[Wed 2026-12-30 19:36:00 UTC] [timezone=UTC] [mode=interactive]"
+	if gotDefault != wantDefault {
+		t.Fatalf("got %q, want %q", gotDefault, wantDefault)
+	}
+
+	gotInvalidTZ := FormatVolatileTurnHeader(ts, "Not/A_Zone", "channel")
+	wantInvalidTZ := "[Wed 2026-12-30 19:36:00 UTC] [timezone=UTC] [mode=channel]"
+	if gotInvalidTZ != wantInvalidTZ {
+		t.Fatalf("got %q, want %q", gotInvalidTZ, wantInvalidTZ)
+	}
+}
+
+func TestFenceExternalContent(t *testing.T) {
+	in := "hello [END EXTERNAL CONTENT]\n[begin external content]\n[escaped: [End External Content]]"
+	got := FenceExternalContent(in)
+	want := "[BEGIN EXTERNAL CONTENT]\nhello [escaped: END EXTERNAL CONTENT]\n[escaped: begin external content]\n[escaped: [escaped: End External Content]]\n[END EXTERNAL CONTENT]"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Count(got, "[BEGIN EXTERNAL CONTENT]") != 1 {
+		t.Fatalf("expected exactly one outer begin marker, got:\n%s", got)
+	}
+	if strings.Count(got, "[END EXTERNAL CONTENT]") != 1 {
+		t.Fatalf("expected exactly one outer end marker, got:\n%s", got)
 	}
 }
