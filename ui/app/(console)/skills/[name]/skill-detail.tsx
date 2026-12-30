@@ -154,7 +154,7 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
       </CardContent>
       <CardFooter>
         <AlertDialog>
-          <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={deleting} />}>
+          <AlertDialogTrigger render={<Button variant="destructive-outline" className="w-full" disabled={deleting} />}>
             <TrashIcon data-icon="inline-start" aria-hidden="true" />
             Delete skill
           </AlertDialogTrigger>

@@ -317,7 +317,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         </TooltipProvider>
       </div>
       <Separator />
-      <div ref={host} aria-label={`Terminal for ${name}`} className={cn(hostClassName, "w-full min-w-0 overflow-hidden bg-background font-mono")} />
+      <div ref={host} aria-label={`Terminal for ${name}`} className={cn(hostClassName, "w-full min-w-0 ink-panel overflow-hidden rounded-xl font-mono")} />
     </CardContent></Card>
   </div>;
 }

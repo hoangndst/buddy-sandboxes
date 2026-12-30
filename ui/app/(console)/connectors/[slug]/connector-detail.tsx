@@ -292,7 +292,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             <StatusBadge status={connector.enabled ? "enabled" : "disabled"} />
             {oauth && credential && <OAuthStatusBadge status={credential.oauthStatus} prefix />}
           </div>
-          <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{connectorLabel(connector)}</h1>
+          <h1 className="wrap-anywhere text-page-title">{connectorLabel(connector)}</h1>
           {connector.description && <p className="max-w-2xl wrap-anywhere text-sm text-muted-foreground">{connector.description}</p>}
           <DetailMeta
             items={[
@@ -309,7 +309,6 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
           </div>
         )}
       </header>
-      <Separator />
 
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
         <section className="flex min-w-0 flex-col gap-6" aria-label="Connector configuration">
@@ -340,14 +339,14 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   {canManageNamespace && (
                     <Button variant="outline" size="sm" className="self-end" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button>
                   )}
-                  <div className="@container min-w-0 overflow-x-auto border">
+                  <div className="@container min-w-0 overflow-x-auto rounded-xl border bg-card">
                     <Table className="table-fixed" aria-label="Connector bindings">
                       <TableHeader>
                         <TableRow>
                           <TableHead className="w-full min-w-0">Target</TableHead>
                           <TableHead className="hidden w-24 @md:table-cell">Type</TableHead>
                           <TableHead className="hidden w-32 @md:table-cell">Access</TableHead>
-                          {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                          {canManageNamespace && <TableHead className="w-16"><span className="sr-only">Actions</span></TableHead>}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -388,7 +387,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
           </Tabs>
         </section>
 
-        <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4" aria-label="Connector details">
+        <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-18" aria-label="Connector details">
           <Card>
             <CardHeader><CardTitle>Details</CardTitle></CardHeader>
             <CardContent className="flex flex-col gap-4">
@@ -413,7 +412,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             {canManageNamespace && (
               <CardFooter>
                 <AlertDialog>
-                  <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={busy} />}>
+                  <AlertDialogTrigger render={<Button variant="destructive-outline" className="w-full" disabled={busy} />}>
                     <TrashIcon data-icon="inline-start" aria-hidden="true" />
                     Delete connector
                   </AlertDialogTrigger>

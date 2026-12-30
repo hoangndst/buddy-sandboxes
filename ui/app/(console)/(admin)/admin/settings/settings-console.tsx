@@ -679,7 +679,7 @@ export function AdminSettingsConsole() {
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table aria-label="Tenant users" className="table-fixed">
                 <TableHeader>
                   {table.getHeaderGroups().map((group) => (

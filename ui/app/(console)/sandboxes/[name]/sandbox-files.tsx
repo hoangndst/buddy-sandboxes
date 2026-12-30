@@ -575,7 +575,7 @@ export function SandboxFiles({
           className={cn("min-w-0", selected?.type === "file" && "hidden lg:block")}
         >
           <div
-            className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border", dropTarget === activeDirectory && "ring-1 ring-primary")}
+            className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden rounded-lg border", dropTarget === activeDirectory && "ring-1 ring-primary")}
             onDragOver={(event) => handleFileDragOver(event, activeDirectory)}
             onDragLeave={(event) => handleFileDragLeave(event, activeDirectory)}
             onDrop={(event) => handleFileDrop(event, activeDirectory)}
@@ -603,7 +603,7 @@ export function SandboxFiles({
           aria-label="File preview"
           className={cn("min-w-0", selected?.type !== "file" && "hidden lg:block")}
         >
-          <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden border bg-background">
+          <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden rounded-lg border bg-background">
             {selected?.type === "file" && (
               <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
                 <div className="flex min-w-0 items-center gap-2">

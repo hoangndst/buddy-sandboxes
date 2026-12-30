@@ -182,7 +182,7 @@ export function SchedulesConsole() {
     <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-2">
-          <h1 className="text-3xl font-medium tracking-tight">Schedules</h1>
+          <h1 className="text-page-title">Schedules</h1>
           <p className="text-sm text-muted-foreground">
             {schedules
               ? `${schedules.length} ${schedules.length === 1 ? "schedule" : "schedules"}`
@@ -266,17 +266,17 @@ export function SchedulesConsole() {
               </EmptyHeader>
             </Empty>
           ) : (
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-full min-w-0">Name</TableHead>
                     <TableHead className="hidden w-36 lg:table-cell">Agent</TableHead>
-                    <TableHead className="hidden w-44 xl:table-cell">Schedule</TableHead>
+                    <TableHead className="hidden w-52 xl:table-cell">Schedule</TableHead>
                     <TableHead className="hidden w-28 md:table-cell">Next run</TableHead>
                     <TableHead className="hidden w-24 lg:table-cell">Last run</TableHead>
-                    <TableHead className="w-16 sm:w-36">Status</TableHead>
-                    <TableHead className="w-12 text-right">
+                    <TableHead className="w-16 sm:w-44">Status</TableHead>
+                    <TableHead className="w-16 text-right">
                       <span className="sr-only">Actions</span>
                     </TableHead>
                   </TableRow>
@@ -321,7 +321,7 @@ export function SchedulesConsole() {
                         <TableCell className="hidden whitespace-nowrap text-muted-foreground lg:table-cell">
                           {schedule.lastRunAt ? formatRelativeTime(schedule.lastRunAt) : "Never"}
                         </TableCell>
-                        <TableCell className="w-16 sm:w-36">
+                        <TableCell className="w-16 sm:w-44">
                           <div className="flex items-center gap-2">
                             <Switch
                               aria-label={`${schedule.suspended ? "Resume" : "Pause"} ${schedule.name}`}

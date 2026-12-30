@@ -268,14 +268,14 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-full min-w-0">Run</TableHead>
-                    <TableHead className="w-28">Status</TableHead>
-                    <TableHead className="hidden w-40 whitespace-normal md:table-cell lg:w-56">Started</TableHead>
-                    <TableHead className="hidden w-40 whitespace-normal lg:table-cell xl:w-56">Completed</TableHead>
+                    <TableHead className="w-36">Status</TableHead>
+                    <TableHead className="hidden w-40 whitespace-normal md:table-cell lg:w-64">Started</TableHead>
+                    <TableHead className="hidden w-40 whitespace-normal lg:table-cell xl:w-64">Completed</TableHead>
                     <TableHead className="hidden w-24 xl:table-cell">Duration</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -314,10 +314,10 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                         <TableCell>
                           <StatusBadge status={run.status} />
                         </TableCell>
-                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground md:table-cell lg:w-56">
+                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground md:table-cell lg:w-64">
                           {started || "-"}
                         </TableCell>
-                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground lg:table-cell xl:w-56">
+                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground lg:table-cell xl:w-64">
                           {completed || "-"}
                         </TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground xl:table-cell">

@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretUpDown, Desktop, Gear, Key, Moon, SignOut, Sun, UserCircle } from "@phosphor-icons/react";
+import { useAppearance, type Mode } from "@/hooks/use-appearance";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { useTheme } from "@teispace/next-themes";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,7 +22,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/c
 export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: string | null }) {
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
-  const { theme, setTheme } = useTheme();
+  const { mode, setMode } = useAppearance();
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/login");
@@ -34,7 +34,7 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
         <DropdownMenu>
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" />}>
             <Avatar>
-              <AvatarFallback>{user.slice(0, 1).toUpperCase()}</AvatarFallback>
+              <AvatarFallback className="bg-sidebar-primary font-semibold text-sidebar-primary-foreground">{user.slice(0, 1).toUpperCase()}</AvatarFallback>
             </Avatar>
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{user}</span>
@@ -51,7 +51,7 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
               <DropdownMenuLabel className="p-0 font-normal">
                 <div className="flex items-center gap-2 px-2 py-1.5 text-left text-sm">
                   <Avatar>
-                    <AvatarFallback>{user.slice(0, 1).toUpperCase()}</AvatarFallback>
+                    <AvatarFallback className="bg-sidebar-primary font-semibold text-sidebar-primary-foreground">{user.slice(0, 1).toUpperCase()}</AvatarFallback>
                   </Avatar>
                   <div className="grid min-w-0">
                     <span className="truncate font-medium">{user}</span>
@@ -65,7 +65,7 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
               </DropdownMenuLabel>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value)}>
+            <DropdownMenuRadioGroup value={mode} onValueChange={(value) => setMode(value as Mode, { x: 0, y: window.innerHeight })}>
               <DropdownMenuLabel>Appearance</DropdownMenuLabel>
               <DropdownMenuRadioItem value="light">
                 <Sun weight="regular" aria-hidden="true" />

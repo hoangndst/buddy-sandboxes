@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { GithubMark } from "@/components/icons/github-mark";
 import { UserCircle, ArrowRight, Trash } from "@phosphor-icons/react";
+import { AppearanceControls } from "@/components/appearance";
 import { CopyButton } from "@/components/copy-button";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -98,6 +99,15 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
               </div>
             )}
           </dl>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Appearance</CardTitle>
+          <CardDescription>Pick a mode and a color theme. Your choice is saved in this browser.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <AppearanceControls wide />
         </CardContent>
       </Card>
       <Card>

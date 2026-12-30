@@ -108,7 +108,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h1 className="break-words text-2xl font-medium tracking-tight">{workspaceLabel}</h1>
+            <h1 className="break-words text-page-title">{workspaceLabel}</h1>
             <StatusBadge status={task.status}/>
           </div>
           <DetailMeta
@@ -156,7 +156,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               </CardHeader>
               <CardContent className="flex min-w-0 flex-col">
                 {hasTaskResponse ? (
-                  <div className="max-h-[70dvh] min-w-0 overflow-auto bg-muted p-2 sm:p-4">
+                  <div className="max-h-[70dvh] min-w-0 overflow-auto">
                     <MarkdownContent content={taskResponse!}/>
                   </div>
                 ) : (
@@ -169,12 +169,12 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
         <section className="min-w-0" aria-labelledby="attempts-heading">
           <div className="mb-4 flex items-baseline justify-between gap-4"><h2 id="attempts-heading" className="text-base font-medium">Execution attempts</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{rows.length}</span></div>
-          {rows.length ? <div className="min-w-0 overflow-x-auto border-y"><Table className="table-fixed"><TableHeader><TableRow><TableHead className="w-full min-w-0">Attempt</TableHead><TableHead className="w-28 whitespace-nowrap">Status</TableHead><TableHead className="hidden w-40 lg:table-cell xl:w-48">Usage</TableHead><TableHead className="hidden w-36 2xl:table-cell">Credential</TableHead><TableHead className="hidden w-40 xl:table-cell">Sandbox</TableHead><TableHead className="hidden w-40 2xl:table-cell">Created</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
+          {rows.length ? <div className="min-w-0 overflow-x-auto rounded-xl border bg-card"><Table className="table-fixed"><TableHeader><TableRow><TableHead className="w-full min-w-0">Attempt</TableHead><TableHead className="w-36 whitespace-nowrap">Status</TableHead><TableHead className="hidden w-40 lg:table-cell xl:w-48">Usage</TableHead><TableHead className="hidden w-36 2xl:table-cell">Credential</TableHead><TableHead className="hidden w-40 xl:table-cell">Sandbox</TableHead><TableHead className="hidden w-40 2xl:table-cell">Created</TableHead></TableRow></TableHeader><TableBody>{rows.map((execution) => {
             const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
             const execUsedCost = execution.usedCostCents ?? 0;
             const execCost = execUsedCost === 0 ? (execTokens > 0 ? "Not tracked" : "-") : `$${(execUsedCost / 100).toFixed(4)}`;
             return <TableRow key={execution.id}><TableCell className="min-w-0"><Link className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>Attempt {execution.attemptNumber}</Link><span className="block truncate font-mono text-xs text-muted-foreground" title={execution.id}>{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="hidden font-mono text-xs text-muted-foreground lg:table-cell"><span className="block" title={`${execTokens.toLocaleString()} tok, ${execCost}, ${execution.usedTurns ?? 0} turns`}>{execTokens.toLocaleString()} tok</span><span className="block wrap-anywhere text-muted-foreground">{execCost}, {execution.usedTurns ?? 0} turns</span></TableCell><TableCell className="hidden min-w-0 truncate font-mono text-xs text-muted-foreground 2xl:table-cell"><CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/></TableCell><TableCell className="hidden min-w-0 truncate xl:table-cell">{execution.sandboxName ? <Link className="block truncate hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`} title={execution.sandboxName}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="hidden whitespace-nowrap text-muted-foreground 2xl:table-cell">{date(execution.createdAt)}</TableCell></TableRow>;
-          })}</TableBody></Table></div> : <Empty className="border-y py-8"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
+          })}</TableBody></Table></div> : <Empty className="border bg-card py-10"><EmptyHeader><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
         </section>
       </div>
 

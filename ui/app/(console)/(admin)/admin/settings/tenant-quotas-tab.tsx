@@ -274,7 +274,7 @@ export function TenantQuotasTab({
                 <CardTitle>Usage against hard limits</CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="min-w-0 overflow-x-auto border">
+                <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow>

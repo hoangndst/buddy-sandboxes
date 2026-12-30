@@ -3,7 +3,6 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Separator } from "@/components/ui/separator";
 import { canManageNamespace } from "@/lib/console-access";
 import { getConsoleIdentity } from "@/lib/console-identity";
 import { getSession } from "@/lib/session";
@@ -36,9 +35,8 @@ export default async function NewConnectorPage({ searchParams }: { searchParams:
     <ConsoleLayout breadcrumb={breadcrumb}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
-          <h1 className="text-3xl font-medium tracking-tight">{catalog ? "Connect app" : "Create connector"}</h1>
+          <h1 className="text-page-title">{catalog ? "Connect app" : "Create connector"}</h1>
         </header>
-        <Separator />
         <ConnectForm key={`${namespace}:${catalog ?? ""}`} catalogSlug={catalog} />
       </div>
     </ConsoleLayout>

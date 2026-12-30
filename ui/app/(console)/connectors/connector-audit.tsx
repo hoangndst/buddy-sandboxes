@@ -116,7 +116,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
         </Empty>
       ) : (
         <>
-          <div className="min-w-0 overflow-x-auto border">
+          <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
             <Table className="table-fixed" aria-label="Connector audit log">
               <TableHeader>
                 <TableRow>

@@ -118,7 +118,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           {skills.length > 0 && (
             <div className="flex min-w-0 flex-col gap-2">
               <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal tabular-nums text-muted-foreground">{skills.length}</span></p>
-              <ul className="flex max-h-60 flex-col divide-y overflow-y-auto border">
+              <ul className="flex max-h-60 flex-col divide-y overflow-y-auto rounded-lg border bg-card">
                 {skills.map((skill) => (
                   <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
                     <span className="break-words font-mono">{skill.name}</span>
@@ -131,7 +131,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           {connected.length > 0 && (
             <div className="flex flex-col gap-2">
               <p className="font-medium">Connected</p>
-              <ul className="flex flex-col divide-y border">
+              <ul className="flex flex-col divide-y rounded-lg border bg-card">
                 {connected.map((connector) => (
                   <li key={connector.id} className="flex min-w-0 items-center justify-between gap-3 px-3 py-2">
                     <Link className="min-w-0 truncate font-medium hover:underline" href={connectorHref(connector.slug)}>{connectorLabel(connector)}</Link>
@@ -265,7 +265,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
   return (
     <div className="@container mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl font-medium tracking-tight">Connectors</h1>
+        <h1 className="text-page-title">Connectors</h1>
         <div className="flex flex-wrap gap-2">
           {platformAdmin && (
             <DropdownMenu>
@@ -338,7 +338,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="grid gap-4 @[28rem]:grid-cols-2 @4xl:grid-cols-3">
+              <div data-stagger="cards" className="grid gap-4 @[28rem]:grid-cols-2 @4xl:grid-cols-3">
                 {visibleCatalog.map((item) => {
                   const connected = connectedByCatalog.get(item.slug) ?? [];
                   return (
@@ -404,7 +404,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                 )}
               </Empty>
             ) : (
-              <div className="min-w-0 overflow-x-auto border">
+              <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
                 <Table className="table-fixed" aria-label="Connected connectors">
                   <TableHeader>
                     <TableRow>
@@ -412,7 +412,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                       <TableHead className="hidden w-20 @lg:table-cell">Kind</TableHead>
                       <TableHead className="hidden w-48 @2xl:table-cell">Auth</TableHead>
                       <TableHead className="hidden w-28 @3xl:table-cell">Policy</TableHead>
-                      <TableHead className="w-28">Status</TableHead>
+                      <TableHead className="w-32">Status</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>

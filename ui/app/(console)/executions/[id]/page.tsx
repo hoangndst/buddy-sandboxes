@@ -66,7 +66,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     ...(execution.diffStat ? [{ label: "Diff", value: execution.diffStat, wide: true }] : []),
   ];
   return <ConsoleLayout breadcrumb={breadcrumb} fullWidth><div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4">
-    <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
+    <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-page-title">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
     <ExecutionWorkspace
       details={details}
       activity={<ExecutionActivity id={execution.id} live={isActive} initialStatus={execution.status} debugDetails />}
@@ -77,7 +77,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
           {hasResponse && <CardHeader className="flex shrink-0 flex-row justify-end"><CopyResponseButton content={execution.response!}/></CardHeader>}
           <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
             {hasResponse ? (
-              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-muted p-2 sm:p-4">
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                 <MarkdownContent content={execution.response!} />
               </div>
             ) : (
@@ -97,7 +97,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
       verification={hasVerificationOutput ? (
         <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
           <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
+            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] ink-panel rounded-lg p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
           </CardContent>
         </Card>
       ) : undefined}

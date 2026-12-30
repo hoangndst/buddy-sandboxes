@@ -224,7 +224,7 @@ function ThreadComposer({
       noValidate
     >
       <input type="hidden" name="threadId" value={threadId} />
-      <PromptInputBody>
+      <PromptInputBody className="rounded-2xl shadow-xs">
         <PromptInputTextarea
           id="thread-prompt"
           name="prompt"
@@ -236,7 +236,7 @@ function ThreadComposer({
           placeholder="Next message"
           disabled={pending}
           aria-label="Next message"
-          className="min-h-12 p-3"
+          className="min-h-14 px-4 pt-3.5 pb-2"
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -366,7 +366,7 @@ export function ThreadChat({
                     Rename, metadata, and thread actions.
                   </SheetDescription>
                 </SheetHeader>
-                <div className="p-4">{details}</div>
+                <div className="p-5">{details}</div>
               </SheetContent>
             </Sheet>
           </div>
@@ -519,7 +519,7 @@ export function ThreadChat({
           <div
             className={cn(
               chatColumn,
-              "flex shrink-0 flex-col gap-2 border-t pt-3",
+              "flex shrink-0 flex-col gap-2 p-1 pt-3",
             )}
           >
             <ThreadComposer

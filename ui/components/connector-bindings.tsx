@@ -223,7 +223,7 @@ export function BindingDialog({
                         <InputGroupInput type="search" aria-label={kind === "mcp" ? "Search tools" : "Search rules"} placeholder={kind === "mcp" ? "Search tools" : "Search rules"} value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
                       </InputGroup>
                     )}
-                    <div className="min-w-0 border">
+                    <div className="min-w-0 overflow-hidden rounded-lg border">
                       <SelectAllTools
                         selected={visibleIndexes.filter((index) => picked.includes(index)).length}
                         total={visibleIndexes.length}

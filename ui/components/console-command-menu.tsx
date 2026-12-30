@@ -103,7 +103,7 @@ export function ConsoleCommandMenu() {
       <Button
         type="button"
         variant="outline"
-        size="icon-sm"
+        size="icon"
         className="sm:hidden"
         onClick={() => setOpen(true)}
         aria-label="Open command search"
@@ -113,14 +113,13 @@ export function ConsoleCommandMenu() {
       <Button
         type="button"
         variant="outline"
-        size="sm"
-        className="hidden sm:inline-flex"
+        className="hidden w-56 justify-start text-muted-foreground sm:inline-flex lg:w-72"
         onClick={() => setOpen(true)}
         aria-label="Open command search"
       >
         <MagnifyingGlass data-icon="inline-start" aria-hidden="true" />
         <span>Search</span>
-        <Kbd>⌘K</Kbd>
+        <Kbd className="ml-auto">⌘K</Kbd>
       </Button>
 
       <CommandDialog
@@ -144,7 +143,7 @@ export function ConsoleCommandMenu() {
                   >
                     <item.icon weight="regular" aria-hidden="true" />
                     <span className="truncate">{item.title}</span>
-                    <span data-slot="command-shortcut" className="ml-auto hidden truncate font-mono text-muted-foreground sm:inline">{item.href}</span>
+                    <span data-slot="command-shortcut" className="ml-auto hidden truncate font-mono text-xs text-muted-foreground sm:inline">{item.href}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

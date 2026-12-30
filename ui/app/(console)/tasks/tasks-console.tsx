@@ -91,12 +91,12 @@ const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_inp
 
 const taskColumnVisibility: Record<string, string> = {
   task: "w-full min-w-0 whitespace-normal",
-  status: "w-28 whitespace-nowrap",
-  action: "w-12",
+  status: "w-36 whitespace-nowrap sm:w-44",
+  action: "w-16",
   namespace: "hidden w-36 lg:table-cell xl:w-44",
   agent: "hidden w-36 lg:table-cell xl:w-44",
   submitted: "hidden w-36 lg:table-cell lg:w-40",
-  workspace: "hidden w-36 xl:table-cell",
+  workspace: "hidden w-48 xl:table-cell",
   credential: "hidden w-32 2xl:table-cell",
   usage: "hidden w-28 2xl:table-cell",
 };
@@ -397,7 +397,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       return <Empty className="border"><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle></EmptyHeader></Empty>;
     }
     return (
-      <div className="min-w-0 overflow-x-auto border">
+      <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
         <Table className="table-fixed" aria-label={table === history ? "Task history" : "Active runs"}>
           <TableHeader>
             {table.getHeaderGroups().map(group => (
@@ -445,7 +445,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       </AlertDialog>
     {!platform && (
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <h1 className="text-3xl font-medium tracking-tight">Tasks</h1>
+        <h1 className="text-page-title">Tasks</h1>
         <Button nativeButton={false} render={<Link href="/tasks/new" />}>
           <PlusIcon data-icon="inline-start" aria-hidden="true" />
           Submit task

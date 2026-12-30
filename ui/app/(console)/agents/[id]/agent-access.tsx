@@ -93,15 +93,15 @@ export function AgentAccessTabs({ agentId, canManage, overview }: { agentId: str
             {canManage && (
               <Button variant="outline" size="sm" className="self-end" onClick={() => setAdding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add connector</Button>
             )}
-            <div className="@container min-w-0 overflow-x-auto border">
+            <div className="@container min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table className="table-fixed" aria-label="Agent connectors">
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-full min-w-0">Connector</TableHead>
                     <TableHead className="hidden w-20 @xl:table-cell">Kind</TableHead>
                     <TableHead className="hidden w-32 @md:table-cell">Access</TableHead>
-                    <TableHead className="w-28">Status</TableHead>
-                    {canManage && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                    <TableHead className="w-32">Status</TableHead>
+                    {canManage && <TableHead className="w-16"><span className="sr-only">Actions</span></TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>

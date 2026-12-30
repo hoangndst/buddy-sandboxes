@@ -33,7 +33,7 @@ function DeviceAuthorizationFallback() {
   return <div className="grid w-full max-w-2xl gap-8">
     <header className="grid justify-items-center gap-3 text-center">
       <p className="text-sm font-medium text-muted-foreground">Buddy CLI</p>
-      <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Connect your terminal</h1>
+      <h1 className="text-page-title">Connect your terminal</h1>
       <p className="max-w-prose text-muted-foreground">Enter the one-time code from <span className="font-mono text-foreground">buddy-sbx</span>, then review what this device is requesting.</p>
     </header>
     <Card className="w-full">

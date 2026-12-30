@@ -301,11 +301,11 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-full min-w-0">Sandbox</TableHead>
-                    <TableHead className="hidden w-36 lg:table-cell">Image</TableHead>
-                    <TableHead className="hidden w-32 xl:table-cell">Credential</TableHead>
-                    <TableHead className="w-28 whitespace-nowrap">Phase</TableHead>
-                    <TableHead className="hidden w-28 whitespace-nowrap text-right lg:table-cell">Created</TableHead>
-                    <TableHead className="w-32 whitespace-nowrap text-right">Actions</TableHead>
+                    <TableHead className="hidden w-48 lg:table-cell">Image</TableHead>
+                    <TableHead className="hidden w-52 xl:table-cell">Credential</TableHead>
+                    <TableHead className="w-32 whitespace-nowrap">Phase</TableHead>
+                    <TableHead className="hidden w-32 whitespace-nowrap text-right lg:table-cell">Created</TableHead>
+                    <TableHead className="w-48 whitespace-nowrap text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

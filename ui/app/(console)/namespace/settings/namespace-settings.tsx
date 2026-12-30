@@ -526,7 +526,7 @@ export function NamespaceSettings({
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
           {members.length ? (
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
             <Table aria-label="Members" className="table-fixed">
               <TableHeader>
                 <TableRow>
@@ -642,7 +642,7 @@ export function NamespaceSettings({
           {canManage && pendingInvitations.length > 0 && (
             <section className="flex min-w-0 flex-col gap-2">
               <h2 className="text-sm font-medium">Pending invitations</h2>
-              <div className="min-w-0 overflow-x-auto border">
+              <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table aria-label="Pending invitations" className="table-fixed">
                 <TableBody>
                   {pendingInvitations.map((item) => (

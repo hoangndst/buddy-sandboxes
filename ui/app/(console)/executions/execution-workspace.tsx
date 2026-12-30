@@ -102,7 +102,7 @@ export function ExecutionWorkspace({
         )}
       </Tabs>
       {detailsOpen && (
-        <CollapsibleContent className="hidden min-h-0 min-w-0 overflow-hidden xl:col-start-2 xl:row-start-2 xl:block">
+        <CollapsibleContent className="hidden h-full min-h-0 min-w-0 overflow-hidden xl:col-start-2 xl:row-start-2 xl:block">
           <aside className="h-full min-w-0">
             <Card className="flex h-full min-h-0 min-w-0 flex-col">
               <CardHeader className="flex flex-row items-start justify-between gap-2">

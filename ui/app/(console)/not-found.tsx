@@ -11,7 +11,7 @@ export default function ConsoleNotFound() {
         <CardHeader className="justify-items-center gap-4 text-center">
           <Image src="/buddy.svg" alt="Buddy mascot" width={128} height={128} priority />
           <Badge variant="outline">404</Badge>
-          <h1 className="font-heading text-2xl font-medium tracking-tight">Buddy couldn’t find this page</h1>
+          <h1 className="font-heading text-page-title">Buddy couldn’t find this page</h1>
           <CardDescription className="max-w-sm">This page may have moved, or the link may be out of date.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap justify-center gap-2">

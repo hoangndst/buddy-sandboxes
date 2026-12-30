@@ -97,7 +97,7 @@ export function RemoveAgentButton({ id, name }: { id: string; name: string }) {
   }
   return (
     <AlertDialog>
-      <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={busy} />}>
+      <AlertDialogTrigger render={<Button variant="destructive-outline" className="w-full" disabled={busy} />}>
         <TrashIcon data-icon="inline-start" aria-hidden="true" />
         Remove agent
       </AlertDialogTrigger>

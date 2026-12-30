@@ -14,7 +14,6 @@ import { CaretDown, Cube, Plus, Trash } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -68,8 +67,8 @@ function envEntries(rows: KeyValue[], field: string): { name: string; value: str
 
 function SectionLegend({ step, title }: { step: number; title: string }) {
   return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
+    <FieldLegend className="flex items-center gap-2.5">
+      <span data-step="" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-primary">{step}</span>
       {title}
     </FieldLegend>
   );
@@ -344,7 +343,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         </Collapsible>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>

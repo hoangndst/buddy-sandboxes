@@ -104,7 +104,7 @@ export function SkillsConsole() {
     <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-2">
-          <h1 className="text-3xl font-medium tracking-tight">Skills</h1>
+          <h1 className="text-page-title">Skills</h1>
           <p className="text-sm text-muted-foreground">Reusable instructions for agents in this namespace.</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -182,7 +182,7 @@ export function SkillsConsole() {
               </EmptyHeader>
             </Empty>
           ) : (
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
@@ -191,7 +191,7 @@ export function SkillsConsole() {
                     <TableHead className="hidden w-24 lg:table-cell">Size</TableHead>
                     <TableHead className="hidden w-24 sm:table-cell">Updated</TableHead>
                     <TableHead className="w-16">Enabled</TableHead>
-                    <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                    <TableHead className="w-16 text-right"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

@@ -108,7 +108,7 @@ export function ConnectorSkillsTab({ connector, template, skills, error, onRetry
           {visible.length === 0 ? (
             <Empty className="border"><EmptyHeader><EmptyTitle>No matching skills</EmptyTitle></EmptyHeader></Empty>
           ) : (
-            <div className="@container min-w-0 overflow-x-auto border">
+            <div className="@container min-w-0 overflow-x-auto rounded-xl border bg-card">
               <Table className="table-fixed" aria-label="Connector skills">
                 <TableHeader>
                   <TableRow>

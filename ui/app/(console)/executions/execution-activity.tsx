@@ -840,7 +840,7 @@ export function ExecutionActivity({
   return inline ? (
     <div className="grid min-w-0 max-w-full gap-2 wrap-anywhere">{content}</div>
   ) : (
-    <Conversation className="min-h-0 border">
+    <Conversation className="min-h-0">
       <ConversationContent className="gap-2 wrap-anywhere">
         {content}
       </ConversationContent>

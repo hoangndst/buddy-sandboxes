@@ -101,7 +101,7 @@ export function AcceptInvitation({
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
-        <h1 className="wrap-anywhere text-2xl font-medium tracking-tight">
+        <h1 className="wrap-anywhere text-page-title">
           {accepted
             ? "Invitation accepted"
             : preview

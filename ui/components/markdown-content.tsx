@@ -45,7 +45,7 @@ export function MarkdownContent({
   return (
     <div
       className={cn(
-        "typeset typeset-markdown mx-auto w-full min-w-0 max-w-prose wrap-anywhere",
+        "typeset typeset-markdown w-full min-w-0 max-w-prose wrap-anywhere",
         className,
       )}
     >

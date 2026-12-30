@@ -576,7 +576,7 @@ export function ScheduleForm({
         </Collapsible>
       </div>
 
-      <Card className="xl:sticky xl:top-4">
+      <Card className="xl:sticky xl:top-18">
         <CardHeader>
           <CardTitle>Summary</CardTitle>
           <CardDescription className="wrap-anywhere">{form.name.trim() || "Untitled schedule"}</CardDescription>

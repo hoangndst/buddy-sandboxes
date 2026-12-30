@@ -8,7 +8,6 @@ import { inWorkspace } from "@/app/(console)/agents/agent-types";
 import { CredentialSelect } from "@/components/credential-select";
 import { ControlSkeleton } from "@/components/loading-content";
 import { MarkdownField } from "@/components/markdown-field";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -29,8 +28,8 @@ type CreatedTask = { id: string };
 
 function SectionLegend({ step, title }: { step: number; title: string }) {
   return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
+    <FieldLegend className="flex items-center gap-2.5">
+      <span data-step="" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-primary">{step}</span>
       {title}
     </FieldLegend>
   );
@@ -286,7 +285,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
         </Collapsible>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>

@@ -19,19 +19,19 @@ export function LoadError({
     <div
       role="alert"
       className={cn(
-        "flex flex-col items-start gap-3 rounded-none border border-destructive/30 bg-destructive/5 p-4 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col items-start gap-3 rounded-xl border border-destructive/25 bg-destructive/6 p-4 sm:flex-row sm:items-center sm:justify-between",
         className,
       )}
     >
       <div className="flex min-w-0 items-start gap-2.5">
         <WarningCircleIcon
           aria-hidden="true"
-          className="mt-0.5 size-4 shrink-0 text-red-700 dark:text-red-300"
+          className="mt-0.5 size-4 shrink-0 text-destructive"
         />
         <div className="min-w-0 grid gap-0.5">
           <p className="text-sm font-medium text-foreground">{title}</p>
           {message ? (
-            <p className="text-xs text-muted-foreground">{message}</p>
+            <p className="text-sm text-muted-foreground">{message}</p>
           ) : null}
         </div>
       </div>

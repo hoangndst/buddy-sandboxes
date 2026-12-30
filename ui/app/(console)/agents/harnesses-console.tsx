@@ -101,14 +101,14 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <h1 className="text-3xl font-medium tracking-tight">Runtimes</h1>
+        <h1 className="text-page-title">Runtimes</h1>
         <Button onClick={openCreate}>
           <Plus data-icon="inline-start" aria-hidden="true" />
           Add runtime
         </Button>
       </header>
       {harnesses.length ? (
-        <div className="min-w-0 overflow-x-auto border">
+        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
           <Table className="table-fixed" aria-label="Runtimes">
             <TableHeader>
               <TableRow>
@@ -116,8 +116,8 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
                 <TableHead className="hidden w-24 sm:table-cell">Type</TableHead>
                 <TableHead className="hidden w-48 lg:table-cell">Image</TableHead>
                 <TableHead className="hidden w-28 lg:table-cell">Provider</TableHead>
-                <TableHead className="w-24">Status</TableHead>
-                <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                <TableHead className="w-32">Status</TableHead>
+                <TableHead className="w-16 text-right"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

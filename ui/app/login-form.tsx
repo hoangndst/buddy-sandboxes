@@ -59,9 +59,9 @@ export function LoginForm({ returnTo = "/", githubError }: { returnTo?: string; 
   return (
     <form onSubmit={submit}>
       <FieldGroup>
-        <div className="flex flex-col gap-1">
-          <h1 id="login-title" className="text-2xl font-medium tracking-tight">Sign in</h1>
-          <FieldDescription>Use your GitHub account to access your namespaces.</FieldDescription>
+        <div className="flex flex-col gap-1.5">
+          <h1 id="login-title" className="text-page-title">Sign in</h1>
+          <FieldDescription className="text-sm">Use your GitHub account to access your namespaces.</FieldDescription>
         </div>
         <Field>
           <Button type="button" size="lg" disabled={githubBusy || busy} onClick={() => void continueWithGitHub()}>
@@ -72,10 +72,10 @@ export function LoginForm({ returnTo = "/", githubError }: { returnTo?: string; 
         <FieldSeparator>or use a token</FieldSeparator>
         <Field>
           <FieldLabel htmlFor="token">Buddy config token</FieldLabel>
-          <Input id="token" name="token" type="password" autoComplete="off" required value={token} onChange={(event) => setToken(event.target.value)} placeholder="bbt_…" />
+          <Input id="token" className="h-10" name="token" type="password" autoComplete="off" required value={token} onChange={(event) => setToken(event.target.value)} placeholder="bbt_…" />
         </Field>
         <Field>
-          <Button type="submit" variant="outline" disabled={busy || githubBusy}>
+          <Button type="submit" size="lg" variant="outline" disabled={busy || githubBusy}>
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Signing in…" : "Sign in with token"}
           </Button>

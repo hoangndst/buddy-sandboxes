@@ -199,7 +199,7 @@ export function Transcript({
               </AvatarFallback>
             </Avatar>
           )}
-          <h1 className="min-w-0 max-w-full wrap-anywhere text-sm font-medium" title={title}>
+          <h1 className="min-w-0 max-w-full wrap-anywhere text-base font-semibold" title={title}>
             {title}
           </h1>
           <ThreadComputePill
@@ -289,7 +289,7 @@ export function Transcript({
             <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
               <AlertDialogTrigger
                 render={
-                  <Button variant="destructive" disabled={busyAction !== null} />
+                  <Button variant="destructive-outline" disabled={busyAction !== null} />
                 }
               >
                 Delete thread

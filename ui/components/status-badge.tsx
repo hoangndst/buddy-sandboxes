@@ -25,6 +25,14 @@ export function StatusIcon({
 }: { status?: string | null } & ComponentProps<typeof CheckCircleIcon>) {
   const kind = statusPresentation(status).kind;
   const key = statusKey(status);
+  if (key === "running" || key === "runningturn") {
+    return (
+      <span aria-hidden="true" data-icon="inline-start" className="relative mx-0.5 flex size-2 shrink-0">
+        <span className="absolute inset-0 rounded-full bg-success opacity-60 motion-safe:animate-ping" />
+        <span className="relative size-2 rounded-full bg-success" />
+      </span>
+    );
+  }
   const Icon =
     kind === "running"
       ? SpinnerIcon
@@ -71,10 +79,11 @@ export function StatusBadge({
     <Badge
       variant={presentation.tone}
       title={title}
+      className="max-w-full"
       render={href ? <Link href={href} /> : undefined}
     >
       <StatusIcon status={status} data-icon="inline-start" />
-      {label ?? presentation.label}
+      <span className="truncate">{label ?? presentation.label}</span>
     </Badge>
   );
 }

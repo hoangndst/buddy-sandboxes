@@ -20,6 +20,7 @@ import {
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar"
 import { CaretRightIcon } from "@phosphor-icons/react"
+import { NavHighlight } from "@/components/nav-highlight"
 
 export function NavMain({
   label = "Platform",
@@ -55,13 +56,14 @@ export function NavMain({
                 />
               }
               isActive={item.isActive}
+              className="data-active:bg-transparent"
             >
               {item.icon}
               <span>{item.title}</span>
             </SidebarMenuButton>
           );
           if (!item.items?.length) {
-            return <SidebarMenuItem key={item.title}>{button}</SidebarMenuItem>;
+            return <SidebarMenuItem key={item.title}>{item.isActive && <NavHighlight />}{button}</SidebarMenuItem>;
           }
           return (
             <Collapsible

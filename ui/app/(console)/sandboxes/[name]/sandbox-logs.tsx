@@ -385,7 +385,7 @@ export function SandboxLogs({
           ) : hasLoaded && !logs ? (
             <Empty><EmptyHeader><EmptyTitle>No log output</EmptyTitle><EmptyDescription>{emptyMessage}</EmptyDescription></EmptyHeader></Empty>
           ) : (
-            <pre className="max-h-[60vh] min-h-48 overflow-auto bg-muted p-4 font-mono text-xs leading-5">
+            <pre className="max-h-[60vh] min-h-48 overflow-auto ink-panel rounded-lg p-4 font-mono text-xs leading-5">
               {logs || "Select Runtime to load logs."}
             </pre>
           )}

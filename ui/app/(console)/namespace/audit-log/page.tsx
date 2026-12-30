@@ -24,7 +24,7 @@ export default async function AuditPage() {
     <ConsoleLayout>
       <div className="mx-auto w-full min-w-0 max-w-7xl">
         <header className="mb-6">
-          <h1 className="text-3xl font-medium tracking-tight">Namespace audit log</h1>
+          <h1 className="text-page-title">Namespace audit log</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Last 90 days
           </p>

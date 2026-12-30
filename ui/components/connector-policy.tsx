@@ -41,7 +41,7 @@ export function SelectAllTools({ selected, total, filtered, disabled, onChange, 
 
 export function RuleList({ rules }: { rules: ConnectorRule[] }) {
   return (
-    <ul className="flex flex-col divide-y border">
+    <ul className="flex flex-col divide-y rounded-lg border bg-card">
       {rules.map((rule, index) => (
         <li key={index} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
           <EffectBadge effect={rule.effect} />
@@ -55,7 +55,7 @@ export function RuleList({ rules }: { rules: ConnectorRule[] }) {
 
 export function ToolRuleList({ rules }: { rules: ToolRule[] }) {
   return (
-    <ul className="flex flex-col divide-y border">
+    <ul className="flex flex-col divide-y rounded-lg border bg-card">
       {rules.map((rule, index) => (
         <li key={`${rule.name}-${index}`} className="flex items-center gap-2 px-3 py-2 text-xs">
           <EffectBadge effect={rule.effect} />
@@ -121,7 +121,7 @@ export function RulesEditor({
       {rules.map((rule, index) => {
         const error = ruleError(rule);
         return (
-          <div key={index} className="flex min-w-0 flex-col gap-2 border p-3">
+          <div key={index} className="flex min-w-0 flex-col gap-2 rounded-lg border p-3">
             <div className="grid min-w-0 gap-2 @sm:grid-cols-[minmax(0,1fr)_7rem_auto]">
               <Input
                 aria-label={`Rule ${index + 1} path pattern`}

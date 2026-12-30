@@ -9,7 +9,6 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { Separator } from "@/components/ui/separator";
 import { ScheduleForm } from "../schedule-form";
 
 export const instant = false;
@@ -40,12 +39,11 @@ export default async function NewSchedulePage({
     <ConsoleLayout breadcrumb={breadcrumb}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
-          <h1 className="text-3xl font-medium tracking-tight">Create schedule</h1>
+          <h1 className="text-page-title">Create schedule</h1>
           <p className="text-sm text-muted-foreground">
             Run an agent on a cron schedule. A thread can be pre-woken before the next run.
           </p>
         </header>
-        <Separator />
         <ScheduleForm defaultAgentId={agentId} />
       </div>
     </ConsoleLayout>

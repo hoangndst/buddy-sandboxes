@@ -160,7 +160,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
           <EmptyHeader><EmptyTitle>{items.length ? "No matching credentials" : "No connector credentials"}</EmptyTitle></EmptyHeader>
         </Empty>
       ) : (
-        <div className="min-w-0 overflow-x-auto border">
+        <div className="min-w-0 overflow-x-auto rounded-xl border bg-card">
           <Table className="table-fixed" aria-label="Connector credentials">
             <TableHeader>
               <TableRow>
@@ -170,7 +170,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                 <TableHead className="hidden w-28 @xl:table-cell @3xl:w-36 @4xl:w-40">Used by</TableHead>
                 <TableHead className="hidden w-24 @xl:table-cell">Expires</TableHead>
                 <TableHead className="hidden w-24 @4xl:table-cell">Last used</TableHead>
-                {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                {canManageNamespace && <TableHead className="w-16"><span className="sr-only">Actions</span></TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>

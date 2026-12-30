@@ -1,15 +1,15 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
+import { Geist_Mono, Hanken_Grotesk } from "next/font/google";
 import "./globals.css";
 import { cn } from "@/lib/utils";
 import { ThemeProvider } from "@teispace/next-themes";
+import { InlineScript } from "@/components/inline-script";
 import { Toaster } from "@/components/ui/toast";
+import { paletteScript } from "@/lib/palettes";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
-
-const geist = Geist({
-  subsets: ["latin"],
-  variable: "--font-geist",
+const hanken = Hanken_Grotesk({
+  subsets: ["latin", "vietnamese"],
+  variable: "--font-hanken",
 });
 
 const geistMono = Geist_Mono({
@@ -37,9 +37,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       suppressHydrationWarning
-      className={cn("min-h-full", "antialiased", inter.variable, geist.variable, geistMono.variable, "font-sans")}
+      className={cn("min-h-full", "antialiased", hanken.variable, geistMono.variable, "font-sans")}
     >
-      <body className="min-h-full flex flex-col"><ThemeProvider attribute="class" defaultTheme="system" enableSystem storage="local" disableTransitionOnChange>{children}<Toaster /></ThemeProvider></body>
+      <body className="min-h-full flex flex-col"><InlineScript html={paletteScript} /><ThemeProvider attribute="class" defaultTheme="system" enableSystem storage="local" disableTransitionOnChange>{children}<Toaster /></ThemeProvider></body>
     </html>
   );
 }

@@ -40,17 +40,17 @@ export default async function ThreadPage({
     <ConsoleLayout
       fullWidth
       breadcrumb={
-        <Breadcrumb>
-          <BreadcrumbList>
-            <BreadcrumbItem>
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="flex-nowrap whitespace-nowrap">
+            <BreadcrumbItem className="max-sm:hidden">
               <BreadcrumbLink render={<Link href="/threads" />}>
                 Threads
               </BreadcrumbLink>
             </BreadcrumbItem>
             {data.thread.agentName && (
               <>
-                <BreadcrumbSeparator />
-                <BreadcrumbItem className="min-w-0">
+                <BreadcrumbSeparator className="max-sm:hidden" />
+                <BreadcrumbItem className="min-w-0 max-sm:hidden">
                   <BreadcrumbLink
                     className="truncate"
                     render={
@@ -68,7 +68,7 @@ export default async function ThreadPage({
                 </BreadcrumbItem>
               </>
             )}
-            <BreadcrumbSeparator />
+            <BreadcrumbSeparator className="max-sm:hidden" />
             <BreadcrumbItem className="min-w-0">
               <BreadcrumbPage className="truncate">
                 {data.thread.title?.trim() || "Untitled thread"}

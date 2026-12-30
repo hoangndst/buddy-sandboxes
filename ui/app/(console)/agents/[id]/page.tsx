@@ -84,7 +84,7 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
     <header className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex items-center gap-2"><HarnessIcon id={agent.harnessId}/><span className="text-sm text-muted-foreground">{harnessNames[agent.harnessId] || agent.harnessId}</span><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></div>
-        <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{agent.name}</h1>
+        <h1 className="wrap-anywhere text-page-title">{agent.name}</h1>
         <DetailMeta
           items={[
             { icon: Hash, label: "Agent", value: agent.id, valueClassName: "wrap-anywhere" },
@@ -98,7 +98,6 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
         {canEdit && <Button nativeButton={false} render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`}/>}><PencilSimpleIcon data-icon="inline-start" aria-hidden="true"/>Edit</Button>}
       </div>
     </header>
-    <Separator />
     <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
       <section className="flex min-w-0 flex-col gap-6" aria-label="Agent instructions">
         <AgentAccessTabs agentId={agent.id} canManage={canManageNamespace(currentIdentity)} overview={<>
@@ -109,7 +108,7 @@ export default async function AgentDetailPage({ params }: { params: Promise<{ id
         <AgentSchedules agentId={agent.id} />
         </>} />
       </section>
-      <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4" aria-label="Agent configuration">
+      <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-18" aria-label="Agent configuration">
         <Card>
           <CardHeader><CardTitle>Details</CardTitle></CardHeader>
           <CardContent className="flex flex-col gap-4">

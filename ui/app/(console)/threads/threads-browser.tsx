@@ -327,8 +327,7 @@ export function ThreadsBrowser({
           </div>
         </div>
 
-        <Separator className="hidden md:block" />
-        <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
+                <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-y-auto md:p-2">
           {agents.map((agent) => {
             const active = displayedAgentId === agent.id;
             const count = agent.id === selectedAgentId ? total : countsByAgent.get(agent.id);
@@ -341,7 +340,7 @@ export function ThreadsBrowser({
                 title={collapsed ? agent.name : undefined}
                 aria-current={active ? "true" : undefined}
                 onClick={() => selectAgent(agent.id)}
-                className={cn("shrink-0 justify-start text-left", collapsed && "md:justify-center")}
+                className={cn("shrink-0 justify-start gap-2.5 text-left text-sm md:h-10", active && "bg-accent", collapsed && "md:justify-center")}
               >
                 <span className="flex size-5 shrink-0 items-center justify-center">
                   <HarnessIcon id={agent.harnessId} />
@@ -364,21 +363,20 @@ export function ThreadsBrowser({
         </nav>
       </aside>
       <Separator className="md:hidden" />
-      <Separator orientation="vertical" className="hidden md:block" />
-
+      
       {/* Main threads pane */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <header className="flex min-h-12 shrink-0 flex-col items-stretch gap-2 px-4 py-2 lg:h-12 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-3 lg:py-0">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pt-2 md:ml-3 md:rounded-xl md:border md:bg-card md:shadow-xs">
+        <header className="flex min-h-12 shrink-0 flex-col items-stretch gap-2 px-4 py-2 lg:h-16 lg:flex-row lg:flex-nowrap lg:items-center lg:gap-3 lg:py-0">
           {displayedAgent ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex size-5 shrink-0 items-center justify-center">
                 <HarnessIcon id={displayedAgent.harnessId} />
               </span>
               <div className="min-w-0">
-                <h1 className="wrap-anywhere text-sm font-medium leading-tight" title={displayedAgent.name}>
+                <h1 className="wrap-anywhere text-base font-semibold leading-tight" title={displayedAgent.name}>
                   {displayedAgent.name}
                 </h1>
-                <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-none text-muted-foreground">
+                <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                   <span>{harnessNames[displayedAgent.harnessId] || displayedAgent.harnessId}</span>
                   {displayedAgent.modelName && (
                     <span className="font-mono text-muted-foreground/80">
@@ -408,7 +406,6 @@ export function ThreadsBrowser({
             />
           </div>
         </header>
-        <Separator />
 
         <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
           <InputGroup className="w-full sm:max-w-xs">
@@ -429,14 +426,14 @@ export function ThreadsBrowser({
               setFilter((v as "all" | "active" | "archived") || "active")
             }
           >
-            <TabsList className="h-8">
-              <TabsTrigger value="active" className="text-xs">
+            <TabsList>
+              <TabsTrigger value="active">
                 Active
               </TabsTrigger>
-              <TabsTrigger value="archived" className="text-xs">
+              <TabsTrigger value="archived">
                 Archived
               </TabsTrigger>
-              <TabsTrigger value="all" className="text-xs">
+              <TabsTrigger value="all">
                 All
               </TabsTrigger>
             </TabsList>

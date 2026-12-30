@@ -264,7 +264,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           {visibleTokens.map((token) => {
             const canRevoke = token.kind === "session" || token.kind === "cli";
             return (
-              <div key={token.id} className="flex flex-col gap-2 border p-3">
+              <div key={token.id} className="flex flex-col gap-2 rounded-xl border bg-card p-4">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant="outline">{token.kind}</Badge>
                   {token.current && <Badge variant="secondary">Current</Badge>}
@@ -287,7 +287,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
             );
           })}
         </div>
-        <div className="hidden min-w-0 overflow-x-auto border md:block">
+        <div className="hidden min-w-0 overflow-x-auto rounded-xl border bg-card md:block">
           <Table className="table-fixed">
             <TableHeader>
               <TableRow>
@@ -295,7 +295,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                 <TableHead className="w-24 whitespace-nowrap">Created</TableHead>
                 <TableHead className="hidden w-24 whitespace-nowrap lg:table-cell">Last used</TableHead>
                 <TableHead className="hidden w-24 whitespace-nowrap xl:table-cell">Expires</TableHead>
-                <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                <TableHead className="w-16 text-right"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

@@ -86,7 +86,7 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
           <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
           <InputGroupInput type="search" aria-label="Search scopes" placeholder="Search scopes" value={query} onChange={(event) => setQuery(event.target.value)} />
         </InputGroup>
-        <ul className="flex max-h-64 min-h-0 flex-col divide-y overflow-y-auto border" aria-label="OAuth scopes">
+        <ul className="flex max-h-64 min-h-0 flex-col divide-y overflow-y-auto rounded-lg border bg-card" aria-label="OAuth scopes">
           {visible.map((item) => <li key={item} className="px-2 py-1.5 font-mono wrap-anywhere">{item}</li>)}
           {visible.length === 0 && <li className="px-2 py-1.5 text-muted-foreground">No matching scopes</li>}
         </ul>

@@ -71,7 +71,7 @@ export function DeviceApproval({ initialCode = "" }: { initialCode?: string }) {
   return <div className={cn("mx-auto grid w-full gap-8", reviewing ? "max-w-4xl" : "max-w-2xl")}>
     <header className="grid justify-items-center gap-3 text-center">
       <p className="text-sm font-medium text-muted-foreground">Buddy CLI</p>
-      <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Connect your terminal</h1>
+      <h1 className="text-page-title">Connect your terminal</h1>
       <p className="max-w-prose text-muted-foreground text-pretty">Enter the one-time code from <span className="font-mono text-foreground">buddy-sbx</span>, then review what this device is requesting.</p>
     </header>
     <Card className="w-full">
