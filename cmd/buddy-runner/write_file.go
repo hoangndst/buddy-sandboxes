@@ -26,6 +26,27 @@ func runWriteFile(args []string) error {
 	}
 	targetPath := fs.Arg(0)
 
+	modeVal, err := strconv.ParseUint(*modeStr, 8, 32)
+	if err != nil {
+		return fmt.Errorf("invalid mode %q: %w", *modeStr, err)
+	}
+	perm := os.FileMode(modeVal)
+
+	var data []byte
+	if *content != "" {
+		data = []byte(*content)
+	} else {
+		stdinData, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		data = stdinData
+	}
+
+	return writeFileSafe(targetPath, data, perm)
+}
+
+func writeFileSafe(targetPath string, data []byte, perm os.FileMode) error {
 	cleanTarget := filepath.Clean(targetPath)
 	rel, err := filepath.Rel(allowedWritePrefix, cleanTarget)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -48,24 +69,7 @@ func runWriteFile(args []string) error {
 		}
 	}
 
-	modeVal, err := strconv.ParseUint(*modeStr, 8, 32)
-	if err != nil {
-		return fmt.Errorf("invalid mode %q: %w", *modeStr, err)
-	}
-	perm := os.FileMode(modeVal)
-
-	var data []byte
-	if *content != "" {
-		data = []byte(*content)
-	} else {
-		stdinData, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return fmt.Errorf("read stdin: %w", err)
-		}
-		data = stdinData
-	}
-
-	if err := os.MkdirAll(filepath.Dir(cleanTarget), 0700); err != nil {
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return fmt.Errorf("create parent directory: %w", err)
 	}
 
@@ -77,6 +81,5 @@ func runWriteFile(args []string) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("rename to target: %w", err)
 	}
-
 	return nil
 }

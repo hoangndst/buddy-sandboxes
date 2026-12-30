@@ -161,6 +161,8 @@ Commands:
 }
 
 func runWait() {
+	shutdown := startControlServerFromEnv()
+	defer shutdown()
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
