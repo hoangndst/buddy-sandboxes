@@ -4,18 +4,37 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
-	maxAgentMemoryKeyBytes     = 128
-	maxAgentMemoryContentBytes = 4096
-	maxAgentMemoriesPerUpsert  = 20
-	defaultAgentMemoryLimit    = 50
+	// MaxAgentMemoryKeyBytes is the maximum byte length for a memory key.
+	MaxAgentMemoryKeyBytes = 128
+	// MaxAgentMemoryPinnedBytes is the maximum byte length for a single pinned memory entry.
+	MaxAgentMemoryPinnedBytes = 2048
+	// MaxAgentMemoryTopicBytes is the maximum byte length for a single topic (unpinned) memory entry.
+	MaxAgentMemoryTopicBytes = 16384
+	// MaxAgentMemoryTotalPinnedBytes is the maximum combined content bytes across pinned memories per scope.
+	MaxAgentMemoryTotalPinnedBytes = 4096
+	// MaxAgentMemorySummaryRunes is the maximum rune count for a single-line memory summary.
+	MaxAgentMemorySummaryRunes = 160
+	// MaxAgentMemoriesPerScope is the maximum number of memories stored per (agent, namespace, workspace).
+	MaxAgentMemoriesPerScope = 100
+	// DefaultAgentMemoryIndexLimit is the maximum number of memories returned by ListAgentMemories.
+	DefaultAgentMemoryIndexLimit = 200
+
+	maxAgentMemoriesPerUpsert = 20
 )
+
+var agentMemoryWriteKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,127}$`)
 
 // AgentMemory represents a persisted memory entry scoped to an agent, tenant namespace, and optional workspace.
 type AgentMemory struct {
@@ -25,6 +44,8 @@ type AgentMemory struct {
 	WorkspaceName     string    `json:"workspaceName,omitempty"`
 	Key               string    `json:"key"`
 	Content           string    `json:"content"`
+	Summary           string    `json:"summary,omitempty"`
+	Pinned            bool      `json:"pinned"`
 	SourceTaskID      string    `json:"sourceTaskId,omitempty"`
 	SourceExecutionID string    `json:"sourceExecutionId,omitempty"`
 	CreatedAt         time.Time `json:"createdAt"`
@@ -35,10 +56,100 @@ type AgentMemory struct {
 type AgentMemoryInput struct {
 	Key     string
 	Content string
+	Summary string
+	Pinned  *bool
+}
+
+// ValidateAgentMemoryWriteKey enforces slug-safe keys for new memory writes.
+func ValidateAgentMemoryWriteKey(key string) error {
+	trimmed := strings.TrimSpace(key)
+	if !agentMemoryWriteKeyPattern.MatchString(trimmed) {
+		return fmt.Errorf("%w: memory key must match ^[a-z0-9][a-z0-9_-]{0,127}$", ErrInvalidInput)
+	}
+	return nil
+}
+
+// ValidateAgentMemoryLookupKey permits legacy keys for reads/deletes while blocking traversal and control chars.
+func ValidateAgentMemoryLookupKey(key string) error {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" || len(trimmed) > MaxAgentMemoryKeyBytes {
+		return fmt.Errorf("%w: invalid memory key length", ErrInvalidInput)
+	}
+	if !utf8.ValidString(trimmed) || strings.ContainsAny(trimmed, `/\`) || strings.Contains(trimmed, "..") {
+		return fmt.Errorf("%w: invalid memory key", ErrInvalidInput)
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: memory key must not contain control characters", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+// SanitizeAgentMemorySummary collapses control chars into spaces, escapes angle brackets,
+// and trims to MaxAgentMemorySummaryRunes.
+func SanitizeAgentMemorySummary(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastSpace := false
+	for _, r := range raw {
+		if r == '\n' || r == '\r' || r == '\t' || unicode.IsControl(r) {
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		switch r {
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		default:
+			b.WriteRune(r)
+		}
+		lastSpace = r == ' '
+	}
+	out := strings.TrimSpace(b.String())
+	runes := []rune(out)
+	if len(runes) > MaxAgentMemorySummaryRunes {
+		out = strings.TrimSpace(string(runes[:MaxAgentMemorySummaryRunes]))
+	}
+	return out
+}
+
+// DeriveAgentMemorySummary builds a sanitized 1-line summary from the first non-empty line of content.
+func DeriveAgentMemorySummary(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		clean := strings.TrimLeft(strings.TrimSpace(line), "#-* ")
+		if clean != "" {
+			return SanitizeAgentMemorySummary(clean)
+		}
+	}
+	return ""
+}
+
+func validateAgentMemoryContent(content string, pinned bool) (string, error) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: memory content is required", ErrInvalidInput)
+	}
+	if !utf8.ValidString(trimmed) {
+		return "", fmt.Errorf("%w: memory content must be valid UTF-8", ErrInvalidInput)
+	}
+	maxBytes := MaxAgentMemoryTopicBytes
+	if pinned {
+		maxBytes = MaxAgentMemoryPinnedBytes
+	}
+	if len(trimmed) > maxBytes {
+		return "", fmt.Errorf("%w: memory content exceeds %d bytes", ErrInvalidInput, maxBytes)
+	}
+	return trimmed, nil
 }
 
 // ListAgentMemories returns persisted memories for an agent within a tenant namespace.
-// When workspaceName is set, both namespace-global (workspace_name = ”) and workspace-scoped memories are returned.
+// Pinned entries are ordered first so unpinned topic notes never evict them; ordering is
+// deterministic by (pinned DESC, scope precedence, memory_key ASC).
 func (p *Postgres) ListAgentMemories(ctx context.Context, agentID, namespace, workspaceName string, limit int) ([]AgentMemory, error) {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
@@ -46,8 +157,8 @@ func (p *Postgres) ListAgentMemories(ctx context.Context, agentID, namespace, wo
 	}
 	ns := normalizeMemoryNamespace(namespace)
 	ws := strings.TrimSpace(workspaceName)
-	if limit <= 0 || limit > defaultAgentMemoryLimit {
-		limit = defaultAgentMemoryLimit
+	if limit <= 0 || limit > DefaultAgentMemoryIndexLimit {
+		limit = DefaultAgentMemoryIndexLimit
 	}
 
 	var query string
@@ -55,49 +166,67 @@ func (p *Postgres) ListAgentMemories(ctx context.Context, agentID, namespace, wo
 	if ws != "" {
 		query = `
 			SELECT id, agent_id, namespace, workspace_name, memory_key, content,
+			       COALESCE(summary, ''), pinned,
 			       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
 			       created_at, updated_at
 			FROM agent_memories
 			WHERE agent_id = $1 AND namespace = $2 AND (workspace_name = $3 OR workspace_name = '')
-			ORDER BY updated_at DESC, memory_key ASC
+			ORDER BY pinned DESC, (workspace_name <> '') DESC, memory_key ASC
 			LIMIT $4`
 		args = []any{agentID, ns, ws, limit}
 	} else {
 		query = `
 			SELECT id, agent_id, namespace, workspace_name, memory_key, content,
+			       COALESCE(summary, ''), pinned,
 			       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
 			       created_at, updated_at
 			FROM agent_memories
 			WHERE agent_id = $1 AND namespace = $2 AND workspace_name = ''
-			ORDER BY updated_at DESC, memory_key ASC
+			ORDER BY pinned DESC, memory_key ASC
 			LIMIT $3`
 		args = []any{agentID, ns, limit}
 	}
 
-	rows, err := p.Pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list agent memories: %w", err)
-	}
-	defer rows.Close()
-
-	var out []AgentMemory
-	for rows.Next() {
-		var m AgentMemory
-		if err := rows.Scan(
-			&m.ID, &m.AgentID, &m.Namespace, &m.WorkspaceName, &m.Key, &m.Content,
-			&m.SourceTaskID, &m.SourceExecutionID, &m.CreatedAt, &m.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan agent memory: %w", err)
-		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent memories: %w", err)
-	}
-	return out, nil
+	return p.queryAgentMemories(ctx, query, args...)
 }
 
-// UpsertAgentMemories validates and upserts proposed memories for an agent, tenant namespace, and optional workspace.
+// GetAgentMemory fetches a single memory entry for (agentID, namespace, workspaceName, key).
+func (p *Postgres) GetAgentMemory(ctx context.Context, agentID, namespace, workspaceName, key string) (*AgentMemory, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil, ErrNotFound
+	}
+	key = strings.TrimSpace(key)
+	if err := ValidateAgentMemoryLookupKey(key); err != nil {
+		return nil, err
+	}
+	ns := normalizeMemoryNamespace(namespace)
+	ws := strings.TrimSpace(workspaceName)
+
+	var m AgentMemory
+	err := p.Pool.QueryRow(ctx, `
+		SELECT id, agent_id, namespace, workspace_name, memory_key, content,
+		       COALESCE(summary, ''), pinned,
+		       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
+		       created_at, updated_at
+		FROM agent_memories
+		WHERE agent_id = $1 AND namespace = $2 AND workspace_name = $3 AND memory_key = $4`,
+		agentID, ns, ws, key,
+	).Scan(
+		&m.ID, &m.AgentID, &m.Namespace, &m.WorkspaceName, &m.Key, &m.Content,
+		&m.Summary, &m.Pinned, &m.SourceTaskID, &m.SourceExecutionID, &m.CreatedAt, &m.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get agent memory %q: %w", key, err)
+	}
+	return &m, nil
+}
+
+// UpsertAgentMemories validates and upserts unpinned proposed memories from harness results.
+// Never creates pinned entries and never overwrites an existing pinned memory.
 func (p *Postgres) UpsertAgentMemories(ctx context.Context, agentID, namespace, workspaceName, taskID, execID string, memories []AgentMemoryInput) error {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" || len(memories) == 0 {
@@ -111,25 +240,24 @@ func (p *Postgres) UpsertAgentMemories(ctx context.Context, agentID, namespace, 
 		if count >= maxAgentMemoriesPerUpsert {
 			break
 		}
-		key := truncateUTF8Bytes(strings.TrimSpace(m.Key), maxAgentMemoryKeyBytes)
-		content := truncateUTF8Bytes(strings.TrimSpace(m.Content), maxAgentMemoryContentBytes)
-		if key == "" || content == "" {
+		key := strings.TrimSpace(m.Key)
+		if err := ValidateAgentMemoryWriteKey(key); err != nil {
 			continue
 		}
-
-		id := newMemoryID()
-		_, err := p.Pool.Exec(ctx, `
-			INSERT INTO agent_memories (id, agent_id, namespace, workspace_name, memory_key, content, source_task_id, source_execution_id)
-			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''))
-			ON CONFLICT (agent_id, namespace, workspace_name, memory_key) DO UPDATE SET
-				content = EXCLUDED.content,
-				source_task_id = EXCLUDED.source_task_id,
-				source_execution_id = EXCLUDED.source_execution_id,
-				updated_at = now()`,
-			id, agentID, ns, ws, key, content, taskID, execID,
-		)
+		content, err := validateAgentMemoryContent(m.Content, false)
 		if err != nil {
-			return fmt.Errorf("upsert agent memory %q: %w", key, err)
+			continue
+		}
+		summary := SanitizeAgentMemorySummary(m.Summary)
+		if summary == "" {
+			summary = DeriveAgentMemorySummary(content)
+		}
+		_, err = p.upsertAgentMemoryTx(ctx, agentID, ns, ws, key, content, summary, taskID, execID, false, false)
+		if err != nil {
+			if errors.Is(err, ErrInvalidInput) {
+				continue
+			}
+			return err
 		}
 		count++
 	}
@@ -137,113 +265,200 @@ func (p *Postgres) UpsertAgentMemories(ctx context.Context, agentID, namespace, 
 }
 
 // ListAgentMemoriesForAPI returns memories for an agent in a namespace.
-// If workspaceName is non-empty, only that workspace's memories are returned; if empty and globalOnly is false, all memories in the namespace are returned.
 func (p *Postgres) ListAgentMemoriesForAPI(ctx context.Context, agentID, namespace, workspaceName string, globalOnly bool, limit int) ([]AgentMemory, error) {
+	return p.ListAgentMemoriesForAPIWithFilter(ctx, agentID, namespace, workspaceName, globalOnly, nil, limit)
+}
+
+// ListAgentMemoriesForAPIWithFilter returns memories for an agent with an optional pinned filter.
+func (p *Postgres) ListAgentMemoriesForAPIWithFilter(ctx context.Context, agentID, namespace, workspaceName string, globalOnly bool, pinnedFilter *bool, limit int) ([]AgentMemory, error) {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
 		return nil, nil
 	}
 	ns := normalizeMemoryNamespace(namespace)
 	ws := strings.TrimSpace(workspaceName)
-	if limit <= 0 || limit > 200 {
-		limit = 200
+	if limit <= 0 || limit > DefaultAgentMemoryIndexLimit {
+		limit = DefaultAgentMemoryIndexLimit
 	}
 
-	var query string
-	var args []any
+	var conds []string
+	args := []any{agentID, ns}
+	conds = append(conds, "agent_id = $1", "namespace = $2")
 	switch {
 	case ws != "":
-		query = `
-			SELECT id, agent_id, namespace, workspace_name, memory_key, content,
-			       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
-			       created_at, updated_at
-			FROM agent_memories
-			WHERE agent_id = $1 AND namespace = $2 AND workspace_name = $3
-			ORDER BY updated_at DESC, memory_key ASC
-			LIMIT $4`
-		args = []any{agentID, ns, ws, limit}
+		args = append(args, ws)
+		conds = append(conds, fmt.Sprintf("workspace_name = $%d", len(args)))
 	case globalOnly:
-		query = `
-			SELECT id, agent_id, namespace, workspace_name, memory_key, content,
-			       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
-			       created_at, updated_at
-			FROM agent_memories
-			WHERE agent_id = $1 AND namespace = $2 AND workspace_name = ''
-			ORDER BY updated_at DESC, memory_key ASC
-			LIMIT $3`
-		args = []any{agentID, ns, limit}
-	default:
-		query = `
-			SELECT id, agent_id, namespace, workspace_name, memory_key, content,
-			       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
-			       created_at, updated_at
-			FROM agent_memories
-			WHERE agent_id = $1 AND namespace = $2
-			ORDER BY workspace_name ASC, updated_at DESC, memory_key ASC
-			LIMIT $3`
-		args = []any{agentID, ns, limit}
+		conds = append(conds, "workspace_name = ''")
+	}
+	if pinnedFilter != nil {
+		args = append(args, *pinnedFilter)
+		conds = append(conds, fmt.Sprintf("pinned = $%d", len(args)))
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`
+		SELECT id, agent_id, namespace, workspace_name, memory_key, content,
+		       COALESCE(summary, ''), pinned,
+		       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
+		       created_at, updated_at
+		FROM agent_memories
+		WHERE %s
+		ORDER BY pinned DESC, workspace_name ASC, memory_key ASC
+		LIMIT $%d`, strings.Join(conds, " AND "), len(args))
+
+	return p.queryAgentMemories(ctx, query, args...)
+}
+
+// ListAgentMemoriesForScopeWithFilter returns memories for an agent in a namespace
+// scoped to global entries and optionally a single workspace (workspace_name = ” OR workspace_name = $ws).
+func (p *Postgres) ListAgentMemoriesForScopeWithFilter(ctx context.Context, agentID, namespace, workspaceName string, pinnedFilter *bool, limit int) ([]AgentMemory, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil, nil
+	}
+	ns := normalizeMemoryNamespace(namespace)
+	ws := strings.TrimSpace(workspaceName)
+	if limit <= 0 || limit > DefaultAgentMemoryIndexLimit {
+		limit = DefaultAgentMemoryIndexLimit
 	}
 
-	rows, err := p.Pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list agent memories: %w", err)
+	var conds []string
+	args := []any{agentID, ns}
+	conds = append(conds, "agent_id = $1", "namespace = $2")
+	if ws != "" {
+		args = append(args, ws)
+		conds = append(conds, fmt.Sprintf("(workspace_name = '' OR workspace_name = $%d)", len(args)))
+	} else {
+		conds = append(conds, "workspace_name = ''")
 	}
-	defer rows.Close()
+	if pinnedFilter != nil {
+		args = append(args, *pinnedFilter)
+		conds = append(conds, fmt.Sprintf("pinned = $%d", len(args)))
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`
+		SELECT id, agent_id, namespace, workspace_name, memory_key, content,
+		       COALESCE(summary, ''), pinned,
+		       COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
+		       created_at, updated_at
+		FROM agent_memories
+		WHERE %s
+		ORDER BY pinned DESC, workspace_name ASC, memory_key ASC
+		LIMIT $%d`, strings.Join(conds, " AND "), len(args))
 
-	var out []AgentMemory
-	for rows.Next() {
-		var m AgentMemory
-		if err := rows.Scan(
-			&m.ID, &m.AgentID, &m.Namespace, &m.WorkspaceName, &m.Key, &m.Content,
-			&m.SourceTaskID, &m.SourceExecutionID, &m.CreatedAt, &m.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan agent memory: %w", err)
-		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent memories: %w", err)
-	}
-	return out, nil
+	return p.queryAgentMemories(ctx, query, args...)
+}
+
+func agentMemoryLockKey(agentID, ns, ws string) string {
+	return fmt.Sprintf("%d:%s|%d:%s|%d:%s", len(agentID), agentID, len(ns), ns, len(ws), ws)
 }
 
 // PutAgentMemory validates and upserts a single memory entry for an agent in a namespace.
+// Keeps existing REST behavior defaulting to pinned=true when callers use this helper.
 func (p *Postgres) PutAgentMemory(ctx context.Context, agentID, namespace, workspaceName, key, content string) (*AgentMemory, error) {
+	return p.PutAgentMemoryWithMeta(ctx, agentID, namespace, workspaceName, key, content, "", "", "", true)
+}
+
+// PutAgentMemoryWithMeta validates and upserts a single memory entry with explicit summary,
+// pinned flag, and optional source task/execution metadata under a scope-level advisory lock.
+func (p *Postgres) PutAgentMemoryWithMeta(
+	ctx context.Context,
+	agentID, namespace, workspaceName, key, content, summary, sourceTaskID, sourceExecID string,
+	pinned bool,
+) (*AgentMemory, error) {
 	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil, fmt.Errorf("%w: agentId is required", ErrInvalidInput)
+	}
+	key = strings.TrimSpace(key)
+	if err := ValidateAgentMemoryWriteKey(key); err != nil {
+		return nil, err
+	}
+	cleanContent, err := validateAgentMemoryContent(content, pinned)
+	if err != nil {
+		return nil, err
+	}
+	cleanSummary := SanitizeAgentMemorySummary(summary)
+	if cleanSummary == "" {
+		cleanSummary = DeriveAgentMemorySummary(cleanContent)
+	}
 	ns := normalizeMemoryNamespace(namespace)
 	ws := strings.TrimSpace(workspaceName)
-	key = strings.TrimSpace(key)
-	content = strings.TrimSpace(content)
-	if agentID == "" || key == "" || content == "" {
-		return nil, fmt.Errorf("agentId, key, and content are required")
+	return p.upsertAgentMemoryTx(ctx, agentID, ns, ws, key, cleanContent, cleanSummary, sourceTaskID, sourceExecID, pinned, true)
+}
+
+func (p *Postgres) upsertAgentMemoryTx(
+	ctx context.Context,
+	agentID, ns, ws, key, content, summary, taskID, execID string,
+	pinned, allowOverwritePinned bool,
+) (*AgentMemory, error) {
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin agent memory tx: %w", err)
 	}
-	if len(key) > maxAgentMemoryKeyBytes || strings.Contains(key, "/") || strings.Contains(key, "..") {
-		return nil, fmt.Errorf("invalid memory key (max %d bytes, no '/' or '..')", maxAgentMemoryKeyBytes)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	lockKey := agentMemoryLockKey(agentID, ns, ws)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
+		return nil, fmt.Errorf("lock agent memory scope: %w", err)
 	}
-	if len(content) > maxAgentMemoryContentBytes {
-		return nil, fmt.Errorf("memory content exceeds %d bytes", maxAgentMemoryContentBytes)
+
+	var (
+		totalCount     int
+		pinnedBytes    int
+		exists         bool
+		existingPinned bool
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE memory_key <> $4),
+			COALESCE(SUM(octet_length(content)) FILTER (WHERE pinned = true AND memory_key <> $4), 0),
+			COALESCE(BOOL_OR(memory_key = $4), false),
+			COALESCE(BOOL_OR(pinned) FILTER (WHERE memory_key = $4), false)
+		FROM agent_memories
+		WHERE agent_id = $1 AND namespace = $2 AND workspace_name = $3`,
+		agentID, ns, ws, key,
+	).Scan(&totalCount, &pinnedBytes, &exists, &existingPinned); err != nil {
+		return nil, fmt.Errorf("check agent memory limits: %w", err)
+	}
+	if exists && existingPinned && !allowOverwritePinned {
+		return nil, fmt.Errorf("%w: refusing to overwrite pinned memory %q", ErrInvalidInput, key)
+	}
+	if totalCount >= MaxAgentMemoriesPerScope {
+		return nil, fmt.Errorf("%w: memory limit exceeded (%d per scope)", ErrInvalidInput, MaxAgentMemoriesPerScope)
+	}
+	if pinned && pinnedBytes+len(content) > MaxAgentMemoryTotalPinnedBytes {
+		return nil, fmt.Errorf("%w: pinned memory budget exceeded (%d bytes max per scope)", ErrInvalidInput, MaxAgentMemoryTotalPinnedBytes)
 	}
 
 	id := newMemoryID()
 	var m AgentMemory
-	err := p.Pool.QueryRow(ctx, `
-		INSERT INTO agent_memories (id, agent_id, namespace, workspace_name, memory_key, content)
-		VALUES ($1, $2, $3, $4, $5, $6)
+	err = tx.QueryRow(ctx, `
+		INSERT INTO agent_memories (
+			id, agent_id, namespace, workspace_name, memory_key, content,
+			summary, pinned, source_task_id, source_execution_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), NULLIF($10, ''))
 		ON CONFLICT (agent_id, namespace, workspace_name, memory_key) DO UPDATE SET
 			content = EXCLUDED.content,
-			source_task_id = NULL,
-			source_execution_id = NULL,
+			summary = EXCLUDED.summary,
+			pinned = EXCLUDED.pinned,
+			source_task_id = EXCLUDED.source_task_id,
+			source_execution_id = EXCLUDED.source_execution_id,
 			updated_at = now()
 		RETURNING id, agent_id, namespace, workspace_name, memory_key, content,
+		          COALESCE(summary, ''), pinned,
 		          COALESCE(source_task_id, ''), COALESCE(source_execution_id, ''),
 		          created_at, updated_at`,
-		id, agentID, ns, ws, key, content,
+		id, agentID, ns, ws, key, content, summary, pinned, taskID, execID,
 	).Scan(
 		&m.ID, &m.AgentID, &m.Namespace, &m.WorkspaceName, &m.Key, &m.Content,
-		&m.SourceTaskID, &m.SourceExecutionID, &m.CreatedAt, &m.UpdatedAt,
+		&m.Summary, &m.Pinned, &m.SourceTaskID, &m.SourceExecutionID, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("put agent memory %q: %w", key, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit agent memory tx: %w", err)
 	}
 	return &m, nil
 }
@@ -257,6 +472,9 @@ func (p *Postgres) DeleteAgentMemory(ctx context.Context, agentID, namespace, wo
 	if agentID == "" || key == "" {
 		return ErrNotFound
 	}
+	if err := ValidateAgentMemoryLookupKey(key); err != nil {
+		return err
+	}
 	tag, err := p.Pool.Exec(ctx, `
 		DELETE FROM agent_memories
 		WHERE agent_id = $1 AND namespace = $2 AND workspace_name = $3 AND memory_key = $4`,
@@ -269,6 +487,30 @@ func (p *Postgres) DeleteAgentMemory(ctx context.Context, agentID, namespace, wo
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (p *Postgres) queryAgentMemories(ctx context.Context, query string, args ...any) ([]AgentMemory, error) {
+	rows, err := p.Pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list agent memories: %w", err)
+	}
+	defer rows.Close()
+
+	var out []AgentMemory
+	for rows.Next() {
+		var m AgentMemory
+		if err := rows.Scan(
+			&m.ID, &m.AgentID, &m.Namespace, &m.WorkspaceName, &m.Key, &m.Content,
+			&m.Summary, &m.Pinned, &m.SourceTaskID, &m.SourceExecutionID, &m.CreatedAt, &m.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan agent memory: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agent memories: %w", err)
+	}
+	return out, nil
 }
 
 func normalizeMemoryNamespace(ns string) string {

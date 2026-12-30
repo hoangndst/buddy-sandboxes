@@ -28,6 +28,8 @@ type PlatformMCPCapabilities struct {
 	HasCallTool       bool
 	HasScheduleRead   bool
 	HasScheduleWrite  bool
+	HasMemoriesRead   bool
+	HasMemoriesWrite  bool
 }
 
 type mcpExecEnv struct {
@@ -358,6 +360,84 @@ func init() {
 			},
 			Execute: execDeleteSchedule,
 		},
+		{
+			Name:          toolListMemories,
+			Description:   "List saved long-term memory keys and 1-line summaries for this agent.",
+			Annotations:   mcpToolAnnotations(true, false, true, false),
+			RequiredScope: store.PlatformMCPScopeMemoriesRead,
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.memoryStore != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope":  map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
+					"pinned": map[string]any{"type": "boolean"},
+				},
+				"additionalProperties": false,
+			},
+			Execute: execListMemories,
+		},
+		{
+			Name:          toolGetMemory,
+			Description:   "Read the full content of one saved memory by key.",
+			Annotations:   mcpToolAnnotations(true, false, true, false),
+			RequiredScope: store.PlatformMCPScopeMemoriesRead,
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.memoryStore != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key":   map[string]any{"type": "string"},
+					"scope": map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
+				},
+				"required":             []string{"key"},
+				"additionalProperties": false,
+			},
+			Execute: execGetMemory,
+		},
+		{
+			Name:          toolSaveMemory,
+			Description:   "Save or update a durable preference, fact, or topic note for this agent across threads.",
+			Annotations:   mcpToolAnnotations(false, false, true, false),
+			RequiredScope: store.PlatformMCPScopeMemoriesWrite,
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.memoryStore != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key":     map[string]any{"type": "string", "description": "Slug-safe key matching ^[a-z0-9][a-z0-9_-]{0,127}$"},
+					"content": map[string]any{"type": "string", "description": "Durable memory content (max 2 KiB if pinned, 16 KiB otherwise)"},
+					"summary": map[string]any{"type": "string", "description": "Optional 1-line index summary stating what the note covers and when to read it (max 160 chars)"},
+					"pinned":  map[string]any{"type": "boolean", "description": "Always include full content in system prompt (default false)"},
+					"scope":   map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
+				},
+				"required":             []string{"key", "content"},
+				"additionalProperties": false,
+			},
+			Execute: execSaveMemory,
+		},
+		{
+			Name:          toolDeleteMemory,
+			Description:   "Delete a saved memory for this agent by key.",
+			Annotations:   mcpToolAnnotations(false, true, true, false),
+			RequiredScope: store.PlatformMCPScopeMemoriesWrite,
+			Available: func(h *PlatformMCPHandler, env *mcpExecEnv) bool {
+				return h.memoryStore != nil && env != nil && env.capRow != nil && strings.TrimSpace(env.capRow.AgentID) != ""
+			},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key":   map[string]any{"type": "string"},
+					"scope": map[string]any{"type": "string", "enum": []string{memoryScopeGlobal, memoryScopeWS}},
+				},
+				"required":             []string{"key"},
+				"additionalProperties": false,
+			},
+			Execute: execDeleteMemory,
+		},
 	}
 }
 
@@ -389,6 +469,10 @@ func (h *PlatformMCPHandler) activeCapabilities(capRow *store.PlatformMCPCapabil
 			caps.HasScheduleRead = true
 		case "create_schedule":
 			caps.HasScheduleWrite = true
+		case toolListMemories:
+			caps.HasMemoriesRead = true
+		case toolSaveMemory:
+			caps.HasMemoriesWrite = true
 		}
 	}
 	return caps

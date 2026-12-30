@@ -2,8 +2,11 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPlatformMCPMigrationSchemaAndGrants(t *testing.T) {
@@ -76,5 +79,85 @@ func TestPlatformMCPCapabilityHasScope(t *testing.T) {
 	var nilCap *PlatformMCPCapability
 	if nilCap.HasScope(PlatformMCPScopeConnectorsRead) {
 		t.Error("nil capability must return false")
+	}
+}
+
+func TestPlatformMCPCapabilityColumnsMatchAliased(t *testing.T) {
+	plain := strings.Split(platformMCPCapabilityColumns, ", ")
+	aliased := strings.Split(platformMCPCapabilityColumnsAliased, ", ")
+	if len(plain) != len(aliased) {
+		t.Fatalf("column count mismatch: plain=%d aliased=%d", len(plain), len(aliased))
+	}
+	for i := range plain {
+		if aliased[i] != "c."+plain[i] {
+			t.Fatalf("column %d mismatch: got %q, want %q", i, aliased[i], "c."+plain[i])
+		}
+	}
+}
+
+func TestPlatformMCPCapabilityIssueActivateVerifyPostgres(t *testing.T) {
+	dsn := os.Getenv("BUDDY_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("BUDDY_TEST_POSTGRES_DSN not set")
+	}
+
+	ctx := context.Background()
+	db, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer db.Close()
+
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	userID := "usr-pmcp-verify-test"
+	ns := "pmcp-verify-ns"
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO namespace_registry (name)
+		VALUES ($1)
+		ON CONFLICT (name) DO NOTHING`, ns); err != nil {
+		t.Fatalf("seed namespace: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO users (id, display_name, email, role, disabled)
+		VALUES ($1, $1, $1 || '@example.com', 'admin', false)
+		ON CONFLICT (id) DO NOTHING`, userID); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	rawToken, issued, err := db.IssuePlatformMCPCapability(ctx, IssuePlatformMCPCapabilityInput{
+		Namespace:          ns,
+		UserID:             userID,
+		ExecutionID:        "exec-pmcp-verify-test",
+		TaskID:             "task-pmcp-verify-test",
+		AgentID:            "agent-pmcp-verify-test",
+		WorkspaceName:      "ws-verify",
+		SandboxName:        "sbx-pmcp-verify-test",
+		CreationID:         "cid-pmcp-verify-test",
+		Scopes:             []string{PlatformMCPScopeMemoriesRead, PlatformMCPScopeMemoriesWrite},
+		MaxMemoryMutations: 25,
+		ExpiresAt:          time.Now().Add(10 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("IssuePlatformMCPCapability: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool.Exec(context.Background(), `DELETE FROM platform_mcp_capabilities WHERE id = $1`, issued.ID)
+		_, _ = db.Pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+		_, _ = db.Pool.Exec(context.Background(), `DELETE FROM namespace_registry WHERE name = $1`, ns)
+	})
+
+	if err := db.ActivatePlatformMCPCapability(ctx, issued.TokenHash, "uid-pmcp-verify-test"); err != nil {
+		t.Fatalf("ActivatePlatformMCPCapability: %v", err)
+	}
+
+	verified, err := db.VerifyPlatformMCPCapability(ctx, rawToken)
+	if err != nil {
+		t.Fatalf("VerifyPlatformMCPCapability: %v", err)
+	}
+	if verified.WorkspaceName != "ws-verify" || verified.MaxMemoryMutations != 25 || verified.MemoryMutationCount != 0 {
+		t.Fatalf("unexpected memory fields on verified cap: %+v", verified)
 	}
 }
