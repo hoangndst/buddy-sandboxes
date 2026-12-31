@@ -1,5 +1,5 @@
 /* Buddy Sandboxes landing
-   Dark theme and semantic tokens match the console in ui/app/globals.css. */
+   Dark theme, semantic tokens, and Mira radius match the console. */
 
 @font-face {
   font-family: Inter;
@@ -28,7 +28,7 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* Matches the console's .dark tokens in ui/app/globals.css. */
+/* Matches the console's dark Buddy tokens and Mira radius. */
 :root {
   color-scheme: dark;
   --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
@@ -165,7 +165,7 @@ a:hover {
   padding: 0.5rem 0.75rem;
   background: var(--card);
   color: var(--foreground);
-  border-radius: 0;
+  border-radius: var(--radius);
   transform: translateY(-150%);
 }
 
@@ -235,7 +235,7 @@ a:hover {
   justify-content: center;
   min-height: 2.75rem;
   padding: 0.5rem 1rem;
-  border-radius: 0;
+  border-radius: var(--radius);
   border: 1px solid transparent;
   font: inherit;
   font-size: 0.9375rem;
@@ -291,7 +291,7 @@ a:hover {
 
 .term-window {
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--code);
   box-shadow: 0 18px 40px oklch(0.12 0.01 61 / 0.3);
@@ -317,7 +317,7 @@ a:hover {
 .term-toggle {
   appearance: none;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--background);
   color: var(--foreground);
   font: inherit;
@@ -473,7 +473,7 @@ a:hover {
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  border-radius: 0;
+  border-radius: var(--radius);
   scroll-behavior: smooth;
 }
 
@@ -507,7 +507,7 @@ a:hover {
   height: 2.25rem;
   place-items: center;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--foreground);
   font: inherit;
@@ -562,7 +562,7 @@ a:hover {
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--code);
   color: inherit;
   font: inherit;
@@ -592,7 +592,7 @@ a:hover {
   bottom: 0.75rem;
   padding: 0.3rem 0.5rem;
   border: 1px solid rgb(255 255 255 / 16%);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: rgb(20 18 17 / 82%);
   color: #fff;
   font-size: 0.75rem;
@@ -613,7 +613,7 @@ a:hover {
   padding: 0.75rem;
   overflow: visible;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--card);
   color: var(--foreground);
 }
@@ -634,7 +634,7 @@ a:hover {
 .console-lightbox-close {
   padding: 0.45rem 0.7rem;
   border: 1px solid rgb(255 255 255 / 25%);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: rgb(20 18 17 / 88%);
   color: #fff;
   cursor: pointer;
@@ -645,7 +645,7 @@ a:hover {
   width: 100%;
   max-height: calc(96vh - 3rem);
   object-fit: contain;
-  border-radius: 0;
+  border-radius: var(--radius);
 }
 
 .console-lightbox-title {
@@ -733,7 +733,7 @@ a:hover {
 .cell {
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   padding: 1.5rem;
   display: flex;
   flex-direction: column;
@@ -765,7 +765,7 @@ a:hover {
   grid-template-columns: minmax(10rem, 16rem) minmax(0, 1fr);
   gap: 0.5rem 2rem;
   align-items: baseline;
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
 }
 
@@ -776,7 +776,7 @@ a:hover {
   padding: 0.875rem 1rem;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--code);
   color: var(--foreground);
   font-family: var(--font-mono);
@@ -1095,7 +1095,7 @@ a:hover {
   font-weight: 500;
   color: var(--foreground);
   text-decoration: none;
-  border-radius: 0;
+  border-radius: var(--radius);
   transition: color 0.15s var(--ease), background-color 0.15s var(--ease);
 }
 
@@ -1128,7 +1128,7 @@ a:hover {
   font-size: 0.875rem;
   color: var(--muted-foreground);
   text-decoration: none;
-  border-radius: 0;
+  border-radius: var(--radius);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1240,12 +1240,12 @@ a:hover {
   font-size: 0.875em;
   background: var(--code);
   padding: 0.15rem 0.35rem;
-  border-radius: 0;
+  border-radius: var(--radius);
 }
 
 .docs-body pre {
   background: var(--code);
-  border-radius: 0;
+  border-radius: var(--radius);
   padding: 1rem 1.25rem;
   overflow-x: auto;
   margin: 1.5rem 0;
@@ -1255,7 +1255,7 @@ a:hover {
 .docs-body pre code {
   background: transparent;
   padding: 0;
-  border-radius: 0;
+  border-radius: var(--radius);
   font-size: 0.875rem;
   line-height: 1.5;
 }

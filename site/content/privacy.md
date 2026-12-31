@@ -5,7 +5,7 @@ description: "How the hosted Buddy Sandboxes deployment handles information"
 
 # Privacy Policy
 
-Effective date: December 30, 2026
+Effective date: December 31, 2026
 
 This policy explains how the hosted Buddy Sandboxes deployment handles information. It covers the console at bsbx.hoangndst.com, the API at buddy-sbx.hoangndst.com, the command-line tool when used with this deployment, the sandboxes and agents it runs, and the website at buddy.hoangndst.com. Hoang Nguyen operates this deployment.
 
@@ -15,7 +15,7 @@ This policy does not cover copies of Buddy Sandboxes that other people run thems
 
 You can sign in with GitHub or a Buddy access token. When you sign in with GitHub, Buddy reads your GitHub profile and email addresses. When it creates your account, it keeps your GitHub account ID, your GitHub username, and a verified email address. If you link GitHub to an existing account, it keeps your GitHub account ID and username. Buddy uses the GitHub access token only to read this information during sign-in and does not store that token.
 
-If Buddy offers sign-in with Google in the future and you choose it, Buddy will use your basic Google profile and email address to identify you and manage your account. Signing in that way will not give Buddy access to your other Google data.
+Buddy does not offer sign-in with Google. The sign-in page asks for a GitHub account or a Buddy access token. Buddy does not request a Google profile or a Google email address to create or manage an account.
 
 Buddy uses a session cookie to keep you signed in. The cookie expires after seven days, and a session ends sooner after 12 hours without activity. Short-lived cookies also protect the sign-in and connection steps. Signing out removes the session cookie from your browser and requests that Buddy end the current session.
 
@@ -53,29 +53,46 @@ Buddy does not sell your information.
 
 ## Google user data
 
-### What Buddy accesses and why
+### What Buddy requests
 
-When a namespace owner or admin connects a Google service through Google OAuth, Buddy can access the Google data covered by the permissions granted on Google's consent screen. What that includes depends on the Google service connected and the permissions granted. If those permissions allow changes, agents can also change data in that service.
+Buddy does not request Google user data for sign-in. Sign-in requests GitHub account data, as described above, or a Buddy access token.
 
-Buddy uses Google user data only to carry out the work that people in the namespace ask their agents to do.
+This application does not include a built-in Google Drive, Gmail, Google Calendar, or other Google API client, and it does not ship a fixed list of Google scopes. Google user data is requested only when a namespace owner or admin connects a Google service through a connector and approves Google's consent screen.
+
+For that connection, Buddy requests the Google user data covered by the scopes shown on that consent screen. Buddy chooses the scope in this order: the scope entered when the connection starts, otherwise the default scope saved for that connector, otherwise the scopes the Google authorization server advertises. If no scope is set and the authorization server advertises scopes, Buddy requests those advertised scopes. The granted scope is stored with the connection. If the granted permissions allow changes, agents can also change data in that Google service.
+
+The Google services and the categories of Google user data are the ones named on that consent screen. Buddy does not request other Google user data for that connection.
+
+### How that data is used
+
+Buddy uses Google user data only to carry out the work that people in the namespace ask their agents to do with the connected Google service. That work can include reading the Google data the granted scopes allow, and changing that data when the granted scopes allow changes. Buddy does not use Google user data to sign a person in.
 
 ### How it is stored
 
-Buddy encrypts Google access and refresh tokens before storing them in its database. Data an agent retrieves from Google, or content based on it, can be kept in run events, task responses and logs, agent memories, and workspace files.
+Buddy encrypts Google access and refresh tokens with AES-256-GCM before storing them in its PostgreSQL database. Buddy also stores the granted scope with that connection.
+
+Data an agent retrieves from Google, or content based on it, can be kept in run events, task responses and logs, agent memories, and workspace files. Those records are stored so the namespace can review the work. They are not stored as a separate Google account profile.
+
+### How it is protected
+
+Google access and refresh tokens are encrypted before they are stored. Only namespace owners and admins can add, change, disconnect, or delete the Google connection and its tokens. The tokens are not placed in the sandbox for the agent to keep.
+
+Retrieved Google data kept in task records, run events, memories, and files is limited to the namespace. Members of that namespace can see those records. People outside the namespace cannot use the connection. The operator does not read Google user data unless you agree to access for specific data, it is needed for security such as investigating abuse, or the law requires it.
 
 ### Who it is shared with
 
 - The AI provider configured for the agent receives Google user data that is part of a model request, so the agent can complete the task.
 - Other members of the namespace can use the connection through shared agents and can see Google user data kept in task records, run events, and agent memories. Connect a Google account only in a namespace whose members you trust with that data.
 - An agent can pass Google user data to another service connected in the namespace when a task calls for it.
+- The connected Google service receives the requests the agent makes with the granted scopes.
+
+Buddy does not sell Google user data. Buddy does not share Google user data for advertising, credit, or lending.
 
 ### Limits on use
 
 Buddy Sandboxes' use and transfer to any other app of information received from Google APIs will adhere to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
 
 Buddy does not sell Google user data, use it for advertising, or use it to assess creditworthiness or for lending. Buddy does not use Google user data, including data from Google Workspace APIs, to develop, improve, or train generalized or non-personalized AI or machine learning models, and does not transfer it to others for that purpose.
-
-The operator does not read Google user data unless you agree to access for specific data, it is needed for security such as investigating abuse, or the law requires it.
 
 ### Retention and deletion
 
