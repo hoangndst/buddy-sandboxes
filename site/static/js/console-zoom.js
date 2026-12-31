@@ -30,10 +30,15 @@
     if (!slides.length) return;
     current = (index + slides.length) % slides.length;
     if (carousel) {
-      carousel.scrollTo({
-        left: current * carousel.clientWidth,
-        behavior: behavior || (reducedMotion ? "auto" : "smooth"),
-      });
+      var left = current * carousel.clientWidth;
+      if (behavior === "auto" || reducedMotion || (dialog && dialog.open)) {
+        var previousBehavior = carousel.style.scrollBehavior;
+        carousel.style.scrollBehavior = "auto";
+        carousel.scrollLeft = left;
+        carousel.style.scrollBehavior = previousBehavior;
+      } else {
+        carousel.scrollTo({ left: left, behavior: "smooth" });
+      }
     }
     updateControls();
     if (dialog && dialog.open) showEnlarged(current);
@@ -111,15 +116,16 @@
     window.clearTimeout(scrollTimer);
     scrollTimer = window.setTimeout(function () {
       if (dialog && dialog.open) return;
-      current = Math.max(0, Math.min(slides.length - 1, Math.round(carousel.scrollLeft / carousel.clientWidth)));
+      var nextIndex = Math.max(0, Math.min(slides.length - 1, Math.round(carousel.scrollLeft / carousel.clientWidth)));
+      if (Math.abs(carousel.scrollLeft - nextIndex * carousel.clientWidth) > 2) return;
+      current = nextIndex;
       updateControls();
     }, 80);
   });
 
   if (dialog) {
     dialog.addEventListener("close", function () {
-      current = Math.max(0, Math.min(slides.length - 1, Math.round(carousel.scrollLeft / carousel.clientWidth)));
-      updateControls();
+      selectSlide(current, "auto");
     });
   }
 })();
