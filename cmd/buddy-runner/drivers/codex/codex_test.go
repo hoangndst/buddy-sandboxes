@@ -305,14 +305,17 @@ func TestCodexMCPAndCustomToolCallLifecycle(t *testing.T) {
 		// mcpToolCall failure via result.isError.
 		`{"jsonrpc":"2.0","method":"item/completed","params":{"item":{` +
 			`"id":"mcp-3","type":"mcpToolCall","server":"grafana",` +
-			`"tool":"ask_assistant","result":{"isError":true,"content":[{"type":"text","text":"bad args"}]},"status":"completed"}}}`,
-		// customToolCall start and failed status.
+			`"tool":"ask_assistant",` +
+			`"result":{"isError":true,"content":[{"type":"text","text":"bad args"}]},` +
+			`"status":"completed"}}}`,
+		// dynamicToolCall start and failed outcome.
 		`{"jsonrpc":"2.0","method":"item/started","params":{"item":{` +
-			`"id":"ct-1","type":"customToolCall","callId":"call-9",` +
-			`"name":"apply_patch","input":"patch-body"}}}`,
+			`"id":"dt-1","type":"dynamicToolCall","tool":"lookup_issue",` +
+			`"arguments":{"id":"42"}}}}`,
 		`{"jsonrpc":"2.0","method":"item/completed","params":{"item":{` +
-			`"id":"ct-1","type":"customToolCall","callId":"call-9",` +
-			`"name":"apply_patch","output":"bad patch","status":"failed"}}}`,
+			`"id":"dt-1","type":"dynamicToolCall","tool":"lookup_issue",` +
+			`"arguments":{"id":"42"},` +
+			`"contentItems":[{"type":"text","text":"not found"}],"success":false}}}`,
 	}
 	go func() {
 		for _, l := range lines {
@@ -348,16 +351,20 @@ func TestCodexMCPAndCustomToolCallLifecycle(t *testing.T) {
 		"is_error": true,
 	})
 	assertEventFields(t, <-d.Events(), drivers.EventToolCall, map[string]any{
-		"id":      "ct-1",
-		"name":    "apply_patch",
-		"call_id": "call-9",
+		"id":   "dt-1",
+		"name": "lookup_issue",
+		"tool": "lookup_issue",
 	})
-	assertEventFields(t, <-d.Events(), drivers.EventToolResult, map[string]any{
-		"id":       "ct-1",
+	evDT := <-d.Events()
+	assertEventFields(t, evDT, drivers.EventToolResult, map[string]any{
+		"id":       "dt-1",
+		"name":     "lookup_issue",
 		"status":   drivers.PhaseFailed,
 		"is_error": true,
-		"output":   "bad patch",
 	})
+	if evDT.Data["output"] == nil {
+		t.Fatalf("expected contentItems output on dt-1, got %+v", evDT.Data)
+	}
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}

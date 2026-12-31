@@ -119,7 +119,10 @@ func TestOpenAIProxyGenAISpanGating(t *testing.T) {
 	}
 
 	base := strings.TrimSuffix(providerOpenAIBasePrefix, "/")
-	// GET /models must not emit gen_ai.chat spans.
+	telemetry.BindSandboxExecution(session.key.namespace, session.key.sandbox, session.executionID)
+	defer telemetry.UnbindSandboxExecution(session.key.namespace, session.key.sandbox, session.executionID)
+
+	// GET /models must not emit gen_ai.chat spans or record LLM duration.
 	getReq := httptest.NewRequest(http.MethodGet, base+"/models", nil)
 	getReq = withTestProviderContext(getReq, session, "test-key")
 	getRec := httptest.NewRecorder()
@@ -129,6 +132,9 @@ func TestOpenAIProxyGenAISpanGating(t *testing.T) {
 	}
 	if spans := recorder.Ended(); len(spans) != 0 {
 		t.Fatalf("GET /models emitted %d spans, want 0", len(spans))
+	}
+	if llmMS, _ := telemetry.DrainExecutionTimings(session.executionID); llmMS != nil {
+		t.Fatalf("GET /models recorded llm duration %d ms, want nil", *llmMS)
 	}
 
 	// POST /chat/completions must emit exactly one gen_ai.chat span.

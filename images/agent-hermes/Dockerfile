@@ -19,7 +19,7 @@ RUN mkdir -p /opt/hermes \
     && printf 'pillow==13.0.0\n' > /opt/hermes/dependency-overrides.txt \
     && /opt/hermes/bootstrap/bin/uv pip install --python /opt/hermes/venv/bin/python \
        --override /opt/hermes/dependency-overrides.txt pyyaml -e '/opt/hermes[acp,mcp]' \
-    && /opt/hermes/venv/bin/python -c "import mcp; from mcp import ClientSession" \
+    && PYTHONPATH=/opt/hermes /opt/hermes/venv/bin/python -c "import mcp; from mcp import ClientSession; from tools.mcp import connection as c; assert c._MCP_AVAILABLE, 'mcp SDK unavailable in hermes'" \
     && chown -R sandbox:sandbox /opt/hermes /home/sandbox
 
 COPY images/agent-hermes/hermes-wrapper.sh /usr/local/bin/hermes

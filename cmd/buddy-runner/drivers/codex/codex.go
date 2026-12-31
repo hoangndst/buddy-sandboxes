@@ -496,21 +496,20 @@ func (d *Driver) handleItemStarted(params map[string]any) {
 			ev["input"] = args
 		}
 		d.emit(drivers.EventToolCall, drivers.NormalizeToolData(ev))
-	case "customToolCall":
-		name, _ := item["name"].(string)
+	case "dynamicToolCall":
+		tool, _ := item["tool"].(string)
 		ev := map[string]any{
 			"id":     item["id"],
 			"itemId": item["id"],
 			"status": "in_progress",
 		}
-		if callID, ok := item["callId"].(string); ok && callID != "" {
-			ev["call_id"] = callID
+		if tool != "" {
+			ev["name"] = tool
+			ev["tool"] = tool
 		}
-		if name != "" {
-			ev["name"] = name
-		}
-		if input, ok := item["input"]; ok && input != nil {
-			ev["input"] = input
+		if args, ok := item["arguments"]; ok && args != nil {
+			ev["arguments"] = args
+			ev["input"] = args
 		}
 		d.emit(drivers.EventToolCall, drivers.NormalizeToolData(ev))
 	}
@@ -566,24 +565,27 @@ func (d *Driver) emitMCPToolCompleted(item map[string]any) {
 	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
 }
 
-func (d *Driver) emitCustomToolCompleted(item map[string]any) {
-	name, _ := item["name"].(string)
+func (d *Driver) emitDynamicToolCompleted(item map[string]any) {
+	tool, _ := item["tool"].(string)
 	res := map[string]any{
 		"id":     item["id"],
 		"itemId": item["id"],
 		"status": "completed",
 	}
-	if callID, ok := item["callId"].(string); ok && callID != "" {
-		res["call_id"] = callID
+	if tool != "" {
+		res["name"] = tool
+		res["tool"] = tool
 	}
-	if name != "" {
-		res["name"] = name
+	if args, ok := item["arguments"]; ok && args != nil {
+		res["arguments"] = args
+		res["input"] = args
 	}
-	if input, ok := item["input"]; ok && input != nil {
-		res["input"] = input
+	if contentItems, ok := item["contentItems"]; ok && contentItems != nil {
+		res["output"] = contentItems
 	}
-	if out, ok := item["output"]; ok && out != nil {
-		res["output"] = out
+	if success, ok := item["success"].(bool); ok && !success {
+		res["status"] = drivers.PhaseFailed
+		res["is_error"] = true
 	}
 	applyToolOutcome(res, item)
 	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
@@ -623,8 +625,8 @@ func (d *Driver) handleItemCompleted(params map[string]any) {
 		d.emit(drivers.EventToolResult, res)
 	case "mcpToolCall":
 		d.emitMCPToolCompleted(item)
-	case "customToolCall":
-		d.emitCustomToolCompleted(item)
+	case "dynamicToolCall":
+		d.emitDynamicToolCompleted(item)
 	case "fileChange":
 		id := drivers.ExtractToolID(item)
 		if changes, ok := item["changes"].([]any); ok {
