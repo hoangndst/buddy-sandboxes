@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -46,6 +47,10 @@ func NewRunnerControlClient() *RunnerControlClient {
 	return &RunnerControlClient{
 		httpClient: &http.Client{
 			Transport: &http.Transport{
+				DialContext: (&net.Dialer{
+					Timeout:   2 * time.Second,
+					KeepAlive: 30 * time.Second,
+				}).DialContext,
 				MaxIdleConns:        128,
 				MaxIdleConnsPerHost: 8,
 				IdleConnTimeout:     90 * time.Second,
