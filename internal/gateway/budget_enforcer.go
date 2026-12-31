@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -60,7 +61,7 @@ func NewBudgetEnforcer(cfg BudgetEnforcerConfig) *BudgetEnforcer {
 		meter = otel.Meter("github.com/hoangndst/buddy-sandboxes/internal/gateway")
 	}
 	hist, err := meter.Int64Histogram(
-		"gen_ai.client.token.usage",
+		telemetry.MetricGenAITokenUsage,
 		metric.WithDescription("Number of input and output tokens used by GenAI client requests"),
 		metric.WithUnit("{token}"),
 	)
@@ -214,9 +215,9 @@ func (e *BudgetEnforcer) RecordTokenUsage(provider, model string, usage TokenUsa
 			return
 		}
 		e.tokenUsageHist.Record(ctx, count, metric.WithAttributes(
-			attribute.String("gen_ai.provider.name", provider),
-			attribute.String("gen_ai.request.model", model),
-			attribute.String("gen_ai.token.type", tokenType),
+			attribute.String(telemetry.AttrGenAIProviderName, provider),
+			attribute.String(telemetry.AttrGenAIRequestModel, model),
+			attribute.String(telemetry.AttrGenAITokenType, tokenType),
 		))
 	}
 	record("input", usage.InputTokens)

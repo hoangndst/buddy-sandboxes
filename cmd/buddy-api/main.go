@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 )
 
 var scheme = runtime.NewScheme()
@@ -278,6 +280,8 @@ func main() {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 	log := ctrl.Log.WithName("main")
 
+	shutdownTelemetry := initTelemetry()
+
 	log.Info("loading Kubernetes configuration")
 	kubeConfig, err := ctrl.GetConfig()
 	if err != nil {
@@ -479,6 +483,29 @@ func main() {
 		log.Error(err, "error encountered during graceful shutdown")
 	} else {
 		log.Info("gateway server cleanly terminated")
+	}
+	closeTelemetry(shutdownTelemetry)
+}
+
+func initTelemetry() func(context.Context) error {
+	telCfg := telemetry.LoadConfigFromEnv("buddy-api")
+	slog.SetDefault(telemetry.NewLogger(os.Stdout, telCfg))
+	shutdown, err := telemetry.Init(context.Background(), telCfg)
+	if err != nil {
+		ctrl.Log.WithName("main").Error(err, "unable to initialize OpenTelemetry")
+		os.Exit(1)
+	}
+	return shutdown
+}
+
+func closeTelemetry(shutdown func(context.Context) error) {
+	if shutdown == nil {
+		return
+	}
+	telCtx, telCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer telCancel()
+	if err := shutdown(telCtx); err != nil {
+		ctrl.Log.WithName("main").Error(err, "error shutting down telemetry exporter")
 	}
 }
 

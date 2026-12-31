@@ -13,6 +13,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 // DefaultRunnerControlPort is the default TCP port for buddy-runner's direct mTLS control server.
@@ -95,6 +98,7 @@ func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, path string, 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -201,6 +205,7 @@ func (c *RunnerControlClient) execStreamRequest(
 		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, err)
