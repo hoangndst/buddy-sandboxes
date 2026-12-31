@@ -30,9 +30,9 @@ const (
 	callToolTimeout          = 60 * time.Second
 	callToolCleanupTimeout   = 5 * time.Second
 	searchToolsMissBudget    = 15 * time.Second
-	searchToolsDefaultLimit  = 5
-	searchToolsBrowseLimit   = 15
-	searchToolsMaxLimit      = 15
+	searchToolsDefaultLimit  = 8
+	searchToolsBrowseLimit   = 50
+	searchToolsMaxLimit      = 50
 	searchToolsMaxRespBytes  = 28 << 10 // 28 KiB
 	searchToolsBrowseDescMax = 160
 	searchToolsSchemaDescMax = 600
@@ -397,11 +397,17 @@ func execSearchTools(r *mcpToolRequest) mcpToolResult {
 		}
 	}
 
-	items, totalMatched, truncated := rankAndFormatSearchTools(parsed, byConnID, candidates)
+	items, allNames, totalMatched, truncated, toolNamesTruncated := rankAndFormatSearchTools(parsed, byConnID, candidates)
 	resp := map[string]any{
 		"tools":        items,
 		"totalMatched": totalMatched,
 		"truncated":    truncated,
+	}
+	if truncated && len(allNames) > 0 {
+		resp["toolNames"] = allNames
+		if toolNamesTruncated {
+			resp["toolNamesTruncated"] = true
+		}
 	}
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings
@@ -409,11 +415,16 @@ func execSearchTools(r *mcpToolRequest) mcpToolResult {
 	return mcpAllowResult(parsed.slug, fmt.Sprintf("matched=%d", len(items)), resp)
 }
 
+type searchToolNameRef struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
 func rankAndFormatSearchTools(
 	parsed searchToolsArgs,
 	byConnID map[string]effectiveMCPBinding,
 	candidates []connectors.StoredDiscoveredTool,
-) ([]searchToolResultItem, int, bool) {
+) ([]searchToolResultItem, []searchToolNameRef, int, bool, bool) {
 	queryTokens := tokenizeSearchText(parsed.query)
 	type scoredEntry struct {
 		slug  string
@@ -479,7 +490,25 @@ func rankAndFormatSearchTools(
 		usedBytes += len(encoded) + 1
 		items = append(items, item)
 	}
-	return items, totalMatched, truncated
+	var allNames []searchToolNameRef
+	toolNamesTruncated := false
+	if truncated {
+		allNames = make([]searchToolNameRef, 0, len(scored))
+		for _, e := range scored {
+			ref := searchToolNameRef{Slug: e.slug, Name: e.tool.Name}
+			encoded, err := json.Marshal(ref)
+			if err != nil {
+				continue
+			}
+			if usedBytes+len(encoded)+1 > searchToolsMaxRespBytes {
+				toolNamesTruncated = true
+				break
+			}
+			usedBytes += len(encoded) + 1
+			allNames = append(allNames, ref)
+		}
+	}
+	return items, allNames, totalMatched, truncated, toolNamesTruncated
 }
 
 func (h *PlatformMCPHandler) discoverMissingMCPTools(
@@ -596,22 +625,22 @@ func scoreSearchTool(rawQuery string, queryTokens []string, slug string, tool co
 
 	matchedAny := score > 0
 	for _, qt := range queryTokens {
-		if _, ok := nameTokens[qt]; ok {
+		if hasTokenOrPlural(nameTokens, qt) {
 			score += 12
 			matchedAny = true
 			continue
 		}
-		if _, ok := slugTokens[qt]; ok {
+		if hasTokenOrPlural(slugTokens, qt) {
 			score += 6
 			matchedAny = true
 			continue
 		}
-		if _, ok := propTokens[qt]; ok {
+		if hasTokenOrPlural(propTokens, qt) {
 			score += 5
 			matchedAny = true
 			continue
 		}
-		if _, ok := descTokens[qt]; ok {
+		if hasTokenOrPlural(descTokens, qt) {
 			score += 3
 			matchedAny = true
 			continue
@@ -628,7 +657,40 @@ func scoreSearchTool(rawQuery string, queryTokens []string, slug string, tool co
 	if !matchedAny {
 		return 0
 	}
+	score += searchToolActionBoost(nameLower)
+	if score < 1 {
+		score = 1
+	}
 	return score
+}
+
+func hasTokenOrPlural(tokens map[string]struct{}, qt string) bool {
+	if _, ok := tokens[qt]; ok {
+		return true
+	}
+	if _, ok := tokens[qt+"s"]; ok {
+		return true
+	}
+	if strings.HasSuffix(qt, "s") && len(qt) > 2 {
+		if _, ok := tokens[strings.TrimSuffix(qt, "s")]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func searchToolActionBoost(nameLower string) int {
+	for _, prefix := range []string{"search_", "list_", "get_", "find_"} {
+		if strings.HasPrefix(nameLower, prefix) {
+			return 3
+		}
+	}
+	for _, prefix := range []string{"apply_sensitive_", "trash_", "untrash_", "mark_", "unmark_", "delete_"} {
+		if strings.HasPrefix(nameLower, prefix) {
+			return -4
+		}
+	}
+	return 0
 }
 
 type callToolArgs struct {

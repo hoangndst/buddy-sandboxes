@@ -83,7 +83,7 @@ When a task matches an installed skill, read its `SKILL.md` from the harness ski
 
 For external services, start with `list_connectors` and `describe_connector` to inspect kind, proxy URL, and effective narrowed rules (default-deny; explicit deny overrides allow):
 - `http`: call with `call_connector` (`slug`, `method`, `path`, optional `query`, `body`) or through the proxy URL `/c/<slug>` when `call_connector` is unavailable.
-- `mcp`: discover exact tool names and input schemas with `search_tools`, then run them with `call_tool` (`slug`, `tool`, `arguments`), or call `/mcp/<slug>` directly when those tools are unavailable.
+- `mcp`: discover exact tool names and input schemas with `search_tools` (if `truncated: true`, check `toolNames` before concluding a tool is missing), then run them with `call_tool` (`slug`, `tool`, `arguments`, always passing the bare `tool` name without a `<slug>:` prefix), or call `/mcp/<slug>` directly when those tools are unavailable.
 - `git`: use Git smart-HTTP against `/git/<slug>/<owner>/<repo>.git` with header `X-Buddy-Connector-Token: $BUDDY_BROKER_TOKEN`.
 
 Follow two strict payload rules:

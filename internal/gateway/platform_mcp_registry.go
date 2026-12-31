@@ -219,7 +219,7 @@ func init() {
 		},
 		{
 			Name:          toolSearchTools,
-			Description:   "Search cached MCP tools across bound connectors and return their exact names and inputSchemas (or omit query to browse names). Call call_tool to execute a returned tool.",
+			Description:   "Search cached MCP tools across bound connectors and return their exact names and inputSchemas (or omit query to browse names). If truncated is true, check toolNames ({slug, name}) for the full list of matching tools before concluding a tool does not exist. Call call_tool with separate slug and bare tool name.",
 			Annotations:   mcpToolAnnotations(true, false, true, false),
 			RequiredScope: store.PlatformMCPScopeConnectorsRead,
 			Available: func(_ *PlatformMCPHandler, env *mcpExecEnv) bool {
@@ -267,7 +267,7 @@ func init() {
 					},
 					"tool": map[string]any{
 						"type":        "string",
-						"description": "Exact tool name returned by search_tools.",
+						"description": "Bare tool name returned by search_tools (never prefix with \"<slug>:\"; pass slug separately).",
 					},
 					"arguments": map[string]any{
 						"type":        "object",
