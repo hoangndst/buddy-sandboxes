@@ -18,10 +18,14 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":8080", "Address and port for the egress gateway to listen on")
+	metricsAddr := flag.String("metrics-addr", ":9090", "Address for Prometheus /metrics (empty to disable)")
 	flag.Parse()
 
 	telCfg := telemetry.LoadConfigFromEnv("buddy-egress-gateway")
-	slog.SetDefault(telemetry.NewLogger(os.Stdout, telCfg))
+	logger := telemetry.NewLogger(os.Stdout, telCfg)
+	slog.SetDefault(logger)
+	metrics := telemetry.NewMetrics()
+	telemetry.SetDefaultMetrics(metrics)
 
 	hmacSecretStr := os.Getenv("EGRESS_GATEWAY_HMAC_SECRET")
 	if strings.TrimSpace(hmacSecretStr) == "" || strings.Contains(hmacSecretStr, "REPLACE_WITH_HMAC_SECRET") {
@@ -39,6 +43,23 @@ func main() {
 		Addr:              *addr,
 		Handler:           server,
 		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	var metricsServer *http.Server
+	if mAddr := strings.TrimSpace(*metricsAddr); mAddr != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", metrics.Handler())
+		metricsServer = &http.Server{
+			Addr:              mAddr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			logger.Info("starting egress gateway metrics server", "addr", mAddr)
+			if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Error("egress gateway metrics listen error", "error", err)
+			}
+		}()
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -59,6 +80,11 @@ func main() {
 
 	if err := httpServer.Shutdown(ctx); err != nil {
 		log.Printf("Egress gateway graceful shutdown error: %v", err)
+	}
+	if metricsServer != nil {
+		if err := metricsServer.Shutdown(ctx); err != nil {
+			logger.Error("egress gateway metrics shutdown error", "error", err)
+		}
 	}
 	log.Println("buddy-egress-gateway stopped")
 }

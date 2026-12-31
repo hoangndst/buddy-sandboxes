@@ -248,6 +248,13 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstream = upstream.WithContext(context.WithValue(llmCtx, egressProxyTokenContextKey{}, proxyToken))
 	response, err := p.client.Do(upstream)
 	defer func() {
+		if finalUsage.Known {
+			llmSpan.SetAttributes(
+				attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
+				attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
+				attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
+			)
+		}
 		llmSpan.End()
 		telemetry.RecordGenAIOperation("anthropic", input.Model, strings.Contains(r.Header.Get("Accept"), providerEventStream), time.Since(llmStart))
 	}()

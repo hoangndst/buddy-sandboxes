@@ -17,6 +17,10 @@ import (
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -204,6 +208,23 @@ func (b *Broker) handleHTTPConnector(w http.ResponseWriter, r *http.Request) {
 		Path:          upstreamPath,
 		RequestID:     requestID,
 	}
+	toolCtx, toolSpan := otel.Tracer("buddy-connector-gateway").Start(r.Context(), telemetry.SpanToolExecute,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrGenAIOperationName, "execute_tool"),
+			attribute.String("gen_ai.tool.name", slug),
+			attribute.String(telemetry.AttrNamespace, capRow.Namespace),
+			attribute.String(telemetry.AttrSandboxName, capRow.SandboxName),
+		),
+	)
+	r = r.WithContext(toolCtx)
+	defer func() {
+		var toolErr error
+		if event.Decision != "" && event.Decision != DecisionAllow {
+			toolErr = errors.New(event.Reason)
+		}
+		toolSpan.End()
+		telemetry.RecordToolExecution("connector", slug, time.Since(start), toolErr)
+	}()
 
 	conn, upstreamURL, ok := b.authorizeAndResolve(r, w, capRow, &event, start)
 	if !ok {

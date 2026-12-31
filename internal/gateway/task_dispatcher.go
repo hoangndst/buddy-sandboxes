@@ -35,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -793,6 +794,7 @@ type TaskDispatcher struct {
 	harnesses                 HarnessReader
 	customHarnesses           CustomHarnessConfig
 	client                    client.Client
+	kubeClient                kubernetes.Interface
 	executor                  RemoteStreamExecutor
 	runnerCAInitOnce          sync.Once
 	runnerCA                  *RunnerCA
@@ -2882,6 +2884,9 @@ func (d *TaskDispatcher) finishHarnessExecution(
 		}
 		exitCode = 1
 		errMsg, termReason, termExitCode := streamExecErrorInfo(ctx, d.client, runner.Namespace(), runner.PodName(), execErr)
+		if strings.TrimSpace(fullLog) == "" && termReason != "" {
+			fullLog = d.fetchCrashLogTail(ctx, runner.Namespace(), runner.PodName())
+		}
 		return store.ExecutionResult{
 			Status:              statusFailed,
 			ExitCode:            &exitCode,
@@ -3153,6 +3158,47 @@ func (d *TaskDispatcher) loadThreadHistoryForPlan(ctx context.Context, agent *ag
 			Status:   turn.Status,
 		})
 	}
+}
+
+// SetKubeClient configures an optional typed Kubernetes clientset used to
+// capture bounded crash log tails when sandbox executions drop unexpectedly.
+func (d *TaskDispatcher) SetKubeClient(kc kubernetes.Interface) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.kubeClient = kc
+}
+
+func (d *TaskDispatcher) fetchCrashLogTail(ctx context.Context, namespace, podName string) string {
+	d.mu.Lock()
+	kc := d.kubeClient
+	d.mu.Unlock()
+	if kc == nil || namespace == "" || podName == "" {
+		return ""
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	tail := int64(200)
+	readLogs := func(previous bool) string {
+		req := kc.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{
+			Container: agentLogContainer,
+			TailLines: &tail,
+			Previous:  previous,
+		})
+		rc, err := req.Stream(logCtx)
+		if err != nil {
+			return ""
+		}
+		defer func() { _ = rc.Close() }()
+		raw, err := io.ReadAll(io.LimitReader(rc, 64<<10))
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	}
+	if out := readLogs(false); strings.TrimSpace(out) != "" {
+		return out
+	}
+	return readLogs(true)
 }
 
 // SetPluginCache configures the verified archive cache used for pointer-backed plugin skills.

@@ -344,6 +344,9 @@ func NewServer(cfg Config) *Server {
 		if s.taskDispatcher.activity == nil {
 			s.taskDispatcher.activity = s.activityTracker
 		}
+		if s.taskDispatcher.kubeClient == nil && s.kubeClient != nil {
+			s.taskDispatcher.SetKubeClient(s.kubeClient)
+		}
 		if s.taskDispatcher.pluginCache == nil {
 			if cfg.PluginArchiveCache != nil {
 				s.taskDispatcher.SetPluginCache(cfg.PluginArchiveCache)

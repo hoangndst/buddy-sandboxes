@@ -72,10 +72,17 @@ func newReleaseTestScheme(t *testing.T) *runtime.Scheme {
 
 func TestDedicatedSandboxRunnerReleaseRetriesConflictAndIgnoresCancelledCtx(t *testing.T) {
 	scheme := newReleaseTestScheme(t)
+	ephemeral := false
 	sbx := &sandboxesv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "ns-a",
 			Name:      "sbx-exec-1",
+		},
+		Spec: sandboxesv1alpha1.SandboxSpec{
+			Workspace: sandboxesv1alpha1.WorkspaceSpec{
+				Ephemeral: &ephemeral,
+				Size:      "5Gi",
+			},
 		},
 	}
 	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sbx).Build()
@@ -133,6 +140,7 @@ func TestSweepExecutionSandboxesCleansExpiredAndLeaked(t *testing.T) {
 		if retainUntil != "" {
 			ann[retainedUntilAnnotation] = retainUntil
 		}
+		ephemeral := false
 		return &sandboxesv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: "ns-a",
@@ -143,7 +151,13 @@ func TestSweepExecutionSandboxesCleansExpiredAndLeaked(t *testing.T) {
 				},
 				Annotations: ann,
 			},
-			Spec: sandboxesv1alpha1.SandboxSpec{Suspend: suspend},
+			Spec: sandboxesv1alpha1.SandboxSpec{
+				Suspend: suspend,
+				Workspace: sandboxesv1alpha1.WorkspaceSpec{
+					Ephemeral: &ephemeral,
+					Size:      "5Gi",
+				},
+			},
 		}
 	}
 
