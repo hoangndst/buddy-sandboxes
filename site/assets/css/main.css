@@ -1,5 +1,5 @@
 /* Buddy Sandboxes landing
-   Dark theme and semantic tokens match the console in ui/app/globals.css. */
+   Dark theme, semantic tokens, and Mira radius match the console. */
 
 @font-face {
   font-family: Inter;
@@ -28,7 +28,7 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* Matches the console's .dark tokens in ui/app/globals.css. */
+/* Matches the console's dark Buddy tokens and Mira radius. */
 :root {
   color-scheme: dark;
   --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
@@ -165,7 +165,7 @@ a:hover {
   padding: 0.5rem 0.75rem;
   background: var(--card);
   color: var(--foreground);
-  border-radius: 0;
+  border-radius: var(--radius);
   transform: translateY(-150%);
 }
 
@@ -235,7 +235,7 @@ a:hover {
   justify-content: center;
   min-height: 2.75rem;
   padding: 0.5rem 1rem;
-  border-radius: 0;
+  border-radius: var(--radius);
   border: 1px solid transparent;
   font: inherit;
   font-size: 0.9375rem;
@@ -291,7 +291,7 @@ a:hover {
 
 .term-window {
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--code);
   box-shadow: 0 18px 40px oklch(0.12 0.01 61 / 0.3);
@@ -317,7 +317,7 @@ a:hover {
 .term-toggle {
   appearance: none;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--background);
   color: var(--foreground);
   font: inherit;
@@ -391,6 +391,264 @@ a:hover {
 .mascot {
   width: min(100%, 17.5rem);
   height: auto;
+  overflow: visible;
+  cursor: pointer;
+  user-select: none;
+}
+
+.buddy-face-happy,
+.buddy-spark {
+  display: none;
+}
+
+.buddy[data-mood="happy"] .buddy-face-idle {
+  display: none;
+}
+
+.buddy[data-mood="happy"] .buddy-face-happy,
+.buddy[data-mood="happy"] .buddy-spark {
+  display: inline;
+}
+
+.buddy-all,
+.buddy-figure {
+  transform-origin: 380px 670px;
+}
+
+.buddy-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.buddy-head-pose,
+.buddy-head,
+.buddy-lean {
+  transform-origin: 420px 420px;
+}
+
+.buddy-ear-left,
+.buddy-ear-left > .buddy-ear-move {
+  transform-origin: 292px 236px;
+}
+
+.buddy-ear-right,
+.buddy-ear-right > .buddy-ear-move {
+  transform-origin: 506px 226px;
+}
+
+.buddy-tail-pose,
+.buddy-tail {
+  transform-origin: 236px 486px;
+}
+
+.buddy-eyes {
+  transform-origin: 424px 276px;
+}
+
+.buddy-tongue {
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+}
+
+.buddy-spark {
+  transform-box: fill-box;
+  transform-origin: 0 100%;
+}
+
+.buddy[data-mood="happy"] .buddy-ear-left {
+  transform: rotate(4deg);
+}
+
+.buddy[data-mood="happy"] .buddy-ear-right {
+  transform: rotate(-4deg);
+}
+
+@keyframes buddy-double-blink {
+  0%,
+  86%,
+  90%,
+  92%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+
+  88%,
+  94% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes buddy-breathe {
+  50% {
+    transform: translateY(5px);
+  }
+}
+
+@keyframes buddy-swell {
+  50% {
+    transform: scale(1.012, 1.008);
+  }
+}
+
+@keyframes buddy-wag {
+  from {
+    transform: rotate(-7deg);
+  }
+
+  to {
+    transform: rotate(11deg);
+  }
+}
+
+@keyframes buddy-twitch {
+  0%,
+  86%,
+  100% {
+    transform: rotate(0);
+  }
+
+  89% {
+    transform: rotate(9deg);
+  }
+
+  92% {
+    transform: rotate(-3deg);
+  }
+
+  95% {
+    transform: rotate(1deg);
+  }
+}
+
+@keyframes buddy-pant {
+  50% {
+    transform: scaleY(1.12);
+  }
+}
+
+@keyframes buddy-hop {
+  0%,
+  70%,
+  100% {
+    transform: none;
+  }
+
+  10% {
+    transform: scale(1.04, 0.95);
+  }
+
+  28% {
+    transform: translateY(-34px) scale(0.98, 1.03) rotate(-2deg);
+  }
+
+  46% {
+    transform: scale(1.03, 0.96);
+  }
+
+  58% {
+    transform: scale(0.995, 1.005);
+  }
+}
+
+@keyframes buddy-hop-shadow {
+  0%,
+  10%,
+  46%,
+  100% {
+    transform: none;
+    opacity: 0.2;
+  }
+
+  28% {
+    transform: scaleX(0.8);
+    opacity: 0.12;
+  }
+}
+
+@keyframes buddy-spark {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+
+  35% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes buddy-face-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .buddy .buddy-head-pose,
+  .buddy .buddy-ear,
+  .buddy .buddy-tail-pose {
+    transition: transform 420ms cubic-bezier(0.34, 1.3, 0.64, 1);
+  }
+
+  .buddy .buddy-gaze {
+    transform: translate(var(--gaze-x, 0px), var(--gaze-y, 0px));
+    transition: transform 160ms ease-out;
+  }
+
+  .buddy .buddy-lean {
+    transform: rotate(var(--lean, 0deg));
+    transition: transform 500ms ease-out;
+  }
+
+  .buddy .buddy-face {
+    animation: buddy-face-in 180ms ease-out;
+  }
+
+  .buddy .buddy-figure {
+    animation: buddy-swell 3.8s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-eyes {
+    animation: buddy-double-blink 6.5s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-head {
+    animation: buddy-breathe 3.8s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-tail {
+    animation: buddy-wag 900ms ease-in-out infinite alternate;
+  }
+
+  .buddy[data-mood="idle"] .buddy-ear-right > .buddy-ear-move {
+    animation: buddy-twitch 7s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-ear-left > .buddy-ear-move {
+    animation: buddy-twitch 11s ease-in-out 2s infinite reverse;
+  }
+
+  .buddy[data-mood="happy"] .buddy-tongue {
+    animation: buddy-pant 420ms ease-in-out infinite;
+  }
+
+  .buddy[data-mood="happy"] .buddy-all {
+    animation: buddy-hop 900ms cubic-bezier(0.33, 0, 0.4, 1) infinite;
+  }
+
+  .buddy[data-mood="happy"] .buddy-shadow {
+    animation: buddy-hop-shadow 900ms ease-in-out infinite;
+  }
+
+  .buddy[data-mood="happy"] .buddy-tail {
+    animation: buddy-wag 180ms ease-in-out infinite alternate;
+  }
+
+  .buddy[data-mood="happy"] .buddy-spark {
+    animation: buddy-spark 900ms ease-in-out infinite;
+  }
 }
 
 .hero-copy {
@@ -473,7 +731,7 @@ a:hover {
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  border-radius: 0;
+  border-radius: var(--radius);
   scroll-behavior: smooth;
 }
 
@@ -507,7 +765,7 @@ a:hover {
   height: 2.25rem;
   place-items: center;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--foreground);
   font: inherit;
@@ -562,7 +820,7 @@ a:hover {
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--code);
   color: inherit;
   font: inherit;
@@ -592,7 +850,7 @@ a:hover {
   bottom: 0.75rem;
   padding: 0.3rem 0.5rem;
   border: 1px solid rgb(255 255 255 / 16%);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: rgb(20 18 17 / 82%);
   color: #fff;
   font-size: 0.75rem;
@@ -613,7 +871,7 @@ a:hover {
   padding: 0.75rem;
   overflow: visible;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--card);
   color: var(--foreground);
 }
@@ -634,10 +892,42 @@ a:hover {
 .console-lightbox-close {
   padding: 0.45rem 0.7rem;
   border: 1px solid rgb(255 255 255 / 25%);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: rgb(20 18 17 / 88%);
   color: #fff;
   cursor: pointer;
+}
+
+.console-lightbox-arrow {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 25%);
+  border-radius: var(--radius);
+  background: rgb(20 18 17 / 88%);
+  color: #fff;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.console-lightbox-prev {
+  left: 1.25rem;
+}
+
+.console-lightbox-next {
+  right: 1.25rem;
+}
+
+.console-lightbox-arrow:focus-visible,
+.console-lightbox-close:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
 }
 
 .console-lightbox-image {
@@ -645,7 +935,7 @@ a:hover {
   width: 100%;
   max-height: calc(96vh - 3rem);
   object-fit: contain;
-  border-radius: 0;
+  border-radius: var(--radius);
 }
 
 .console-lightbox-title {
@@ -733,7 +1023,7 @@ a:hover {
 .cell {
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   padding: 1.5rem;
   display: flex;
   flex-direction: column;
@@ -765,7 +1055,7 @@ a:hover {
   grid-template-columns: minmax(10rem, 16rem) minmax(0, 1fr);
   gap: 0.5rem 2rem;
   align-items: baseline;
-  border-radius: 0;
+  border-radius: var(--radius);
   background: transparent;
 }
 
@@ -776,7 +1066,7 @@ a:hover {
   padding: 0.875rem 1rem;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 0;
+  border-radius: var(--radius);
   background: var(--code);
   color: var(--foreground);
   font-family: var(--font-mono);
@@ -1095,7 +1385,7 @@ a:hover {
   font-weight: 500;
   color: var(--foreground);
   text-decoration: none;
-  border-radius: 0;
+  border-radius: var(--radius);
   transition: color 0.15s var(--ease), background-color 0.15s var(--ease);
 }
 
@@ -1128,7 +1418,7 @@ a:hover {
   font-size: 0.875rem;
   color: var(--muted-foreground);
   text-decoration: none;
-  border-radius: 0;
+  border-radius: var(--radius);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1240,12 +1530,12 @@ a:hover {
   font-size: 0.875em;
   background: var(--code);
   padding: 0.15rem 0.35rem;
-  border-radius: 0;
+  border-radius: var(--radius);
 }
 
 .docs-body pre {
   background: var(--code);
-  border-radius: 0;
+  border-radius: var(--radius);
   padding: 1rem 1.25rem;
   overflow-x: auto;
   margin: 1.5rem 0;
@@ -1255,7 +1545,7 @@ a:hover {
 .docs-body pre code {
   background: transparent;
   padding: 0;
-  border-radius: 0;
+  border-radius: var(--radius);
   font-size: 0.875rem;
   line-height: 1.5;
 }
