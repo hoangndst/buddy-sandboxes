@@ -280,8 +280,6 @@ func main() {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 	log := ctrl.Log.WithName("main")
 
-	shutdownTelemetry := initTelemetry()
-
 	log.Info("loading Kubernetes configuration")
 	kubeConfig, err := ctrl.GetConfig()
 	if err != nil {
@@ -403,6 +401,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	shutdownTelemetry, metrics := initTelemetry()
 	platformMCPAddr, platformMCPURL, platformMCPHandler := initPlatformMCP(platformMCPAddr, database, connectorStore)
 	serverCfg := gateway.Config{
 		ListenAddr:               listenAddr,
@@ -447,6 +446,7 @@ func main() {
 		HarnessStore:             database,
 		CustomHarnesses:          gateway.LoadCustomHarnessConfigFromEnv(),
 		ImagePrePull:             gateway.LoadImagePrePullConfigFromEnv(),
+		Metrics:                  metrics,
 	}
 
 	srv := gateway.NewServer(serverCfg)
@@ -487,15 +487,17 @@ func main() {
 	closeTelemetry(shutdownTelemetry)
 }
 
-func initTelemetry() func(context.Context) error {
+func initTelemetry() (func(context.Context) error, *telemetry.Metrics) {
 	telCfg := telemetry.LoadConfigFromEnv("buddy-api")
 	slog.SetDefault(telemetry.NewLogger(os.Stdout, telCfg))
+	metrics := telemetry.NewMetrics()
+	telemetry.SetDefaultMetrics(metrics)
 	shutdown, err := telemetry.Init(context.Background(), telCfg)
 	if err != nil {
 		ctrl.Log.WithName("main").Error(err, "failed to initialize OpenTelemetry exporter; continuing without export")
-		return func(context.Context) error { return nil }
+		return func(context.Context) error { return nil }, metrics
 	}
-	return shutdown
+	return shutdown, metrics
 }
 
 func closeTelemetry(shutdown func(context.Context) error) {

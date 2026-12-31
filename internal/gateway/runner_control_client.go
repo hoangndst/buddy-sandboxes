@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -83,7 +84,11 @@ func NewRunnerControlClient(tlsCfg *tls.Config) *RunnerControlClient {
 	}
 }
 
-func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, path string, reqBody, respBody any) error {
+func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, path string, reqBody, respBody any) (retErr error) {
+	start := time.Now()
+	defer func() {
+		telemetry.RecordRunnerControl(path, time.Since(start), retErr)
+	}()
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -194,7 +199,11 @@ func (c *RunnerControlClient) execStreamRequest(
 	execID string,
 	stdinR io.Reader,
 	stdout, stderr io.Writer,
-) (int, error) {
+) (exitCode int, retErr error) {
+	start := time.Now()
+	defer func() {
+		telemetry.RecordRunnerControl("/v1/exec", time.Since(start), retErr)
+	}()
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return 1, fmt.Errorf("%w: marshal exec request: %w", errRunnerExecNotStarted, err)

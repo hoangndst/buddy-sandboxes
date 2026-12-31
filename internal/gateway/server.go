@@ -28,7 +28,9 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
+	"go.opentelemetry.io/otel"
 	"golang.org/x/time/rate"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -118,6 +120,7 @@ type Server struct {
 	brokerCapabilities  *credentials.Capabilities
 	storageReady        func(context.Context) error
 	rateLimiter         *RateLimiter
+	metrics             *telemetry.Metrics
 	readRateLimiter     *RateLimiter
 	writeRateLimiter    *RateLimiter
 	sessionIssueLimiter *RateLimiter
@@ -183,6 +186,14 @@ type Config struct {
 	HarnessStore             store.HarnessStore
 	CustomHarnesses          CustomHarnessConfig
 	ImagePrePull             ImagePrePullConfig
+	Metrics                  *telemetry.Metrics
+}
+
+func chiRoutePattern(r *http.Request) string {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		return rctx.RoutePattern()
+	}
+	return ""
 }
 
 // NewServer creates a new Server instance.
@@ -225,6 +236,7 @@ func NewServer(cfg Config) *Server {
 		githubOAuthHandlers: cfg.GitHubOAuthHandlers,
 		storageReady:        cfg.StorageReady,
 		rateLimiter:         cfg.RateLimiter,
+		metrics:             cfg.Metrics,
 	}
 
 	if s.userGetter == nil && cfg.IdentityStore != nil {
@@ -448,6 +460,11 @@ func NewServer(cfg Config) *Server {
 	r := chi.NewRouter()
 	r.Use(wsTicketRequestScrubMiddleware)
 	r.Use(middleware.CleanPath)
+	r.Use(telemetry.TracingMiddleware(otel.Tracer("buddy-api"), otel.GetTextMapPropagator(), chiRoutePattern))
+	if s.metrics != nil {
+		r.Use(s.metrics.HTTPMiddleware(chiRoutePattern))
+		r.Handle("/metrics", s.metrics.Handler())
+	}
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gateway route not found", http.StatusNotFound)
 	})

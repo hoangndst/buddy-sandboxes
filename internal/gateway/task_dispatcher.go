@@ -28,6 +28,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -184,6 +185,7 @@ func streamExecErrorMessage(ctx context.Context, c client.Client, namespace, pod
 		if term == nil {
 			continue
 		}
+		telemetry.RecordSandboxTermination(term.Reason, term.ExitCode)
 		return fmt.Sprintf("%s (agent terminated: reason=%s exitCode=%d)", base, term.Reason, term.ExitCode)
 	}
 	return base
@@ -200,8 +202,10 @@ func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, nam
 		}
 		if !sandboxSupportsSuspend(sbx) {
 			if err := c.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				telemetry.RecordReaperAction("delete_ephemeral", "error")
 				return err
 			}
+			telemetry.RecordReaperAction("delete_ephemeral", "ok")
 			return nil
 		}
 		patch := client.MergeFrom(sbx.DeepCopy())
@@ -215,8 +219,10 @@ func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, nam
 			if k8serrors.IsNotFound(err) {
 				return nil
 			}
+			telemetry.RecordReaperAction("suspend", "error")
 			return err
 		}
+		telemetry.RecordReaperAction("suspend", "ok")
 		return nil
 	})
 }
@@ -1379,6 +1385,7 @@ func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
 		revokeSandboxPlatformMCPCapabilitiesDetached(ctx, d.getPlatformMCPStore(), sbx.Namespace, sbx.Name, cleanResourceID(execID))
 		if exec.Status == statusSucceeded || exec.Status == statusBudgetExceeded {
 			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				telemetry.RecordReaperAction("delete", "error")
 				slog.Warn("failed to delete leaked terminal execution sandbox",
 					"executionId", execID,
 					"status", exec.Status,
@@ -1386,6 +1393,8 @@ func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
 					"sandbox", sbx.Name,
 					"error", err,
 				)
+			} else {
+				telemetry.RecordReaperAction("delete", "ok")
 			}
 			continue
 		}
