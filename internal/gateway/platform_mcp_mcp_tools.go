@@ -412,11 +412,16 @@ func execSearchTools(r *mcpToolRequest) mcpToolResult {
 	return mcpAllowResult(parsed.slug, fmt.Sprintf("matched=%d", len(items)), resp)
 }
 
+type searchToolNameRef struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
 func rankAndFormatSearchTools(
 	parsed searchToolsArgs,
 	byConnID map[string]effectiveMCPBinding,
 	candidates []connectors.StoredDiscoveredTool,
-) ([]searchToolResultItem, []string, int, bool) {
+) ([]searchToolResultItem, []searchToolNameRef, int, bool) {
 	queryTokens := tokenizeSearchText(parsed.query)
 	type scoredEntry struct {
 		slug  string
@@ -482,13 +487,9 @@ func rankAndFormatSearchTools(
 		usedBytes += len(encoded) + 1
 		items = append(items, item)
 	}
-	allNames := make([]string, len(scored))
+	allNames := make([]searchToolNameRef, len(scored))
 	for i, e := range scored {
-		if parsed.slug != "" {
-			allNames[i] = e.tool.Name
-		} else {
-			allNames[i] = e.slug + ":" + e.tool.Name
-		}
+		allNames[i] = searchToolNameRef{Slug: e.slug, Name: e.tool.Name}
 	}
 	return items, allNames, totalMatched, truncated
 }

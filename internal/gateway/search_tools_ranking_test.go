@@ -72,11 +72,21 @@ func TestRankAndFormatSearchToolsGmailRankingAndCompleteness(t *testing.T) {
 	if !truncated || len(allNames) != total {
 		t.Fatalf("expected truncated=true and full toolNames (got %d vs total %d)", len(allNames), total)
 	}
-	// Single-connector searches must return bare tool names (without "slug:")
-	// so agents can pass them directly to call_tool.
-	for _, n := range allNames {
-		if n == "gmail:search_threads" {
-			t.Fatalf("expected bare tool name in toolNames for single-connector search, got %q", n)
+	// Both single- and cross-connector searches must return structured {slug, name}
+	// entries matching call_tool's separate slug and bare tool arguments.
+	for _, ref := range allNames {
+		if ref.Slug != "gmail" || ref.Name == "" {
+			t.Fatalf("unexpected toolNames entry: %+v", ref)
 		}
+		if ref.Name == "gmail:search_threads" {
+			t.Fatalf("expected bare tool name in toolNames, got %+v", ref)
+		}
+	}
+	_, crossNames, _, _ := rankAndFormatSearchTools(
+		searchToolsArgs{query: "thread", limit: searchToolsDefaultLimit, includeSchema: true},
+		byConnID, candidates,
+	)
+	if len(crossNames) != total || crossNames[0].Slug != "gmail" || crossNames[0].Name != "get_thread" {
+		t.Fatalf("unexpected cross-connector toolNames: %+v", crossNames[:min(2, len(crossNames))])
 	}
 }
