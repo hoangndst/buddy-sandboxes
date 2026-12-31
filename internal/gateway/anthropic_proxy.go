@@ -260,7 +260,11 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "cache_read", finalUsage.CacheReadTokens)
 		}
 		llmSpan.End()
-		telemetry.RecordGenAIOperation("anthropic", input.Model, strings.Contains(r.Header.Get("Accept"), providerEventStream), llmDur)
+		metricModel := input.Model
+		if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
+			metricModel = "invalid"
+		}
+		telemetry.RecordGenAIOperation("anthropic", metricModel, strings.Contains(r.Header.Get("Accept"), providerEventStream), llmDur)
 		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
 	}()
 	if err != nil {

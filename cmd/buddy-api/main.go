@@ -223,11 +223,13 @@ func main() {
 	}
 	var listenAddr string
 	var platformMCPAddr string
+	var metricsAddr string
 	var drainTimeoutSec int
 	var wsOriginsFlag string
 
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address on which the gateway listens for HTTP and WebSocket requests.")
 	flag.StringVar(&platformMCPAddr, "platform-mcp-addr", envOrDefault("PLATFORM_MCP_ADDR", ":8082"), "Address on which the internal Platform MCP server listens (empty disables it).")
+	flag.StringVar(&metricsAddr, "metrics-addr", envOrDefault("BUDDY_METRICS_ADDR", ":9090"), "Address on which the internal Prometheus /metrics server listens (empty disables it).")
 	flag.IntVar(&drainTimeoutSec, "drain-timeout", 60, "Grace period in seconds to wait for active terminal sessions to complete on SIGTERM.")
 	flag.StringVar(&wsOriginsFlag, "ws-allowed-origins", "", "Comma-separated HTTP(S) origins or host patterns allowed to open browser WebSockets.")
 	flag.Parse()
@@ -465,6 +467,7 @@ func main() {
 	go controller.RunGitBindingSweeper(stopCtx, gitCredentials, k8sClient)
 	go identity.RunNamespaceAuditReaper(stopCtx, identityStore, identity.DefaultNamespaceAuditRetentionDays)
 
+	metricsServer := startMetricsServer(metricsAddr, metrics)
 	go func() {
 		log.Info("starting buddy-api gateway daemon", "listenAddr", listenAddr)
 		if err := srv.Start(); err != nil && err != http.ErrServerClosed {
@@ -484,7 +487,35 @@ func main() {
 	} else {
 		log.Info("gateway server cleanly terminated")
 	}
+	shutdownMetricsServer(shutdownCtx, metricsServer)
 	closeTelemetry(shutdownTelemetry)
+}
+
+func shutdownMetricsServer(ctx context.Context, srv *http.Server) {
+	if srv != nil {
+		_ = srv.Shutdown(ctx)
+	}
+}
+
+func startMetricsServer(addr string, metrics *telemetry.Metrics) *http.Server {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || metrics == nil {
+		return nil
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler())
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		slog.Info("starting buddy-api metrics server", "addr", addr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("buddy-api metrics server listen error", "error", err)
+		}
+	}()
+	return srv
 }
 
 func initTelemetry() (func(context.Context) error, *telemetry.Metrics) {

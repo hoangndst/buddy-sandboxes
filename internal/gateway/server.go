@@ -466,7 +466,6 @@ func NewServer(cfg Config) *Server {
 	r.Use(telemetry.TracingMiddleware(otel.Tracer("buddy-api"), otel.GetTextMapPropagator(), chiRoutePattern))
 	if s.metrics != nil {
 		r.Use(s.metrics.HTTPMiddleware(chiRoutePattern))
-		r.Handle("/metrics", s.metrics.Handler())
 	}
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gateway route not found", http.StatusNotFound)

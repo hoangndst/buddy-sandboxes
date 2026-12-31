@@ -137,7 +137,8 @@ func (p *Postgres) RequireCurrentSchema(ctx context.Context) error {
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='065_connector_discovered_tools')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='066_sweeper_indexes_and_retention')
 		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='067_agent_memory_tiers_and_mcp')
-		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='068_platform_instructions_identity_memory_kinds')`).Scan(&applied)
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='068_platform_instructions_identity_memory_kinds')
+		AND EXISTS(SELECT 1 FROM schema_migrations WHERE version='069_execution_observability')`).Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check identity schema version: %w", err)
 	}

@@ -84,6 +84,9 @@ func (r *SandboxPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	var pool sandboxesv1alpha1.SandboxPool
 	if err := r.Get(ctx, req.NamespacedName, &pool); err != nil {
 		if errors.IsNotFound(err) {
+			warmPoolReadyGauge.DeleteLabelValues(req.Namespace, req.Name)
+			warmPoolAllocatedGauge.DeleteLabelValues(req.Namespace, req.Name)
+			warmPoolTotalGauge.DeleteLabelValues(req.Namespace, req.Name)
 			return ctrl.Result{}, nil
 		}
 		log.Error(err, "unable to fetch SandboxPool")

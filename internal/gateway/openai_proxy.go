@@ -396,7 +396,11 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "cache_read", finalUsage.CacheReadTokens)
 		}
 		llmSpan.End()
-		telemetry.RecordGenAIOperation("openai", reqInfo.model, strings.Contains(accept, providerEventStream), llmDur)
+		metricModel := reqInfo.model
+		if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
+			metricModel = "invalid"
+		}
+		telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), llmDur)
 		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
 	}()
 	if err != nil {
