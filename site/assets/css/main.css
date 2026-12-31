@@ -391,6 +391,264 @@ a:hover {
 .mascot {
   width: min(100%, 17.5rem);
   height: auto;
+  overflow: visible;
+  cursor: pointer;
+  user-select: none;
+}
+
+.buddy-face-happy,
+.buddy-spark {
+  display: none;
+}
+
+.buddy[data-mood="happy"] .buddy-face-idle {
+  display: none;
+}
+
+.buddy[data-mood="happy"] .buddy-face-happy,
+.buddy[data-mood="happy"] .buddy-spark {
+  display: inline;
+}
+
+.buddy-all,
+.buddy-figure {
+  transform-origin: 380px 670px;
+}
+
+.buddy-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.buddy-head-pose,
+.buddy-head,
+.buddy-lean {
+  transform-origin: 420px 420px;
+}
+
+.buddy-ear-left,
+.buddy-ear-left > .buddy-ear-move {
+  transform-origin: 292px 236px;
+}
+
+.buddy-ear-right,
+.buddy-ear-right > .buddy-ear-move {
+  transform-origin: 506px 226px;
+}
+
+.buddy-tail-pose,
+.buddy-tail {
+  transform-origin: 236px 486px;
+}
+
+.buddy-eyes {
+  transform-origin: 424px 276px;
+}
+
+.buddy-tongue {
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+}
+
+.buddy-spark {
+  transform-box: fill-box;
+  transform-origin: 0 100%;
+}
+
+.buddy[data-mood="happy"] .buddy-ear-left {
+  transform: rotate(4deg);
+}
+
+.buddy[data-mood="happy"] .buddy-ear-right {
+  transform: rotate(-4deg);
+}
+
+@keyframes buddy-double-blink {
+  0%,
+  86%,
+  90%,
+  92%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+
+  88%,
+  94% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes buddy-breathe {
+  50% {
+    transform: translateY(5px);
+  }
+}
+
+@keyframes buddy-swell {
+  50% {
+    transform: scale(1.012, 1.008);
+  }
+}
+
+@keyframes buddy-wag {
+  from {
+    transform: rotate(-7deg);
+  }
+
+  to {
+    transform: rotate(11deg);
+  }
+}
+
+@keyframes buddy-twitch {
+  0%,
+  86%,
+  100% {
+    transform: rotate(0);
+  }
+
+  89% {
+    transform: rotate(9deg);
+  }
+
+  92% {
+    transform: rotate(-3deg);
+  }
+
+  95% {
+    transform: rotate(1deg);
+  }
+}
+
+@keyframes buddy-pant {
+  50% {
+    transform: scaleY(1.12);
+  }
+}
+
+@keyframes buddy-hop {
+  0%,
+  70%,
+  100% {
+    transform: none;
+  }
+
+  10% {
+    transform: scale(1.04, 0.95);
+  }
+
+  28% {
+    transform: translateY(-34px) scale(0.98, 1.03) rotate(-2deg);
+  }
+
+  46% {
+    transform: scale(1.03, 0.96);
+  }
+
+  58% {
+    transform: scale(0.995, 1.005);
+  }
+}
+
+@keyframes buddy-hop-shadow {
+  0%,
+  10%,
+  46%,
+  100% {
+    transform: none;
+    opacity: 0.2;
+  }
+
+  28% {
+    transform: scaleX(0.8);
+    opacity: 0.12;
+  }
+}
+
+@keyframes buddy-spark {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+
+  35% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes buddy-face-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .buddy .buddy-head-pose,
+  .buddy .buddy-ear,
+  .buddy .buddy-tail-pose {
+    transition: transform 420ms cubic-bezier(0.34, 1.3, 0.64, 1);
+  }
+
+  .buddy .buddy-gaze {
+    transform: translate(var(--gaze-x, 0px), var(--gaze-y, 0px));
+    transition: transform 160ms ease-out;
+  }
+
+  .buddy .buddy-lean {
+    transform: rotate(var(--lean, 0deg));
+    transition: transform 500ms ease-out;
+  }
+
+  .buddy .buddy-face {
+    animation: buddy-face-in 180ms ease-out;
+  }
+
+  .buddy .buddy-figure {
+    animation: buddy-swell 3.8s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-eyes {
+    animation: buddy-double-blink 6.5s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-head {
+    animation: buddy-breathe 3.8s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-tail {
+    animation: buddy-wag 900ms ease-in-out infinite alternate;
+  }
+
+  .buddy[data-mood="idle"] .buddy-ear-right > .buddy-ear-move {
+    animation: buddy-twitch 7s ease-in-out infinite;
+  }
+
+  .buddy[data-mood="idle"] .buddy-ear-left > .buddy-ear-move {
+    animation: buddy-twitch 11s ease-in-out 2s infinite reverse;
+  }
+
+  .buddy[data-mood="happy"] .buddy-tongue {
+    animation: buddy-pant 420ms ease-in-out infinite;
+  }
+
+  .buddy[data-mood="happy"] .buddy-all {
+    animation: buddy-hop 900ms cubic-bezier(0.33, 0, 0.4, 1) infinite;
+  }
+
+  .buddy[data-mood="happy"] .buddy-shadow {
+    animation: buddy-hop-shadow 900ms ease-in-out infinite;
+  }
+
+  .buddy[data-mood="happy"] .buddy-tail {
+    animation: buddy-wag 180ms ease-in-out infinite alternate;
+  }
+
+  .buddy[data-mood="happy"] .buddy-spark {
+    animation: buddy-spark 900ms ease-in-out infinite;
+  }
 }
 
 .hero-copy {

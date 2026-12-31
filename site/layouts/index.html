@@ -2,7 +2,8 @@
 <main id="content">
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
-      <img class="mascot" src="{{ "buddy.svg" | relURL }}" width="280" height="280" alt="Buddy, a corgi in a purple bandana">
+      {{ partial "buddy-mascot.html" . }}
+      <script src="{{ "js/buddy-mascot.js" | relURL }}" defer></script>
       <div class="hero-copy">
         <h1 id="hero-title">Isolated sandboxes for agents.</h1>
         <p class="lede">Run agents on your cluster. Isolation, a fenced network, and keys that never enter the pod.</p>
