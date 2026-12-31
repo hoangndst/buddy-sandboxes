@@ -1,8 +1,7 @@
-// Themes and styles are defined in registry.json. Add an entry there and it shows up in every picker.
+// Color themes are defined in registry.json. Add an entry there and it shows up in every picker.
 import registry from "./registry.json";
 
 export type AppearanceOption = { id: string; label: string; description?: string };
-export type UiStyle = AppearanceOption & { chartBarRadius: number };
 
 export type Preference<T extends AppearanceOption = AppearanceOption> = {
   name: PreferenceName;
@@ -37,7 +36,6 @@ function preference<T extends AppearanceOption>(name: PreferenceName, options: T
 
 export const preferences = {
   theme: preference<AppearanceOption>("theme", registry.themes.map(({ id, label }) => ({ id, label }))),
-  style: preference<UiStyle>("style", registry.styles.map(({ id, label, description, chartBarRadius }) => ({ id, label, description, chartBarRadius }))),
 } satisfies Record<PreferenceName, Preference>;
 
 export const allPreferences: Preference[] = Object.values(preferences);

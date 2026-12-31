@@ -390,7 +390,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                         {item.description && <p className="line-clamp-2 wrap-anywhere text-muted-foreground" title={item.description}>{item.description}</p>}
                         {connected.length > 0 && <Badge variant="success" className="@[19rem]/card:hidden">{connected.length} connected</Badge>}
                       </CardHeader>
-                      <CardFooter className="flex-wrap justify-between gap-2 cn-card-footer-compact">
+                      <CardFooter className="flex-wrap justify-between gap-2 py-0">
                         <Button variant="ghost" size="sm" className="-ml-2 px-2" onClick={() => setViewing(item)} aria-label={`View ${item.displayName} details`}>Details</Button>
                         <div className="flex shrink-0 items-center gap-2">
                           {connected.length > 0 && <Badge variant="success" className="hidden @[19rem]/card:inline-flex">{connected.length} connected</Badge>}

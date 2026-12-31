@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { appearanceCss, styleScope, themeTokens, type Registry } from "./css.mjs";
+import { appearanceCss, themeTokens, type Registry } from "./css.mjs";
 import { allPreferences, appearanceScript, preferences } from "./index.ts";
 
 type Tokens = Record<string, string>;
@@ -10,6 +10,7 @@ const registry: Registry = JSON.parse(readFileSync(new URL("./registry.json", im
 const root = new URL("../../", import.meta.url);
 const read = (file: string) => readFileSync(new URL(file, root), "utf8");
 const globals = read("app/globals.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const palettes = read("app/palettes.css");
 
 function block(selector: string): Tokens {
   const start = globals.indexOf(`\n${selector} {`);
@@ -61,7 +62,7 @@ test("unknown saved values fall back to the default", () => {
   }
 });
 
-test("the pre-paint script applies only known choices", () => {
+test("the pre-paint script applies only known color themes", () => {
   for (const { storageKey, attribute, fallback, options } of allPreferences) {
     for (const { id } of options) {
       assert.deepEqual(run((key) => (key === storageKey ? id : null)), id === fallback ? {} : { [attribute]: id });
@@ -70,10 +71,12 @@ test("the pre-paint script applies only known choices", () => {
   assert.deepEqual(run(() => "<b>"), {});
   assert.deepEqual(run(() => null), {});
   assert.deepEqual(run(() => { throw new Error("blocked"); }), {});
+  assert.deepEqual(run((key) => (key === "buddy-style" ? "mira" : null)), {});
 });
 
-test("every theme and style defines the same tokens", () => {
+test("every theme defines the same tokens", () => {
   const css = appearanceCss(registry);
+  assert.equal(palettes, css);
   const expected = Object.keys(themeTokens(registry, registry.themes[0], "light")).sort();
   for (const theme of registry.themes) {
     assert.ok(css.includes(`[${preferences.theme.attribute}="${theme.id}"]`), theme.id);
@@ -83,25 +86,15 @@ test("every theme and style defines the same tokens", () => {
       for (const name of Object.keys(shared[mode])) assert.ok(!(name in tokens), `${theme.id} overrides shared ${name}`);
     }
   }
-  for (const style of registry.styles) {
-    assert.deepEqual(Object.keys(style.tokens).sort(), Object.keys(registry.styles[0].tokens).sort(), style.id);
-  }
 });
 
-test("a new style is only data", () => {
-  const next = { ...registry, styles: [...registry.styles, { ...registry.styles[0], id: "extra", tokens: { radius: "1rem" } }] };
-  const { attribute, default: fallback } = registry.preferences.style;
-  assert.ok(appearanceCss(next).includes(`[${attribute}="extra"]`));
-  assert.ok(styleScope(next, fallback).includes(`[${attribute}="extra"]`));
-});
-
-test("components do not branch on a theme or style name", () => {
-  const names = registry.styles.map((style) => style.id).join("|");
-  const attributes = allPreferences.map((item) => item.attribute.replace("data-", "")).join("|");
-  const banned = new RegExp(`=== "(${names})"|data-\\[?(${attributes})\\]?=|(?<![\\w-])(${names}):[a-z*]`);
-  for (const dir of ["app", "components", "hooks"]) {
+test("components do not branch on a style name", () => {
+  const banned = /data-style|buddy-style|preferences\.style|=== "lyra"|=== "mira"/;
+  for (const dir of ["app", "components", "hooks", "lib"]) {
     for (const file of readdirSync(new URL(`${dir}/`, root), { recursive: true, encoding: "utf8" })) {
-      if (/\.(tsx?|css)$/.test(file)) assert.equal(banned.exec(read(`${dir}/${file}`))?.[0], undefined, file);
+      if (/\.(tsx?|css|mjs)$/.test(file) && !file.endsWith(".test.ts")) {
+        assert.equal(banned.exec(read(`${dir}/${file}`))?.[0], undefined, file);
+      }
     }
   }
 });

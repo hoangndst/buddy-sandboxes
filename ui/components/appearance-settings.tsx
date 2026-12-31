@@ -1,15 +1,15 @@
 "use client";
 
-import { useId, type ComponentType } from "react";
+import { useId } from "react";
 import { useTheme } from "@teispace/next-themes";
 import { Desktop, Moon, Sun } from "@phosphor-icons/react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useHydrated } from "@/hooks/use-motion";
 import { setAppearance, useAppearance } from "@/hooks/use-appearance";
-import { preferences, type AppearanceOption, type Preference, type PreferenceName } from "@/lib/appearance";
+import { preferences } from "@/lib/appearance";
 
 const modes = [
   { id: "light", label: "Light", icon: Sun },
@@ -19,24 +19,9 @@ const modes = [
 
 const checked = "has-data-checked:border-primary-text dark:has-data-checked:border-primary-text";
 
-type PreviewProps = { preference: Preference; option: AppearanceOption };
-
-// Each preview carries its own tokens, whichever option is active.
-function StylePreview({ preference, option }: PreviewProps) {
+function ThemePreview({ id }: { id: string }) {
   return (
-    <span {...preference.scope(option.id)} aria-hidden="true" className="flex h-16 flex-col justify-center gap-1.5 rounded-lg border bg-background px-2.5">
-      <span className="h-(--preview-control) rounded-(--preview-radius) border border-input bg-input/30" />
-      <span className="flex items-center gap-1.5">
-        <span className="h-(--preview-control) w-12 rounded-(--preview-radius) bg-primary" />
-        <span className="h-(--preview-chip) w-8 rounded-(--radius-pill) bg-muted-foreground/30" />
-      </span>
-    </span>
-  );
-}
-
-function ThemePreview({ preference, option }: PreviewProps) {
-  return (
-    <span {...preference.scope(option.id)} aria-hidden="true" className="flex h-12 overflow-hidden rounded-md border bg-background">
+    <span {...preferences.theme.scope(id)} aria-hidden="true" className="flex h-12 overflow-hidden rounded-md border bg-background">
       <span className="w-1/4 border-r bg-sidebar" />
       <span className="flex flex-1 flex-col justify-center gap-1.5 px-2">
         <span className="h-1 w-3/4 rounded-(--radius-pill) bg-muted-foreground/50" />
@@ -53,32 +38,26 @@ function ThemePreview({ preference, option }: PreviewProps) {
   );
 }
 
-const pickers: { name: PreferenceName; layout: string; Preview: ComponentType<PreviewProps> }[] = [
-  { name: "style", layout: "grid-cols-2 @md/field-group:max-w-md", Preview: StylePreview },
-  { name: "theme", layout: "grid-cols-2 @md/field-group:grid-cols-4", Preview: ThemePreview },
-];
-
-function PreferencePicker({ name, layout, Preview, hydrated }: (typeof pickers)[number] & { hydrated: boolean }) {
+function ThemePicker({ hydrated }: { hydrated: boolean }) {
   const id = useId();
-  const preference: Preference = preferences[name];
+  const preference = preferences.theme;
   const active = useAppearance(preference);
   return (
     <FieldSet>
       <FieldLegend variant="label" id={id}>{preference.label}</FieldLegend>
       <RadioGroup
         aria-labelledby={id}
-        className={layout}
+        className="grid-cols-2 @md/field-group:grid-cols-4"
         value={hydrated ? active.id : ""}
         onValueChange={(value) => setAppearance(preference, value)}
       >
         {preference.options.map((option) => (
           <FieldLabel key={option.id} htmlFor={`${id}-${option.id}`} className={checked}>
             <Field>
-              <Preview preference={preference} option={option} />
+              <ThemePreview id={option.id} />
               <span className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <FieldTitle>{option.label}</FieldTitle>
-                  {option.description && <FieldDescription>{option.description}</FieldDescription>}
                 </span>
                 <RadioGroupItem id={`${id}-${option.id}`} value={option.id} aria-label={option.label} />
               </span>
@@ -120,7 +99,7 @@ export function AppearanceSettings() {
               ))}
             </ToggleGroup>
           </FieldSet>
-          {pickers.map((picker) => <PreferencePicker key={picker.name} {...picker} hydrated={hydrated} />)}
+          <ThemePicker hydrated={hydrated} />
         </FieldGroup>
       </CardContent>
     </Card>

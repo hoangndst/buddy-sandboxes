@@ -1,15 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { CaretUpDown, Desktop, Gear, Key, Moon, Palette, Shapes, SignOut, Sun, UserCircle } from "@phosphor-icons/react";
+import { CaretUpDown, Desktop, Gear, Key, Moon, Palette, SignOut, Sun, UserCircle } from "@phosphor-icons/react";
 import { readGatewayError } from "@/lib/gateway-error";
 import { toast } from "@/components/ui/toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useTheme } from "@teispace/next-themes";
-import type { ComponentType } from "react";
 import { setAppearance, useAppearance } from "@/hooks/use-appearance";
-import { allPreferences, preferences, type PreferenceName } from "@/lib/appearance";
+import { preferences } from "@/lib/appearance";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,19 +25,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
-const appearanceMenus: Record<PreferenceName, { Icon: ComponentType<{ "aria-hidden": boolean }>; swatch: string }> = {
-  theme: { Icon: Palette, swatch: "rounded-(--radius-pill) bg-primary-text" },
-  style: { Icon: Shapes, swatch: "rounded-(--preview-radius) border-[1.5px] border-current" },
-};
-
-function AppearanceMenu({ name }: { name: PreferenceName }) {
-  const preference = preferences[name];
+function ThemeMenu() {
+  const preference = preferences.theme;
   const active = useAppearance(preference);
-  const { Icon, swatch } = appearanceMenus[name];
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger className="[&>svg:last-child]:ml-0">
-        <Icon aria-hidden />
+        <Palette aria-hidden />
         {preference.label}
         <span className="ml-auto text-muted-foreground">{active.label}</span>
       </DropdownMenuSubTrigger>
@@ -46,7 +39,7 @@ function AppearanceMenu({ name }: { name: PreferenceName }) {
         <DropdownMenuRadioGroup value={active.id} onValueChange={(value) => setAppearance(preference, value)}>
           {preference.options.map((option) => (
             <DropdownMenuRadioItem key={option.id} value={option.id} closeOnClick={false}>
-              <span {...preference.scope(option.id)} aria-hidden="true" className={`size-3.5 shrink-0 ${swatch}`} />
+              <span {...preference.scope(option.id)} aria-hidden="true" className="size-3.5 shrink-0 rounded-(--radius-pill) bg-primary-text" />
               {option.label}
             </DropdownMenuRadioItem>
           ))}
@@ -126,11 +119,11 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
               // A submenu would cover this menu on a phone.
               <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/account/settings#appearance" />}>
                 <Palette aria-hidden="true" />
-                Theme and style
+                Color theme
                 <span className="ml-auto text-muted-foreground">{colorTheme.label}</span>
               </DropdownMenuItem>
             ) : (
-              allPreferences.map((preference) => <AppearanceMenu key={preference.name} name={preference.name} />)
+              <ThemeMenu />
             )}
             <DropdownMenuSeparator />
             <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/account/settings" />}>

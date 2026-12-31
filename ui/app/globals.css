@@ -5,6 +5,7 @@
 @import "./motion.css";
 @import "./buddy.css";
 @import "streamdown/styles.css";
+@import "./palettes.css";
 
 @custom-variant dark (&:is(.dark *));
 /* The thread agent panel is collapsed on tablets until the reader chooses. */
@@ -68,13 +69,30 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Theme and style tokens come from lib/appearance/registry.json. Status colors are shared. */
+/* Color themes come from palettes.css. Mira shape tokens and status colors stay here. */
 :root {
   --success: oklch(0.60 0.14 163);
   --success-foreground: oklch(0.40 0.09 163);
   --warning: oklch(0.72 0.16 75);
   --warning-foreground: oklch(0.45 0.12 65);
   --destructive: oklch(0.52 0.2 27);
+  --radius: 0.625rem;
+  --radius-pill: calc(infinity * 1px);
+  --radius-bar: 1px;
+  --control-height: 1.75rem;
+  --control-height-lg: 2rem;
+  --focus-ring-width: 2px;
+  --tree-inset: 0.25rem;
+  --tree-divider: transparent;
+  --nav-indicator: none;
+  --panel-overflow: hidden;
+  --frame-edge: 1px;
+  --hint-size: 0.625rem;
+  --kbd-inset: 0.25rem;
+  --kbd-size: 0.625rem;
+  --preview-control: 0.875rem;
+  --preview-chip: 0.625rem;
+  --preview-radius: calc(var(--radius) * 0.5);
 }
 
 .dark {
@@ -88,7 +106,7 @@
 @layer base {
   * { @apply border-border outline-ring/50; }
   html { @apply min-h-full scroll-pt-16 font-sans; }
-  body { @apply min-h-screen bg-background text-foreground antialiased; }
+  body { @apply min-h-screen antialiased bg-background text-foreground; }
 }
 
 @layer components {

@@ -9,8 +9,6 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useHydrated, useMotionAllowed } from "@/hooks/use-motion";
-import { useAppearance } from "@/hooks/use-appearance";
-import { preferences } from "@/lib/appearance";
 import type { ActivityPoint } from "@/lib/buddy-mood";
 import { formatCompactNumber } from "@/lib/relative-time";
 
@@ -33,7 +31,7 @@ export function ActivityChart({ data, unavailable = false }: { data?: ActivityPo
   // Hour labels depend on the viewer's time zone.
   const hydrated = useHydrated();
   const animate = useMotionAllowed();
-  const { chartBarRadius: barRadius } = useAppearance(preferences.style);
+  const barRadius = 3;
   const active = measures.find((item) => item.id === measure) ?? measures[0];
   const config = { [measure]: { label: active.short, color: "var(--chart-series)" } } satisfies ChartConfig;
   const total = (id: Measure) => (data ?? []).reduce((sum, point) => sum + (point[id] ?? 0), 0);

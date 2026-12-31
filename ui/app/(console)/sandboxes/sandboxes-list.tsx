@@ -396,7 +396,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                 </TableBody>
               </Table>
             </CardContent>
-            <CardFooter className="justify-between text-xs text-muted-foreground cn-card-footer-divided">
+            <CardFooter className="justify-between text-xs text-muted-foreground border-t [.border-t]:pt-3 pb-3">
               <span>
                 Showing {filtered.length} of {items.length}{" "}
                 {items.length === 1 ? "sandbox" : "sandboxes"}

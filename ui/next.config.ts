@@ -14,10 +14,7 @@ const nextConfig: NextConfig = {
   turbopack: {
     rules: {
       "*.css": {
-        loaders: [
-          "./scripts/appearance-loader.mjs",
-          { loader: "@tailwindcss/turbopack", options: { optimize: false } },
-        ],
+        loaders: ["@tailwindcss/turbopack"],
         as: "*.css",
       },
     },

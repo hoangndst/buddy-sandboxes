@@ -17,7 +17,7 @@ function AutocompleteContent({ className, ...props }: AutocompletePrimitive.List
       <AutocompletePrimitive.Positioner sideOffset={4} className="isolate z-50">
         <AutocompletePrimitive.Popup
           data-slot="autocomplete-content"
-          className={cn("cn-autocomplete-content")}
+          className={cn("max-h-[min(15rem,var(--available-height))] w-(--anchor-width) min-w-36 origin-(--transform-origin) overflow-x-hidden overflow-y-auto bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-empty:hidden data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 rounded-lg p-1")}
         >
           <AutocompletePrimitive.List data-slot="autocomplete-list" className={cn(className)} {...props} />
         </AutocompletePrimitive.Popup>
@@ -31,7 +31,7 @@ function AutocompleteItem({ className, ...props }: AutocompletePrimitive.Item.Pr
     <AutocompletePrimitive.Item
       data-slot="autocomplete-item"
       className={cn(
-        "cn-autocomplete-item",
+        "flex w-full cursor-default items-center gap-2 px-2 outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground min-h-7 rounded-md py-1 text-xs/relaxed [&_svg:not([class*='size-'])]:size-3.5",
         className
       )}
       {...props}
