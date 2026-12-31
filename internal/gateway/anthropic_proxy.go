@@ -239,11 +239,7 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstream.ContentLength = int64(len(body))
 	llmStart := time.Now()
 	llmCtx, llmSpan := otel.Tracer("buddy-api").Start(upstream.Context(), telemetry.SpanGenAIChat,
-		trace.WithAttributes(
-			attribute.String(telemetry.AttrGenAIOperationName, "chat"),
-			attribute.String(telemetry.AttrGenAIProviderName, "anthropic"),
-			attribute.String(telemetry.AttrGenAIRequestModel, input.Model),
-		),
+		trace.WithAttributes(genAIChatSpanAttrs("anthropic", input.Model, session)...),
 	)
 	upstream = upstream.WithContext(context.WithValue(llmCtx, egressProxyTokenContextKey{}, proxyToken))
 	response, err := p.client.Do(upstream)

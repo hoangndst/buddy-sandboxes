@@ -267,6 +267,30 @@ func (p *openAIProxy) budgetEnforcer() *BudgetEnforcer {
 	return b
 }
 
+func genAIChatSpanAttrs(provider, model string, session *credentialSession) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		attribute.String(telemetry.AttrGenAIOperationName, "chat"),
+		attribute.String(telemetry.AttrGenAIProviderName, provider),
+		attribute.String(telemetry.AttrGenAIRequestModel, model),
+	}
+	if session == nil {
+		return attrs
+	}
+	if session.key.namespace != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrNamespace, session.key.namespace))
+	}
+	if session.key.sandbox != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrSandboxName, session.key.sandbox))
+	}
+	if session.taskID != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrTaskID, session.taskID))
+	}
+	if session.executionID != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrExecutionID, session.executionID))
+	}
+	return attrs
+}
+
 //nolint:gocyclo // Validation, quota reservation, fixed-origin forwarding, and bounded streaming form one request boundary.
 func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	session, ok := credentialSessionFromContext(r.Context())
@@ -375,11 +399,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	llmStart := time.Now()
 	llmCtx, llmSpan := otel.Tracer("buddy-api").Start(upstreamReq.Context(), telemetry.SpanGenAIChat,
-		trace.WithAttributes(
-			attribute.String(telemetry.AttrGenAIOperationName, "chat"),
-			attribute.String(telemetry.AttrGenAIProviderName, "openai"),
-			attribute.String(telemetry.AttrGenAIRequestModel, reqInfo.model),
-		),
+		trace.WithAttributes(genAIChatSpanAttrs("openai", reqInfo.model, session)...),
 	)
 	upstreamReq = upstreamReq.WithContext(llmCtx)
 	response, err := p.client.Do(upstreamReq)
