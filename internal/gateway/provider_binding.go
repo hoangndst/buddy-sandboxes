@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -124,7 +125,7 @@ func BuildProviderBinding(
 	if providerService.BaseURLEnvironment != "" {
 		sbx.Spec.Env = append(sbx.Spec.Env, corev1.EnvVar{
 			Name:  providerService.BaseURLEnvironment,
-			Value: providerService.ClientBaseURL,
+			Value: providerService.ClientBaseURLFor(controlplane.LoadFromEnv().APIInternalURL),
 		})
 	}
 	if err := appendOpenAIAPIModeEnv(sbx, params, resolvedMeta); err != nil {
@@ -271,7 +272,7 @@ func BuildTurnProviderEnv(
 
 	env := make(map[string]string, 4)
 	if providerService.BaseURLEnvironment != "" {
-		env[providerService.BaseURLEnvironment] = providerService.ClientBaseURL
+		env[providerService.BaseURLEnvironment] = providerService.ClientBaseURLFor(controlplane.LoadFromEnv().APIInternalURL)
 	}
 	if providerService.SupportsDefaultModel {
 		effectiveModel := params.Model

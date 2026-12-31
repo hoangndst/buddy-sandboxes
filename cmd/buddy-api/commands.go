@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
@@ -200,6 +201,10 @@ func runEnableNamespace(args []string) error {
 	if problems := validation.IsDNS1123Label(*namespace); len(problems) != 0 {
 		return fmt.Errorf("invalid Kubernetes namespace")
 	}
+	cpCfg, err := loadValidatedEnableNamespaceControlPlane()
+	if err != nil {
+		return err
+	}
 	kubeConfig, err := ctrl.GetConfig()
 	if err != nil {
 		return fmt.Errorf("load operator kubeconfig: %w", err)
@@ -230,7 +235,7 @@ func runEnableNamespace(args []string) error {
 	if apierrors.IsNotFound(err) {
 		binding = &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "buddy-api-sandbox-access", Namespace: *namespace},
-			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "buddy-api", Namespace: "buddy-sandboxes-system"}},
+			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: cpCfg.APIServiceAccount, Namespace: cpCfg.SystemNamespace}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "buddy-api-sandbox-access"},
 		}
 		if _, err := bindings.Create(ctx, binding, metav1.CreateOptions{}); err != nil {
@@ -238,7 +243,7 @@ func runEnableNamespace(args []string) error {
 		}
 	} else if err != nil {
 		return fmt.Errorf("read API namespace RoleBinding: %w", err)
-	} else if !roleBindingMatches(binding) {
+	} else if !roleBindingMatches(binding, cpCfg.APIServiceAccount, cpCfg.SystemNamespace) {
 		return errors.New("existing buddy-api-sandbox-access RoleBinding has unexpected subjects or roleRef")
 	}
 	database, users, err := connectIdentityStore(ctx)
@@ -256,8 +261,19 @@ func runEnableNamespace(args []string) error {
 	return nil
 }
 
-func roleBindingMatches(binding *rbacv1.RoleBinding) bool {
+func loadValidatedEnableNamespaceControlPlane() (controlplane.Config, error) {
+	cpCfg := controlplane.LoadFromEnv()
+	if errs := validation.IsDNS1123Label(cpCfg.SystemNamespace); len(errs) > 0 {
+		return controlplane.Config{}, fmt.Errorf("invalid %s: %s", controlplane.EnvSystemNamespace, strings.Join(errs, ", "))
+	}
+	if errs := validation.IsDNS1123Subdomain(cpCfg.APIServiceAccount); len(errs) > 0 {
+		return controlplane.Config{}, fmt.Errorf("invalid %s: %s", controlplane.EnvAPIServiceAccount, strings.Join(errs, ", "))
+	}
+	return cpCfg, nil
+}
+
+func roleBindingMatches(binding *rbacv1.RoleBinding, serviceAccount, systemNamespace string) bool {
 	return binding.RoleRef.Kind == "ClusterRole" && binding.RoleRef.Name == "buddy-api-sandbox-access" &&
 		len(binding.Subjects) == 1 && binding.Subjects[0].Kind == "ServiceAccount" &&
-		binding.Subjects[0].Name == "buddy-api" && binding.Subjects[0].Namespace == "buddy-sandboxes-system"
+		binding.Subjects[0].Name == serviceAccount && binding.Subjects[0].Namespace == systemNamespace
 }

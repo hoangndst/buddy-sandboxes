@@ -45,6 +45,7 @@ import (
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/controller"
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -208,6 +209,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	cpCfg := controlplane.LoadFromEnv()
 	if raw := os.Getenv("BUDDY_TENANT_KEY"); raw != "" {
 		key, keyErr := hex.DecodeString(raw)
 		var policies map[string]provisioning.TenantPolicy
@@ -222,7 +224,7 @@ func main() {
 			os.Exit(1)
 		}
 		tenants := provisioning.TenantReconciler{Client: direct,
-			SystemNamespace: provisioning.SystemNamespace, Key: key, Policies: policies}
+			SystemNamespace: cpCfg.SystemNamespace, Key: key, Policies: policies}
 		if err := tenants.SetupWithManager(mgr, n); err != nil {
 			setupLog.Error(err, "register tenant controller")
 			os.Exit(1)
@@ -230,20 +232,24 @@ func main() {
 	}
 	hmacSecret := os.Getenv("EGRESS_GATEWAY_HMAC_SECRET")
 	if err = (&controller.SandboxReconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      mgr.GetAPIReader(),
-		Scheme:         mgr.GetScheme(),
-		HMACSecret:     []byte(hmacSecret),
-		Recorder:       mgr.GetEventRecorderFor("buddy-sandbox-controller"),
-		ToolsInitImage: os.Getenv("BUDDY_TOOLS_INIT_IMAGE"),
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		Scheme:            mgr.GetScheme(),
+		HMACSecret:        []byte(hmacSecret),
+		Recorder:          mgr.GetEventRecorderFor("buddy-sandbox-controller"),
+		ToolsInitImage:    os.Getenv("BUDDY_TOOLS_INIT_IMAGE"),
+		SystemNamespace:   cpCfg.SystemNamespace,
+		EgressGatewayAddr: cpCfg.EgressGatewayAddr,
+		APIInternalURL:    cpCfg.APIInternalURL,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Sandbox")
 		os.Exit(1)
 	}
 	if err = (&controller.NetworkProfileReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("buddy-networkprofile-controller"),
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
+		Recorder:        mgr.GetEventRecorderFor("buddy-networkprofile-controller"),
+		SystemNamespace: cpCfg.SystemNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "NetworkProfile")
 		os.Exit(1)

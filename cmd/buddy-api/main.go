@@ -29,6 +29,7 @@ import (
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/controller"
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/gateway"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitbroker"
@@ -341,9 +342,11 @@ func main() {
 		_ = database.RevokeSandboxPlatformMCPCapabilities(context.Background(), namespace, sandboxName, creationID)
 		credentialStore.Revoke(namespace, sandboxName, creationID)
 	})
+	cpCfg := controlplane.LoadFromEnv()
 	providerHandler, err := gateway.NewOpenAIProxy(gateway.OpenAIProxyConfig{
 		HMACSecret:      hmacSecret,
-		SystemNamespace: os.Getenv("BUDDY_SYSTEM_NAMESPACE"),
+		ProxyAddr:       cpCfg.EgressGatewayAddr,
+		SystemNamespace: cpCfg.SystemNamespace,
 		Store:           credentialStore,
 		SandboxState:    sandboxState,
 	})
@@ -352,7 +355,11 @@ func main() {
 		os.Exit(1)
 	}
 	anthropicHandler, err := gateway.NewAnthropicProxy(gateway.AnthropicProxyConfig{
-		HMACSecret: hmacSecret, Store: credentialStore, SandboxState: sandboxState,
+		HMACSecret:      hmacSecret,
+		ProxyAddr:       cpCfg.EgressGatewayAddr,
+		SystemNamespace: cpCfg.SystemNamespace,
+		Store:           credentialStore,
+		SandboxState:    sandboxState,
 	})
 	if err != nil {
 		log.Error(err, "unable to initialize Anthropic provider broker")
@@ -379,7 +386,7 @@ func main() {
 			log.Error(err, "unable to initialize GitHub sign-in")
 			os.Exit(1)
 		}
-		githubProvider.SetProxyConfig(os.Getenv("BUDDY_EGRESS_GATEWAY_ADDR"), os.Getenv("BUDDY_SYSTEM_NAMESPACE"))
+		githubProvider.SetProxyConfig(cpCfg.EgressGatewayAddr, cpCfg.SystemNamespace)
 		githubOAuthHandlers, err = gateway.NewGitHubOAuthHandlers(userProvisioner, identityStore, keySet, githubProvider,
 			runtimeCfg.personalTenantAdmission, runtimeCfg.githubOAuthClientID, runtimeCfg.githubAPICallbackURL, runtimeCfg.githubUICallbackURL, authenticator,
 			trustedProxyCIDRs)
@@ -493,10 +500,7 @@ func initPlatformMCP(addr string, database *store.Postgres, connectorStore *conn
 	if addr == "" {
 		return "", "", nil
 	}
-	mcpURL := strings.TrimSpace(os.Getenv("PLATFORM_MCP_URL"))
-	if mcpURL == "" {
-		mcpURL = "http://buddy-api.buddy-sandboxes-system.svc:8082/mcp"
-	}
+	mcpURL := controlplane.LoadFromEnv().PlatformMCPURL
 	var toolDiscoverer gateway.PlatformMCPToolDiscoverer
 	if connectorStore != nil {
 		type discoverCall struct {

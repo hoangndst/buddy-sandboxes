@@ -13,7 +13,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents/prompts"
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
@@ -207,14 +207,11 @@ type ConnectorCapabilityLifecycle interface {
 
 const (
 	defaultConnectorGatewayURL = "http://buddy-connector-gateway.buddy-sandboxes-system.svc:8080"
-	connectorGatewayURLEnv     = "CONNECTOR_GATEWAY_URL"
+	connectorGatewayURLEnv     = controlplane.EnvConnectorGatewayURL
 )
 
 func connectorGatewayURL() string {
-	if v := strings.TrimSpace(os.Getenv(connectorGatewayURLEnv)); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	return defaultConnectorGatewayURL
+	return controlplane.LoadFromEnv().ConnectorGatewayURL
 }
 
 func executionConnectorExpiry(plan agents.RunPlan) time.Time {

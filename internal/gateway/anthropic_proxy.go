@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 )
@@ -25,21 +26,23 @@ const providerEventStream = "text/event-stream"
 const providerSSEDone = "[DONE]"
 
 type AnthropicProxyConfig struct {
-	HMACSecret     []byte
-	ProxyAddr      string
-	Store          *CredentialSessionStore
-	SandboxState   SandboxAuthorizer
-	Transport      http.RoundTripper
-	BudgetEnforcer *BudgetEnforcer
+	HMACSecret      []byte
+	ProxyAddr       string
+	SystemNamespace string
+	Store           *CredentialSessionStore
+	SandboxState    SandboxAuthorizer
+	Transport       http.RoundTripper
+	BudgetEnforcer  *BudgetEnforcer
 }
 
 type anthropicProxy struct {
-	store    *CredentialSessionStore
-	secret   []byte
-	client   *http.Client
-	state    SandboxAuthorizer
-	budgetMu sync.RWMutex
-	budget   *BudgetEnforcer
+	store           *CredentialSessionStore
+	secret          []byte
+	client          *http.Client
+	state           SandboxAuthorizer
+	systemNamespace string
+	budgetMu        sync.RWMutex
+	budget          *BudgetEnforcer
 }
 
 func NewAnthropicProxy(cfg AnthropicProxyConfig) (http.Handler, error) {
@@ -49,8 +52,14 @@ func NewAnthropicProxy(cfg AnthropicProxyConfig) (http.Handler, error) {
 	if len(cfg.HMACSecret) < 32 {
 		return nil, errors.New("egress gateway HMAC secret must contain at least 32 bytes")
 	}
+	cpCfg := controlplane.LoadFromEnv()
+	cfg.SystemNamespace = strings.TrimSpace(cfg.SystemNamespace)
+	if cfg.SystemNamespace == "" {
+		cfg.SystemNamespace = cpCfg.SystemNamespace
+	}
+	cfg.ProxyAddr = strings.TrimSpace(cfg.ProxyAddr)
 	if cfg.ProxyAddr == "" {
-		cfg.ProxyAddr = "buddy-sandboxes-egress-gateway.buddy-sandboxes-system.svc.cluster.local:8080"
+		cfg.ProxyAddr = cpCfg.EgressGatewayAddr
 	}
 	if cfg.Transport == nil {
 		cfg.Transport = &http.Transport{
@@ -69,11 +78,12 @@ func NewAnthropicProxy(cfg AnthropicProxyConfig) (http.Handler, error) {
 		}
 	}
 	return &anthropicProxy{
-		store:  cfg.Store,
-		secret: append([]byte(nil), cfg.HMACSecret...),
-		client: &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		state:  cfg.SandboxState,
-		budget: cfg.BudgetEnforcer,
+		store:           cfg.Store,
+		secret:          append([]byte(nil), cfg.HMACSecret...),
+		client:          &http.Client{Transport: cfg.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		state:           cfg.SandboxState,
+		systemNamespace: cfg.SystemNamespace,
+		budget:          cfg.BudgetEnforcer,
 	}, nil
 }
 
@@ -194,7 +204,7 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
 	defer cancel()
-	proxyToken, err := egressgateway.GenerateToken(egressgateway.Claims{Sub: "buddy-api", Ns: "buddy-sandboxes-system", Domains: []string{"api.anthropic.com"}, Exp: time.Now().Add(providerRequestTimeout + 30*time.Second).Unix()}, p.secret)
+	proxyToken, err := egressgateway.GenerateToken(egressgateway.Claims{Sub: "buddy-api", Ns: p.systemNamespace, Domains: []string{"api.anthropic.com"}, Exp: time.Now().Add(providerRequestTimeout + 30*time.Second).Unix()}, p.secret)
 	if err != nil {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
