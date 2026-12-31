@@ -16,6 +16,7 @@ import {
   Message as MessageRow,
   MessageContent as RowContent,
 } from "@/components/ui/message";
+import { MarkdownCode } from "@/components/ai-elements/markdown-code-block";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { normalizeMath } from "@/lib/latex";
 import { cn } from "@/lib/utils";
@@ -65,6 +66,7 @@ const remend = { linkMode: "text-only" } as const;
 const fadeIn: AnimateOptions = { animation: "fadeIn", duration: 200, stagger: 0 };
 // Streamdown memoizes each block on these props, so they stay stable between updates.
 const streamdownComponents: Components = {
+  code: MarkdownCode,
   table: ({ children }) => (
     <div className="typeset-scroll">
       <table>{children}</table>

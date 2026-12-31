@@ -596,6 +596,8 @@ export function WorkspaceExplorer({
   }
 
   const showingMobileViewer = mobile && mobileView === "viewer" && Boolean(selected);
+  const treeVisible = !sleeping && ((!mobile && sidebarOpen) || (mobile && !showingMobileViewer));
+  const workspaceTitle = workspaceLabel === "workspace" ? "Workspace" : workspaceLabel;
 
   const viewerPane = (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -731,36 +733,6 @@ export function WorkspaceExplorer({
 
   const treePane = (
     <div className={cn("flex h-full min-h-0 flex-col bg-background", !mobile && "border-l")}>
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b px-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => setRootExpanded((open) => !open)}
-          aria-expanded={rootExpanded}
-          className="h-7 min-w-0 flex-1 justify-start gap-1.5 px-1 text-left"
-        >
-          {rootExpanded ? (
-            <CaretDown data-icon="inline-start" aria-hidden="true" />
-          ) : (
-            <CaretRight data-icon="inline-start" aria-hidden="true" />
-          )}
-          <span className="truncate">{workspaceLabel === "workspace" ? "Workspace" : workspaceLabel}</span>
-          {root?.truncated && (
-            <span className="shrink-0 font-normal tabular-nums text-muted-foreground">1,000+</span>
-          )}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Refresh file tree"
-          title="Refresh"
-          onClick={reload}
-        >
-          <ArrowsClockwise aria-hidden="true" />
-        </Button>
-      </div>
       {searchOpen && (
         <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
           <Input
@@ -811,16 +783,17 @@ export function WorkspaceExplorer({
     <div
       className={cn(
         "flex h-full min-h-0 w-full min-w-0 flex-col bg-background",
-        !mobile && "border-l",
+        mobile && "pt-[calc(1rem+env(safe-area-inset-top,0px))]",
       )}
       aria-label="Workspace file explorer"
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3">
+      <div className="shrink-0 border-b px-3 pb-3">
+        <div className="flex items-center justify-between gap-3">
         {showingMobileViewer && (
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             aria-label="Back to file tree"
             title="Back to files"
             className="shrink-0"
@@ -832,6 +805,23 @@ export function WorkspaceExplorer({
         <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
           <BreadcrumbList className="flex-nowrap overflow-hidden text-xs">
             <BreadcrumbItem className="min-w-0">
+              {treeVisible && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => setRootExpanded((open) => !open)}
+                  aria-expanded={rootExpanded}
+                  aria-label={rootExpanded ? `Collapse ${workspaceTitle}` : `Expand ${workspaceTitle}`}
+                  className="shrink-0"
+                >
+                  {rootExpanded ? (
+                    <CaretDown aria-hidden="true" />
+                  ) : (
+                    <CaretRight aria-hidden="true" />
+                  )}
+                </Button>
+              )}
               {breadcrumbSegments.length ? (
                 <BreadcrumbLink
                   render={
@@ -847,6 +837,11 @@ export function WorkspaceExplorer({
               ) : (
                 <BreadcrumbPage className="max-w-32 truncate font-mono">
                   {workspaceLabel}
+                  {root?.truncated ? (
+                    <span className="ml-1.5 font-sans text-xs font-normal tabular-nums text-muted-foreground">
+                      1,000+
+                    </span>
+                  ) : null}
                 </BreadcrumbPage>
               )}
             </BreadcrumbItem>
@@ -889,11 +884,11 @@ export function WorkspaceExplorer({
               return (
                 <Fragment key={segPath}>
                   <BreadcrumbSeparator className="shrink-0" />
-                  <BreadcrumbItem className={isLast ? "shrink-0" : "min-w-0"}>
+                  <BreadcrumbItem className="min-w-0">
                     {isLast ? (
-                      <BreadcrumbPage className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono">
-                        {isFileSegment && <FileIcon name={segment} className="size-3.5" />}
-                        <span>{segment}</span>
+                      <BreadcrumbPage className="inline-flex min-w-0 max-w-full items-center gap-1.5 font-mono">
+                        {isFileSegment && <FileIcon name={segment} className="size-3.5 shrink-0" />}
+                        <span className="truncate">{segment}</span>
                       </BreadcrumbPage>
                     ) : (
                       <BreadcrumbLink
@@ -940,7 +935,7 @@ export function WorkspaceExplorer({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon-sm"
                   aria-label="File actions"
                 />
               }
@@ -980,7 +975,7 @@ export function WorkspaceExplorer({
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             aria-label="Reload workspace files"
             title="Reload"
             onClick={reload}
@@ -990,7 +985,7 @@ export function WorkspaceExplorer({
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             aria-label={
               mobile
                 ? showingMobileViewer
@@ -1025,7 +1020,7 @@ export function WorkspaceExplorer({
             <Button
               type="button"
               variant="ghost"
-              size="icon-xs"
+              size="icon-sm"
               aria-label="Close workspace explorer"
               title="Close"
               onClick={onClose}
@@ -1033,6 +1028,7 @@ export function WorkspaceExplorer({
               <X aria-hidden="true" />
             </Button>
           )}
+        </div>
         </div>
       </div>
 
