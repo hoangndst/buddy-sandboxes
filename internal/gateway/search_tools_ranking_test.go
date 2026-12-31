@@ -72,4 +72,11 @@ func TestRankAndFormatSearchToolsGmailRankingAndCompleteness(t *testing.T) {
 	if !truncated || len(allNames) != total {
 		t.Fatalf("expected truncated=true and full toolNames (got %d vs total %d)", len(allNames), total)
 	}
+	// Single-connector searches must return bare tool names (without "slug:")
+	// so agents can pass them directly to call_tool.
+	for _, n := range allNames {
+		if n == "gmail:search_threads" {
+			t.Fatalf("expected bare tool name in toolNames for single-connector search, got %q", n)
+		}
+	}
 }

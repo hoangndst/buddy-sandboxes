@@ -484,7 +484,11 @@ func rankAndFormatSearchTools(
 	}
 	allNames := make([]string, len(scored))
 	for i, e := range scored {
-		allNames[i] = e.slug + ":" + e.tool.Name
+		if parsed.slug != "" {
+			allNames[i] = e.tool.Name
+		} else {
+			allNames[i] = e.slug + ":" + e.tool.Name
+		}
 	}
 	return items, allNames, totalMatched, truncated
 }
