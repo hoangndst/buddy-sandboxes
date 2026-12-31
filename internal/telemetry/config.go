@@ -8,6 +8,8 @@ import (
 
 const (
 	EnvServiceName      = "OTEL_SERVICE_NAME"
+	EnvSDKDisabled      = "OTEL_SDK_DISABLED"
+	EnvTracesExporter   = "OTEL_TRACES_EXPORTER"
 	EnvOTLPEndpoint     = "OTEL_EXPORTER_OTLP_ENDPOINT"
 	EnvOTLPInsecure     = "OTEL_EXPORTER_OTLP_INSECURE"
 	EnvTracesSamplerArg = "OTEL_TRACES_SAMPLER_ARG"
@@ -18,6 +20,8 @@ const (
 // Config controls OpenTelemetry tracing export and structured logging defaults.
 type Config struct {
 	ServiceName      string
+	SDKDisabled      bool
+	TracesExporter   string
 	OTLPEndpoint     string
 	OTLPInsecure     bool
 	TracesSamplerArg float64
@@ -25,8 +29,11 @@ type Config struct {
 	LogLevel         string
 }
 
-// Enabled reports whether an OTLP trace exporter endpoint is configured.
+// Enabled reports whether an OTLP trace exporter endpoint is configured and not disabled.
 func (c Config) Enabled() bool {
+	if c.SDKDisabled || strings.EqualFold(strings.TrimSpace(c.TracesExporter), "none") {
+		return false
+	}
 	return strings.TrimSpace(c.OTLPEndpoint) != ""
 }
 
@@ -54,6 +61,8 @@ func LoadConfigFromEnv(defaultServiceName string) Config {
 	}
 	return Config{
 		ServiceName:      serviceName,
+		SDKDisabled:      parseEnvBool(EnvSDKDisabled, false),
+		TracesExporter:   strings.TrimSpace(os.Getenv(EnvTracesExporter)),
 		OTLPEndpoint:     endpoint,
 		OTLPInsecure:     insecure,
 		TracesSamplerArg: sampleRatio,

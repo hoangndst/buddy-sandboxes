@@ -492,8 +492,8 @@ func initTelemetry() func(context.Context) error {
 	slog.SetDefault(telemetry.NewLogger(os.Stdout, telCfg))
 	shutdown, err := telemetry.Init(context.Background(), telCfg)
 	if err != nil {
-		ctrl.Log.WithName("main").Error(err, "unable to initialize OpenTelemetry")
-		os.Exit(1)
+		ctrl.Log.WithName("main").Error(err, "failed to initialize OpenTelemetry exporter; continuing without export")
+		return func(context.Context) error { return nil }
 	}
 	return shutdown
 }

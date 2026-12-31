@@ -108,6 +108,21 @@ func TestInitShutdownRespectsContextDeadline(t *testing.T) {
 	_ = shutdown(ctx)
 }
 
+func TestConfigDisableFlags(t *testing.T) {
+	t.Setenv(EnvOTLPEndpoint, "http://collector:4317")
+	t.Setenv(EnvSDKDisabled, "true")
+	t.Setenv(EnvTracesExporter, "")
+	if LoadConfigFromEnv("buddy-api").Enabled() {
+		t.Fatal("expected OTEL_SDK_DISABLED=true to disable telemetry")
+	}
+
+	t.Setenv(EnvSDKDisabled, "false")
+	t.Setenv(EnvTracesExporter, "none")
+	if LoadConfigFromEnv("buddy-api").Enabled() {
+		t.Fatal("expected OTEL_TRACES_EXPORTER=none to disable telemetry")
+	}
+}
+
 func TestLogHandlerWithGroupRedactsGroupAttrs(t *testing.T) {
 	var buf bytes.Buffer
 	handler := NewLogHandler(slog.NewJSONHandler(&buf, nil))
