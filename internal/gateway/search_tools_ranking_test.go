@@ -50,16 +50,16 @@ func TestRankAndFormatSearchToolsGmailRankingAndCompleteness(t *testing.T) {
 	}
 
 	// Browse (empty query) must return all 30 tools, not silently cut off at 15.
-	items, allNames, total, truncated := rankAndFormatSearchTools(
+	items, allNames, total, truncated, toolNamesTruncated := rankAndFormatSearchTools(
 		searchToolsArgs{slug: "gmail", limit: searchToolsBrowseLimit},
 		byConnID, candidates,
 	)
-	if total != len(names) || truncated || len(items) != len(names) || len(allNames) != len(names) {
-		t.Fatalf("browse = (items:%d allNames:%d total:%d truncated:%v), want all %d", len(items), len(allNames), total, truncated, len(names))
+	if total != len(names) || truncated || toolNamesTruncated || len(items) != len(names) || len(allNames) != 0 {
+		t.Fatalf("browse = (items:%d allNames:%d total:%d truncated:%v toolNamesTruncated:%v), want all %d", len(items), len(allNames), total, truncated, toolNamesTruncated, len(names))
 	}
 
 	// Query "thread" must rank search_threads and get_thread ahead of apply_sensitive_thread_label/trash_thread.
-	items, allNames, total, truncated = rankAndFormatSearchTools(
+	items, allNames, total, truncated, toolNamesTruncated = rankAndFormatSearchTools(
 		searchToolsArgs{slug: "gmail", query: "thread", limit: searchToolsDefaultLimit, includeSchema: true},
 		byConnID, candidates,
 	)
@@ -69,8 +69,8 @@ func TestRankAndFormatSearchToolsGmailRankingAndCompleteness(t *testing.T) {
 	if items[0].Name != "get_thread" || items[1].Name != "search_threads" {
 		t.Fatalf("top 2 for 'thread' = [%s, %s], want [get_thread, search_threads]", items[0].Name, items[1].Name)
 	}
-	if !truncated || len(allNames) != total {
-		t.Fatalf("expected truncated=true and full toolNames (got %d vs total %d)", len(allNames), total)
+	if !truncated || toolNamesTruncated || len(allNames) != total {
+		t.Fatalf("expected truncated=true, toolNamesTruncated=false and full toolNames (got %d vs total %d)", len(allNames), total)
 	}
 	// Both single- and cross-connector searches must return structured {slug, name}
 	// entries matching call_tool's separate slug and bare tool arguments.
@@ -82,11 +82,38 @@ func TestRankAndFormatSearchToolsGmailRankingAndCompleteness(t *testing.T) {
 			t.Fatalf("expected bare tool name in toolNames, got %+v", ref)
 		}
 	}
-	_, crossNames, _, _ := rankAndFormatSearchTools(
+	_, crossNames, _, _, _ := rankAndFormatSearchTools(
 		searchToolsArgs{query: "thread", limit: searchToolsDefaultLimit, includeSchema: true},
 		byConnID, candidates,
 	)
 	if len(crossNames) != total || crossNames[0].Slug != "gmail" || crossNames[0].Name != "get_thread" {
 		t.Fatalf("unexpected cross-connector toolNames: %+v", crossNames[:min(2, len(crossNames))])
+	}
+}
+
+func TestRankAndFormatSearchToolsCapsToolNamesBytes(t *testing.T) {
+	connID := "conn-big"
+	rules := []connectors.ToolRule{{Name: "*", Effect: "allow"}}
+	byConnID := map[string]effectiveMCPBinding{
+		connID: {
+			connector: connectors.Connector{ID: connID, Slug: "big-connector", AllowedTools: rules},
+			binding:   connectors.Binding{AllowedTools: rules},
+		},
+	}
+	const count = 800
+	candidates := make([]connectors.StoredDiscoveredTool, count)
+	for i := 0; i < count; i++ {
+		candidates[i] = connectors.StoredDiscoveredTool{
+			ConnectorID: connID,
+			Name:        "very_long_enterprise_connector_tool_name_" + string(rune('a'+(i%26))) + "_" + string(rune('0'+(i/26)%10)) + "_" + string(rune('0'+(i/260)%10)) + "_action",
+			Description: "Tool description",
+		}
+	}
+	_, allNames, total, truncated, toolNamesTruncated := rankAndFormatSearchTools(
+		searchToolsArgs{slug: "big-connector", query: "tool", limit: searchToolsDefaultLimit, includeSchema: true},
+		byConnID, candidates,
+	)
+	if total != count || !truncated || !toolNamesTruncated || len(allNames) >= count {
+		t.Fatalf("expected byte cap to truncate toolNames (got %d/%d truncated=%v toolNamesTruncated=%v)", len(allNames), total, truncated, toolNamesTruncated)
 	}
 }

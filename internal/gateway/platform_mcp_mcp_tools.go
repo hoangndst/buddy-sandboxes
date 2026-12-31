@@ -397,7 +397,7 @@ func execSearchTools(r *mcpToolRequest) mcpToolResult {
 		}
 	}
 
-	items, allNames, totalMatched, truncated := rankAndFormatSearchTools(parsed, byConnID, candidates)
+	items, allNames, totalMatched, truncated, toolNamesTruncated := rankAndFormatSearchTools(parsed, byConnID, candidates)
 	resp := map[string]any{
 		"tools":        items,
 		"totalMatched": totalMatched,
@@ -405,6 +405,9 @@ func execSearchTools(r *mcpToolRequest) mcpToolResult {
 	}
 	if truncated && len(allNames) > 0 {
 		resp["toolNames"] = allNames
+		if toolNamesTruncated {
+			resp["toolNamesTruncated"] = true
+		}
 	}
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings
@@ -421,7 +424,7 @@ func rankAndFormatSearchTools(
 	parsed searchToolsArgs,
 	byConnID map[string]effectiveMCPBinding,
 	candidates []connectors.StoredDiscoveredTool,
-) ([]searchToolResultItem, []searchToolNameRef, int, bool) {
+) ([]searchToolResultItem, []searchToolNameRef, int, bool, bool) {
 	queryTokens := tokenizeSearchText(parsed.query)
 	type scoredEntry struct {
 		slug  string
@@ -487,11 +490,25 @@ func rankAndFormatSearchTools(
 		usedBytes += len(encoded) + 1
 		items = append(items, item)
 	}
-	allNames := make([]searchToolNameRef, len(scored))
-	for i, e := range scored {
-		allNames[i] = searchToolNameRef{Slug: e.slug, Name: e.tool.Name}
+	var allNames []searchToolNameRef
+	toolNamesTruncated := false
+	if truncated {
+		allNames = make([]searchToolNameRef, 0, len(scored))
+		for _, e := range scored {
+			ref := searchToolNameRef{Slug: e.slug, Name: e.tool.Name}
+			encoded, err := json.Marshal(ref)
+			if err != nil {
+				continue
+			}
+			if usedBytes+len(encoded)+1 > searchToolsMaxRespBytes {
+				toolNamesTruncated = true
+				break
+			}
+			usedBytes += len(encoded) + 1
+			allNames = append(allNames, ref)
+		}
 	}
-	return items, allNames, totalMatched, truncated
+	return items, allNames, totalMatched, truncated, toolNamesTruncated
 }
 
 func (h *PlatformMCPHandler) discoverMissingMCPTools(
