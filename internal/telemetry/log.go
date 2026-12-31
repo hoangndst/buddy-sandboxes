@@ -9,7 +9,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const redactedValue = "[REDACTED]"
+const (
+	redactedValue = "[REDACTED]"
+	levelError    = "error"
+)
 
 var redactedKeys = map[string]struct{}{
 	"authorization": {},
@@ -49,7 +52,7 @@ func parseSlogLevel(raw string) slog.Level {
 		return slog.LevelDebug
 	case "warn", "warning":
 		return slog.LevelWarn
-	case "error":
+	case levelError:
 		return slog.LevelError
 	default:
 		return slog.LevelInfo

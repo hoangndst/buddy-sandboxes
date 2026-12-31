@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 )
 
 // Server implements an HTTP CONNECT tunneling and plain HTTP forward proxy.
@@ -102,12 +105,16 @@ func (s *Server) releaseSlot(ns, sub string) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	claims, err := s.authenticate(req)
 	if err != nil {
+		telemetry.RecordEgressRequest(req.Method, "auth_error")
+		slog.Info("egress request denied", "method", req.Method, "host", req.Host, "decision", "auth_error")
 		w.Header().Set("Proxy-Authenticate", `Basic realm="buddy-egress-gateway"`)
 		http.Error(w, "Proxy Authentication Required", http.StatusProxyAuthRequired)
 		return
 	}
 
 	if !s.acquireSlot(claims.Ns, claims.Sub) {
+		telemetry.RecordEgressRequest(req.Method, "rate_limited")
+		slog.Info("egress request denied", "namespace", claims.Ns, "sandbox", claims.Sub, "host", req.Host, "decision", "rate_limited")
 		http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 		return
 	}
@@ -134,9 +141,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, req *http.Request, claims 
 	}
 
 	if !MatchDomain(host, claims.Domains) {
+		telemetry.RecordEgressRequest(req.Method, "deny")
+		slog.Info("egress request denied", "namespace", claims.Ns, "sandbox", claims.Sub, "host", host, "decision", "deny")
 		http.Error(w, "Forbidden: domain not allowed", http.StatusForbidden)
 		return
 	}
+	telemetry.RecordEgressRequest(req.Method, "allow")
+	slog.Info("egress request allowed", "namespace", claims.Ns, "sandbox", claims.Sub, "host", host, "decision", "allow")
 
 	var upstream net.Conn
 	if s.DialContext != nil {
@@ -201,9 +212,13 @@ func (s *Server) handleHTTP(w http.ResponseWriter, req *http.Request, claims *Cl
 	}
 
 	if !MatchDomain(host, claims.Domains) {
+		telemetry.RecordEgressRequest(req.Method, "deny")
+		slog.Info("egress request denied", "namespace", claims.Ns, "sandbox", claims.Sub, "host", host, "decision", "deny")
 		http.Error(w, "Forbidden: domain not allowed", http.StatusForbidden)
 		return
 	}
+	telemetry.RecordEgressRequest(req.Method, "allow")
+	slog.Info("egress request allowed", "namespace", claims.Ns, "sandbox", claims.Sub, "host", host, "decision", "allow")
 
 	req.RequestURI = ""
 	req.Header.Del("Proxy-Authorization")

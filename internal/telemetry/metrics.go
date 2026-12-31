@@ -26,6 +26,9 @@ type Metrics struct {
 	SandboxReaperActionsTotal    *prometheus.CounterVec
 	RunnerControlRequestsTotal   *prometheus.CounterVec
 	RunnerControlDurationSeconds *prometheus.HistogramVec
+	GenAIOperationDuration       *prometheus.HistogramVec
+	GenAIToolDuration            *prometheus.HistogramVec
+	EgressRequestsTotal          *prometheus.CounterVec
 }
 
 // NewMetrics constructs Metrics registered into a fresh, isolated Registry.
@@ -72,6 +75,20 @@ func NewMetrics() *Metrics {
 			Help:    "Direct runner control channel request duration in seconds.",
 			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30},
 		}, []string{"endpoint"}),
+		GenAIOperationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "gen_ai_client_operation_duration_seconds",
+			Help:    "GenAI upstream request duration in seconds by provider, model, and stream mode.",
+			Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120},
+		}, []string{"provider", "model", "stream"}),
+		GenAIToolDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "gen_ai_execute_tool_duration_seconds",
+			Help:    "Tool execution duration in seconds by source, tool name, and result.",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30},
+		}, []string{"source", "tool", "result"}),
+		EgressRequestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "buddy_egress_requests_total",
+			Help: "Egress proxy decisions by method and decision (allow, deny, auth_error, rate_limited).",
+		}, []string{"method", "decision"}),
 	}
 	reg.MustRegister(
 		m.HTTPRequestsTotal,
@@ -82,6 +99,9 @@ func NewMetrics() *Metrics {
 		m.SandboxReaperActionsTotal,
 		m.RunnerControlRequestsTotal,
 		m.RunnerControlDurationSeconds,
+		m.GenAIOperationDuration,
+		m.GenAIToolDuration,
+		m.EgressRequestsTotal,
 	)
 	return m
 }
@@ -164,9 +184,48 @@ func RecordRunnerControl(endpoint string, d time.Duration, err error) {
 	if m := defaultMetrics.Load(); m != nil {
 		result := "ok"
 		if err != nil {
-			result = "error"
+			result = levelError
 		}
 		m.RunnerControlRequestsTotal.WithLabelValues(endpoint, result).Inc()
 		m.RunnerControlDurationSeconds.WithLabelValues(endpoint).Observe(d.Seconds())
+	}
+}
+
+// RecordSandboxAcquire observes sandbox acquisition latency by mode (cold, warm, wake).
+func RecordSandboxAcquire(mode string, d time.Duration) {
+	if m := defaultMetrics.Load(); m != nil {
+		if mode == "" {
+			mode = "unknown"
+		}
+		m.SandboxAcquireDuration.WithLabelValues(mode).Observe(d.Seconds())
+	}
+}
+
+// RecordGenAIOperation observes GenAI upstream request duration.
+func RecordGenAIOperation(provider, model string, stream bool, d time.Duration) {
+	if m := defaultMetrics.Load(); m != nil {
+		streamLabel := "false"
+		if stream {
+			streamLabel = "true"
+		}
+		m.GenAIOperationDuration.WithLabelValues(provider, model, streamLabel).Observe(d.Seconds())
+	}
+}
+
+// RecordToolExecution observes tool execution duration by source and outcome.
+func RecordToolExecution(source, tool string, d time.Duration, err error) {
+	if m := defaultMetrics.Load(); m != nil {
+		result := "ok"
+		if err != nil {
+			result = levelError
+		}
+		m.GenAIToolDuration.WithLabelValues(source, tool, result).Observe(d.Seconds())
+	}
+}
+
+// RecordEgressRequest increments buddy_egress_requests_total using normalized HTTP method.
+func RecordEgressRequest(method, decision string) {
+	if m := defaultMetrics.Load(); m != nil {
+		m.EgressRequestsTotal.WithLabelValues(normalizeHTTPMethod(method), decision).Inc()
 	}
 }

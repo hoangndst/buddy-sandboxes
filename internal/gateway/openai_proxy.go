@@ -23,7 +23,11 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	"github.com/klauspost/compress/zstd"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -369,7 +373,20 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	llmStart := time.Now()
+	llmCtx, llmSpan := otel.Tracer("buddy-api").Start(upstreamReq.Context(), telemetry.SpanGenAIChat,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrGenAIOperationName, "chat"),
+			attribute.String(telemetry.AttrGenAIProviderName, "openai"),
+			attribute.String(telemetry.AttrGenAIRequestModel, reqInfo.model),
+		),
+	)
+	upstreamReq = upstreamReq.WithContext(llmCtx)
 	response, err := p.client.Do(upstreamReq)
+	defer func() {
+		llmSpan.End()
+		telemetry.RecordGenAIOperation("openai", reqInfo.model, strings.Contains(accept, providerEventStream), time.Since(llmStart))
+	}()
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
 		return

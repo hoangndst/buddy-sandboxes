@@ -19,6 +19,10 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const anthropicRequestLimit = 32 << 20
@@ -233,8 +237,20 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		upstream.Header.Set("User-Agent", values[0])
 	}
 	upstream.ContentLength = int64(len(body))
-	upstream = upstream.WithContext(context.WithValue(upstream.Context(), egressProxyTokenContextKey{}, proxyToken))
+	llmStart := time.Now()
+	llmCtx, llmSpan := otel.Tracer("buddy-api").Start(upstream.Context(), telemetry.SpanGenAIChat,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrGenAIOperationName, "chat"),
+			attribute.String(telemetry.AttrGenAIProviderName, "anthropic"),
+			attribute.String(telemetry.AttrGenAIRequestModel, input.Model),
+		),
+	)
+	upstream = upstream.WithContext(context.WithValue(llmCtx, egressProxyTokenContextKey{}, proxyToken))
 	response, err := p.client.Do(upstream)
+	defer func() {
+		llmSpan.End()
+		telemetry.RecordGenAIOperation("anthropic", input.Model, strings.Contains(r.Header.Get("Accept"), providerEventStream), time.Since(llmStart))
+	}()
 	if err != nil {
 		http.Error(w, "Provider request failed", http.StatusBadGateway)
 		return

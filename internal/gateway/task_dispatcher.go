@@ -29,6 +29,9 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -163,16 +166,16 @@ func sandboxSupportsSuspend(sbx *sandboxesv1alpha1.Sandbox) bool {
 	return false
 }
 
-func streamExecErrorMessage(ctx context.Context, c client.Client, namespace, podName string, execErr error) string {
+func streamExecErrorInfo(ctx context.Context, c client.Client, namespace, podName string, execErr error) (msg, reason string, exitCode *int) {
 	base := fmt.Sprintf("stream exec: %v", execErr)
 	if c == nil || podName == "" || (!errors.Is(execErr, io.ErrUnexpectedEOF) && !strings.Contains(execErr.Error(), "unexpected EOF")) {
-		return base
+		return base, "", nil
 	}
 	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	pod := &corev1.Pod{}
 	if err := c.Get(lookupCtx, client.ObjectKey{Namespace: namespace, Name: podName}, pod); err != nil {
-		return base
+		return base, "", nil
 	}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.Name != agentLogContainer {
@@ -186,9 +189,15 @@ func streamExecErrorMessage(ctx context.Context, c client.Client, namespace, pod
 			continue
 		}
 		telemetry.RecordSandboxTermination(term.Reason, term.ExitCode)
-		return fmt.Sprintf("%s (agent terminated: reason=%s exitCode=%d)", base, term.Reason, term.ExitCode)
+		code := int(term.ExitCode)
+		return fmt.Sprintf("%s (agent terminated: reason=%s exitCode=%d)", base, term.Reason, term.ExitCode), term.Reason, &code
 	}
-	return base
+	return base, "", nil
+}
+
+func streamExecErrorMessage(ctx context.Context, c client.Client, namespace, podName string, execErr error) string {
+	msg, _, _ := streamExecErrorInfo(ctx, c, namespace, podName, execErr)
+	return msg
 }
 
 func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, name string, retainUntil time.Time) error {
@@ -2330,6 +2339,63 @@ func (d *TaskDispatcher) populateConnectorsDigest(ctx context.Context, task *sto
 	agent.ConnectorsDigest = resolved.digest
 }
 
+func startTaskExecuteSpan(ctx context.Context, task *store.Task, exec *store.Execution, agentID string) (context.Context, func(*store.ExecutionResult, *int64)) {
+	var queueToStartMS *int64
+	if !exec.CreatedAt.IsZero() {
+		qms := time.Since(exec.CreatedAt).Milliseconds()
+		if qms < 0 {
+			qms = 0
+		}
+		queueToStartMS = &qms
+	}
+	ctx, execSpan := otel.Tracer("buddy-api").Start(ctx, telemetry.SpanTaskExecute,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrTaskID, task.ID),
+			attribute.String(telemetry.AttrExecutionID, exec.ID),
+			attribute.String(telemetry.AttrAgentID, agentID),
+			attribute.String(telemetry.AttrNamespace, task.Namespace),
+		),
+	)
+	return ctx, func(result *store.ExecutionResult, sandboxAcquireMS *int64) {
+		if sc := execSpan.SpanContext(); sc.IsValid() {
+			result.TraceID = sc.TraceID().String()
+		}
+		if queueToStartMS != nil {
+			result.QueueToStartMS = queueToStartMS
+		}
+		if sandboxAcquireMS != nil {
+			result.SandboxAcquireMS = sandboxAcquireMS
+		}
+		execSpan.End()
+	}
+}
+
+func (d *TaskDispatcher) acquireRunnerWithTelemetry(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
+	isWarm bool,
+) (RunnerInstance, int64, error) {
+	acquireMode := "cold"
+	if isWarm {
+		acquireMode = inputModeWarm
+	}
+	acqStart := time.Now()
+	acqCtx, acqSpan := otel.Tracer("buddy-api").Start(ctx, telemetry.SpanSandboxAcquire,
+		trace.WithAttributes(
+			attribute.String("mode", acquireMode),
+			attribute.String(telemetry.AttrNamespace, task.Namespace),
+		),
+	)
+	runner, err := d.acquireRunner(acqCtx, task, exec, profile, plan)
+	acqDur := time.Since(acqStart)
+	acqSpan.End()
+	telemetry.RecordSandboxAcquire(acquireMode, acqDur)
+	return runner, acqDur.Milliseconds(), err
+}
+
 func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, resume *resumeSpec) (result store.ExecutionResult, retErr error) {
 	if profile == nil {
 		exitCode := 1
@@ -2452,10 +2518,15 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 		}, nil
 	}
 
+	ctx, finishTaskSpan := startTaskExecuteSpan(ctx, task, exec, profile.ID)
+	var sandboxAcquireMS *int64
+	defer func() { finishTaskSpan(&result, sandboxAcquireMS) }()
+
 	events := startCapture(ctx, d.store, exec.ID)
 	defer func() { finishExecutionEvents(events, result.Status, retErr) }()
 	events.phase("waking")
-	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
+	runner, acquireMS, err := d.acquireRunnerWithTelemetry(ctx, task, exec, profile, &plan, warmSandboxName != "")
+	sandboxAcquireMS = &acquireMS
 	if err != nil {
 		exitCode := 1
 		var nonRetryable *NonRetryableExecutionError
@@ -2810,11 +2881,14 @@ func (d *TaskDispatcher) finishHarnessExecution(
 			}, false, execErr
 		}
 		exitCode = 1
+		errMsg, termReason, termExitCode := streamExecErrorInfo(ctx, d.client, runner.Namespace(), runner.PodName(), execErr)
 		return store.ExecutionResult{
-			Status:       statusFailed,
-			ExitCode:     &exitCode,
-			ErrorMessage: streamExecErrorMessage(ctx, d.client, runner.Namespace(), runner.PodName(), execErr),
-			LogBuffer:    fullLog,
+			Status:              statusFailed,
+			ExitCode:            &exitCode,
+			ErrorMessage:        errMsg,
+			TerminationReason:   termReason,
+			TerminationExitCode: termExitCode,
+			LogBuffer:           fullLog,
 		}, false, execErr
 	}
 	includeDiff := strings.TrimSpace(task.WorkspaceName) != ""
