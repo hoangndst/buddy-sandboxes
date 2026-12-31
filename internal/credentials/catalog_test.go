@@ -44,3 +44,24 @@ func TestProviderEnvHelpers(t *testing.T) {
 		t.Fatalf("ProviderEnvPrefixes() = %v, want %v", got, want)
 	}
 }
+
+func TestServiceDescriptorClientBaseURLFor(t *testing.T) {
+	openai, ok := LookupService(ServiceOpenAI)
+	if !ok {
+		t.Fatal("missing openai descriptor")
+	}
+	if got := openai.ClientBaseURLFor(""); got != openai.ClientBaseURL {
+		t.Fatalf("empty base = %q, want %q", got, openai.ClientBaseURL)
+	}
+	if got := openai.ClientBaseURLFor("http://rel-api.custom-cp.svc:8080/"); got != "http://rel-api.custom-cp.svc:8080/api/v1/provider/openai/v1" {
+		t.Fatalf("custom openai base = %q", got)
+	}
+
+	anthropic, ok := LookupService(ServiceAnthropic)
+	if !ok {
+		t.Fatal("missing anthropic descriptor")
+	}
+	if got := anthropic.ClientBaseURLFor("http://rel-api.custom-cp.svc:8080"); got != "http://rel-api.custom-cp.svc:8080/api/v1/provider/anthropic" {
+		t.Fatalf("custom anthropic base = %q", got)
+	}
+}

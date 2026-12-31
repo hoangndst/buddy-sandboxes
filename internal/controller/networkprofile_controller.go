@@ -33,6 +33,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 )
 
 const (
@@ -42,8 +43,13 @@ const (
 // NetworkProfileReconciler reconciles a NetworkProfile object.
 type NetworkProfileReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	Scheme          *runtime.Scheme
+	Recorder        record.EventRecorder
+	SystemNamespace string
+}
+
+func (r *NetworkProfileReconciler) systemNamespace() string {
+	return controlplane.ResolveSystemNamespace(r.SystemNamespace)
 }
 
 // +kubebuilder:rbac:groups=sandboxes.buddy.io,resources=networkprofiles,verbs=get;list;watch;create;update;patch;delete
@@ -170,6 +176,7 @@ func (r *NetworkProfileReconciler) buildNetworkPolicy(profile *sandboxesv1alpha1
 		})
 	}
 
+	systemNS := r.systemNamespace()
 	if allowInternet && len(spec.AllowedDomains) > 0 {
 		gwPort := intstr.FromInt32(8080)
 		tcpProto := corev1.ProtocolTCP
@@ -181,7 +188,7 @@ func (r *NetworkProfileReconciler) buildNetworkPolicy(profile *sandboxesv1alpha1
 				{
 					NamespaceSelector: &metav1.LabelSelector{
 						MatchLabels: map[string]string{
-							"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+							"kubernetes.io/metadata.name": systemNS,
 						},
 					},
 					PodSelector: &metav1.LabelSelector{
@@ -241,7 +248,7 @@ func (r *NetworkProfileReconciler) buildNetworkPolicy(profile *sandboxesv1alpha1
 			To: []networkingv1.NetworkPolicyPeer{
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+						"kubernetes.io/metadata.name": systemNS,
 					}},
 					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 						"app.kubernetes.io/name": "buddy-api",
@@ -249,7 +256,7 @@ func (r *NetworkProfileReconciler) buildNetworkPolicy(profile *sandboxesv1alpha1
 				},
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+						"kubernetes.io/metadata.name": systemNS,
 					}},
 					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 						"app.kubernetes.io/name": "buddy-connector-gateway",

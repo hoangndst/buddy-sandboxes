@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 	"github.com/hoangndst/buddy-sandboxes/internal/identity"
 )
@@ -24,8 +25,6 @@ const (
 	githubOAuthTimeout       = 10 * time.Second
 	githubOAuthRequestBudget = 30 * time.Second
 	githubOAuthResponseLimit = 1 << 20
-	githubOAuthProxyAddress  = "buddy-sandboxes-egress-gateway.buddy-sandboxes-system.svc.cluster.local:8080"
-	githubOAuthSystemNS      = "buddy-sandboxes-system"
 	githubOAuthHost          = "github.com"
 	githubAPIHost            = "api.github.com"
 )
@@ -65,8 +64,9 @@ func NewGitHubOAuthProvider(clientID, clientSecret string, hmacSecret []byte) (*
 	if len(hmacSecret) < 32 {
 		return nil, errors.New("egress gateway HMAC secret must contain at least 32 bytes")
 	}
+	cpCfg := controlplane.LoadFromEnv()
 	transport := &http.Transport{
-		Proxy:           http.ProxyURL(&url.URL{Scheme: httpScheme, Host: githubOAuthProxyAddress}),
+		Proxy:           http.ProxyURL(&url.URL{Scheme: httpScheme, Host: cpCfg.EgressGatewayAddr}),
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:    4,
 		IdleConnTimeout: 30 * time.Second,
@@ -86,7 +86,7 @@ func NewGitHubOAuthProvider(clientID, clientSecret string, hmacSecret []byte) (*
 	}}
 	return &GitHubOAuthProvider{
 		clientID: clientID, clientSecret: clientSecret, hmacSecret: append([]byte(nil), hmacSecret...),
-		proxyAddress: githubOAuthProxyAddress, systemNamespace: githubOAuthSystemNS, client: client,
+		proxyAddress: cpCfg.EgressGatewayAddr, systemNamespace: cpCfg.SystemNamespace, client: client,
 		tokenURL: "https://github.com/login/oauth/access_token", userURL: "https://api.github.com/user", emailsURL: "https://api.github.com/user/emails", now: time.Now,
 	}, nil
 }
@@ -236,10 +236,7 @@ func (p *GitHubOAuthProvider) doGitHubRequest(ctx context.Context, method, endpo
 	if len(bearer) > 0 {
 		req.Header.Set("Authorization", "Bearer "+bearer[0])
 	}
-	systemNS := p.systemNamespace
-	if systemNS == "" {
-		systemNS = githubOAuthSystemNS
-	}
+	systemNS := controlplane.ResolveSystemNamespace(p.systemNamespace)
 	token, err := egressgateway.GenerateToken(egressgateway.Claims{
 		Sub: "buddy-api", Ns: systemNS, Domains: []string{u.Host}, Exp: p.now().Add(2 * time.Minute).Unix(),
 	}, p.hmacSecret)

@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 	"github.com/hoangndst/buddy-sandboxes/internal/gitrepo"
 )
@@ -81,11 +82,38 @@ const (
 // SandboxReconciler reconciles a Sandbox object
 type SandboxReconciler struct {
 	client.Client
-	APIReader      client.Reader
-	Scheme         *runtime.Scheme
-	HMACSecret     []byte
-	Recorder       record.EventRecorder
-	ToolsInitImage string
+	APIReader         client.Reader
+	Scheme            *runtime.Scheme
+	HMACSecret        []byte
+	Recorder          record.EventRecorder
+	ToolsInitImage    string
+	SystemNamespace   string
+	EgressGatewayAddr string
+	APIInternalURL    string
+}
+
+func (r *SandboxReconciler) systemNamespace() string {
+	return controlplane.ResolveSystemNamespace(r.SystemNamespace)
+}
+
+func (r *SandboxReconciler) egressGatewayAddr() string {
+	if addr := strings.TrimSpace(r.EgressGatewayAddr); addr != "" {
+		return addr
+	}
+	if addr := strings.TrimSpace(os.Getenv(controlplane.EnvEgressGatewayAddr)); addr != "" {
+		return addr
+	}
+	return controlplane.DefaultEgressGatewayAddr(r.systemNamespace())
+}
+
+func (r *SandboxReconciler) apiInternalURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(r.APIInternalURL), "/"); u != "" {
+		return u
+	}
+	if u := strings.TrimRight(strings.TrimSpace(os.Getenv(controlplane.EnvAPIInternalURL)), "/"); u != "" {
+		return u
+	}
+	return controlplane.DefaultAPIInternalURL(r.systemNamespace())
 }
 
 func (r *SandboxReconciler) getToolsInitImage() string {
@@ -139,7 +167,7 @@ func (r *SandboxReconciler) proxyEnvVars(sandbox *sandboxesv1alpha1.Sandbox) []c
 		return nil
 	}
 
-	proxyURL := fmt.Sprintf("http://%s:%s@buddy-sandboxes-egress-gateway.buddy-sandboxes-system.svc.cluster.local:8080", sandbox.Name, token)
+	proxyURL := fmt.Sprintf("http://%s:%s@%s", sandbox.Name, token, r.egressGatewayAddr())
 	noProxy := "localhost,127.0.0.1,::1,.cluster.local,.svc"
 
 	return []corev1.EnvVar{
@@ -832,7 +860,7 @@ func shouldRetainFailurePod(sandbox *sandboxesv1alpha1.Sandbox) bool {
 	return ready != nil && (ready.Reason == "InitContainerFailed" || ready.Reason == "InvalidGitConfiguration")
 }
 
-func runnerControlIngressRules() []networkingv1.NetworkPolicyIngressRule {
+func runnerControlIngressRules(systemNS string) []networkingv1.NetworkPolicyIngressRule {
 	controlPort := intstr.FromInt32(9095)
 	controlTCP := corev1.ProtocolTCP
 	return []networkingv1.NetworkPolicyIngressRule{
@@ -844,7 +872,7 @@ func runnerControlIngressRules() []networkingv1.NetworkPolicyIngressRule {
 				{
 					NamespaceSelector: &metav1.LabelSelector{
 						MatchLabels: map[string]string{
-							"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+							"kubernetes.io/metadata.name": systemNS,
 						},
 					},
 					PodSelector: &metav1.LabelSelector{
@@ -871,6 +899,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 		return err
 	}
 
+	systemNS := r.systemNamespace()
 	egressRules := []networkingv1.NetworkPolicyEgressRule{}
 
 	// DNS rule: allow port 53 (UDP and TCP)
@@ -910,7 +939,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 				{
 					NamespaceSelector: &metav1.LabelSelector{
 						MatchLabels: map[string]string{
-							"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+							"kubernetes.io/metadata.name": systemNS,
 						},
 					},
 					PodSelector: &metav1.LabelSelector{
@@ -973,7 +1002,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 			To: []networkingv1.NetworkPolicyPeer{
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+						"kubernetes.io/metadata.name": systemNS,
 					}},
 					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 						"app.kubernetes.io/name": "buddy-api",
@@ -986,7 +1015,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 			To: []networkingv1.NetworkPolicyPeer{
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-						"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+						"kubernetes.io/metadata.name": systemNS,
 					}},
 					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 						"app.kubernetes.io/name": "buddy-connector-gateway",
@@ -1001,7 +1030,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 		egressRules = append(egressRules, networkingv1.NetworkPolicyEgressRule{
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcpProto, Port: &brokerPort}},
 			To: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "buddy-sandboxes-system"}},
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": systemNS}},
 				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "buddy-api"}},
 			}},
 		})
@@ -1026,7 +1055,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 				networkingv1.PolicyTypeIngress,
 				networkingv1.PolicyTypeEgress,
 			},
-			Ingress: runnerControlIngressRules(),
+			Ingress: runnerControlIngressRules(systemNS),
 			Egress:  egressRules,
 		},
 	}
@@ -1055,6 +1084,7 @@ func (r *SandboxReconciler) reconcileGitBrokerNetworkPolicy(ctx context.Context,
 
 	brokerPort := intstr.FromInt32(8080)
 	tcpProto := corev1.ProtocolTCP
+	systemNS := r.systemNamespace()
 	desiredNetPol := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -1077,7 +1107,7 @@ func (r *SandboxReconciler) reconcileGitBrokerNetworkPolicy(ctx context.Context,
 				{
 					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcpProto, Port: &brokerPort}},
 					To: []networkingv1.NetworkPolicyPeer{{
-						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "buddy-sandboxes-system"}},
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": systemNS}},
 						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "buddy-api"}},
 					}},
 				},
@@ -2605,7 +2635,7 @@ func (r *SandboxReconciler) buildGitInitContainer(sandbox *sandboxesv1alpha1.San
 		{Name: "GIT_SECRET_REF", Value: ""},
 	}
 	if usesGitCredentialBroker(sandbox) {
-		envVars = append(envVars, corev1.EnvVar{Name: "GIT_BROKER_URL", Value: "http://buddy-api.buddy-sandboxes-system.svc:8080"})
+		envVars = append(envVars, corev1.EnvVar{Name: "GIT_BROKER_URL", Value: r.apiInternalURL()})
 	}
 	if gitSpec.Depth > 0 {
 		envVars = append(envVars, corev1.EnvVar{

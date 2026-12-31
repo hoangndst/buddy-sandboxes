@@ -29,7 +29,10 @@ type ServiceDescriptor struct {
 	HostBaseURLEnvironment string
 	HostModelEnvironment   string
 	BrokerRoute            string
+	// ClientBaseURL is the fallback URL for the default control-plane namespace.
+	// Sandbox-facing callers should use ClientBaseURLFor with BUDDY_API_INTERNAL_URL.
 	ClientBaseURL          string
+	ClientBaseURLPath      string
 	RequiresRepository     bool
 	SupportsCustomEndpoint bool
 	SupportsDefaultModel   bool
@@ -57,6 +60,7 @@ var serviceCatalog = map[string]ServiceDescriptor{
 		HostBaseURLEnvironment: "OPENAI_BASE_URL", HostModelEnvironment: "OPENAI_MODEL",
 		BrokerRoute:            "* /api/v1/provider/openai/v1/*",
 		ClientBaseURL:          "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/openai/v1",
+		ClientBaseURLPath:      "/api/v1/provider/openai/v1",
 		SupportsCustomEndpoint: true, SupportsDefaultModel: true, SupportsAuthType: true,
 	},
 	ServiceAnthropic: {
@@ -65,6 +69,7 @@ var serviceCatalog = map[string]ServiceDescriptor{
 		HostModelEnvironment: "ANTHROPIC_MODEL",
 		BrokerRoute:          "POST /api/v1/provider/anthropic/v1/messages",
 		ClientBaseURL:        "http://buddy-api.buddy-sandboxes-system.svc:8080/api/v1/provider/anthropic",
+		ClientBaseURLPath:    "/api/v1/provider/anthropic",
 		SupportsDefaultModel: true, SupportsAuthType: true,
 	},
 	ServiceGitHub: {
@@ -78,13 +83,23 @@ func init() {
 		if service.ID != id || service.DisplayName == "" {
 			panic("invalid built-in credential service descriptor: " + id)
 		}
-		if service.Kind == ServiceKindProvider && (service.BrokerRoute == "" || service.ClientBaseURL == "" || service.ValueEnvironment == "") {
+		if service.Kind == ServiceKindProvider && (service.BrokerRoute == "" || service.ClientBaseURL == "" || service.ClientBaseURLPath == "" || service.ValueEnvironment == "") {
 			panic("provider service is missing broker configuration: " + id)
 		}
 		if service.Kind == ServiceKindGitRepository && !service.RequiresRepository {
 			panic("Git service is missing repository scope: " + id)
 		}
 	}
+}
+
+// ClientBaseURLFor resolves the sandbox-facing broker base URL using apiInternalURL
+// when provided, falling back to the default ClientBaseURL.
+func (s ServiceDescriptor) ClientBaseURLFor(apiInternalURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(apiInternalURL), "/")
+	if base == "" || s.ClientBaseURLPath == "" {
+		return s.ClientBaseURL
+	}
+	return base + s.ClientBaseURLPath
 }
 
 // LookupService returns a descriptor only for a service implemented by this binary.

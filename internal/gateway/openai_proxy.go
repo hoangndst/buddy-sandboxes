@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 	"github.com/klauspost/compress/zstd"
@@ -101,11 +102,14 @@ func NewOpenAIProxy(cfg OpenAIProxyConfig) (http.Handler, error) {
 	if len(cfg.HMACSecret) < 32 {
 		return nil, errors.New("egress gateway HMAC secret must contain at least 32 bytes")
 	}
-	if cfg.ProxyAddr == "" {
-		cfg.ProxyAddr = "buddy-sandboxes-egress-gateway.buddy-sandboxes-system.svc.cluster.local:8080"
+	cpCfg := controlplane.LoadFromEnv()
+	cfg.SystemNamespace = strings.TrimSpace(cfg.SystemNamespace)
+	if cfg.SystemNamespace == "" {
+		cfg.SystemNamespace = cpCfg.SystemNamespace
 	}
-	if strings.TrimSpace(cfg.SystemNamespace) == "" {
-		cfg.SystemNamespace = "buddy-sandboxes-system"
+	cfg.ProxyAddr = strings.TrimSpace(cfg.ProxyAddr)
+	if cfg.ProxyAddr == "" {
+		cfg.ProxyAddr = cpCfg.EgressGatewayAddr
 	}
 	if cfg.Transport == nil {
 		transport := &http.Transport{
@@ -346,7 +350,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), providerRequestTimeout)
 	defer cancel()
 	sub := buddyAPISubject
-	ns := defaultPrePullNamespace
+	ns := p.systemNamespace
 	if session.key.sandbox != "" {
 		sub = session.key.sandbox
 		ns = session.key.namespace
