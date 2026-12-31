@@ -1,8 +1,8 @@
 ARG BASE_IMAGE=buddy-sandboxes-base:local
 FROM ${BASE_IMAGE}
 
-ARG HERMES_VERSION=0.23.6
-ARG HERMES_REVISION=a6d60eda2aa6d0bf59189a79647ca8e35600a141
+ARG HERMES_VERSION=1.1.2
+ARG HERMES_REVISION=d8778557d325ba4ad5c7da02ec9717c7e7b72e66
 
 USER root
 ENV UV_PYTHON_INSTALL_DIR=/opt/hermes/python
@@ -18,7 +18,7 @@ RUN mkdir -p /opt/hermes \
     && rm /tmp/hermes-agent.tar.gz \
     && printf 'pillow==13.0.0\n' > /opt/hermes/dependency-overrides.txt \
     && /opt/hermes/bootstrap/bin/uv pip install --python /opt/hermes/venv/bin/python \
-       --override /opt/hermes/dependency-overrides.txt pyyaml mcp -e '/opt/hermes[acp]' \
+       --override /opt/hermes/dependency-overrides.txt pyyaml -e '/opt/hermes[acp,mcp]' \
     && PYTHONPATH=/opt/hermes /opt/hermes/venv/bin/python -c "import mcp, tools.mcp_tool as m; assert m._MCP_AVAILABLE, 'mcp SDK missing'" \
     && chown -R sandbox:sandbox /opt/hermes /home/sandbox
 
