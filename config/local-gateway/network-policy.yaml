@@ -70,6 +70,13 @@ spec:
     ports:
     - protocol: TCP
       port: 5432
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          sandboxes.buddy.io/tenant: enabled
+    ports:
+    - protocol: TCP
+      port: 9095
   # Set this CIDR to every Kubernetes API server endpoint for the cluster.
   - to:
     - ipBlock:

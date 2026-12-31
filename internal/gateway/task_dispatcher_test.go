@@ -465,37 +465,6 @@ func (m *mockTaskRemoteExec) StreamExec(ctx context.Context, namespace, podName 
 	return 0, nil
 }
 
-func TestTaskDispatcherExtractGitDiff(t *testing.T) {
-	memStore := newMemTaskStore()
-	mockExec := &mockTaskRemoteExec{
-		handlers: map[string]func(stdout, stderr io.Writer) int{
-			"rev-parse --is-inside-work-tree": func(stdout, _ io.Writer) int {
-				_, _ = stdout.Write([]byte("true\n"))
-				return 0
-			},
-			"rev-parse --verify HEAD": func(stdout, _ io.Writer) int {
-				return 0
-			},
-			"diff --stat": func(stdout, _ io.Writer) int {
-				_, _ = stdout.Write([]byte("1 file changed, 2 insertions(+)\n"))
-				return 0
-			},
-			"diff HEAD": func(stdout, _ io.Writer) int {
-				_, _ = stdout.Write([]byte("--- a/foo.go\n+++ b/foo.go\n@@ -1 +1,3 @@\n+bar\n+baz\n"))
-				return 0
-			},
-		},
-	}
-	dispatcher := NewTaskDispatcher(memStore, nil, mockExec, "worker-diff")
-	stat, patch := dispatcher.extractGitDiff(context.Background(), "default", "pod-1")
-	if !strings.Contains(stat, "1 file changed") {
-		t.Fatalf("expected stat with '1 file changed', got %q", stat)
-	}
-	if !strings.Contains(patch, "+bar") {
-		t.Fatalf("expected patch with '+bar', got %q", patch)
-	}
-}
-
 func TestPlanImageResolution(t *testing.T) {
 	task := &store.Task{ID: "t-1", Prompt: "p"}
 
@@ -893,20 +862,19 @@ func TestExecuteHarnessCommandFormatting(t *testing.T) {
 
 	mockExec := &mockTaskRemoteExec{
 		handlers: map[string]func(stdout, stderr io.Writer) int{
-			"buddy-runner": func(stdout, _ io.Writer) int {
-				return 0
-			},
-			"rev-parse --is-inside-work-tree": func(stdout, _ io.Writer) int {
-				return 1 // skip git diff
-			},
-			"result.json": func(stdout, _ io.Writer) int {
+			"finish-snapshot": func(stdout, _ io.Writer) int {
 				res := agents.ResultSpec{
 					SpecVersion: agents.SpecVersion,
 					Status:      "succeeded",
 					ExitCode:    0,
 				}
-				data, _ := json.Marshal(res)
-				_, _ = stdout.Write(data)
+				raw, _ := json.Marshal(res)
+				hasRes := true
+				snap, _ := json.Marshal(runnerFinishSnapshot{
+					HasResult: &hasRes,
+					Result:    raw,
+				})
+				_, _ = stdout.Write(snap)
 				return 0
 			},
 		},
@@ -2003,8 +1971,8 @@ func TestDispatcherAgentMemoriesInjectionAndWriteBack(t *testing.T) {
 					wroteMemoryMD = true
 				}
 			}
-			if len(cmd) >= 2 && cmd[0] == testCatCmd && cmd[1] == agents.DefaultResultFile {
-				_, _ = io.WriteString(stdout, `{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"proposed_memories":[{"key":"build-cmd","content":"Use make fmt vet"}]}`)
+			if len(cmd) >= 2 && cmd[1] == "finish-snapshot" {
+				_, _ = io.WriteString(stdout, `{"hasResult":true,"result":{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"proposed_memories":[{"key":"build-cmd","content":"Use make fmt vet"}]}}`)
 			}
 			return 0, nil
 		},
@@ -2570,11 +2538,8 @@ func TestDispatcherPersistsExecutionResponse(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	runner := &dedicatedSandboxRunner{
-		podName:   "sbx-resp-pod",
-		namespace: "default",
-	}
-	res, ok, err := disp.evaluateInGuestResult(context.Background(), task, execID, nil, runner, 0, "raw log line")
+	rawRes := []byte(`{"spec_version":"buddy.agent/v1","status":"succeeded","exit_code":0,"summary":"## Summary\nPR looks good."}`)
+	res, ok, err := disp.evaluateInGuestResultWithRaw(context.Background(), task, execID, nil, 0, "raw log line", true, rawRes)
 	if err != nil || !ok {
 		t.Fatalf("evaluateInGuestResult: ok=%v err=%v", ok, err)
 	}

@@ -832,6 +832,32 @@ func shouldRetainFailurePod(sandbox *sandboxesv1alpha1.Sandbox) bool {
 	return ready != nil && (ready.Reason == "InitContainerFailed" || ready.Reason == "InvalidGitConfiguration")
 }
 
+func runnerControlIngressRules() []networkingv1.NetworkPolicyIngressRule {
+	controlPort := intstr.FromInt32(9095)
+	controlTCP := corev1.ProtocolTCP
+	return []networkingv1.NetworkPolicyIngressRule{
+		{
+			Ports: []networkingv1.NetworkPolicyPort{
+				{Protocol: &controlTCP, Port: &controlPort},
+			},
+			From: []networkingv1.NetworkPolicyPeer{
+				{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{
+							"kubernetes.io/metadata.name": "buddy-sandboxes-system",
+						},
+					},
+					PodSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{
+							"app.kubernetes.io/name": "buddy-api",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox *sandboxesv1alpha1.Sandbox, name string) error {
 	var netpol networkingv1.NetworkPolicy
 	err := r.Get(ctx, client.ObjectKey{Namespace: sandbox.Namespace, Name: name}, &netpol)
@@ -1000,7 +1026,7 @@ func (r *SandboxReconciler) reconcileNetworkPolicy(ctx context.Context, sandbox 
 				networkingv1.PolicyTypeIngress,
 				networkingv1.PolicyTypeEgress,
 			},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{},
+			Ingress: runnerControlIngressRules(),
 			Egress:  egressRules,
 		},
 	}
@@ -1932,6 +1958,7 @@ func (r *SandboxReconciler) buildPodWorkspaceVolumes(sandbox *sandboxesv1alpha1.
 func (r *SandboxReconciler) buildPodEnvVars(sandbox *sandboxesv1alpha1.Sandbox) []corev1.EnvVar {
 	envVars := []corev1.EnvVar{
 		{Name: "HOME", Value: defaultHomeDir},
+		{Name: "BUDDY_RUNNER_CONTROL_ADDR", Value: ":9095"},
 	}
 	envVars = append(envVars, sandbox.Spec.Env...)
 	envVars = append(envVars, downwardAPIEnvVars()...)

@@ -66,8 +66,8 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "sync-skills", "unpack-skills":
-		if err := dispatchSkillsCommand(os.Args[1], os.Args[2:]); err != nil {
+	case "sync-skills", "unpack-skills", "finish-snapshot", "control-token", "serve":
+		if err := dispatchUtilityCommand(os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -156,11 +156,19 @@ Commands:
   stop <session_id>                       Terminate a running supervisor session
   agent-run [flags]                       Execute agent harness and verification gate (buddy.agent/v1)
   write-file [flags] <target_path>        Write content to file atomically
+  fs <subcommand> [args...]               Workspace file operations
+  sync-skills [flags]                     Sync staged skill files into target directory
+  unpack-skills [flags]                   Check digest and unpack skill archive
+  finish-snapshot [flags]                 Collect result.json and git diff in one JSON response
+  control-token                           Bootstrap mTLS bundle over /tmp/buddy/control.sock
+  serve [--addr=:9095]                    Run the mTLS HTTPS/NDJSON control server
   wait                                    Sleep until SIGTERM or SIGINT (PID 1 standby)
 `)
 }
 
 func runWait() {
+	shutdown := startControlServerFromEnv()
+	defer shutdown()
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
