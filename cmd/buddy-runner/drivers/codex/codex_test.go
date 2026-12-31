@@ -302,6 +302,10 @@ func TestCodexMCPAndCustomToolCallLifecycle(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"item/completed","params":{"item":{` +
 			`"id":"mcp-2","type":"mcpToolCall","server":"github",` +
 			`"tool":"delete_repo","error":{"message":"denied"},"status":"completed"}}}`,
+		// mcpToolCall failure via result.isError.
+		`{"jsonrpc":"2.0","method":"item/completed","params":{"item":{` +
+			`"id":"mcp-3","type":"mcpToolCall","server":"grafana",` +
+			`"tool":"ask_assistant","result":{"isError":true,"content":[{"type":"text","text":"bad args"}]},"status":"completed"}}}`,
 		// customToolCall start and failed status.
 		`{"jsonrpc":"2.0","method":"item/started","params":{"item":{` +
 			`"id":"ct-1","type":"customToolCall","callId":"call-9",` +
@@ -335,6 +339,11 @@ func TestCodexMCPAndCustomToolCallLifecycle(t *testing.T) {
 	}
 	assertEventFields(t, <-d.Events(), drivers.EventToolResult, map[string]any{
 		"id":       "mcp-2",
+		"status":   drivers.PhaseFailed,
+		"is_error": true,
+	})
+	assertEventFields(t, <-d.Events(), drivers.EventToolResult, map[string]any{
+		"id":       "mcp-3",
 		"status":   drivers.PhaseFailed,
 		"is_error": true,
 	})

@@ -421,9 +421,6 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			trace.WithAttributes(genAIChatSpanAttrs("openai", reqInfo.model, session)...),
 		)
 		upstreamReq = upstreamReq.WithContext(llmCtx)
-	}
-	response, err := p.client.Do(upstreamReq)
-	if recordGenAI {
 		defer func() {
 			llmDur := time.Since(llmStart)
 			if finalUsage.Known {
@@ -445,6 +442,7 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
 		}()
 	}
+	response, err := p.client.Do(upstreamReq)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
 		return

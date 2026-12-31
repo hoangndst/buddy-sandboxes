@@ -555,6 +555,12 @@ func (d *Driver) emitMCPToolCompleted(item map[string]any) {
 	}
 	if result, ok := item["result"]; ok && result != nil {
 		res["output"] = result
+		if resultMap, isMap := result.(map[string]any); isMap {
+			if isErr, ok := resultMap["isError"].(bool); ok && isErr {
+				res["status"] = drivers.PhaseFailed
+				res["is_error"] = true
+			}
+		}
 	}
 	applyToolOutcome(res, item)
 	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
