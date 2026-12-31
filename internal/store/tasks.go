@@ -832,6 +832,13 @@ type ExecutionResult struct {
 	ErrorMessage                         string
 	LogBuffer                            string
 	Response                             string
+	TraceID                              string
+	TerminationReason                    string
+	TerminationExitCode                  *int
+	QueueToStartMS                       *int64
+	SandboxAcquireMS                     *int64
+	LLMTotalMS                           *int64
+	ToolTotalMS                          *int64
 }
 
 // CompleteExecution records terminal results for an execution and evaluates retry budget.
@@ -908,12 +915,21 @@ func (p *Postgres) CompleteExecution(ctx context.Context, executionID string, re
 		    error_message = $9,
 		    log_buffer = $10,
 		    response = NULLIF($11, ''),
+		    trace_id = COALESCE(NULLIF($12, ''), trace_id),
+		    termination_reason = COALESCE(NULLIF($13, ''), termination_reason),
+		    termination_exit_code = COALESCE($14, termination_exit_code),
+		    queue_to_start_ms = COALESCE($15, queue_to_start_ms),
+		    sandbox_acquire_ms = COALESCE($16, sandbox_acquire_ms),
+		    llm_total_ms = COALESCE($17, llm_total_ms),
+		    tool_total_ms = COALESCE($18, tool_total_ms),
 		    completed_at = NOW()
 		WHERE id = $1
 	`
 	_, err = tx.Exec(ctx, updateExecQuery,
 		executionID, res.Status, res.ExitCode, res.VerificationPassed,
 		verificationOutput, res.TamperDetected, diffStat, diff, res.ErrorMessage, logBuffer, response,
+		res.TraceID, res.TerminationReason, res.TerminationExitCode,
+		res.QueueToStartMS, res.SandboxAcquireMS, res.LLMTotalMS, res.ToolTotalMS,
 	)
 	if err != nil {
 		return false, fmt.Errorf("update execution terminal state: %w", err)

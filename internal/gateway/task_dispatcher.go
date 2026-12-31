@@ -28,9 +28,14 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/plugins"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -145,6 +150,57 @@ func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int,
 	return suspendSandboxForDebug(releaseCtx, r.client, r.namespace, r.name, time.Now().UTC().Add(retainedForDebugDuration))
 }
 
+func sandboxSupportsSuspend(sbx *sandboxesv1alpha1.Sandbox) bool {
+	if sbx == nil {
+		return false
+	}
+	if sbx.Spec.WorkspaceRef != nil {
+		return true
+	}
+	ws := sbx.Spec.Workspace
+	if ws.PersistentVolumeClaim != nil && !ws.PersistentVolumeClaim.ReadOnly {
+		return true
+	}
+	if ws.Ephemeral != nil && !*ws.Ephemeral && strings.TrimSpace(ws.Size) != "" {
+		return true
+	}
+	return false
+}
+
+func streamExecErrorInfo(ctx context.Context, c client.Client, namespace, podName string, execErr error) (msg, reason string, exitCode *int) {
+	base := fmt.Sprintf("stream exec: %v", execErr)
+	if c == nil || podName == "" || (!errors.Is(execErr, io.ErrUnexpectedEOF) && !strings.Contains(execErr.Error(), "unexpected EOF")) {
+		return base, "", nil
+	}
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	pod := &corev1.Pod{}
+	if err := c.Get(lookupCtx, client.ObjectKey{Namespace: namespace, Name: podName}, pod); err != nil {
+		return base, "", nil
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name != agentLogContainer {
+			continue
+		}
+		term := cs.State.Terminated
+		if term == nil {
+			term = cs.LastTerminationState.Terminated
+		}
+		if term == nil {
+			continue
+		}
+		telemetry.RecordSandboxTermination(term.Reason, term.ExitCode)
+		code := int(term.ExitCode)
+		return fmt.Sprintf("%s (agent terminated: reason=%s exitCode=%d)", base, term.Reason, term.ExitCode), term.Reason, &code
+	}
+	return base, "", nil
+}
+
+func streamExecErrorMessage(ctx context.Context, c client.Client, namespace, podName string, execErr error) string {
+	msg, _, _ := streamExecErrorInfo(ctx, c, namespace, podName, execErr)
+	return msg
+}
+
 func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, name string, retainUntil time.Time) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		sbx := &sandboxesv1alpha1.Sandbox{}
@@ -153,6 +209,14 @@ func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, nam
 				return nil
 			}
 			return err
+		}
+		if !sandboxSupportsSuspend(sbx) {
+			if err := c.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				telemetry.RecordReaperAction("delete_ephemeral", "error")
+				return err
+			}
+			telemetry.RecordReaperAction("delete_ephemeral", "ok")
+			return nil
 		}
 		patch := client.MergeFrom(sbx.DeepCopy())
 		sbx.Spec.Suspend = true
@@ -165,8 +229,10 @@ func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, nam
 			if k8serrors.IsNotFound(err) {
 				return nil
 			}
+			telemetry.RecordReaperAction("suspend", "error")
 			return err
 		}
+		telemetry.RecordReaperAction("suspend", "ok")
 		return nil
 	})
 }
@@ -728,6 +794,7 @@ type TaskDispatcher struct {
 	harnesses                 HarnessReader
 	customHarnesses           CustomHarnessConfig
 	client                    client.Client
+	kubeClient                kubernetes.Interface
 	executor                  RemoteStreamExecutor
 	runnerCAInitOnce          sync.Once
 	runnerCA                  *RunnerCA
@@ -1329,6 +1396,7 @@ func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
 		revokeSandboxPlatformMCPCapabilitiesDetached(ctx, d.getPlatformMCPStore(), sbx.Namespace, sbx.Name, cleanResourceID(execID))
 		if exec.Status == statusSucceeded || exec.Status == statusBudgetExceeded {
 			if err := d.client.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				telemetry.RecordReaperAction("delete", "error")
 				slog.Warn("failed to delete leaked terminal execution sandbox",
 					"executionId", execID,
 					"status", exec.Status,
@@ -1336,6 +1404,8 @@ func (d *TaskDispatcher) sweepExecutionSandboxes(ctx context.Context) {
 					"sandbox", sbx.Name,
 					"error", err,
 				)
+			} else {
+				telemetry.RecordReaperAction("delete", "ok")
 			}
 			continue
 		}
@@ -2271,6 +2341,69 @@ func (d *TaskDispatcher) populateConnectorsDigest(ctx context.Context, task *sto
 	agent.ConnectorsDigest = resolved.digest
 }
 
+func startTaskExecuteSpan(ctx context.Context, task *store.Task, exec *store.Execution, agentID string) (context.Context, func(*store.ExecutionResult, *int64)) {
+	start := time.Now()
+	var queueToStartMS *int64
+	if !exec.CreatedAt.IsZero() {
+		qms := time.Since(exec.CreatedAt).Milliseconds()
+		if qms < 0 {
+			qms = 0
+		}
+		queueToStartMS = &qms
+	}
+	ctx, execSpan := otel.Tracer("buddy-api").Start(ctx, telemetry.SpanTaskExecute,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrTaskID, task.ID),
+			attribute.String(telemetry.AttrExecutionID, exec.ID),
+			attribute.String(telemetry.AttrAgentID, agentID),
+			attribute.String(telemetry.AttrNamespace, task.Namespace),
+		),
+	)
+	return ctx, func(result *store.ExecutionResult, sandboxAcquireMS *int64) {
+		if sc := execSpan.SpanContext(); sc.IsValid() {
+			result.TraceID = sc.TraceID().String()
+		}
+		if queueToStartMS != nil {
+			result.QueueToStartMS = queueToStartMS
+		}
+		if sandboxAcquireMS != nil {
+			result.SandboxAcquireMS = sandboxAcquireMS
+		}
+		if llmMS, toolMS := telemetry.DrainExecutionTimings(exec.ID); llmMS != nil || toolMS != nil {
+			result.LLMTotalMS = llmMS
+			result.ToolTotalMS = toolMS
+		}
+		telemetry.RecordGenAIInvokeDuration(result.Status, time.Since(start))
+		execSpan.End()
+	}
+}
+
+func (d *TaskDispatcher) acquireRunnerWithTelemetry(
+	ctx context.Context,
+	task *store.Task,
+	exec *store.Execution,
+	profile *store.Agent,
+	plan *agents.RunPlan,
+	isWarm bool,
+) (RunnerInstance, int64, error) {
+	acquireMode := "cold"
+	if isWarm {
+		acquireMode = inputModeWarm
+	}
+	acqStart := time.Now()
+	acqCtx, acqSpan := otel.Tracer("buddy-api").Start(ctx, telemetry.SpanSandboxAcquire,
+		trace.WithAttributes(
+			attribute.String("mode", acquireMode),
+			attribute.String(telemetry.AttrNamespace, task.Namespace),
+		),
+	)
+	runner, err := d.acquireRunner(acqCtx, task, exec, profile, plan)
+	acqDur := time.Since(acqStart)
+	acqSpan.End()
+	telemetry.RecordSandboxAcquire(acquireMode, acqDur)
+	return runner, acqDur.Milliseconds(), err
+}
+
 func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *store.Task, exec *store.Execution, profile *store.Agent, resume *resumeSpec) (result store.ExecutionResult, retErr error) {
 	if profile == nil {
 		exitCode := 1
@@ -2393,10 +2526,15 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 		}, nil
 	}
 
+	ctx, finishTaskSpan := startTaskExecuteSpan(ctx, task, exec, profile.ID)
+	var sandboxAcquireMS *int64
+	defer func() { finishTaskSpan(&result, sandboxAcquireMS) }()
+
 	events := startCapture(ctx, d.store, exec.ID)
 	defer func() { finishExecutionEvents(events, result.Status, retErr) }()
 	events.phase("waking")
-	runner, err := d.acquireRunner(ctx, task, exec, profile, &plan)
+	runner, acquireMS, err := d.acquireRunnerWithTelemetry(ctx, task, exec, profile, &plan, warmSandboxName != "")
+	sandboxAcquireMS = &acquireMS
 	if err != nil {
 		exitCode := 1
 		var nonRetryable *NonRetryableExecutionError
@@ -2412,6 +2550,8 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	}
 
 	var finalSuccess bool
+	telemetry.BindSandboxExecution(runner.Namespace(), runner.SandboxName(), exec.ID)
+	defer telemetry.UnbindSandboxExecution(runner.Namespace(), runner.SandboxName(), exec.ID)
 	defer d.activity.BeginTurn(runner.Namespace(), runner.SandboxName())()
 	defer func() {
 		forceDelete := finalSuccess || errors.Is(context.Cause(ctx), errBudgetExceeded)
@@ -2751,11 +2891,17 @@ func (d *TaskDispatcher) finishHarnessExecution(
 			}, false, execErr
 		}
 		exitCode = 1
+		errMsg, termReason, termExitCode := streamExecErrorInfo(ctx, d.client, runner.Namespace(), runner.PodName(), execErr)
+		if strings.TrimSpace(fullLog) == "" && termReason != "" {
+			fullLog = d.fetchCrashLogTail(ctx, runner.Namespace(), runner.PodName())
+		}
 		return store.ExecutionResult{
-			Status:       statusFailed,
-			ExitCode:     &exitCode,
-			ErrorMessage: fmt.Sprintf("stream exec: %v", execErr),
-			LogBuffer:    fullLog,
+			Status:              statusFailed,
+			ExitCode:            &exitCode,
+			ErrorMessage:        errMsg,
+			TerminationReason:   termReason,
+			TerminationExitCode: termExitCode,
+			LogBuffer:           fullLog,
 		}, false, execErr
 	}
 	includeDiff := strings.TrimSpace(task.WorkspaceName) != ""
@@ -3020,6 +3166,47 @@ func (d *TaskDispatcher) loadThreadHistoryForPlan(ctx context.Context, agent *ag
 			Status:   turn.Status,
 		})
 	}
+}
+
+// SetKubeClient configures an optional typed Kubernetes clientset used to
+// capture bounded crash log tails when sandbox executions drop unexpectedly.
+func (d *TaskDispatcher) SetKubeClient(kc kubernetes.Interface) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.kubeClient = kc
+}
+
+func (d *TaskDispatcher) fetchCrashLogTail(ctx context.Context, namespace, podName string) string {
+	d.mu.Lock()
+	kc := d.kubeClient
+	d.mu.Unlock()
+	if kc == nil || namespace == "" || podName == "" {
+		return ""
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	tail := int64(200)
+	readLogs := func(previous bool) string {
+		req := kc.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{
+			Container: agentLogContainer,
+			TailLines: &tail,
+			Previous:  previous,
+		})
+		rc, err := req.Stream(logCtx)
+		if err != nil {
+			return ""
+		}
+		defer func() { _ = rc.Close() }()
+		raw, err := io.ReadAll(io.LimitReader(rc, 64<<10))
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	}
+	if out := readLogs(false); strings.TrimSpace(out) != "" {
+		return out
+	}
+	return readLogs(true)
 }
 
 // SetPluginCache configures the verified archive cache used for pointer-backed plugin skills.

@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,9 +38,29 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	sandboxesv1alpha1 "github.com/hoangndst/buddy-sandboxes/api/v1alpha1"
 )
+
+var (
+	warmPoolReadyGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "buddy_warm_pool_ready",
+		Help: "Number of ready standby sandboxes in a SandboxPool.",
+	}, []string{"namespace", "pool"})
+	warmPoolAllocatedGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "buddy_warm_pool_allocated",
+		Help: "Number of allocated sandboxes in a SandboxPool.",
+	}, []string{"namespace", "pool"})
+	warmPoolTotalGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "buddy_warm_pool_total",
+		Help: "Total active sandboxes managed by a SandboxPool.",
+	}, []string{"namespace", "pool"})
+)
+
+func init() {
+	ctrlmetrics.Registry.MustRegister(warmPoolReadyGauge, warmPoolAllocatedGauge, warmPoolTotalGauge)
+}
 
 // SandboxPoolReconciler reconciles a SandboxPool object.
 type SandboxPoolReconciler struct {
@@ -63,6 +84,9 @@ func (r *SandboxPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	var pool sandboxesv1alpha1.SandboxPool
 	if err := r.Get(ctx, req.NamespacedName, &pool); err != nil {
 		if errors.IsNotFound(err) {
+			warmPoolReadyGauge.DeleteLabelValues(req.Namespace, req.Name)
+			warmPoolAllocatedGauge.DeleteLabelValues(req.Namespace, req.Name)
+			warmPoolTotalGauge.DeleteLabelValues(req.Namespace, req.Name)
 			return ctrl.Result{}, nil
 		}
 		log.Error(err, "unable to fetch SandboxPool")
@@ -125,7 +149,10 @@ func (r *SandboxPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
-	// Update pool status
+	// Update pool status and warm-pool gauges
+	warmPoolReadyGauge.WithLabelValues(pool.Namespace, pool.Name).Set(float64(len(remainingReady)))
+	warmPoolAllocatedGauge.WithLabelValues(pool.Namespace, pool.Name).Set(float64(len(activeAllocated)))
+	warmPoolTotalGauge.WithLabelValues(pool.Namespace, pool.Name).Set(float64(totalActive))
 	return r.updatePoolStatus(ctx, &pool, len(remainingReady), len(activeAllocated), totalActive, requeueAfter)
 }
 

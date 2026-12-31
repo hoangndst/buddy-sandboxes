@@ -16,6 +16,8 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
+	"go.opentelemetry.io/otel"
 )
 
 type config struct {
@@ -64,9 +66,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}, nil
 }
 
-func newHandler(broker http.Handler, ready func(context.Context) error) http.Handler {
+func newHandler(broker http.Handler, ready func(context.Context) error, metrics *telemetry.Metrics) http.Handler {
 	// Dispatch without http.ServeMux so raw path cleaning does not mask invalid connector paths.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -90,14 +92,45 @@ func newHandler(broker http.Handler, ready func(context.Context) error) http.Han
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok\n"))
+		case "/metrics":
+			if metrics != nil {
+				metrics.Handler().ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
 		default:
 			broker.ServeHTTP(w, r)
 		}
 	})
+	routePattern := func(r *http.Request) string {
+		if strings.HasPrefix(r.URL.Path, "/mcp/") {
+			return "/mcp/{slug}"
+		}
+		return "/other"
+	}
+	traceMW := telemetry.TracingMiddleware(
+		otel.Tracer("buddy-connector-gateway"),
+		otel.GetTextMapPropagator(),
+		routePattern,
+	)
+	h := traceMW(base)
+	if metrics != nil {
+		h = metrics.HTTPMiddleware(routePattern)(h)
+	}
+	return h
 }
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	telCfg := telemetry.LoadConfigFromEnv("buddy-connector-gateway")
+	logger := telemetry.NewLogger(os.Stdout, telCfg)
+	slog.SetDefault(logger)
+	metrics := telemetry.NewMetrics()
+	telemetry.SetDefaultMetrics(metrics)
+	shutdownTelemetry, err := telemetry.Init(context.Background(), telCfg)
+	if err != nil {
+		logger.Error("failed to initialize OpenTelemetry exporter; continuing without export", "error", err)
+		shutdownTelemetry = func(context.Context) error { return nil }
+	}
 
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
@@ -143,7 +176,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:              cfg.listenAddr,
-		Handler:           newHandler(broker, database.Ready),
+		Handler:           newHandler(broker, database.Ready, metrics),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -171,5 +204,10 @@ func main() {
 			logger.Error("connector gateway graceful shutdown error", "error", err)
 		}
 		logger.Info("buddy-connector-gateway stopped")
+	}
+	telCtx, telCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer telCancel()
+	if err := shutdownTelemetry(telCtx); err != nil {
+		logger.Error("error shutting down telemetry exporter", "error", err)
 	}
 }

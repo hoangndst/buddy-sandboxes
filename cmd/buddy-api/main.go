@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/provisioning"
 	"github.com/hoangndst/buddy-sandboxes/internal/sessions"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 )
 
 var scheme = runtime.NewScheme()
@@ -221,11 +223,13 @@ func main() {
 	}
 	var listenAddr string
 	var platformMCPAddr string
+	var metricsAddr string
 	var drainTimeoutSec int
 	var wsOriginsFlag string
 
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address on which the gateway listens for HTTP and WebSocket requests.")
 	flag.StringVar(&platformMCPAddr, "platform-mcp-addr", envOrDefault("PLATFORM_MCP_ADDR", ":8082"), "Address on which the internal Platform MCP server listens (empty disables it).")
+	flag.StringVar(&metricsAddr, "metrics-addr", envOrDefault("BUDDY_METRICS_ADDR", ":9090"), "Address on which the internal Prometheus /metrics server listens (empty disables it).")
 	flag.IntVar(&drainTimeoutSec, "drain-timeout", 60, "Grace period in seconds to wait for active terminal sessions to complete on SIGTERM.")
 	flag.StringVar(&wsOriginsFlag, "ws-allowed-origins", "", "Comma-separated HTTP(S) origins or host patterns allowed to open browser WebSockets.")
 	flag.Parse()
@@ -399,6 +403,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	shutdownTelemetry, metrics := initTelemetry()
 	platformMCPAddr, platformMCPURL, platformMCPHandler := initPlatformMCP(platformMCPAddr, database, connectorStore)
 	serverCfg := gateway.Config{
 		ListenAddr:               listenAddr,
@@ -443,6 +448,7 @@ func main() {
 		HarnessStore:             database,
 		CustomHarnesses:          gateway.LoadCustomHarnessConfigFromEnv(),
 		ImagePrePull:             gateway.LoadImagePrePullConfigFromEnv(),
+		Metrics:                  metrics,
 	}
 
 	srv := gateway.NewServer(serverCfg)
@@ -461,6 +467,7 @@ func main() {
 	go controller.RunGitBindingSweeper(stopCtx, gitCredentials, k8sClient)
 	go identity.RunNamespaceAuditReaper(stopCtx, identityStore, identity.DefaultNamespaceAuditRetentionDays)
 
+	metricsServer := startMetricsServer(metricsAddr, metrics)
 	go func() {
 		log.Info("starting buddy-api gateway daemon", "listenAddr", listenAddr)
 		if err := srv.Start(); err != nil && err != http.ErrServerClosed {
@@ -479,6 +486,59 @@ func main() {
 		log.Error(err, "error encountered during graceful shutdown")
 	} else {
 		log.Info("gateway server cleanly terminated")
+	}
+	shutdownMetricsServer(shutdownCtx, metricsServer)
+	closeTelemetry(shutdownTelemetry)
+}
+
+func shutdownMetricsServer(ctx context.Context, srv *http.Server) {
+	if srv != nil {
+		_ = srv.Shutdown(ctx)
+	}
+}
+
+func startMetricsServer(addr string, metrics *telemetry.Metrics) *http.Server {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || metrics == nil {
+		return nil
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler())
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		slog.Info("starting buddy-api metrics server", "addr", addr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("buddy-api metrics server listen error", "error", err)
+		}
+	}()
+	return srv
+}
+
+func initTelemetry() (func(context.Context) error, *telemetry.Metrics) {
+	telCfg := telemetry.LoadConfigFromEnv("buddy-api")
+	slog.SetDefault(telemetry.NewLogger(os.Stdout, telCfg))
+	metrics := telemetry.NewMetrics()
+	telemetry.SetDefaultMetrics(metrics)
+	shutdown, err := telemetry.Init(context.Background(), telCfg)
+	if err != nil {
+		ctrl.Log.WithName("main").Error(err, "failed to initialize OpenTelemetry exporter; continuing without export")
+		return func(context.Context) error { return nil }, metrics
+	}
+	return shutdown, metrics
+}
+
+func closeTelemetry(shutdown func(context.Context) error) {
+	if shutdown == nil {
+		return
+	}
+	telCtx, telCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer telCancel()
+	if err := shutdown(telCtx); err != nil {
+		ctrl.Log.WithName("main").Error(err, "error shutting down telemetry exporter")
 	}
 }
 

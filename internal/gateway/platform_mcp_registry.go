@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,10 @@ import (
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func mcpToolAnnotations(readOnly, destructive, idempotent, openWorld bool) map[string]any {
@@ -562,6 +567,14 @@ func (h *PlatformMCPHandler) handleToolCall(
 	}
 
 	env := newMCPExecEnv(h, ctx, capRow)
+	toolCtx, toolSpan := otel.Tracer("buddy-api").Start(ctx, telemetry.SpanToolExecute,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrGenAIOperationName, "execute_tool"),
+			attribute.String("gen_ai.tool.name", toolName),
+			attribute.String(telemetry.AttrNamespace, capRow.Namespace),
+			attribute.String(telemetry.AttrSandboxName, capRow.SandboxName),
+		),
+	)
 	var res mcpToolResult
 	tool, found := lookupPlatformMCPTool(toolName)
 	switch {
@@ -574,13 +587,25 @@ func (h *PlatformMCPHandler) handleToolCall(
 	default:
 		res = tool.Execute(&mcpToolRequest{
 			handler: h,
-			ctx:     ctx,
+			ctx:     toolCtx,
 			env:     env,
 			capRow:  capRow,
 			args:    args,
 			xReqID:  reqID,
 		})
 	}
+	var toolErr error
+	if res.auditDecision != store.PlatformMCPDecisionAllow || res.rpcErrCode != 0 || res.toolErrMsg != "" {
+		msg := res.toolErrMsg
+		if msg == "" {
+			msg = res.auditReason
+		}
+		toolErr = errors.New(msg)
+	}
+	toolSpan.End()
+	toolDur := time.Since(start)
+	telemetry.RecordToolExecution("platform_mcp", toolName, toolDur, toolErr)
+	telemetry.RecordExecutionToolDuration(capRow.ExecutionID, toolDur)
 
 	// Single guaranteed audit write using a detached context so cancellations do not drop audit events.
 	auditCtx, cancel := context.WithTimeout(outerRequestContext(ctx), platformMCPRequestTimeout)

@@ -23,7 +23,11 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/controlplane"
 	"github.com/hoangndst/buddy-sandboxes/internal/credentials"
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
+	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	"github.com/klauspost/compress/zstd"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -369,7 +373,36 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	llmStart := time.Now()
+	llmCtx, llmSpan := otel.Tracer("buddy-api").Start(upstreamReq.Context(), telemetry.SpanGenAIChat,
+		trace.WithAttributes(
+			attribute.String(telemetry.AttrGenAIOperationName, "chat"),
+			attribute.String(telemetry.AttrGenAIProviderName, "openai"),
+			attribute.String(telemetry.AttrGenAIRequestModel, reqInfo.model),
+		),
+	)
+	upstreamReq = upstreamReq.WithContext(llmCtx)
 	response, err := p.client.Do(upstreamReq)
+	defer func() {
+		llmDur := time.Since(llmStart)
+		if finalUsage.Known {
+			llmSpan.SetAttributes(
+				attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
+				attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
+				attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
+			)
+			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "input", finalUsage.InputTokens)
+			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "output", finalUsage.OutputTokens)
+			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "cache_read", finalUsage.CacheReadTokens)
+		}
+		llmSpan.End()
+		metricModel := reqInfo.model
+		if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
+			metricModel = "invalid"
+		}
+		telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), llmDur)
+		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
+	}()
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
 		return
