@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { inWorkspace, type Agent } from "@/app/(console)/agents/agent-types";
 import { OptionSelect } from "@/components/connector-controls";
 import { RuleList, SelectAllTools, ToolRuleList } from "@/components/connector-policy";
+import { LoadError } from "@/components/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,7 +15,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { connectorGet, connectorSend, errorMessage } from "@/lib/connector-client";
+import { apiGet, apiSend, errorMessage } from "@/lib/api-client";
 import {
   allowCount,
   bindingPolicyBody,
@@ -36,7 +37,7 @@ export function targetHref(type: string, id: string) {
   const value = encodeURIComponent(id);
   switch (type) {
     case "agent":
-      return `/agents/${value}`;
+      return `/agents/${value}?tab=connectors`;
     case "thread":
       return `/threads/${value}`;
     case "task":
@@ -48,29 +49,51 @@ export function targetHref(type: string, id: string) {
   }
 }
 
-export function useBindingTargets(namespace: string, enabled = true) {
+const targetLoaders: Record<string, (namespace: string) => Promise<TargetOption[]>> = {
+  agent: async (namespace) => ((await apiGet<{ agents?: Agent[] | null }>("agents")).agents ?? [])
+    .filter((agent) => !namespace || inWorkspace(agent, namespace)).map((agent) => ({ id: agent.id, label: agent.name })),
+  thread: async () => ((await apiGet<{ threads?: { id: string; title?: string }[] | null }>("threads")).threads ?? [])
+    .map((thread) => ({ id: thread.id, label: thread.title || thread.id })),
+  task: async () => ((await apiGet<{ tasks?: { id: string; prompt?: string }[] | null }>("tasks?limit=50")).tasks ?? [])
+    .map((task) => ({ id: task.id, label: task.prompt?.slice(0, 60) || task.id })),
+  sandbox: async () => ((await apiGet<{ items?: { name: string }[] | null }>("sandboxes")).items ?? [])
+    .map((item) => ({ id: item.name, label: item.name })),
+};
+
+// Loads each kind of target once, and only when something asks for it. Failures are not kept,
+// so asking again later retries.
+function useTargetLoader(namespace: string, types: string[]) {
   const [targets, setTargets] = useState<TargetMap>({});
+  const [failed, setFailed] = useState<Partial<Record<string, string>>>({});
+  const [attempt, setAttempt] = useState(0);
+  const requested = useRef(new Set<string>());
+  const wanted = [...new Set(types)].sort().join(",");
   useEffect(() => {
-    if (!enabled) return;
-    const controller = new AbortController();
-    const signal = controller.signal;
-    void Promise.all([
-      connectorGet<{ agents?: Agent[] | null }>("agents", signal).catch(() => ({ agents: [] })),
-      connectorGet<{ threads?: { id: string; title?: string }[] | null }>("threads", signal).catch(() => ({ threads: [] })),
-      connectorGet<{ tasks?: { id: string; prompt?: string }[] | null }>("tasks?limit=50", signal).catch(() => ({ tasks: [] })),
-      connectorGet<{ items?: { name: string }[] | null }>("sandboxes", signal).catch(() => ({ items: [] })),
-    ]).then(([agents, threads, tasks, sandboxes]) => {
-      if (signal.aborted) return;
-      setTargets({
-        agent: (agents.agents ?? []).filter((agent) => !namespace || inWorkspace(agent, namespace)).map((agent) => ({ id: agent.id, label: agent.name })),
-        thread: (threads.threads ?? []).map((thread) => ({ id: thread.id, label: thread.title || thread.id })),
-        task: (tasks.tasks ?? []).map((task) => ({ id: task.id, label: task.prompt?.slice(0, 60) || task.id })),
-        sandbox: (sandboxes.items ?? []).map((item) => ({ id: item.name, label: item.name })),
-      });
-    });
-    return () => controller.abort();
-  }, [namespace, enabled]);
-  return targets;
+    for (const type of wanted.split(",")) {
+      const load = targetLoaders[type];
+      if (!load || requested.current.has(type)) continue;
+      requested.current.add(type);
+      void load(namespace).then(
+        (options) => {
+          setTargets((current) => ({ ...current, [type]: options }));
+          setFailed((current) => ({ ...current, [type]: undefined }));
+        },
+        (cause) => {
+          requested.current.delete(type);
+          setFailed((current) => ({ ...current, [type]: errorMessage(cause) }));
+        },
+      );
+    }
+  }, [namespace, wanted, attempt]);
+  const retry = (type: string) => {
+    setFailed((current) => ({ ...current, [type]: undefined }));
+    setAttempt((count) => count + 1);
+  };
+  return { targets, failed, retry };
+}
+
+export function useBindingTargets(namespace: string, types: string[]) {
+  return useTargetLoader(namespace, types).targets;
 }
 
 export function targetLabel(targets: TargetMap, binding: Pick<ConnectorBinding, "targetType" | "targetId">) {
@@ -88,7 +111,8 @@ export function BindingDialog({
   connectors,
   fixedConnector,
   fixedTarget,
-  targets,
+  targets: loadedTargets,
+  namespace = "",
   existing,
   onCreated,
 }: {
@@ -98,6 +122,7 @@ export function BindingDialog({
   fixedConnector?: Connector;
   fixedTarget?: { type: BindingTargetType; id: string };
   targets?: TargetMap;
+  namespace?: string;
   existing: ConnectorBinding[];
   onCreated: () => void | Promise<void>;
 }) {
@@ -108,6 +133,12 @@ export function BindingDialog({
   const [picked, setPicked] = useState<number[]>([]);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const ownTargets = useTargetLoader(namespace, fixedTarget || loadedTargets?.[type] ? [] : [type]);
+  const targets = loadedTargets?.[type] ? loadedTargets : ownTargets.targets;
+  const targetsError = !fixedTarget && !targets[type] ? ownTargets.failed[type] : undefined;
+  const loadingTargets = !fixedTarget && !targets[type] && !targetsError;
+  const plural = type === "sandbox" ? "sandboxes" : `${type}s`;
 
   const available = connectors.filter((item) => !fixedTarget || !existing.some((binding) => binding.connectorId === item.id));
   const connector = fixedConnector ?? available.find((item) => item.slug === slug);
@@ -132,7 +163,7 @@ export function BindingDialog({
     if (!connector || !ready) return;
     setBusy(true);
     try {
-      await connectorSend("connector-bindings", "POST", body);
+      await apiSend("connector-bindings", "POST", body);
       toast.add({ title: "Binding added", type: "success" });
       await onCreated();
       onOpenChange(false);
@@ -181,12 +212,13 @@ export function BindingDialog({
                   <OptionSelect
                     id="binding-target"
                     value={targetId}
-                    placeholder={options.length ? `Choose ${type === "agent" ? "an" : "a"} ${type}` : `No available ${type === "sandbox" ? "sandboxes" : `${type}s`}`}
+                    placeholder={loadingTargets ? "Loading…" : targetsError ? "Unavailable" : options.length ? `Choose ${type === "agent" ? "an" : "a"} ${type}` : `No available ${plural}`}
                     disabled={busy || options.length === 0}
                     options={options.map((item) => ({ value: item.id, label: item.label }))}
                     onChange={setTargetId}
                   />
                 </Field>
+                {targetsError && <LoadError className="col-span-full" title={`Could not load ${plural}`} message={targetsError} onRetry={() => ownTargets.retry(type)} />}
               </div>
             )}
             {connector && !hasAllow && (
@@ -223,7 +255,7 @@ export function BindingDialog({
                         <InputGroupInput type="search" aria-label={kind === "mcp" ? "Search tools" : "Search rules"} placeholder={kind === "mcp" ? "Search tools" : "Search rules"} value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
                       </InputGroup>
                     )}
-                    <div className="min-w-0 border">
+                    <div className="min-w-0 overflow-hidden rounded-lg border">
                       <SelectAllTools
                         selected={visibleIndexes.filter((index) => picked.includes(index)).length}
                         total={visibleIndexes.length}

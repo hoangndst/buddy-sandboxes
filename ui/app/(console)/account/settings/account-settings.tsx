@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { GithubMark } from "@/components/icons/github-mark";
 import { UserCircle, ArrowRight, Trash } from "@phosphor-icons/react";
+import { AppearanceSettings } from "@/components/appearance-settings";
 import { CopyButton } from "@/components/copy-button";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -25,21 +25,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { toast } from "@/components/ui/toast";
+import { readGatewayError } from "@/lib/gateway-error";
 import type { UserIdentity } from "@/lib/session";
 
 async function responseError(response: Response) {
-  const body = await response.text();
-  if (!body) return `Could not delete account (${response.status})`;
-  try {
-    const parsed = JSON.parse(body) as { error?: unknown; message?: unknown; detail?: unknown };
-    for (const value of [parsed.error, parsed.message, parsed.detail])
-      if (typeof value === "string" && value.trim()) return value;
-  } catch {}
-  return body;
+  return readGatewayError(response);
 }
 
 export function AccountSettings({ identity }: { identity: UserIdentity }) {
-  const router = useRouter();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -52,8 +45,8 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
       const response = await fetch("/api/auth/me", { method: "DELETE" });
       if (!response.ok) throw new Error(await responseError(response));
       toast.add({ title: "Account deleted", type: "success" });
-      router.replace("/login");
-      router.refresh();
+      // A full load drops the signed-in pages that Next keeps in memory.
+      window.location.replace("/login");
     } catch (cause) {
       toast.add({
         title: "Could not delete account",
@@ -83,8 +76,8 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
           <Separator />
           <dl className="flex flex-col gap-3 text-sm">
             {accountId && (
-              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
-                <dt className="text-muted-foreground">Account ID</dt>
+              <div className="flex items-center justify-between gap-4">
+                <dt className="shrink-0 text-muted-foreground">Account ID</dt>
                 <dd className="flex min-w-0 items-center gap-2">
                   <code className="min-w-0 wrap-anywhere text-xs" title={accountId}>{accountId}</code>
                   <CopyButton value={accountId} label="Account ID" />
@@ -100,6 +93,7 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
           </dl>
         </CardContent>
       </Card>
+      <AppearanceSettings />
       <Card>
         <CardHeader className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Connected accounts</CardTitle>

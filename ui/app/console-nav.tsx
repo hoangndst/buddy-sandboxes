@@ -1,11 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { CaretUpDown, Desktop, Gear, Key, Moon, SignOut, Sun, UserCircle } from "@phosphor-icons/react";
+import { CaretUpDown, Desktop, Gear, Key, Moon, Palette, SignOut, Sun, UserCircle } from "@phosphor-icons/react";
+import { readGatewayError } from "@/lib/gateway-error";
+import { toast } from "@/components/ui/toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useTheme } from "@teispace/next-themes";
+import { setAppearance, useAppearance } from "@/hooks/use-appearance";
+import { preferences } from "@/lib/appearance";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,18 +18,50 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
+function ThemeMenu() {
+  const preference = preferences.theme;
+  const active = useAppearance(preference);
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="[&>svg:last-child]:ml-0">
+        <Palette aria-hidden />
+        {preference.label}
+        <span className="ml-auto text-muted-foreground">{active.label}</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="min-w-36">
+        <DropdownMenuRadioGroup value={active.id} onValueChange={(value) => setAppearance(preference, value)}>
+          {preference.options.map((option) => (
+            <DropdownMenuRadioItem key={option.id} value={option.id} closeOnClick={false}>
+              <span {...preference.scope(option.id)} aria-hidden="true" className="size-3.5 shrink-0 rounded-(--radius-pill) bg-primary-text" />
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
 export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: string | null }) {
-  const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const { theme, setTheme } = useTheme();
+  const colorTheme = useAppearance(preferences.theme);
   async function logout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.replace("/login");
-    router.refresh();
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error(await readGatewayError(response));
+      // A full load drops the signed-in pages that Next keeps in memory.
+      window.location.replace("/login");
+    } catch (cause) {
+      toast.add({ title: "Could not sign out", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    }
   }
   return (
     <SidebarMenu>
@@ -80,6 +115,16 @@ export function ConsoleUserMenu({ user, namespace }: { user: string; namespace: 
                 System
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
+            {isMobile ? (
+              // A submenu would cover this menu on a phone.
+              <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/account/settings#appearance" />}>
+                <Palette aria-hidden="true" />
+                Color theme
+                <span className="ml-auto text-muted-foreground">{colorTheme.label}</span>
+              </DropdownMenuItem>
+            ) : (
+              <ThemeMenu />
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem render={<Link onNavigate={() => setOpenMobile(false)} href="/account/settings" />}>
               <UserCircle aria-hidden="true" />

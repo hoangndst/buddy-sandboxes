@@ -76,6 +76,18 @@ export function timezoneItems() {
   return values.map((value) => ({ value, label: value }));
 }
 
+// The API keeps the old deadline when the field is missing, and clears it when it gets 0.
+export function startingDeadline(seconds: number | undefined, editing: boolean) {
+  if (seconds) return { startingDeadlineSeconds: seconds };
+  return editing ? { startingDeadlineSeconds: 0 } : {};
+}
+
+// Changes only when an editable field changes. updatedAt also moves on every run.
+export function scheduleEditKey(schedule: Schedule) {
+  const { id, name, agentId, threadId, workspaceName, prompt, cronExpr, timezone, suspended, concurrencyPolicy, preWakeSeconds, startingDeadlineSeconds } = schedule;
+  return JSON.stringify([id, name, agentId, threadId, workspaceName, prompt, cronExpr, timezone, suspended, concurrencyPolicy, preWakeSeconds, startingDeadlineSeconds]);
+}
+
 export function concurrencyLabel(policy: string) {
   if (policy === "Allow" || policy === "Forbid" || policy === "Replace") return policy;
   return policy || "Forbid";

@@ -26,10 +26,9 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import { ConsoleLayout } from "@/app/console-layout";
 import { SandboxDetail } from "@/app/(console)/sandboxes/[name]/sandbox-detail";
-import { SandboxSessions } from "@/app/(console)/sandboxes/[name]/sandbox-sessions";
 import { SandboxFiles } from "@/app/(console)/sandboxes/[name]/sandbox-files";
 import { SandboxBreadcrumb } from "@/app/(console)/sandboxes/[name]/sandbox-breadcrumb";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -242,15 +241,15 @@ export default async function SandboxPage({
                     key={step.label}
                     aria-current={step.current ? "step" : undefined}
                     className={cn(
-                      "flex min-w-0 flex-col gap-1.5",
+                      "grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 sm:flex sm:flex-col sm:gap-1.5",
                       isLast ? "sm:shrink-0" : "sm:flex-1",
                     )}
                   >
-                    <div className="flex items-center">
+                    <div className="row-span-2 flex items-start pt-1.5 sm:items-center sm:pt-0">
                       <span
                         aria-hidden="true"
                         className={cn(
-                          "size-2 shrink-0",
+                          "size-2 shrink-0 rounded-(--radius-pill)",
                           step.current ? "bg-success" : step.done ? "bg-muted-foreground" : "border border-muted-foreground",
                         )}
                       />
@@ -449,7 +448,7 @@ export default async function SandboxPage({
             {labelEntries.length ? (
               <div className="flex flex-wrap gap-2">
                 {labelEntries.map(([key, value]) => (
-                  <Badge key={key} variant="outline" className="h-auto max-w-full py-1 font-mono whitespace-normal break-words">
+                  <Badge key={key} variant="outline" className="h-auto max-w-full py-1 font-mono rounded-md whitespace-normal break-words">
                     {wrapLong(key)}={wrapLong(value)}
                   </Badge>
                 ))}
@@ -614,14 +613,7 @@ export default async function SandboxPage({
               readOnly={readOnly}
             />
           }
-          sessions={
-            <SandboxSessions
-              key={name}
-              name={name}
-              enabled={running}
-              workingDir={workspaceMountPath}
-            />
-          }
+          sessions={{ enabled: running, workingDir: workspaceMountPath }}
           configuration={configuration}
         />
       </div>

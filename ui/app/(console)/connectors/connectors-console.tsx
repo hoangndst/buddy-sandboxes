@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTabState } from "@/hooks/use-query-state";
+import { connectorTabs } from "@/lib/query-state";
 import Link from "next/link";
-import { ArrowSquareOutIcon, CaretDownIcon, DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { PlugsIcon, ArrowSquareOutIcon, CaretDownIcon, DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon } from "@/components/connector-icon";
 import { SlashWrap } from "@/components/slash-wrap";
@@ -17,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -26,7 +28,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { connectorGet, connectorSend, errorMessage, errorStatus } from "@/lib/connector-client";
+import { apiGet, apiSend, errorMessage, errorStatus } from "@/lib/api-client";
 import { authTypeLabel, catalogKinds, catalogSkills, connectorHref, connectorLabel, kindLabel, policySummary, shortSha, type Connector, type ConnectorCatalogItem, type ConnectorCredential } from "@/lib/connector-types";
 import { CatalogEditorSheet, CatalogImportDialog, CatalogSyncDialog } from "./catalog-admin";
 import { ConnectorAudit } from "./connector-audit";
@@ -35,7 +37,7 @@ const ALL = "__all__";
 
 function ConnectAction({ item, count, size }: { item: ConnectorCatalogItem; count: number; size?: "default" | "sm" }) {
   return (
-    <Button variant={count ? "outline" : "default"} size={size} nativeButton={false} render={<Link href={`/connectors/new?catalog=${encodeURIComponent(item.slug)}`} />}>
+    <Button variant={count ? "outline" : "default"} size={size} nativeButton={false} render={<Link prefetch={false} href={`/connectors/new?catalog=${encodeURIComponent(item.slug)}`} />}>
       {count ? "Add another" : "Connect"}
     </Button>
   );
@@ -45,7 +47,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
   const [detail, setDetail] = useState<ConnectorCatalogItem>();
   useEffect(() => {
     const controller = new AbortController();
-    void connectorGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(listed.slug)}`, controller.signal)
+    void apiGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(listed.slug)}`, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setDetail(next); })
       .catch(() => undefined);
     return () => controller.abort();
@@ -118,7 +120,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           {skills.length > 0 && (
             <div className="flex min-w-0 flex-col gap-2">
               <p className="flex items-center gap-2 font-medium">Skills <span className="font-mono font-normal tabular-nums text-muted-foreground">{skills.length}</span></p>
-              <ul className="flex max-h-60 flex-col divide-y overflow-y-auto border">
+              <ul className="flex max-h-60 flex-col divide-y overflow-y-auto rounded-lg border">
                 {skills.map((skill) => (
                   <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
                     <span className="break-words font-mono">{skill.name}</span>
@@ -131,10 +133,10 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           {connected.length > 0 && (
             <div className="flex flex-col gap-2">
               <p className="font-medium">Connected</p>
-              <ul className="flex flex-col divide-y border">
+              <ul className="flex flex-col divide-y rounded-lg border">
                 {connected.map((connector) => (
                   <li key={connector.id} className="flex min-w-0 items-center justify-between gap-3 px-3 py-2">
-                    <Link className="min-w-0 truncate font-medium hover:underline" href={connectorHref(connector.slug)}>{connectorLabel(connector)}</Link>
+                    <Link prefetch={false} className="min-w-0 truncate font-medium hover:underline" href={connectorHref(connector.slug)}>{connectorLabel(connector)}</Link>
                     <span className="min-w-0 truncate font-mono text-muted-foreground">{connector.slug}</span>
                   </li>
                 ))}
@@ -153,10 +155,10 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
 }
 
 export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canManageNamespace: boolean; platformAdmin: boolean }) {
-  const [tab, setTab] = useState("catalog");
+  const [tab, setTab] = useTabState(connectorTabs, "catalog");
   const [catalog, setCatalog] = useState<ConnectorCatalogItem[]>();
   const [connectors, setConnectors] = useState<Connector[]>();
-  const [credentials, setCredentials] = useState<ConnectorCredential[]>([]);
+  const [credentials, setCredentials] = useState<ConnectorCredential[]>();
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("all");
@@ -170,15 +172,13 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
   const [deleteBusy, setDeleteBusy] = useState<"delete" | "disable" | "force" | "">("");
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const [catalogBody, connectorBody, credentialBody] = await Promise.all([
-      connectorGet<{ items: ConnectorCatalogItem[] | null }>("connector-catalog", signal),
-      connectorGet<{ connectors: Connector[] | null }>("connectors", signal),
-      connectorGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", signal).catch(() => ({ credentials: [] })),
+    const [catalogBody, connectorBody] = await Promise.all([
+      apiGet<{ items: ConnectorCatalogItem[] | null }>("connector-catalog", signal),
+      apiGet<{ connectors: Connector[] | null }>("connectors", signal),
     ]);
     if (signal?.aborted) return;
     setCatalog(catalogBody.items ?? []);
     setConnectors(connectorBody.connectors ?? []);
-    setCredentials(credentialBody.credentials ?? []);
     setError("");
   }, []);
 
@@ -191,6 +191,17 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
       .catch((cause) => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
     return () => controller.abort();
   }, [refresh]);
+
+  // Only the connected list shows credential details. A failed read retries on the next visit.
+  const needsCredentials = tab === "connected" && !credentials && Boolean(connectors?.some((connector) => connector.credentialId));
+  useEffect(() => {
+    if (!needsCredentials) return;
+    const controller = new AbortController();
+    void apiGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", controller.signal)
+      .then((body) => { if (!controller.signal.aborted) setCredentials(body.credentials ?? []); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [needsCredentials]);
 
   const connectedByCatalog = useMemo(() => {
     const map = new Map<string, Connector[]>();
@@ -214,7 +225,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
     if (!deleting || deleteBusy) return;
     setDeleteBusy("delete");
     try {
-      await connectorSend(`admin/connector-catalog/${encodeURIComponent(deleting.slug)}`, "DELETE");
+      await apiSend(`admin/connector-catalog/${encodeURIComponent(deleting.slug)}`, "DELETE");
       toast.add({ title: "Template deleted", type: "success" });
       setDeleting(undefined);
       reload();
@@ -234,7 +245,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
     if (!deleteConflict || deleteBusy) return;
     setDeleteBusy("disable");
     try {
-      await connectorSend(`admin/connector-catalog/${encodeURIComponent(deleteConflict.slug)}`, "PATCH", { enabled: false });
+      await apiSend(`admin/connector-catalog/${encodeURIComponent(deleteConflict.slug)}`, "PATCH", { enabled: false });
       toast.add({ title: "Template disabled", description: "Hidden from new installs. Existing connectors keep working.", type: "success" });
       setDeleteConflict(undefined);
       reload();
@@ -249,7 +260,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
     if (!deleteConflict || deleteBusy) return;
     setDeleteBusy("force");
     try {
-      await connectorSend(`admin/connector-catalog/${encodeURIComponent(deleteConflict.slug)}?force=true`, "DELETE");
+      await apiSend(`admin/connector-catalog/${encodeURIComponent(deleteConflict.slug)}?force=true`, "DELETE");
       toast.add({ title: "Template deleted", type: "success" });
       setDeleteConflict(undefined);
       reload();
@@ -260,13 +271,13 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
     }
   }
 
-  const credentialById = new Map(credentials.map((item) => [item.id, item]));
+  const credentialById = new Map((credentials ?? []).map((item) => [item.id, item]));
 
   return (
     <div className="@container mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl font-medium tracking-tight">Connectors</h1>
-        <div className="flex flex-wrap gap-2">
+        <h1 className="text-2xl font-medium tracking-tight">Connectors</h1>
+        <div className="flex w-full flex-wrap gap-2 empty:hidden *:grow sm:w-auto sm:*:grow-0">
           {platformAdmin && (
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="outline" />}>
@@ -293,14 +304,14 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
       {error ? (
         <LoadError title="Could not load connectors" message={error} onRetry={reload} />
       ) : (
-        <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>
-          <TabsList className="max-w-full overflow-x-auto">
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="no-scrollbar max-w-full overflow-x-auto overflow-y-hidden *:shrink-0">
             <TabsTrigger value="catalog">Catalog</TabsTrigger>
             <TabsTrigger value="connected">
               Connected
               {connectors && <span className="font-mono tabular-nums text-muted-foreground">{connectors.length}</span>}
             </TabsTrigger>
-            <TabsTrigger value="activity">Audit log</TabsTrigger>
+            <TabsTrigger value="audit">Audit log</TabsTrigger>
           </TabsList>
           <TabsContent value="catalog" className="flex flex-col gap-4 pt-4">
             {catalog && catalog.length > 0 && (
@@ -334,11 +345,12 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
             ) : visibleCatalog.length === 0 ? (
               <Empty className="border">
                 <EmptyHeader>
-                  <EmptyTitle>{catalog.length === 0 ? "No catalog templates" : "No matching templates"}</EmptyTitle>
+                  <EmptyMedia variant="icon"><PlugsIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{catalog.length === 0 ? "No catalog templates" : "No matching templates"}</EmptyTitle>
                 </EmptyHeader>
+                {catalog.length > 0 && <EmptyContent><Button variant="outline" onClick={() => { setQuery(""); setKind("all"); setCategory(ALL); }}>Clear filters</Button></EmptyContent>}
               </Empty>
             ) : (
-              <div className="grid gap-4 @[28rem]:grid-cols-2 @4xl:grid-cols-3">
+              <div data-stagger className="grid gap-4 @[28rem]:grid-cols-2 @4xl:grid-cols-3">
                 {visibleCatalog.map((item) => {
                   const connected = connectedByCatalog.get(item.slug) ?? [];
                   return (
@@ -348,8 +360,8 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                           <ConnectorIcon iconKey={item.iconKey} iconUrl={item.iconUrl} />
                           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                             <CardTitle className="truncate" title={item.displayName}>{item.displayName}</CardTitle>
-                            <CardDescription className="truncate">
-                              {kindLabel(item.kind)}{item.category ? `, ${item.category}` : ""}
+                            <CardDescription className="flex min-w-0 gap-3">
+                              <span className="shrink-0">{kindLabel(item.kind)}</span>{item.category && <span className="truncate capitalize">{item.category}</span>}
                             </CardDescription>
                           </div>
                           {platformAdmin && (
@@ -378,7 +390,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                         {item.description && <p className="line-clamp-2 wrap-anywhere text-muted-foreground" title={item.description}>{item.description}</p>}
                         {connected.length > 0 && <Badge variant="success" className="@[19rem]/card:hidden">{connected.length} connected</Badge>}
                       </CardHeader>
-                      <CardFooter className="flex-wrap justify-between gap-2 py-3">
+                      <CardFooter className="flex-wrap justify-between gap-2 py-0">
                         <Button variant="ghost" size="sm" className="-ml-2 px-2" onClick={() => setViewing(item)} aria-label={`View ${item.displayName} details`}>Details</Button>
                         <div className="flex shrink-0 items-center gap-2">
                           {connected.length > 0 && <Badge variant="success" className="hidden @[19rem]/card:inline-flex">{connected.length} connected</Badge>}
@@ -397,14 +409,14 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
             ) : connectors.length === 0 ? (
               <Empty className="border">
                 <EmptyHeader>
-                  <EmptyTitle>No connectors</EmptyTitle>
+                  <EmptyMedia variant="icon"><PlugsIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No connectors yet</EmptyTitle>
                 </EmptyHeader>
                 {canManageNamespace && (
                   <EmptyContent><Button variant="outline" onClick={() => setTab("catalog")}>Browse catalog</Button></EmptyContent>
                 )}
               </Empty>
             ) : (
-              <div className="min-w-0 overflow-x-auto border">
+              <div className="min-w-0 overflow-x-auto rounded-lg border">
                 <Table className="table-fixed" aria-label="Connected connectors">
                   <TableHeader>
                     <TableRow>
@@ -424,7 +436,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                             <div className="flex min-w-0 items-center gap-3">
                               <ConnectorIcon iconKey={connector.iconKey} iconUrl={connector.iconUrl} size="sm" />
                               <div className="min-w-0">
-                                <Link className="block truncate font-medium hover:underline" href={connectorHref(connector.slug)}>{connectorLabel(connector)}</Link>
+                                <Link prefetch={false} className="block truncate font-medium hover:underline" href={connectorHref(connector.slug)}>{connectorLabel(connector)}</Link>
                                 <span className="block truncate font-mono text-xs text-muted-foreground">{connector.slug}</span>
                               </div>
                             </div>
@@ -433,7 +445,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                           <TableCell className="hidden @2xl:table-cell">
                             {credential?.authType === "oauth2" ? (
                               <span className="flex items-center gap-2">OAuth 2.1<OAuthStatusBadge status={credential.oauthStatus} /></span>
-                            ) : credential ? authTypeLabel(credential.authType) : "-"}
+                            ) : credential ? authTypeLabel(credential.authType) : needsCredentials ? <Skeleton className="h-4 w-20" /> : "-"}
                           </TableCell>
                           <TableCell className="hidden truncate text-muted-foreground @3xl:table-cell">{policySummary(connector.kind, connector)}</TableCell>
                           <TableCell><StatusBadge status={connector.enabled ? "enabled" : "disabled"} /></TableCell>
@@ -445,8 +457,8 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
               </div>
             )}
           </TabsContent>
-          <TabsContent value="activity" className="pt-4">
-            <ConnectorAudit connectors={connectors ?? []} />
+          <TabsContent retain value="audit" className="pt-4">
+            <ConnectorAudit connectors={connectors ?? []} active={tab === "audit"} />
           </TabsContent>
         </Tabs>
       )}

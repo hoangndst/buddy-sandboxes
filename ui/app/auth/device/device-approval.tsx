@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { CheckCircle, ShieldWarning, XCircle } from "@phosphor-icons/react";
 import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -95,7 +95,7 @@ export function DeviceApproval({ initialCode = "" }: { initialCode?: string }) {
                 </div>
                 <Badge variant={details.clientLabelVerified ? "secondary" : "outline"}>{details.clientLabelVerified ? "Verified device" : "Unverified device"}</Badge>
               </div>
-              <dl className="grid gap-x-6 gap-y-5 bg-muted/30 p-4 text-sm sm:grid-cols-2">
+              <dl className="grid gap-x-6 gap-y-5 rounded-lg bg-muted/30 p-4 text-sm sm:grid-cols-2">
                 <div><dt className="text-muted-foreground">Account</dt><dd className="mt-1 font-medium">{details.account.displayName} <span className="font-normal text-muted-foreground">({details.account.role})</span></dd></div>
                 <div><dt className="text-muted-foreground">Namespace</dt><dd className="mt-1 break-all font-mono">{details.account.namespace}</dd></div>
                 <div><dt className="text-muted-foreground">Credential</dt><dd className="mt-1">{details.credentialKind} token</dd></div>

@@ -33,6 +33,9 @@ Console work lives in `ui/`:
 cd ui
 bun install
 bun run lint
+bun run typecheck
+bun run test
+bun run build
 ```
 
 The public docs site lives in `site/`. See [README.md](README.md) for operator install and CLI examples, and [ui/README.md](ui/README.md) for console setup.

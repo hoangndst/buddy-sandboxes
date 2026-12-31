@@ -6,21 +6,23 @@ import { LoadError } from "@/components/load-error";
 import { CredentialName } from "@/components/credential-name";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { applyAgentDelete, type AgentDeleteOutcome } from "@/lib/agent-delete";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { inWorkspace } from "./agent-types";
+import { DeleteAgentDialog } from "./delete-agent-dialog";
 import type { Agent } from "@/app/(console)/agents/agent-types";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
 import { StatusBadge } from "@/components/status-badge";
-import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon, Rows, SquaresFour } from "@phosphor-icons/react";
+import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon, RobotIcon, Rows, SquaresFour } from "@phosphor-icons/react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatRelativeTime } from "@/lib/relative-time";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -29,8 +31,8 @@ import { toast } from "@/components/ui/toast";
 export function AgentsConsole({ canManage = false, canManageNamespace = false, namespace = "", platform = false, userFilter = "", limit = "25" }: { canManage?: boolean; canManageNamespace?: boolean; namespace?: string; platform?: boolean; userFilter?: string; limit?: string }) {
   const [allAgents, setAgents] = useState<Agent[] | null>();
 
-  const [busy, setBusy] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
+  const router = useRouter();
+  const [deleting, setDeleting] = useState<{ agent: Agent; open: boolean }>();
   const [exportTarget, setExportTarget] = useState<Agent | null>(null);
   const [cursors, setCursors] = useState([""]);
   const [nextCursor, setNextCursor] = useState("");
@@ -91,15 +93,11 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
       controller.abort();
     };
   }, [refresh]);
-  async function remove() {
-    if (!deleteTarget) return;
-    setBusy(true);
-    try {
-      const response = await fetch(`/api/gateway/agents/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
-      setDeleteTarget(null); await refresh(); toast.add({ title: "Agent removed or disabled", type: "success" });
-    } catch (cause) { toast.add({ title: "Could not delete agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
-    finally { setBusy(false); }
+  function deleted(id: string, outcome: AgentDeleteOutcome) {
+    if (outcome === "unknown") retryLoad();
+    else setAgents((current) => current && applyAgentDelete(current, id, outcome, statusFilter === "enabled"));
+    // Drops pages kept for back navigation that still show this agent or its schedules.
+    router.refresh();
   }
   const agents = useMemo(() => {
     return (
@@ -115,7 +113,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
   const canCreateAgent = !platform && (canManage || canManageNamespace);
   const canManageAgent = (agent: Agent) => !platform && (agent.ownerKind === "namespace" && canManageNamespace && agent.ownerNamespace === namespace);
   const renderActions = (agent: Agent) => (
-    <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${agent.name}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setExportTarget(agent)}>Export YAML</DropdownMenuItem>{canManageAgent(agent) && <><DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(agent.id)}/edit`} />}>Edit</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" disabled={busy} onClick={() => setDeleteTarget(agent)}>Remove</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu>
+    <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${agent.name}`} />}><DotsThreeIcon weight="bold" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setExportTarget(agent)}>Export YAML</DropdownMenuItem>{canManageAgent(agent) && <><DropdownMenuItem render={<Link prefetch={false} href={`/agents/${encodeURIComponent(agent.id)}/edit`} />}>Edit</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem variant="destructive" onClick={() => setDeleting({ agent, open: true })}>Delete</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu>
   );
   const retryLoad = () => {
     setAgents(undefined);
@@ -129,21 +127,10 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
   };
   return <div className="flex min-w-0 flex-col gap-6">
     {!platform && <header className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-3xl font-medium tracking-tight">Agents</h1>
+      <h1 className="text-2xl font-medium tracking-tight">Agents</h1>
       {canCreateAgent && <Button nativeButton={false} render={<Link href="/agents/new"/>}><PlusIcon data-icon="inline-start" aria-hidden="true" />Create agent</Button>}
     </header>}
-    <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open && !busy) setDeleteTarget(null); }}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Remove {deleteTarget?.name}?</AlertDialogTitle>
-          <AlertDialogDescription>Agents with task history are disabled so you can still review past runs.</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>Keep agent</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>Remove agent</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <DeleteAgentDialog agent={deleting?.agent} open={Boolean(deleting?.open)} onOpenChange={(open) => setDeleting((current) => current && { ...current, open })} onDeleted={deleted} />
     {exportTarget && <ExportAgent agent={exportTarget} open={Boolean(exportTarget)} onOpenChange={(open) => { if (!open) setExportTarget(null); }} />}
     {(hasActiveFilter || (agents && agents.length > 0)) && (
       <form
@@ -189,7 +176,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
             }
           }}
         >
-          <SelectTrigger className="w-full sm:w-36" aria-label="Filter by status">
+          <SelectTrigger className="min-w-0 flex-1 sm:w-36 sm:flex-none" aria-label="Filter by status">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -239,7 +226,7 @@ export function AgentsConsole({ canManage = false, canManageNamespace = false, n
         )}
       </form>
     )}
-    {agents === undefined ? <TableSkeleton label="Loading agents" /> : agents === null ? <LoadError title="Could not load agents" message="Check your connection or retry." onRetry={retryLoad} /> : visibleAgents && visibleAgents.length && view === "cards" ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{visibleAgents.map((agent) => <Card key={agent.id}><CardHeader><div className="flex min-w-0 items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><CardTitle className="truncate"><Link className="hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</Link></CardTitle><CardDescription>{harnessNames[agent.harnessId] || agent.harnessId}</CardDescription></div></div>{!platform && <CardAction>{renderActions(agent)}</CardAction>}</CardHeader><CardContent className="grid gap-3 text-sm"><div className="flex flex-wrap items-center gap-2"><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/>{agent.modelName ? <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">Default model</span>}</div><div className="grid gap-1 text-muted-foreground">{platform && <span className="truncate text-xs">Namespace {agent.ownerNamespace || "Platform"}</span>}<CredentialName binding={agent} id={agent.credentialId} fallback="No credential assigned"/><span className="font-mono text-xs tabular-nums">{(agent.threadCount ?? 0).toLocaleString()} threads, {(agent.taskCount ?? 0).toLocaleString()} tasks{agent.lastActiveAt ? `, active ${formatRelativeTime(agent.lastActiveAt)}` : ""}</span></div></CardContent></Card>)}</div> : visibleAgents && visibleAgents.length ? <div className="min-w-0 overflow-x-auto border"><Table className="table-fixed"><TableHeader><TableRow><TableHead className="w-full min-w-0">Agent</TableHead>{platform && <TableHead className="hidden w-36 lg:table-cell xl:w-44">Namespace</TableHead>}<TableHead className="hidden w-28 md:table-cell">Runtime</TableHead><TableHead className={platform ? "hidden w-32 xl:table-cell" : "hidden w-32 lg:table-cell"}>Model</TableHead><TableHead className="hidden w-40 xl:table-cell">Credential</TableHead><TableHead className="hidden w-32 xl:table-cell">Activity</TableHead><TableHead className="w-24">Status</TableHead>{!platform && <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{visibleAgents.map((agent) => <TableRow key={agent.id}><TableCell className="min-w-0 whitespace-normal"><div className="flex min-w-0 items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><Link className="block wrap-anywhere font-medium hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`} title={agent.name}>{agent.name}</Link><span className="block wrap-anywhere font-mono text-xs text-muted-foreground" title={agent.id}>{agent.id}</span></div></div></TableCell>{platform && <TableCell className="hidden min-w-0 truncate lg:table-cell" title={agent.ownerNamespace || "Platform"}>{agent.ownerNamespace || "Platform"}</TableCell>}<TableCell className="hidden whitespace-nowrap md:table-cell">{harnessNames[agent.harnessId] || agent.harnessId}</TableCell><TableCell className={platform ? "hidden min-w-0 truncate xl:table-cell" : "hidden min-w-0 truncate lg:table-cell"}>{agent.modelName ? <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">-</span>}</TableCell><TableCell className="hidden xl:table-cell"><CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/></TableCell><TableCell className="hidden whitespace-nowrap xl:table-cell"><div className="flex flex-col gap-0.5"><span className="flex flex-wrap gap-x-3 font-mono text-xs tabular-nums"><span>{(agent.threadCount ?? 0).toLocaleString()} threads</span><span>{(agent.taskCount ?? 0).toLocaleString()} tasks</span></span><span className="text-xs text-muted-foreground">{agent.lastActiveAt ? formatRelativeTime(agent.lastActiveAt) : "No activity yet"}</span></div></TableCell><TableCell><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></TableCell>{!platform && <TableCell className="text-right">{renderActions(agent)}</TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty className="border"><EmptyHeader><EmptyTitle>{hasActiveFilter ? "No matching agents" : "No agents configured"}</EmptyTitle>{!hasActiveFilter && canCreateAgent && <EmptyDescription>Create an agent to run tasks.</EmptyDescription>}</EmptyHeader></Empty>}
+    {agents === undefined ? <TableSkeleton label="Loading agents" /> : agents === null ? <LoadError title="Could not load agents" message="Check your connection or retry." onRetry={retryLoad} /> : visibleAgents && visibleAgents.length && view === "cards" ? <div data-stagger className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{visibleAgents.map((agent) => <Card key={agent.id}><CardHeader><div className="flex min-w-0 items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><CardTitle className="truncate"><Link prefetch={false} className="hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</Link></CardTitle><CardDescription>{harnessNames[agent.harnessId] || agent.harnessId}</CardDescription></div></div>{!platform && <CardAction>{renderActions(agent)}</CardAction>}</CardHeader><CardContent className="grid gap-3 text-sm"><div className="flex flex-wrap items-center gap-2"><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/>{agent.modelName ? <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">Default model</span>}</div><div className="grid gap-1 text-muted-foreground">{platform && <span className="truncate text-xs">Namespace {agent.ownerNamespace || "Platform"}</span>}<CredentialName binding={agent} id={agent.credentialId} fallback="No credential assigned"/><span className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs tabular-nums"><span>{(agent.threadCount ?? 0).toLocaleString()} threads</span><span>{(agent.taskCount ?? 0).toLocaleString()} tasks</span>{agent.lastActiveAt && <span>Active {formatRelativeTime(agent.lastActiveAt)}</span>}</span></div></CardContent></Card>)}</div> : visibleAgents && visibleAgents.length ? <div className="min-w-0 overflow-x-auto rounded-lg border"><Table className="table-fixed"><TableHeader><TableRow><TableHead className="w-full min-w-0">Agent</TableHead>{platform && <TableHead className="hidden w-36 lg:table-cell xl:w-44">Namespace</TableHead>}<TableHead className="hidden w-28 md:table-cell">Runtime</TableHead><TableHead className={platform ? "hidden w-32 xl:table-cell" : "hidden w-32 lg:table-cell"}>Model</TableHead><TableHead className="hidden w-40 xl:table-cell">Credential</TableHead><TableHead className="hidden w-32 xl:table-cell">Activity</TableHead><TableHead className="w-28">Status</TableHead>{!platform && <TableHead className="w-14 text-right"><span className="sr-only">Actions</span></TableHead>}</TableRow></TableHeader><TableBody>{visibleAgents.map((agent) => <TableRow key={agent.id}><TableCell className="min-w-0 whitespace-normal"><div className="flex min-w-0 items-center gap-2.5"><span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={agent.harnessId}/></span><div className="min-w-0"><Link prefetch={false} className="block wrap-anywhere font-medium hover:underline" href={`/agents/${encodeURIComponent(agent.id)}`} title={agent.name}>{agent.name}</Link><span className="block wrap-anywhere font-mono text-xs text-muted-foreground" title={agent.id}>{agent.id}</span></div></div></TableCell>{platform && <TableCell className="hidden min-w-0 truncate lg:table-cell" title={agent.ownerNamespace || "Platform"}>{agent.ownerNamespace || "Platform"}</TableCell>}<TableCell className="hidden whitespace-nowrap md:table-cell">{harnessNames[agent.harnessId] || agent.harnessId}</TableCell><TableCell className={platform ? "hidden min-w-0 truncate xl:table-cell" : "hidden min-w-0 truncate lg:table-cell"}>{agent.modelName ? <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs">{agent.modelName}</code> : <span className="text-muted-foreground">-</span>}</TableCell><TableCell className="hidden xl:table-cell"><CredentialName key="credential" binding={agent} id={agent.credentialId} fallback="Not assigned"/></TableCell><TableCell className="hidden whitespace-nowrap xl:table-cell"><div className="flex flex-col gap-0.5"><span className="flex flex-wrap gap-x-3 font-mono text-xs tabular-nums"><span>{(agent.threadCount ?? 0).toLocaleString()} threads</span><span>{(agent.taskCount ?? 0).toLocaleString()} tasks</span></span><span className="text-xs text-muted-foreground">{agent.lastActiveAt ? formatRelativeTime(agent.lastActiveAt) : "No activity yet"}</span></div></TableCell><TableCell><StatusBadge status={agent.enabled === false ? "disabled" : "enabled"} label={agent.enabled === false ? "Disabled" : "Enabled"}/></TableCell>{!platform && <TableCell className="text-right">{renderActions(agent)}</TableCell>}</TableRow>)}</TableBody></Table></div> : <Empty className="border"><EmptyHeader><EmptyMedia variant="icon"><RobotIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{hasActiveFilter ? "No matching agents" : "No agents yet"}</EmptyTitle>{!hasActiveFilter && canCreateAgent && <EmptyDescription>Create an agent to run tasks.</EmptyDescription>}</EmptyHeader>{!hasActiveFilter && canCreateAgent && <EmptyContent><Button variant="outline" nativeButton={false} render={<Link href="/agents/new" />}><PlusIcon data-icon="inline-start" aria-hidden="true" />Create agent</Button></EmptyContent>}</Empty>}
   {platform && (nextCursor || cursors.length > 1) && <div className="flex items-center justify-end gap-2">
       <span className="text-sm text-muted-foreground">Page {cursors.length}</span>
       <Button variant="outline" size="sm" disabled={cursors.length === 1 || !allAgents} onClick={() => {setAgents(undefined); setCursors(cursors.slice(0,-1));}}>Previous</Button>

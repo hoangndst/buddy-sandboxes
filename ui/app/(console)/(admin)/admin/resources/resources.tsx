@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { queryHref } from "@/lib/query-state";
 import { Input } from "@/components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { useRouter } from "next/navigation";
@@ -8,8 +9,10 @@ import { AgentsConsole } from "@/app/(console)/agents/agents-console";
 import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
 import { StatusBadge } from "@/components/status-badge";
 import { sandboxDisplayStatus } from "@/lib/sandbox-status";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { CubeIcon, FolderSimpleIcon } from "@phosphor-icons/react";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
+import { LoadError } from "@/components/load-error";
 import { formatRelativeTime } from "@/lib/relative-time";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -66,23 +69,22 @@ export function Resources({
     creator = userFilter,
     count = limit,
   ) {
-    const params = new URLSearchParams();
-    if (next !== "sandboxes") params.set("tab", next);
-    if (scope && scope !== "*") params.set("namespace", scope);
-    if (creator) params.set("user", creator);
-    params.set("limit", count);
-    router.push(
-      params.size ? `/admin/resources?${params}` : "/admin/resources",
-    );
+    const { pathname, search, hash } = window.location;
+    router.push(queryHref(pathname, search, hash, {
+      tab: next === "sandboxes" ? null : next,
+      namespace: scope && scope !== "*" ? scope : null,
+      user: creator || null,
+      limit: count === "25" ? null : count,
+    }));
   }
   return (
     <Tabs
       value={tab}
-      onValueChange={(value) => navigate(value, namespace)}
+      onValueChange={(value) => { if (value === "sandboxes" || value === "agents" || value === "tasks") navigate(value, namespace); }}
       className="min-w-0 gap-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <TabsList variant="line" aria-label="Resource type">
+        <TabsList variant="page" aria-label="Resource type">
           <TabsTrigger value="sandboxes">Sandboxes</TabsTrigger>
           <TabsTrigger value="agents">Agents</TabsTrigger>
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
@@ -157,21 +159,19 @@ export function Resources({
         {!namespace ? (
           <Empty className="border">
             <EmptyHeader>
-              <EmptyTitle>No namespaces available</EmptyTitle>
+              <EmptyMedia variant="icon"><FolderSimpleIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No namespaces available</EmptyTitle>
             </EmptyHeader>
           </Empty>
         ) : !sandboxes ? (
-          <Button variant="outline" onClick={() => router.refresh()}>
-            Retry loading sandboxes
-          </Button>
+          <LoadError title="Could not load sandboxes" onRetry={() => router.refresh()} />
         ) : sandboxes.length ? (
-          <div className="min-w-0 overflow-x-auto border">
+          <div className="min-w-0 overflow-x-auto rounded-lg border">
             <Table aria-label="Sandboxes" className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-full min-w-0">Name</TableHead>
                   <TableHead className="hidden w-56 lg:table-cell">Image</TableHead>
-                  <TableHead className="w-28">Status</TableHead>
+                  <TableHead className="w-32">Status</TableHead>
                   <TableHead className="hidden w-24 md:table-cell">Created</TableHead>
                 </TableRow>
               </TableHeader>
@@ -196,7 +196,7 @@ export function Resources({
         ) : (
           <Empty className="border">
             <EmptyHeader>
-              <EmptyTitle>No sandboxes in this namespace</EmptyTitle>
+              <EmptyMedia variant="icon"><CubeIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No sandboxes in this namespace</EmptyTitle>
             </EmptyHeader>
           </Empty>
         )}

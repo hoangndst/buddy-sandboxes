@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Copy, DotsThree, XCircle } from "@phosphor-icons/react";
 import {
   AlertDialog,
@@ -24,16 +23,28 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
+import { useRefreshWhile } from "@/hooks/use-refresh-while";
+import { apiGet, errorStatus } from "@/lib/api-client";
 import { readGatewayError } from "@/lib/gateway-error";
 
 export function TaskActions({
   id,
+  status,
   terminal,
 }: {
   id: string;
+  status: string;
   terminal: boolean;
 }) {
-  const router = useRouter();
+  const updates = useRefreshWhile(!terminal, async () => {
+    try {
+      return (await apiGet<{ status: string }>(`tasks/${encodeURIComponent(id)}`)).status !== status;
+    } catch (cause) {
+      // Let the page handle a lost session or a deleted task.
+      if ([401, 404].includes(errorStatus(cause))) return true;
+      throw cause;
+    }
+  });
   const [busy, setBusy] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
 
@@ -58,7 +69,7 @@ export function TaskActions({
       }
       toast.add({ title: "Task cancellation requested", type: "success" });
       setCancelOpen(false);
-      router.refresh();
+      updates.resume();
     } catch (cause) {
       toast.add({
         title: "Could not cancel task",

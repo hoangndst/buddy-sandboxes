@@ -4,22 +4,22 @@ import { useRouter } from "next/navigation";
 import { TrashIcon } from "@phosphor-icons/react";
 import { CopyButton } from "@/components/copy-button";
 import { MarkdownContent } from "@/components/markdown-content";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { keepLineBreaks } from "@/lib/agent-context";
 import { readGatewayError } from "@/lib/gateway-error";
+import { DeleteAgentDialog } from "@/app/(console)/agents/delete-agent-dialog";
 
-export function AgentMarkdownCard({ title, content, source = false }: { title: string; content: string; source?: boolean }) {
+export function AgentMarkdownCard({ title, content, source = false, preserveBreaks = false }: { title: string; content: string; source?: boolean; preserveBreaks?: boolean }) {
   const [mode, setMode] = useState<"rendered" | "source">("rendered");
   return (
     <Card className="min-w-0">
       <CardHeader>
-        <CardTitle>{title}</CardTitle>
+        <CardTitle className="self-center">{title}</CardTitle>
         <CardAction className="flex items-center gap-1">
           {source && (
             <ToggleGroup
@@ -39,7 +39,7 @@ export function AgentMarkdownCard({ title, content, source = false }: { title: s
       </CardHeader>
       <CardContent>
         {mode === "rendered" ? (
-          <MarkdownContent content={content} />
+          <MarkdownContent content={preserveBreaks ? keepLineBreaks(content) : content} />
         ) : (
           <pre className="overflow-x-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">{content}</pre>
         )}
@@ -51,6 +51,11 @@ export function AgentMarkdownCard({ title, content, source = false }: { title: s
 export function AgentEnabledSwitch({ id, enabled: initial }: { id: string; enabled: boolean }) {
   const router = useRouter();
   const [enabled, setEnabled] = useState(initial);
+  const [saved, setSaved] = useState(initial);
+  if (saved !== initial) {
+    setSaved(initial);
+    setEnabled(initial);
+  }
   const [saving, setSaving] = useState(false);
   async function toggle(next: boolean) {
     setSaving(true);
@@ -79,41 +84,19 @@ export function AgentEnabledSwitch({ id, enabled: initial }: { id: string; enabl
   );
 }
 
-export function RemoveAgentButton({ id, name }: { id: string; name: string }) {
+export function DeleteAgentButton({ id, name }: { id: string; name: string }) {
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  async function remove() {
-    setBusy(true);
-    try {
-      const response = await fetch(`/api/gateway/agents/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error(await readGatewayError(response));
-      toast.add({ title: "Agent removed or disabled", type: "success" });
-      router.push("/agents");
-      router.refresh();
-    } catch (cause) {
-      toast.add({ title: "Could not remove agent", description: cause instanceof Error ? cause.message : undefined, type: "error" });
-      setBusy(false);
-    }
-  }
+  const [open, setOpen] = useState(false);
   return (
-    <AlertDialog>
-      <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={busy} />}>
-        <TrashIcon data-icon="inline-start" aria-hidden="true" />
-        Remove agent
-      </AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Remove {name}?</AlertDialogTitle>
-          <AlertDialogDescription>Agents with task history are disabled so you can still review past runs.</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>Keep agent</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
-            {busy && <Spinner data-icon="inline-start" />}
-            Remove agent
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <DeleteAgentDialog
+      agent={{ id, name }}
+      open={open}
+      onOpenChange={setOpen}
+      onDeleted={() => {
+        router.push("/agents");
+        router.refresh();
+      }}
+      trigger={<Button variant="destructive" className="w-full"><TrashIcon data-icon="inline-start" aria-hidden="true" />Delete agent</Button>}
+    />
   );
 }

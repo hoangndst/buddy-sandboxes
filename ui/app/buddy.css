@@ -1,0 +1,129 @@
+/*
+ * Buddy's poses and motion, in SVG units. Poses always apply, so the mood reads without motion.
+ * Outer groups hold the pose and inner groups hold the loop, which lets poses ease between moods.
+ */
+
+.buddy-all, .buddy-figure { transform-origin: 380px 670px; }
+.buddy[data-crop="head"] .buddy-all { transform-origin: 400px 430px; }
+.buddy-shadow { transform-box: fill-box; transform-origin: center; }
+.buddy-head-pose, .buddy-head, .buddy-lean { transform-origin: 420px 420px; }
+.buddy-ear-left, .buddy-ear-left > .buddy-ear-move { transform-origin: 292px 236px; }
+.buddy-ear-right, .buddy-ear-right > .buddy-ear-move { transform-origin: 506px 226px; }
+.buddy-tail-pose, .buddy-tail { transform-origin: 236px 486px; }
+.buddy-eyes { transform-origin: 424px 276px; }
+.buddy-tongue { transform-box: fill-box; transform-origin: 50% 0; }
+.buddy-spark { transform-box: fill-box; transform-origin: 0 100%; }
+
+.dark .buddy[data-crop="head"] { filter: drop-shadow(0 0 0.6px color-mix(in oklch, var(--foreground) 45%, transparent)); }
+
+.buddy[data-mood="worried"] .buddy-ear-left,
+.buddy[data-mood="lost"] .buddy-ear-left { transform: rotate(-20deg); }
+.buddy[data-mood="worried"] .buddy-ear-right { transform: rotate(20deg); }
+.buddy[data-mood="sleeping"] .buddy-ear-left { transform: rotate(-12deg); }
+.buddy[data-mood="sleeping"] .buddy-ear-right { transform: rotate(12deg); }
+.buddy[data-mood="sleeping"] .buddy-head-pose { transform: translateY(10px) rotate(-3deg); }
+.buddy[data-mood="waiting"] .buddy-head-pose { transform: rotate(5deg); }
+.buddy[data-mood="lost"] .buddy-head-pose { transform: rotate(-6deg); }
+.buddy[data-mood="worried"] .buddy-tail-pose,
+.buddy[data-mood="lost"] .buddy-tail-pose { transform: rotate(-16deg); }
+.buddy[data-mood="happy"] .buddy-ear-left { transform: rotate(4deg); }
+.buddy[data-mood="happy"] .buddy-ear-right { transform: rotate(-4deg); }
+
+@keyframes buddy-blink { 0%, 90%, 94%, 100% { transform: scaleY(1); } 92% { transform: scaleY(0.08); } }
+@keyframes buddy-double-blink { 0%, 86%, 90%, 92%, 96%, 100% { transform: scaleY(1); } 88%, 94% { transform: scaleY(0.08); } }
+@keyframes buddy-breathe { 50% { transform: translateY(5px); } }
+@keyframes buddy-swell { 50% { transform: scale(1.012, 1.008); } }
+@keyframes buddy-snooze { 50% { transform: translateY(10px) rotate(-1deg); } }
+@keyframes buddy-wag { from { transform: rotate(-7deg); } to { transform: rotate(11deg); } }
+@keyframes buddy-twitch { 0%, 86%, 100% { transform: rotate(0); } 89% { transform: rotate(9deg); } 92% { transform: rotate(-3deg); } 95% { transform: rotate(1deg); } }
+@keyframes buddy-read { 0%, 100% { transform: translateX(-7px); } 60% { transform: translateX(8px); } 75% { transform: translateX(-7px); } }
+@keyframes buddy-tap { 50% { transform: translateY(-12px); } }
+@keyframes buddy-focus { 50% { transform: translateY(4px) rotate(1.2deg); } }
+@keyframes buddy-pant { 50% { transform: scaleY(1.12); } }
+@keyframes buddy-hop {
+  0%, 70%, 100% { transform: none; }
+  10% { transform: scale(1.04, 0.95); }
+  28% { transform: translateY(-34px) scale(0.98, 1.03) rotate(-2deg); }
+  46% { transform: scale(1.03, 0.96); }
+  58% { transform: scale(0.995, 1.005); }
+}
+@keyframes buddy-hop-shadow { 0%, 10%, 46%, 100% { transform: none; opacity: 0.2; } 28% { transform: scaleX(0.8); opacity: 0.12; } }
+@keyframes buddy-tilt { 0%, 38%, 100% { transform: none; } 50%, 88% { transform: rotate(-10deg); } }
+@keyframes buddy-search { 0%, 100% { transform: none; } 50% { transform: rotate(12deg); } }
+@keyframes buddy-glance { 0%, 30%, 100% { transform: translateX(-9px); } 45%, 80% { transform: translateX(9px); } }
+@keyframes buddy-tremble { 0%, 84%, 100% { transform: none; } 87%, 93% { transform: translateX(-4px); } 90%, 96% { transform: translateX(4px); } }
+@keyframes buddy-drip { 0% { opacity: 0; transform: translateY(-14px); } 25%, 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(36px); } }
+@keyframes buddy-zzz { 0% { opacity: 0; transform: translate(-14px, 20px); } 30%, 70% { opacity: 1; } 100% { opacity: 0; transform: translate(12px, -22px); } }
+@keyframes buddy-bob { 50% { transform: translateY(-14px); } }
+@keyframes buddy-cursor { 50% { opacity: 0; } }
+@keyframes buddy-spark { 0%, 100% { opacity: 0.35; transform: scale(0.8); } 35% { opacity: 1; transform: scale(1.1); } }
+@keyframes buddy-face-in { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .buddy {
+    .buddy-head-pose, .buddy-ear, .buddy-tail-pose { transition: transform 420ms cubic-bezier(0.34, 1.3, 0.64, 1); }
+    .buddy-gaze { transform: translate(var(--gaze-x, 0px), var(--gaze-y, 0px)); transition: transform 160ms ease-out; }
+    .buddy-lean { transform: rotate(var(--lean, 0deg)); transition: transform 500ms ease-out; }
+    .buddy-face { animation: buddy-face-in 180ms ease-out; }
+    .buddy-eyes { animation: buddy-blink 5.2s ease-in-out infinite; }
+    .buddy-tongue { animation: buddy-pant 420ms ease-in-out infinite; }
+    .buddy-figure { animation: buddy-swell 3.8s ease-in-out infinite; }
+
+    &[data-mood="idle"] {
+      .buddy-eyes { animation: buddy-double-blink 6.5s ease-in-out infinite; }
+      .buddy-head { animation: buddy-breathe 3.8s ease-in-out infinite; }
+      .buddy-tail { animation: buddy-wag 900ms ease-in-out infinite alternate; }
+      .buddy-ear-right > .buddy-ear-move { animation: buddy-twitch 7s ease-in-out infinite; }
+      .buddy-ear-left > .buddy-ear-move { animation: buddy-twitch 11s ease-in-out 2s infinite reverse; }
+    }
+    &[data-mood="working"], &[data-mood="busy"] {
+      .buddy-head { animation: buddy-focus 2.4s ease-in-out infinite; }
+      .buddy-gaze { animation: buddy-read 2.6s ease-in-out infinite; }
+      .buddy-paw { animation: buddy-tap 340ms ease-in-out infinite; }
+      .buddy-paw-2 { animation-delay: 170ms; }
+      .buddy-cursor { animation: buddy-cursor 1s steps(1) infinite; }
+      .buddy-figure { animation: none; }
+    }
+    &[data-mood="busy"] {
+      .buddy-paw { animation-duration: 200ms; }
+      .buddy-paw-2 { animation-delay: 100ms; }
+      .buddy-gaze { animation-duration: 1.3s; }
+      .buddy-tail { animation: buddy-wag 320ms ease-in-out infinite alternate; }
+    }
+    &[data-mood="waiting"] .buddy-head { animation: buddy-tilt 4.5s ease-in-out infinite; }
+    &[data-mood="happy"] {
+      .buddy-all { animation: buddy-hop 900ms cubic-bezier(0.33, 0, 0.4, 1) infinite; }
+      .buddy-shadow { animation: buddy-hop-shadow 900ms ease-in-out infinite; }
+      .buddy-tail { animation: buddy-wag 180ms ease-in-out infinite alternate; }
+      .buddy-spark { animation: buddy-spark 900ms ease-in-out infinite; }
+    }
+    &[data-mood="sleeping"] {
+      .buddy-head { animation: buddy-snooze 4.6s ease-in-out infinite; }
+      .buddy-figure { animation-duration: 4.6s; }
+      .buddy-zzz > *, .buddy-zzz-one { animation: buddy-zzz 3.6s ease-in-out infinite backwards; }
+      .buddy-zzz > :nth-child(2) { animation-delay: 700ms; }
+      .buddy-zzz > :nth-child(3) { animation-delay: 1.4s; }
+    }
+    &[data-mood="worried"] {
+      .buddy-head { animation: buddy-tremble 4s ease-in-out infinite; }
+      .buddy-gaze { animation: buddy-glance 4s ease-in-out infinite; }
+      .buddy-sweat { animation: buddy-drip 2.6s ease-in infinite; }
+    }
+    &[data-mood="lost"] {
+      .buddy-head { animation: buddy-search 5s ease-in-out infinite; }
+      .buddy-ask { animation: buddy-bob 2.2s ease-in-out infinite; }
+    }
+
+    /* The sidebar logo stays in view all day, so it moves less often. */
+    &[data-crop="head"] {
+      &[data-mood="worried"] .buddy-head, &[data-mood="worried"] .buddy-gaze { animation-duration: 8s; }
+      &[data-mood="lost"] .buddy-head { animation-duration: 9s; }
+      &[data-mood="waiting"] .buddy-head { animation-duration: 7s; }
+      &[data-mood="happy"] .buddy-all { animation-iteration-count: 3; }
+    }
+  }
+
+  [data-buddy-host]:hover .buddy[data-mood="idle"] .buddy-all,
+  [data-buddy-host]:focus-visible .buddy[data-mood="idle"] .buddy-all { transform: rotate(-6deg) scale(1.06); }
+  [data-buddy-host] .buddy[data-mood="idle"] .buddy-all { transition: transform 260ms cubic-bezier(0.34, 1.4, 0.64, 1); }
+}

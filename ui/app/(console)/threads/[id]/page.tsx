@@ -4,7 +4,6 @@ import {
   BreadcrumbItem,
   BreadcrumbLink,
   BreadcrumbList,
-  BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { connection } from "next/server";
@@ -12,6 +11,7 @@ import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
 import { gatewayGet } from "@/lib/gateway";
 import { Transcript, type ThreadData } from "../thread";
+import { ThreadBreadcrumbTitle } from "../rename-thread";
 export const instant = false;
 export const metadata = { title: "Thread" };
 export default async function ThreadPage({
@@ -39,18 +39,19 @@ export default async function ThreadPage({
   return (
     <ConsoleLayout
       fullWidth
+      flush
       breadcrumb={
-        <Breadcrumb>
-          <BreadcrumbList>
-            <BreadcrumbItem>
+        <Breadcrumb className="min-w-0">
+          <BreadcrumbList className="flex-nowrap whitespace-nowrap">
+            <BreadcrumbItem className="shrink-0">
               <BreadcrumbLink render={<Link href="/threads" />}>
                 Threads
               </BreadcrumbLink>
             </BreadcrumbItem>
             {data.thread.agentName && (
               <>
-                <BreadcrumbSeparator />
-                <BreadcrumbItem className="min-w-0">
+                <BreadcrumbSeparator className="hidden sm:block" />
+                <BreadcrumbItem className="hidden min-w-0 sm:inline-flex">
                   <BreadcrumbLink
                     className="truncate"
                     render={
@@ -70,9 +71,7 @@ export default async function ThreadPage({
             )}
             <BreadcrumbSeparator />
             <BreadcrumbItem className="min-w-0">
-              <BreadcrumbPage className="truncate">
-                {data.thread.title?.trim() || "Untitled thread"}
-              </BreadcrumbPage>
+              <ThreadBreadcrumbTitle thread={{ id: data.thread.id, title: data.thread.title, updatedAt: data.thread.updatedAt }} />
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>

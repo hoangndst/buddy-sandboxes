@@ -1,9 +1,11 @@
 import { redirect } from "next/navigation";
-import { getConsoleIdentity } from "@/lib/console-identity";
+import { getConsoleIdentity, requireConsoleSession } from "@/lib/console-identity";
 import { gatewayGet } from "@/lib/gateway";
 
 export async function adminNamespaces() {
-  const identity = await getConsoleIdentity();
+  const session = await requireConsoleSession();
+  if (session.identity?.role !== "admin") redirect("/");
+  const identity = await getConsoleIdentity() ?? session.identity;
   if (identity?.role !== "admin") redirect("/");
   const users = await gatewayGet<{
     items?: { id: string; namespace?: string }[];

@@ -43,7 +43,9 @@ export function parseGatewayErrorText(
           ? record.error
           : typeof record.message === "string"
             ? record.message
-            : "";
+            : typeof record.detail === "string"
+              ? record.detail
+              : "";
       if (candidate.trim()) {
         if (isHtmlText(candidate)) {
           return status ? `Upstream gateway error (HTTP ${status})` : "Request failed";

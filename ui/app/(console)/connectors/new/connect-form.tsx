@@ -9,17 +9,18 @@ import { SlashWrap } from "@/components/slash-wrap";
 import { blankOAuthClient, OAuthAdvanced, type OAuthClientDraft } from "@/components/connector-oauth";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { SectionLegend } from "@/components/section-legend";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, connectorSend, errorMessage, needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
+import { apiGet, apiSend, errorMessage } from "@/lib/api-client";
+import { needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
 import {
   authTypeLabel,
   connectorHref,
@@ -38,15 +39,6 @@ import {
   type ConnectorCredential,
 } from "@/lib/connector-types";
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
-      {title}
-    </FieldLegend>
-  );
-}
-
 type Loaded = { template?: ConnectorCatalogItem; credentials: ConnectorCredential[]; slugs: string[] };
 
 const NEW = "__new__";
@@ -60,9 +52,9 @@ export function ConnectForm({ catalogSlug }: { catalogSlug?: string }) {
   useEffect(() => {
     const controller = new AbortController();
     void Promise.all([
-      connectorGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", controller.signal),
-      catalogSlug ? connectorGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(catalogSlug)}`, controller.signal) : Promise.resolve(undefined),
-      catalogSlug ? connectorGet<{ connectors: Connector[] | null }>("connectors", controller.signal) : Promise.resolve({ connectors: [] }),
+      apiGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", controller.signal),
+      catalogSlug ? apiGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(catalogSlug)}`, controller.signal) : Promise.resolve(undefined),
+      catalogSlug ? apiGet<{ connectors: Connector[] | null }>("connectors", controller.signal) : Promise.resolve({ connectors: [] }),
     ]).then(([body, template, existing]) => {
       if (controller.signal.aborted) return;
       setLoaded({ template, credentials: body.credentials ?? [], slugs: (existing.connectors ?? []).map((item) => item.slug) });
@@ -158,7 +150,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
       let nextCredentialId = existing?.id ?? "";
       if (!useExisting) {
         const type = authType;
-        const created = await connectorSend<ConnectorCredential>("connector-credentials", "POST", {
+        const created = await apiSend<ConnectorCredential>("connector-credentials", "POST", {
           name: credentialName,
           authType: type,
           value: oauth ? "" : secret,
@@ -171,7 +163,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
       }
       const guardRules = Boolean(template?.suggestedRules?.length);
       const guardTools = Boolean(template?.suggestedAllowedTools?.length);
-      const created = await connectorSend<Connector>("connectors", "POST", {
+      const created = await apiSend<Connector>("connectors", "POST", {
         slug: slug.trim(),
         displayName: displayName.trim(),
         description: description.trim(),
@@ -187,7 +179,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
       createdCredential = undefined;
       const connectorSlug = created?.slug || slug.trim();
       if (guardRules || guardTools) {
-        await connectorSend(`connectors/${encodeURIComponent(connectorSlug)}`, "PATCH", {
+        await apiSend(`connectors/${encodeURIComponent(connectorSlug)}`, "PATCH", {
           ...(guardRules ? { rules: [] } : {}),
           ...(guardTools ? { allowedTools: [] } : {}),
         }).catch(() => undefined);
@@ -214,7 +206,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
       router.push(`${href}?setup=1`);
       onDone();
     } catch (cause) {
-      if (createdCredential) await connectorSend(`connector-credentials/${encodeURIComponent(createdCredential)}`, "DELETE").catch(() => undefined);
+      if (createdCredential) await apiSend(`connector-credentials/${encodeURIComponent(createdCredential)}`, "DELETE").catch(() => undefined);
       toast.add({ title: "Could not create connector", description: oauth ? oauthErrorMessage(cause) : errorMessage(cause), type: "error" });
       setBusy(false);
     }
@@ -335,7 +327,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
         </FieldSet>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle className="flex min-w-0 items-center gap-2">
@@ -372,7 +364,7 @@ function ConnectFormBody({ template, credentials, slugs, onDone }: Loaded & { on
         </Card>
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
-        <div className="flex gap-2">
+        <div className="flex gap-2 *:h-(--control-height-lg)">
           <Button type="submit" className="flex-1" disabled={busy || !slug.trim()}>
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? busyLabel : submitLabel}

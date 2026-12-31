@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
+import { Buddy } from "@/components/buddy";
+import type { BuddyMood } from "@/lib/buddy-mood";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { NamespaceSummary } from "@/lib/session";
@@ -27,6 +28,8 @@ import { invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
 
 export function NamespaceSwitcher({
   pending,
+  mood = "idle",
+  status,
   activeNamespace,
   label,
   activeRole,
@@ -35,6 +38,8 @@ export function NamespaceSwitcher({
   maxOwned,
 }: {
   pending?: boolean;
+  mood?: BuddyMood;
+  status?: string;
   activeNamespace: string;
   label: string;
   activeRole?: string;
@@ -88,7 +93,7 @@ export function NamespaceSwitcher({
         body: JSON.stringify({ namespace }),
       });
       if (!response.ok)
-        throw new Error((await response.text()) || `Could not switch namespace (${response.status})`);
+        throw new Error(await readGatewayError(response));
       invalidatePendingGetsForNamespaceChange();
       const selected = items.find((item) => item.name === namespace);
       toast.add({
@@ -210,7 +215,7 @@ function clearPendingCreate(name: string) {
       setCreateOpen(false);
       setOpenMobile(false);
       if (!switchRes.ok) {
-        const reason = (await switchRes.text().catch(() => "")) || `Could not switch namespace (${switchRes.status})`;
+        const reason = await readGatewayError(switchRes).catch(() => `Could not switch namespace (${switchRes.status})`);
         toast.add({
           title: `Created ${trimmed}, but could not switch to it`,
           description: `${reason}. Select it from the namespace switcher.`,
@@ -241,26 +246,20 @@ function clearPendingCreate(name: string) {
             render={
               <SidebarMenuButton
                 size="lg"
-                tooltip={label}
+                data-buddy-host
+                tooltip={status ? `${label} (${status})` : label}
                 aria-label={undefined}
                 className="data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
               />
             }
           >
-            <span className="flex size-8 shrink-0 items-center justify-center">
-              <Image
-                src="/buddy.svg"
-                width={28}
-                height={28}
-                alt=""
-                aria-hidden="true"
-                className="object-contain"
-              />
+            <span className="flex size-8 shrink-0 items-center justify-center" title={status}>
+              <Buddy mood={busy ? "waiting" : mood} crop="head" className="size-8!" />
             </span>
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{label}</span>
               {role && <span className="truncate text-xs capitalize text-muted-foreground">{role}</span>}
-              <span className="sr-only">Switch namespace</span>
+              <span className="sr-only">Switch namespace{status ? `. ${status}` : ""}</span>
             </div>
             <CaretUpDown className="ml-auto shrink-0 text-muted-foreground" aria-hidden="true" />
           </DropdownMenuTrigger>

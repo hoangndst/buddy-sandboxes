@@ -1,4 +1,6 @@
+import { LoadError } from "@/components/load-error";
 import { connection } from "next/server";
+import { adminResourceTabs, readQueryValue } from "@/lib/query-state";
 import { ConsoleLayout } from "@/app/console-layout";
 import { gatewayGet } from "@/lib/gateway";
 import { adminNamespaces } from "../namespace-options";
@@ -22,7 +24,7 @@ export default async function ResourcesPage({
     await adminNamespaces();
   const query = await searchParams;
   const tab =
-    query.tab === "agents" || query.tab === "tasks" ? query.tab : "sandboxes";
+    readQueryValue(typeof query.tab === "string" ? query.tab : null, adminResourceTabs, "sandboxes");
   const requested = query.namespace?.trim() ?? "";
   if (requested && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(requested)) {
     const { redirect } = await import("next/navigation");
@@ -58,11 +60,11 @@ export default async function ResourcesPage({
   return (
     <ConsoleLayout>
       <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
-        <h1 className="text-3xl font-medium tracking-tight">
+        <h1 className="text-2xl font-medium tracking-tight">
           Platform resources
         </h1>
         {unavailable && (
-          <p role="status">Could not load namespaces from user accounts.</p>
+          <LoadError title="Could not load namespaces from user accounts" refreshOnRetry />
         )}
         <Resources
           tab={tab}

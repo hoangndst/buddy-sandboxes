@@ -10,10 +10,9 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { FolderSimple, Hash } from "@phosphor-icons/react/dist/ssr";
+import { FolderSimple, Hash, PencilSimple } from "@phosphor-icons/react/dist/ssr";
 import { DetailMeta } from "@/components/detail-meta";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import { gatewayGet } from "@/lib/gateway";
 import type { Schedule } from "@/lib/schedule";
 import { ScheduleHistory } from "./schedule-history";
@@ -55,9 +54,9 @@ export default async function ScheduleHistoryPage({ params }: { params: Promise<
   return (
     <ConsoleLayout breadcrumb={breadcrumb}>
       <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6 pb-20 xl:pb-0">
-        <header className="flex flex-wrap items-end justify-between gap-4">
+        <header className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-2">
-            <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{schedule.name}</h1>
+            <h1 className="wrap-anywhere text-2xl font-medium tracking-tight">{schedule.name}</h1>
             <DetailMeta
               items={[
                 { icon: Hash, label: "Schedule", value: schedule.id, valueClassName: "wrap-anywhere" },
@@ -65,11 +64,11 @@ export default async function ScheduleHistoryPage({ params }: { params: Promise<
               ]}
             />
           </div>
-          <Button variant="outline" nativeButton={false} render={<Link href={editHref} />}>
-            Edit schedule
+          <Button className="max-sm:w-full" nativeButton={false} render={<Link href={editHref} />}>
+            <PencilSimple data-icon="inline-start" aria-hidden="true" />
+            Edit
           </Button>
         </header>
-        <Separator />
         <ScheduleHistory schedule={schedule} />
       </div>
     </ConsoleLayout>

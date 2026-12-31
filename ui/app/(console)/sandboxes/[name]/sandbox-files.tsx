@@ -1,6 +1,7 @@
 "use client";
 
 import { TextSkeleton } from "@/components/loading-content";
+import { readQueryValue, sandboxTabs } from "@/lib/query-state";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -117,7 +118,7 @@ export function SandboxFiles({
   enabled: boolean;
   readOnly: boolean;
 }) {
-  const active = useSearchParams().get("tab") === "workspace";
+  const active = readQueryValue(useSearchParams().get("tab"), sandboxTabs, "overview") === "workspace";
   const [directories, setDirectories] = useState<Record<string, DirectoryState>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["."]));
   const [activeDirectory, setActiveDirectory] = useState(".");
@@ -270,7 +271,7 @@ export function SandboxFiles({
                     setActiveDirectory(path);
                     setMarkdownMode("preview");
                   }}
-                  className={cn("h-7 w-full min-w-0 justify-start gap-2 rounded-none pl-3 text-left", isSelected && "bg-muted")}
+                  className={cn("h-7 w-full min-w-0 justify-start gap-2 pl-3 text-left", isSelected && "bg-muted")}
                 >
                   <span className="w-4 shrink-0" aria-hidden="true" />
                   <FileIcon name={entry.name} />
@@ -295,7 +296,7 @@ export function SandboxFiles({
                       ? { top: depth * 28, zIndex: Math.max(1, 20 - depth) }
                       : undefined
                   }
-                  render={<Button variant="ghost" size="sm" className={cn("h-7 w-full justify-start gap-2 rounded-none text-left", isExpanded && "sticky border-b border-border/60 bg-card", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
+                  render={<Button variant="ghost" size="sm" className={cn("h-7 w-full justify-start gap-2 text-left", isExpanded && "sticky border-b border-(color:--tree-divider) bg-card", isSelected && "bg-muted", dropTarget === entry.path && "ring-1 ring-primary")} />}
                   aria-current={isSelected ? "true" : undefined}
                   className="w-full"
                 >
@@ -491,7 +492,7 @@ export function SandboxFiles({
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         aria-label="Show parent folders"
-                        className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                        className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-(length:--focus-ring-width) focus-visible:ring-ring"
                       >
                         <BreadcrumbEllipsis className="size-4" />
                       </DropdownMenuTrigger>
@@ -575,12 +576,12 @@ export function SandboxFiles({
           className={cn("min-w-0", selected?.type === "file" && "hidden lg:block")}
         >
           <div
-            className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden border", dropTarget === activeDirectory && "ring-1 ring-primary")}
+            className={cn("flex h-[min(60vh,34rem)] min-h-40 flex-col overflow-hidden rounded-lg border", dropTarget === activeDirectory && "ring-1 ring-primary")}
             onDragOver={(event) => handleFileDragOver(event, activeDirectory)}
             onDragLeave={(event) => handleFileDragLeave(event, activeDirectory)}
             onDrop={(event) => handleFileDrop(event, activeDirectory)}
           >
-            <div className="min-h-0 flex-1 overflow-auto">
+            <div className="min-h-0 flex-1 overflow-auto p-(--tree-inset)">
             {root?.error ? (
               <Empty className="min-h-40"><EmptyHeader><EmptyTitle>Workspace unavailable</EmptyTitle></EmptyHeader></Empty>
             ) : loading ? (
@@ -603,7 +604,7 @@ export function SandboxFiles({
           aria-label="File preview"
           className={cn("min-w-0", selected?.type !== "file" && "hidden lg:block")}
         >
-          <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden border bg-background">
+          <div className="flex h-[min(60vh,34rem)] min-h-40 min-w-0 flex-col overflow-hidden rounded-lg border bg-background">
             {selected?.type === "file" && (
               <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b bg-card px-3 py-2 text-xs text-muted-foreground">
                 <div className="flex min-w-0 items-center gap-2">
@@ -659,7 +660,7 @@ export function SandboxFiles({
                   sandboxName={name}
                   path={selected.path}
                   alt={selected.name}
-                  className="max-h-full max-w-full"
+                  className="max-h-full max-w-full rounded-md"
                 />
                 <Button type="button" variant="outline" size="sm" onClick={downloadSelected}>
                   <DownloadSimple data-icon="inline-start" aria-hidden="true" />
@@ -675,7 +676,7 @@ export function SandboxFiles({
                 <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
                   <MarkdownContent
                     content={preview.content ?? ""}
-                    className="mx-0 max-w-none text-sm"
+                    className="max-w-none text-sm"
                     allowSafeHtml
                     onOpenRelativeLink={(href) => {
                       const target = selected ? resolveWorkspacePath(selected.path, href) : null;

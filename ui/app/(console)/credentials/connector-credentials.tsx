@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { KeyIcon, DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
 import { OAuthDialog, OAuthScopes } from "@/components/connector-oauth";
 import { TableSkeleton } from "@/components/loading-content";
@@ -12,14 +12,15 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, connectorSend, disconnectOAuth, errorMessage, errorStatus, oauthErrorMessage } from "@/lib/connector-client";
+import { apiGet, apiSend, errorMessage, errorStatus } from "@/lib/api-client";
+import { disconnectOAuth, oauthErrorMessage } from "@/lib/connector-client";
 import { authTypeLabel, connectorHref, connectorLabel, connectorOptionLabel, credentialAuthTypes, credentialDetail, staticAuthTypes, type Connector, type ConnectorCredential } from "@/lib/connector-types";
 
 type Draft = { name: string; authType: string; headerName: string; queryParam: string; username: string; value: string };
@@ -39,14 +40,14 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
   const [disconnecting, setDisconnecting] = useState<ConnectorCredential>();
   const [authorizing, setAuthorizing] = useState<{ slug: string; title: string; catalogSlug?: string }>();
 
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const refresh = useCallback(async (signal?: AbortSignal, withConnectors = true) => {
     const [body, connectorBody] = await Promise.all([
-      connectorGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", signal),
-      connectorGet<{ connectors: Connector[] | null }>("connectors", signal).catch(() => ({ connectors: [] })),
+      apiGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", signal),
+      withConnectors ? apiGet<{ connectors: Connector[] | null }>("connectors", signal).catch(() => ({ connectors: [] })) : undefined,
     ]);
     if (signal?.aborted) return;
     setItems(body.credentials ?? []);
-    setConnectors(connectorBody.connectors ?? []);
+    if (connectorBody) setConnectors(connectorBody.connectors ?? []);
     setError("");
   }, []);
 
@@ -85,14 +86,14 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       };
       if (editing) {
         const body = oauth ? { name: fields.name } : { ...fields, ...(draft.value ? { value: draft.value } : {}) };
-        await connectorSend(`connector-credentials/${encodeURIComponent(editing.id)}`, "PATCH", body);
+        await apiSend(`connector-credentials/${encodeURIComponent(editing.id)}`, "PATCH", body);
         toast.add({ title: draft.value ? "Credential rotated" : "Credential updated", type: "success" });
       } else {
-        await connectorSend("connector-credentials", "POST", { ...fields, value: oauth ? "" : draft.value });
+        await apiSend("connector-credentials", "POST", { ...fields, value: oauth ? "" : draft.value });
         toast.add({ title: "Credential created", type: "success" });
       }
       setOpen(false);
-      await refresh();
+      await refresh(undefined, false);
     } catch (cause) {
       toast.add({ title: editing ? "Could not update credential" : "Could not create credential", description: oauth ? oauthErrorMessage(cause) : errorMessage(cause), type: "error" });
     } finally {
@@ -104,10 +105,10 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
     if (!target) return;
     setBusy(true);
     try {
-      await connectorSend(`connector-credentials/${encodeURIComponent(target.id)}`, "DELETE");
+      await apiSend(`connector-credentials/${encodeURIComponent(target.id)}`, "DELETE");
       toast.add({ title: "Credential deleted", type: "success" });
       setTarget(undefined);
-      await refresh();
+      await refresh(undefined, false);
     } catch (cause) {
       toast.add({ title: "Could not delete credential", description: errorStatus(cause) === 409 ? "A connector still uses this credential." : errorMessage(cause), type: "error" });
     } finally {
@@ -122,7 +123,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
       await disconnectOAuth(disconnecting.id);
       toast.add({ title: "OAuth disconnected", type: "success" });
       setDisconnecting(undefined);
-      await refresh();
+      await refresh(undefined, false);
     } catch (cause) {
       toast.add({ title: "Could not disconnect OAuth", description: oauthErrorMessage(cause), type: "error" });
     } finally {
@@ -157,10 +158,10 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
         <TableSkeleton label="Loading connector credentials" />
       ) : visible.length === 0 ? (
         <Empty className="border">
-          <EmptyHeader><EmptyTitle>{items.length ? "No matching credentials" : "No connector credentials"}</EmptyTitle></EmptyHeader>
+          <EmptyHeader><EmptyMedia variant="icon"><KeyIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{items.length ? "No matching credentials" : "No connector credentials"}</EmptyTitle></EmptyHeader>
         </Empty>
       ) : (
-        <div className="min-w-0 overflow-x-auto border">
+        <div className="min-w-0 overflow-x-auto rounded-lg border">
           <Table className="table-fixed" aria-label="Connector credentials">
             <TableHeader>
               <TableRow>
@@ -170,7 +171,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                 <TableHead className="hidden w-28 @xl:table-cell @3xl:w-36 @4xl:w-40">Used by</TableHead>
                 <TableHead className="hidden w-24 @xl:table-cell">Expires</TableHead>
                 <TableHead className="hidden w-24 @4xl:table-cell">Last used</TableHead>
-                {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                {canManageNamespace && <TableHead className="w-14"><span className="sr-only">Actions</span></TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -213,7 +214,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                     <TableCell className="hidden min-w-0 @xl:table-cell">
                       {users.length ? (
                         <span className="flex min-w-0 items-center gap-1.5">
-                          <Link className="min-w-0 truncate hover:underline" href={connectorHref(users[0].slug)} title={connectorLabel(users[0])}>{connectorLabel(users[0])}</Link>
+                          <Link prefetch={false} className="min-w-0 truncate hover:underline" href={connectorHref(users[0].slug)} title={connectorLabel(users[0])}>{connectorLabel(users[0])}</Link>
                           {users.length > 1 && (
                             <DropdownMenu>
                               <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="shrink-0 font-mono tabular-nums text-muted-foreground" aria-label={`${users.length - 1} more connectors using ${item.name}`} />}>
@@ -222,7 +223,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                               <DropdownMenuContent align="start">
                                 <DropdownMenuGroup>
                                   {users.slice(1).map((connector) => (
-                                    <DropdownMenuItem key={connector.id} render={<Link href={connectorHref(connector.slug)} />}>{connectorOptionLabel(connector)}</DropdownMenuItem>
+                                    <DropdownMenuItem key={connector.id} render={<Link prefetch={false} href={connectorHref(connector.slug)} />}>{connectorOptionLabel(connector)}</DropdownMenuItem>
                                   ))}
                                 </DropdownMenuGroup>
                               </DropdownMenuContent>

@@ -1,5 +1,7 @@
 "use client";
 
+import { useTabState } from "@/hooks/use-query-state";
+import { adminSettingsTabs } from "@/lib/query-state";
 import {
   flexRender,
   getCoreRowModel,
@@ -7,7 +9,7 @@ import {
   useReactTable,
   type ColumnDef,
 } from "@tanstack/react-table";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,7 +21,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Copy, DotsThree, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
+import { UsersIcon, Copy, DotsThree, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, UserPlus, ShieldCheck, Key, Cube, Gauge } from "@phosphor-icons/react";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -27,14 +29,15 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
-import { usePathname, useSearchParams } from "next/navigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TableSkeleton } from "@/components/loading-content";
 import { StatusBadge } from "@/components/status-badge";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { readGatewayError } from "@/lib/gateway-error";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { LoadError } from "@/components/load-error";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -62,6 +65,7 @@ import { toast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import type { TenantPolicy } from "@/lib/tenant-policy";
 import { DefaultTenantPolicyCard } from "./default-tenant-policy-card";
+import { PlatformInstructionsTab } from "./platform-instructions-tab";
 import { TenantQuotasTab } from "./tenant-quotas-tab";
 
 const accountRoles: Record<string, string> = { user: "User", admin: "Admin" };
@@ -111,19 +115,9 @@ type SystemSettings = {
 };
 type UserSandbox = { name: string; phase?: string };
 
-export function AdminSettingsConsole() {
+export function AdminSettingsConsole({ viewer }: { viewer?: { id: string; name: string } }) {
   "use no memo"; // TanStack Table v8 reads mutable table state during render.
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const tab = searchParams.get("tab") === "users" ? "users" : searchParams.get("tab") === "quotas" ? "quotas" : "platform";
-
-  function changeTab(value: string) {
-    const params = new URLSearchParams(searchParams.toString());
-    if (value === "platform") params.delete("tab");
-    else params.set("tab", value);
-    const query = params.toString();
-    window.history.pushState(null, "", query ? `${pathname}?${query}` : pathname);
-  }
+  const [tab, changeTab] = useTabState(adminSettingsTabs, "platform");
 
   const [users, setUsers] = useState<User[] | null>();
   const [displayName, setDisplayName] = useState("");
@@ -162,7 +156,10 @@ export function AdminSettingsConsole() {
     const data = (await response.json()) as { items?: User[] };
     setUsers(data.items ?? []);
   }, []);
+  // Users load the first time a tab that lists them opens.
+  const needsUsers = (tab === "users" || tab === "quotas") && users === undefined;
   useEffect(() => {
+    if (!needsUsers) return;
     let current = true;
     gatewayClientFetch("/api/gateway/admin/users", { cache: "no-store" })
       .then(async (response) => {
@@ -181,6 +178,14 @@ export function AdminSettingsConsole() {
           type: "error",
         });
       });
+    return () => {
+      current = false;
+    };
+  }, [needsUsers]);
+  const needsSettings = tab !== "instructions" && settings === undefined;
+  useEffect(() => {
+    if (!needsSettings) return;
+    let current = true;
     gatewayClientFetch("/api/gateway/admin/settings", { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) return null;
@@ -201,7 +206,7 @@ export function AdminSettingsConsole() {
     return () => {
       current = false;
     };
-  }, []);
+  }, [needsSettings]);
 
   async function mutate(path: string, method: string, body?: unknown, success = "User updated") {
     setBusy(path);
@@ -212,7 +217,7 @@ export function AdminSettingsConsole() {
           ? {}
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
       });
-      if (!response.ok) throw new Error((await response.text()) || `Request failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const data = response.status === 204 ? null : await response.json().catch(() => null);
       if (data?.token) {
         setIssued({ id: data.id, token: data.token });
@@ -263,7 +268,7 @@ export function AdminSettingsConsole() {
         { cache: "no-store" },
       );
       if (!response.ok)
-        throw new Error((await response.text()) || `Could not list sandboxes (${response.status})`);
+        throw new Error(await readGatewayError(response));
       const data = (await response.json()) as { items?: UserSandbox[]; sandboxes?: UserSandbox[] };
       setSandboxes(data.items ?? data.sandboxes ?? []);
     } catch (cause) {
@@ -333,7 +338,7 @@ export function AdminSettingsConsole() {
         }),
       });
       if (!response.ok)
-        throw new Error((await response.text()) || `Could not save settings (${response.status})`);
+        throw new Error(await readGatewayError(response));
       const updated = (await response.json()) as SystemSettings;
       setSettings(updated);
       await refresh();
@@ -489,18 +494,17 @@ export function AdminSettingsConsole() {
   });
   return (
     <Tabs value={tab} onValueChange={changeTab} className="min-w-0 gap-6">
-      <TabsList variant="line" aria-label="Administration settings">
+      <TabsList variant="page" aria-label="Administration settings">
         <TabsTrigger value="platform">Platform settings</TabsTrigger>
+        <TabsTrigger value="instructions">Instructions</TabsTrigger>
         <TabsTrigger value="users">Users</TabsTrigger>
         <TabsTrigger value="quotas">Tenant quotas</TabsTrigger>
       </TabsList>
       <TabsContent value="platform">
         {settings === undefined ? (
-          <Skeleton className="h-48 w-full" aria-label="Loading platform settings" />
+          <Skeleton className="h-48 rounded-lg w-full" aria-label="Loading platform settings" />
         ) : settings === null ? (
-          <Button variant="outline" onClick={() => window.location.reload()}>
-            Retry loading platform settings
-          </Button>
+          <LoadError title="Could not load platform settings" onRetry={() => window.location.reload()} />
         ) : (
           <div className="flex flex-col gap-6">
           <Card>
@@ -596,6 +600,10 @@ export function AdminSettingsConsole() {
           </div>
         )}
       </TabsContent>
+      <TabsContent retain value="instructions" className="min-w-0">
+        {/* Only the viewer is named, so this tab makes one request and reads the same on every visit. */}
+        <PlatformInstructionsTab viewer={viewer} />
+      </TabsContent>
       <TabsContent value="users" className="grid min-w-0 gap-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <InputGroup className="w-full sm:max-w-xs">
@@ -668,18 +676,16 @@ export function AdminSettingsConsole() {
         {users === undefined ? (
           <TableSkeleton label="Loading users" />
         ) : users === null ? (
-          <Button variant="outline" onClick={() => window.location.reload()}>
-            Retry loading users
-          </Button>
+          <LoadError title="Could not load users" onRetry={() => window.location.reload()} />
         ) : !table.getRowModel().rows.length ? (
           <Empty className="border">
             <EmptyHeader>
-              <EmptyTitle>{term ? "No matching users" : "No users"}</EmptyTitle>
+              <EmptyMedia variant="icon"><UsersIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{term ? "No matching users" : "No users"}</EmptyTitle>
             </EmptyHeader>
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-lg border">
               <Table aria-label="Tenant users" className="table-fixed">
                 <TableHeader>
                   {table.getHeaderGroups().map((group) => (
@@ -1066,9 +1072,9 @@ export function AdminSettingsConsole() {
           )}
         </Dialog>
       </TabsContent>
-      <TabsContent value="quotas">
+      <TabsContent retain value="quotas">
         {users === undefined ? (
-          <Skeleton className="h-48 w-full" aria-label="Loading tenant quotas" />
+          <Skeleton className="h-48 rounded-lg w-full" aria-label="Loading tenant quotas" />
         ) : (
           <TenantQuotasTab
             namespaces={Array.from(new Set((users ?? []).map((user) => user.namespace).filter(Boolean))).sort()}

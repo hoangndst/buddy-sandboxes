@@ -38,7 +38,7 @@ export function ControlSkeleton({ label, id }: { label: string; id?: string }) {
   return (
     <div role="status" aria-label={label}>
       {id ? <input id={id} disabled readOnly tabIndex={-1} aria-hidden="true" className="sr-only" /> : null}
-      <Skeleton className="h-8 w-full" />
+      <Skeleton className="h-(--control-height) w-full" />
     </div>
   );
 }
@@ -48,7 +48,7 @@ export function SettingsSkeleton() {
     <div className="grid gap-5">
       <Card><CardContent className="grid gap-4">
         <Skeleton className="h-4 w-28" />
-        <div className="flex gap-3"><Skeleton className="h-8 flex-1" /><Skeleton className="h-8 w-20" /></div>
+        <div className="flex gap-3"><Skeleton className="h-(--control-height) flex-1" /><Skeleton className="h-(--control-height) w-20" /></div>
         <Skeleton className="h-3 w-1/2" />
       </CardContent></Card>
       <Card><CardContent><TableSkeleton label="Loading settings" rows={3} /></CardContent></Card>

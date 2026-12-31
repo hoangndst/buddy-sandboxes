@@ -1,5 +1,6 @@
 "use client";
 
+import { resettableForm, useFormSubmitted } from "@/components/resettable-form";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -37,13 +38,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { agentChoices } from "@/lib/agent-choices";
 import { readGatewayError } from "@/lib/gateway-error";
-import { formatRelativeTime } from "@/lib/relative-time";
+import { LocalTime, RelativeTime } from "@/components/local-time";
 import {
   SCHEDULE_PRESETS,
   concurrencyLabel,
   describeCron,
   presetForCron,
+  startingDeadline,
   timezoneItems,
   type Schedule,
 } from "@/lib/schedule";
@@ -91,18 +94,30 @@ function fromSchedule(schedule?: Schedule, defaultAgentId = ""): FormState {
   };
 }
 
-export function ScheduleForm({
+const noThreads: Thread[] = [];
+
+export const ScheduleForm = resettableForm(ScheduleFormFields);
+
+function ScheduleFormFields({
   schedule,
   defaultAgentId = "",
+  namespace = "",
 }: {
   schedule?: Schedule;
+  namespace?: string;
   defaultAgentId?: string;
 }) {
   const router = useRouter();
+  const submitted = useFormSubmitted();
   const editing = Boolean(schedule);
+  const savedAgentId = schedule?.agentId ?? "";
   const [form, setForm] = useState<FormState>(() => fromSchedule(schedule, defaultAgentId));
   const [agents, setAgents] = useState<Agent[]>();
-  const [threads, setThreads] = useState<Thread[]>();
+  // Threads are read once per agent for the life of the form.
+  const [threadsByAgent, setThreadsByAgent] = useState<Record<string, Thread[]>>({});
+  const [threadsError, setThreadsError] = useState<{ agentId: string; message: string }>();
+  const threadsFailure = threadsError?.agentId === form.agentId ? threadsError.message : "";
+  const threads = form.agentId && !threadsFailure ? threadsByAgent[form.agentId] : noThreads;
   const [resolvedThread, setResolvedThread] = useState<Thread | null>(null);
   const [resolvedThreadId, setResolvedThreadId] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -118,11 +133,11 @@ export function ScheduleForm({
       .then(async (agentResponse) => {
         if (!agentResponse.ok) throw new Error(await readGatewayError(agentResponse));
         const agentBody = (await agentResponse.json()) as { agents?: Agent[]; items?: Agent[] };
-        const nextAgents = agentBody.agents ?? agentBody.items ?? [];
-        setAgents(nextAgents);
+        const choices = agentChoices(agentBody.agents ?? agentBody.items ?? [], namespace, savedAgentId);
+        setAgents(choices);
         setForm((current) => ({
           ...current,
-          agentId: current.agentId || nextAgents[0]?.id || "",
+          agentId: choices.some((agent) => agent.id === current.agentId) ? current.agentId : choices[0]?.id ?? "",
         }));
         setLoadError("");
       })
@@ -130,28 +145,28 @@ export function ScheduleForm({
         if (!controller.signal.aborted) setLoadError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => controller.abort();
-  }, []);
+  }, [namespace, savedAgentId]);
 
+  const loadedThreads = threadsByAgent[form.agentId];
   useEffect(() => {
-    if (!form.agentId) {
-      setThreads([]);
-      return;
-    }
+    const agentId = form.agentId;
+    if (!agentId || loadedThreads || threadsFailure) return;
     const controller = new AbortController();
-    setThreads(undefined);
-    const query = new URLSearchParams({ limit: "100", agentId: form.agentId });
+    const store = (next: Thread[]) => {
+      if (!controller.signal.aborted) setThreadsByAgent((current) => ({ ...current, [agentId]: next }));
+    };
+    const query = new URLSearchParams({ limit: "100", agentId });
     gatewayClientFetch(`/api/gateway/threads?${query}`, { cache: "no-store", signal: controller.signal })
       .then(async (threadResponse) => {
         if (!threadResponse.ok) throw new Error(await readGatewayError(threadResponse));
         const threadBody = (await threadResponse.json()) as { threads?: Thread[] };
-        if (controller.signal.aborted) return;
-        setThreads((threadBody.threads ?? []).filter((thread) => !thread.agentId || thread.agentId === form.agentId));
+        store((threadBody.threads ?? []).filter((thread) => !thread.agentId || thread.agentId === agentId));
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setThreads([]);
+      .catch((cause) => {
+        if (!controller.signal.aborted) setThreadsError({ agentId, message: cause instanceof Error ? cause.message : String(cause) });
       });
     return () => controller.abort();
-  }, [form.agentId]);
+  }, [form.agentId, loadedThreads, threadsFailure]);
 
   useEffect(() => {
     if (!form.threadId || !threads) return;
@@ -255,7 +270,7 @@ export function ScheduleForm({
         preWakeSeconds,
         suspended: !form.active,
         ...(form.threadId ? { threadId: form.threadId } : editing ? { threadId: "" } : {}),
-        ...(startingDeadlineSeconds ? { startingDeadlineSeconds } : {}),
+        ...startingDeadline(startingDeadlineSeconds, editing),
       };
       const response = await gatewayClientFetch(
         editing ? `/api/gateway/schedules/${encodeURIComponent(schedule!.id)}` : "/api/gateway/schedules",
@@ -267,6 +282,7 @@ export function ScheduleForm({
       );
       if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: editing ? "Schedule updated" : "Schedule created", type: "success" });
+      submitted();
       router.push("/schedules");
       router.refresh();
     } catch (cause) {
@@ -289,6 +305,8 @@ export function ScheduleForm({
       });
       if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: "Schedule deleted", type: "success" });
+      setDeleteOpen(false);
+      submitted();
       router.push("/schedules");
       router.refresh();
     } catch (cause) {
@@ -306,7 +324,7 @@ export function ScheduleForm({
   }
 
   return (
-    <form onSubmit={(event) => void save(event)} className="grid min-w-0 gap-6 pb-20 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
+    <form onSubmit={(event) => void save(event)} className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <div className="flex min-w-0 flex-col gap-6">
         <Card>
           <CardHeader>
@@ -337,6 +355,7 @@ export function ScheduleForm({
                     value={agents ? form.agentId || null : null}
                     onValueChange={(value) => {
                       if (!value || value === form.agentId) return;
+                      setThreadsError(undefined);
                       setForm((current) => {
                         const currentThread =
                           threads?.find((thread) => thread.id === current.threadId) ??
@@ -394,7 +413,11 @@ export function ScheduleForm({
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <FieldDescription>Choosing a thread pre-wakes its sandbox.</FieldDescription>
+                  {threadsFailure ? (
+                    <LoadError title="Could not load threads" message={threadsFailure} onRetry={() => setThreadsError(undefined)} />
+                  ) : (
+                    <FieldDescription>Choosing a thread pre-wakes its sandbox.</FieldDescription>
+                  )}
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="schedule-workspace">Workspace name</FieldLabel>
@@ -576,7 +599,7 @@ export function ScheduleForm({
         </Collapsible>
       </div>
 
-      <Card className="xl:sticky xl:top-4">
+      <Card className="xl:sticky xl:top-18">
         <CardHeader>
           <CardTitle>Summary</CardTitle>
           <CardDescription className="wrap-anywhere">{form.name.trim() || "Untitled schedule"}</CardDescription>
@@ -586,14 +609,14 @@ export function ScheduleForm({
             {editing && schedule?.lastRunAt ? (
               <div className="flex items-start justify-between gap-3">
                 <dt className="text-muted-foreground">Last run</dt>
-                <dd>{formatRelativeTime(schedule.lastRunAt)}</dd>
+                <dd><RelativeTime value={schedule.lastRunAt} /></dd>
               </div>
             ) : null}
             {editing && schedule?.nextRunAt ? (
               <div className="flex items-start justify-between gap-3">
                 <dt className="text-muted-foreground">Next run</dt>
                 <dd className="text-right">
-                  {schedule.suspended ? "Paused" : new Date(schedule.nextRunAt).toLocaleString()}
+                  {schedule.suspended ? "Paused" : <LocalTime value={schedule.nextRunAt} />}
                 </dd>
               </div>
             ) : null}
@@ -627,12 +650,12 @@ export function ScheduleForm({
             </div>
           </dl>
         </CardContent>
-        <CardFooter className="flex-col items-stretch gap-2">
-          <Button type="submit" disabled={busy || !agents}>
+        <CardFooter className={editing ? "flex-col items-stretch gap-2" : "hidden flex-col items-stretch gap-2 xl:flex"}>
+          <Button type="submit" className="hidden xl:inline-flex" disabled={busy || !agents}>
             {busy && <Spinner data-icon="inline-start" />}
             {editing ? "Save changes" : "Create schedule"}
           </Button>
-          <Button type="button" variant="outline" nativeButton={false} render={<Link href="/schedules" />} disabled={busy}>
+          <Button type="button" variant="outline" className="hidden xl:inline-flex" nativeButton={false} render={<Link href="/schedules" />} disabled={busy}>
             Cancel
           </Button>
           {editing ? (
@@ -642,6 +665,16 @@ export function ScheduleForm({
           ) : null}
         </CardFooter>
       </Card>
+
+      <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
+        <div className="flex gap-2 *:h-(--control-height-lg)">
+          <Button type="submit" className="flex-1" disabled={busy || !agents}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {editing ? "Save changes" : "Create schedule"}
+          </Button>
+          <Button variant="outline" nativeButton={false} render={<Link href="/schedules" />} disabled={busy}>Cancel</Button>
+        </div>
+      </div>
 
       <AlertDialog open={deleteOpen} onOpenChange={(open) => { if (!open && !busy) setDeleteOpen(false); }}>
         <AlertDialogContent>

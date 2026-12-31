@@ -3,7 +3,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CopySimpleIcon, PencilSimpleIcon, TrashIcon } from "@phosphor-icons/react";
-import { formatRelativeTime } from "@/lib/relative-time";
+import { RelativeTime } from "@/components/local-time";
 import { CopyButton } from "@/components/copy-button";
 import { MarkdownContent } from "@/components/markdown-content";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
@@ -79,6 +79,12 @@ export function SkillContentView({ skill }: { skill: Skill }) {
 export function SkillDetailsCard({ skill }: { skill: Skill }) {
   const router = useRouter();
   const [enabled, setEnabled] = useState(skill.enabled);
+  const [saved, setSaved] = useState(skill.enabled);
+  if (saved !== skill.enabled) {
+    setSaved(skill.enabled);
+    setEnabled(skill.enabled);
+  }
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const { bytes, lines } = skillStats(skill.content ?? "");
@@ -104,15 +110,17 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
     try {
       await skillRequest(skill.name, "DELETE");
       toast.add({ title: "Skill deleted", type: "success" });
+      setConfirmOpen(false);
       router.push("/skills");
       router.refresh();
     } catch (cause) {
       toast.add({ title: "Could not delete skill", description: cause instanceof Error ? cause.message : undefined, type: "error" });
+    } finally {
       setDeleting(false);
     }
   }
 
-  const rows: [string, string, string?][] = [
+  const rows: [string, React.ReactNode, string?][] = [
     ...(skill.sourceType === "git_pointer" ? [["Source", "Git"] as [string, string]] : []),
     ...(skill.defaultForNamespace ? [["Namespace default", "Yes"] as [string, string]] : []),
     ...(skill.connectorSlug ? [["Connector", skill.connectorSlug, skill.connectorSlug] as [string, string, string]] : []),
@@ -121,8 +129,8 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
     ...(skill.subpath ? [["Subpath", skill.subpath, skill.subpath] as [string, string, string]] : []),
     ["Lines", lines.toLocaleString()],
     ["Size", formatBytes(bytes)],
-    ...(skill.createdAt ? [["Created", formatRelativeTime(skill.createdAt), new Date(skill.createdAt).toLocaleString()] as [string, string, string]] : []),
-    ["Updated", formatRelativeTime(skill.updatedAt), new Date(skill.updatedAt).toLocaleString()],
+    ...(skill.createdAt ? [["Created", <RelativeTime key="created" value={skill.createdAt} />] as [string, React.ReactNode]] : []),
+    ["Updated", <RelativeTime key="updated" value={skill.updatedAt} />],
   ];
 
   return (
@@ -153,7 +161,7 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
         </dl>
       </CardContent>
       <CardFooter>
-        <AlertDialog>
+        <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
           <AlertDialogTrigger render={<Button variant="destructive" className="w-full" disabled={deleting} />}>
             <TrashIcon data-icon="inline-start" aria-hidden="true" />
             Delete skill

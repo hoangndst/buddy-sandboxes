@@ -1,5 +1,6 @@
 "use client";
 
+import { resettableForm, useFormSubmitted } from "@/components/resettable-form";
 import { CredentialSelect } from "@/components/credential-select";
 import type { ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton } from "@/components/loading-content";
@@ -13,8 +14,8 @@ import Image from "next/image";
 import { CaretDown, Cube, Plus, Trash } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SectionLegend } from "@/components/section-legend";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -66,16 +67,9 @@ function envEntries(rows: KeyValue[], field: string): { name: string; value: str
   return values.filter(({ name }) => name);
 }
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
-      {title}
-    </FieldLegend>
-  );
-}
+export const CreateSandboxForm = resettableForm(CreateSandboxFormFields);
 
-export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
+function CreateSandboxFormFields({ namespace = "" }: { namespace?: string }) {
   const [name, setName] = useState("");
   const [imageChoice, setImageChoice] = useState("codex");
   const [customImage, setCustomImage] = useState("");
@@ -107,6 +101,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
   const [mcpServers, setMcpServers] = useState<MCPServerInput[]>([]);
   const [busy, setBusy] = useState(false);
   const router = useRouter();
+  const submitted = useFormSubmitted();
   const image = imageChoice === "custom" ? customImage : images[imageChoice as keyof typeof images];
   const availableCredentials = (providerCredentials ?? []).filter((item) => item.service === provider && item.scope !== "sandbox" && Boolean(item.id));
 
@@ -191,6 +186,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
       if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.error || result.detail || `Could not create sandbox (${response.status})`); }
       const result = await response.json();
       toast.add({ title: "Sandbox created", type: "success" });
+      submitted();
       router.push(`/sandboxes/${encodeURIComponent(result.name || name)}`); router.refresh();
     } catch (cause) { toast.add({ title: "Could not create sandbox", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
@@ -344,7 +340,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         </Collapsible>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>
@@ -371,7 +367,7 @@ export function CreateSandboxForm({ namespace = "" }: { namespace?: string }) {
         {namespace && <p className="truncate text-center font-mono text-xs text-muted-foreground">Creates in {namespace}</p>}
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
-        <div className="flex gap-2">
+        <div className="flex gap-2 *:h-(--control-height-lg)">
           <Button type="submit" className="flex-1" disabled={busy || !image || (provider !== "none" && !credentialId)}>
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Creating sandbox…" : "Create sandbox"}

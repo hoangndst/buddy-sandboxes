@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiFetch, getLoginAttempt, getOAuthFlow, safeReturnTo, sameSecret, saveBuddySession } from "@/lib/auth-flow";
+import { requestOrigin } from "@/lib/request-origin";
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -13,7 +14,7 @@ export async function GET(request: Request) {
   const returnTo = safeReturnTo(flow.returnTo, "/");
   flow.destroy();
   await flow.save();
-  const redirect = (path: string) => NextResponse.redirect(new URL(path, url.origin), { headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+  const redirect = (path: string) => NextResponse.redirect(new URL(path, requestOrigin(request)), { headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } });
 
   if (!sameSecret(state, expectedState) || !verifier) return redirect("/login?githubError=authorization_failed");
   if (error || !code || code.length > 4096) {

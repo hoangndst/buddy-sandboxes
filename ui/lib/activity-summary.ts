@@ -1,4 +1,5 @@
 import type { Frame } from "./execution-events.ts";
+import { statusPresentation } from "./status.ts";
 
 export function formatActivityDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "";
@@ -80,12 +81,10 @@ export function activitySummaryTitle({
   running,
   stepCount,
   durationSeconds,
-  failedCount = 0,
 }: {
   running: boolean;
   stepCount: number;
   durationSeconds?: number;
-  failedCount?: number;
 }): string {
   const steps = `${stepCount} ${stepCount === 1 ? "step" : "steps"}`;
   if (running) return stepCount > 0 ? `Working, ${steps}` : "Working";
@@ -94,7 +93,6 @@ export function activitySummaryTitle({
   const parts: string[] = [];
   if (duration) parts.push(`Worked for ${duration}`);
   parts.push(steps);
-  if (failedCount > 0) parts.push(`${failedCount} failed`);
   return parts.join(", ");
 }
 
@@ -129,4 +127,44 @@ export function groupActivityRuns<T>(
   }
   flush();
   return groups;
+}
+
+export function isFailedStep(status?: string | null) {
+  const key = (status ?? "").trim().toLowerCase();
+  return key !== "canceled" && key !== "cancelled" && statusPresentation(key).kind === "error";
+}
+
+export function isFailedActivity({ type, data }: Frame) {
+  if (type !== "tool_call") return false;
+  return Boolean(data.is_error || data.error) || isFailedStep(data.status);
+}
+
+// The label beside a group's title. A failed run shows there even when no single step failed.
+export function activityFailureLabel(failedCount: number, runFailed = false) {
+  if (failedCount > 0) return `${failedCount} failed`;
+  return runFailed ? "Failed" : undefined;
+}
+
+function isActiveTool(frame: Frame) {
+  if (frame.type !== "tool_call" || isFailedActivity(frame)) return false;
+  const kind = statusPresentation(frame.data.status || "running").kind;
+  return kind === "running" || kind === "waiting";
+}
+
+// Index of the group still working in a live turn, or -1. Only a later message ends a group,
+// and an unfinished tool call keeps it going even then.
+export function runningActivityIndex<T>(groups: ActivityRunGroup<T>[], frameOf: (item: T) => Frame) {
+  const index = groups.findLastIndex((group) => group.kind === "activity");
+  const group = groups[index];
+  if (group?.kind !== "activity") return -1;
+  const answered = groups.slice(index + 1).some((next) => next.kind === "item" && frameOf(next.item).type === "message");
+  return !answered || group.items.some((item) => isActiveTool(frameOf(item))) ? index : -1;
+}
+
+// The step in progress: the latest unfinished tool call, or reasoning that is still streaming.
+export function currentActivityLabel(frames: Frame[]) {
+  const latest = [...frames].reverse();
+  const active = latest.find(isActiveTool);
+  if (active) return (active.data.name || active.data.command || "").trim() || undefined;
+  return latest[0]?.type === "reasoning" && !latest[0].data.done ? "Thinking" : undefined;
 }

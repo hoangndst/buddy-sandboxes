@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  activityFailureLabel,
   activitySummaryTitle,
+  currentActivityLabel,
+  isFailedActivity,
   formatActivityDuration,
   frameDurationSeconds,
   groupActivityRuns,
   isTurnActivityType,
+  runningActivityIndex,
   turnDurationSeconds,
 } from "./activity-summary.ts";
 import type { Frame } from "./execution-events.ts";
@@ -79,9 +83,8 @@ test("summary titles use duration and step count", () => {
       running: false,
       stepCount: 4,
       durationSeconds: 124,
-      failedCount: 1,
     }),
-    "Worked for 2m 4s, 4 steps, 1 failed",
+    "Worked for 2m 4s, 4 steps",
   );
   assert.equal(
     activitySummaryTitle({ running: false, stepCount: 1 }),
@@ -120,4 +123,38 @@ test("groups each stretch of work between the messages it belongs to", () => {
       { kind: "item", item: { type: "message" } },
     ],
   );
+});
+
+test("reports failed steps and failed runs for the group header", () => {
+  const tool = (data: Frame["data"]): Frame => ({ seq: 1, type: "tool_call", data });
+  assert.equal(isFailedActivity(tool({ status: "failed" })), true);
+  assert.equal(isFailedActivity(tool({ status: "completed", error: "boom" })), true);
+  assert.equal(isFailedActivity(tool({ is_error: true })), true);
+  assert.equal(isFailedActivity(tool({ status: "completed" })), false);
+  assert.equal(isFailedActivity(tool({ status: "cancelled" })), false);
+  assert.equal(activityFailureLabel(2, true), "2 failed");
+  assert.equal(activityFailureLabel(0, true), "Failed");
+  assert.equal(activityFailureLabel(0), undefined);
+});
+
+test("names the step in progress", () => {
+  const running: Frame = { seq: 1, type: "tool_call", data: { name: "search", status: "running" } };
+  const done: Frame = { seq: 2, type: "tool_call", data: { name: "read", status: "completed" } };
+  const thought: Frame = { seq: 3, type: "reasoning", data: { text: "plan" } };
+  assert.equal(currentActivityLabel([running, done]), "search");
+  assert.equal(currentActivityLabel([done]), undefined);
+  assert.equal(currentActivityLabel([done, thought]), "Thinking");
+  assert.equal(currentActivityLabel([]), undefined);
+});
+
+test("only a later message ends live work", () => {
+  const frame = (type: string, data: Frame["data"] = {}): Frame => ({ seq: 1, type, data });
+  const index = (...frames: Frame[]) => runningActivityIndex(groupActivityRuns(frames, (f) => isTurnActivityType(f.type)), (f) => f);
+  const done = frame("tool_call", { status: "completed" });
+  const message = frame("message", { final: true });
+  assert.equal(index(message, done), 1);
+  assert.equal(index(done, frame("file_change"), frame("warning")), 0);
+  assert.equal(index(done, message), -1);
+  assert.equal(index(frame("tool_call", { status: "running" }), message), 0);
+  assert.equal(index(message), -1);
 });

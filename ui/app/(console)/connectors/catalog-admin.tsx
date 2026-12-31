@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CaretDownIcon } from "@phosphor-icons/react";
+import { PuzzlePieceIcon, CaretDownIcon } from "@phosphor-icons/react";
 import { OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon, connectorIconKeys } from "@/components/connector-icon";
 import { RulesEditor, ToolRulesEditor } from "@/components/connector-policy";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -23,7 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
-import { connectorSend, errorMessage } from "@/lib/connector-client";
+import { apiSend, errorMessage } from "@/lib/api-client";
 import {
   authTypeLabel,
   bulkImportMaxItems,
@@ -139,8 +139,8 @@ export function CatalogEditorSheet({
       enabled: draft.enabled,
     };
     try {
-      if (item) await connectorSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", showOAuthDefaults ? { ...body, ...catalogOAuthDefaultsPatch(oauthDefaults) } : body);
-      else await connectorSend("admin/connector-catalog", "POST", { slug: draft.slug.trim(), ...body });
+      if (item) await apiSend(`admin/connector-catalog/${encodeURIComponent(item.slug)}`, "PATCH", showOAuthDefaults ? { ...body, ...catalogOAuthDefaultsPatch(oauthDefaults) } : body);
+      else await apiSend("admin/connector-catalog", "POST", { slug: draft.slug.trim(), ...body });
       toast.add({
         title: item ? "Template updated" : "Template created",
         description: draft.enabled ? undefined : "Disabled templates are hidden.",
@@ -314,7 +314,7 @@ function PluginFindings({ skills, skipped }: { skills?: string[] | null; skipped
       {skipped?.length ? (
         <div className="flex min-w-0 flex-col gap-2">
           <p className="flex items-center gap-2 font-medium">Skipped paths <span className="font-mono font-normal tabular-nums text-muted-foreground">{skipped.length}</span></p>
-          <ul className="flex max-h-40 min-w-0 flex-col divide-y overflow-y-auto border font-mono text-muted-foreground">
+          <ul className="flex max-h-40 min-w-0 flex-col divide-y overflow-y-auto rounded-lg border font-mono text-muted-foreground">
             {skipped.map((path) => <li key={path} className="block min-w-0 truncate px-3 py-1.5" title={path}>{path}</li>)}
           </ul>
         </div>
@@ -406,7 +406,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
     const icon = { ...(key ? { iconKey: key } : {}), ...(url ? { iconUrl: url } : {}) };
     setBusy("import");
     try {
-      const body = await connectorSend<PluginImportResult>("admin/connector-catalog/import", "POST", {
+      const body = await apiSend<PluginImportResult>("admin/connector-catalog/import", "POST", {
         slug: slug.trim(),
         repoUrl: repoUrl.trim(),
         ...pinPayload(pin, gitRef, commitSha),
@@ -417,7 +417,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
       let result = body;
       if (body && ((key && body.item.iconKey !== key) || (url && body.item.iconUrl !== url))) {
         try {
-          const item = await connectorSend<ConnectorCatalogItem>(`admin/connector-catalog/${encodeURIComponent(body.item.slug)}`, "PATCH", icon);
+          const item = await apiSend<ConnectorCatalogItem>(`admin/connector-catalog/${encodeURIComponent(body.item.slug)}`, "PATCH", icon);
           if (item) result = { ...body, item };
         } catch (cause) {
           toast.add({ title: "Icon was not saved", description: errorMessage(cause), type: "error" });
@@ -439,7 +439,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
     if (repoError || pinError) return;
     setBusy("discover");
     try {
-      const body = await connectorSend<DiscoverConnectorPluginsResult>("admin/connector-catalog/discover", "POST", {
+      const body = await apiSend<DiscoverConnectorPluginsResult>("admin/connector-catalog/discover", "POST", {
         repoUrl: repoUrl.trim(),
         ...pinPayload(pin, gitRef, commitSha),
       });
@@ -476,7 +476,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
     }));
     setBusy("bulk");
     try {
-      const body = await connectorSend<BulkImportConnectorPluginsResult>("admin/connector-catalog/bulk-import", "POST", { items });
+      const body = await apiSend<BulkImportConnectorPluginsResult>("admin/connector-catalog/bulk-import", "POST", { items });
       const results = body?.results ?? [];
       setBulkResults(results);
       onSaved();
@@ -528,7 +528,7 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
           </>
         ) : bulkResults ? (
           <>
-            <div className="min-h-0 flex-1 overflow-y-auto border">
+            <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border">
               <Table aria-label="Import results">
                 <TableHeader>
                   <TableRow>
@@ -573,16 +573,16 @@ export function CatalogImportDialog({ open, onOpenChange, onSaved }: { open: boo
               {plugins.length === 0 ? (
                 <Empty className="border">
                   <EmptyHeader>
-                    <EmptyTitle>No plugins found</EmptyTitle>
+                    <EmptyMedia variant="icon"><PuzzlePieceIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No plugins found</EmptyTitle>
                   </EmptyHeader>
                 </Empty>
               ) : (
                 <>
-                  <div className="min-h-0 flex-1 overflow-y-auto border">
+                  <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border">
                     <Table aria-label="Discovered plugins">
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="w-10">
+                          <TableHead className="w-11">
                             <Checkbox
                               aria-label="Select all plugins"
                               checked={allSelected}
@@ -746,7 +746,7 @@ export function CatalogSyncDialog({ item, force, onOpenChange, onSaved }: { item
     event.preventDefault();
     setBusy(true);
     try {
-      const body = await connectorSend<PluginSyncResult>(`admin/connector-catalog/${encodeURIComponent(item.slug)}/sync`, "POST", {
+      const body = await apiSend<PluginSyncResult>(`admin/connector-catalog/${encodeURIComponent(item.slug)}/sync`, "POST", {
         ...(gitRef.trim() ? { ref: gitRef.trim() } : {}),
         ...(force ? { force: true } : {}),
       });

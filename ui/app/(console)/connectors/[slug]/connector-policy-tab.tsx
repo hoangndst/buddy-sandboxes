@@ -14,7 +14,7 @@ import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
-import { connectorSend, errorMessage } from "@/lib/connector-client";
+import { apiSend, errorMessage } from "@/lib/api-client";
 import {
   policyOf,
   policyTooLarge,
@@ -73,7 +73,7 @@ export function ConnectorPolicyTab({
   async function discover() {
     setDiscovering(true);
     try {
-      const body = await connectorSend<{ tools: DiscoveredTool[] | null }>(`${path}/discover-tools`, "POST");
+      const body = await apiSend<{ tools: DiscoveredTool[] | null }>(`${path}/discover-tools`, "POST");
       if (discovered) setPrevious(Object.fromEntries(discovered.map((tool) => [tool.name, tool.schemaDigest])));
       setDiscovered(body?.tools ?? []);
     } catch (cause) {
@@ -93,7 +93,7 @@ export function ConnectorPolicyTab({
   async function save() {
     setSaving(true);
     try {
-      const next = await connectorSend<Connector>(path, "PATCH", mcp ? { allowedTools: tools } : { rules });
+      const next = await apiSend<Connector>(path, "PATCH", mcp ? { allowedTools: tools } : { rules });
       if (next) {
         const fresh = policyOf(next);
         setRules(fresh.rules);
@@ -135,12 +135,12 @@ export function ConnectorPolicyTab({
       </CardHeader>
       <CardContent className="flex min-w-0 flex-col gap-4">
         {hasSuggestions && (
-          <Collapsible className="min-w-0 border">
+          <Collapsible className="min-w-0 rounded-lg border [overflow:var(--panel-overflow)]">
             <CollapsibleTrigger render={<Button type="button" variant="ghost" className="group h-auto w-full justify-between px-3 py-2" />}>
               <span className="flex min-w-0 items-center gap-2">Suggested by template <span className="font-mono font-normal tabular-nums text-muted-foreground">{mcp ? suggestedTools.length : suggestedRules.length}</span></span>
               <CaretDownIcon data-icon="inline-end" className="transition-transform group-data-panel-open:rotate-180" aria-hidden="true" />
             </CollapsibleTrigger>
-            <CollapsibleContent className="flex flex-col gap-3 border-t p-3">
+            <CollapsibleContent data-static className="flex flex-col gap-3 border-t p-3">
               <div className="max-h-48 overflow-y-auto">{mcp ? <ToolRuleList rules={suggestedTools} /> : <RuleList rules={suggestedRules} />}</div>
               <Button
                 type="button"
@@ -183,7 +183,7 @@ export function ConnectorPolicyTab({
                   <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
                   <InputGroupInput type="search" aria-label="Search tools" placeholder="Search tools" value={query} onChange={(event) => setQuery(event.target.value)} />
                 </InputGroup>
-                <div className="min-w-0 border">
+                <div className="min-w-0 rounded-lg border [overflow:var(--panel-overflow)]">
                   <SelectAllTools
                     selected={selectable.filter((name) => toolAllowed(tools, name)).length}
                     total={selectable.length}
@@ -234,7 +234,7 @@ export function ConnectorPolicyTab({
             {otherRules.length > 0 && (
               <div className="flex flex-col gap-2">
                 {discovered && <p className="font-medium">Other rules</p>}
-                <ul className="flex max-h-80 flex-col divide-y overflow-y-auto border">
+                <ul className="flex max-h-80 flex-col divide-y overflow-y-auto rounded-lg border">
                   {otherRules.map((rule, index) => (
                     <li key={`${rule.name}-${index}`} className="flex items-center gap-2 px-3 py-1.5">
                       <EffectBadge effect={rule.effect} />

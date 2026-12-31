@@ -2,7 +2,7 @@ import { LoginForm } from "@/app/login-form";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { safeReturnTo } from "@/lib/auth-flow";
-import Image from "next/image";
+import { Buddy } from "@/components/buddy";
 
 export const instant = false;
 
@@ -12,7 +12,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
     <main className="grid min-h-svh w-full lg:grid-cols-2">
       <section aria-label="Buddy Sandboxes" className="hidden flex-col justify-center gap-6 bg-sidebar p-10 lg:flex xl:p-16">
-        <Image src="/buddy.svg" width={96} height={96} alt="" aria-hidden="true" priority />
+        <Buddy mood="idle" interactive className="motion-rise h-28 self-start" />
         <div className="flex flex-col gap-2">
           <h2 className="text-3xl font-medium tracking-tight">Buddy Sandboxes</h2>
           <p className="text-sm text-muted-foreground">Isolated sandboxes for your agents.</p>
@@ -32,7 +32,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <section aria-labelledby="login-title" className="flex items-center justify-center p-6 md:p-10">
         <div className="flex w-full max-w-sm flex-col gap-8">
           <div className="flex items-center gap-3 lg:hidden">
-            <Image src="/buddy.svg" width={40} height={40} alt="" aria-hidden="true" />
+            <Buddy mood="idle" crop="head" className="size-10" />
             <span className="font-medium">Buddy Sandboxes</span>
           </div>
           <LoginForm returnTo={safeReturnTo(params.returnTo)} githubError={githubError} />

@@ -2,18 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { ListMagnifyingGlassIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { OptionSelect } from "@/components/connector-controls";
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { RelativeTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { connectorGet, errorMessage } from "@/lib/connector-client";
+import { useRefreshOnReturn } from "@/hooks/use-refresh-on-return";
+import { apiGet, errorMessage } from "@/lib/api-client";
 import { connectorHref, connectorOptionLabel, type Connector, type ConnectorAuditEvent } from "@/lib/connector-types";
 
 const ALL = "__all__";
@@ -29,7 +30,7 @@ function DecisionBadge({ decision }: { decision: string }) {
   return <Badge variant={variant}>{decisions.find((item) => item.value === decision)?.label ?? decision}</Badge>;
 }
 
-export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Connector[]; fixedSlug?: string }) {
+export function ConnectorAudit({ connectors = [], fixedSlug, active = true }: { connectors?: Connector[]; fixedSlug?: string; active?: boolean }) {
   const [slug, setSlug] = useState(fixedSlug ?? ALL);
   const [taskInput, setTaskInput] = useState("");
   const [taskId, setTaskId] = useState("");
@@ -52,7 +53,7 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
     if (taskId) params.set("taskId", taskId);
     if (decision !== ALL) params.set("decision", decision);
     if (cursor) params.set("cursor", cursor);
-    const body = await connectorGet<{ events: ConnectorAuditEvent[] | null; nextCursor?: string }>(`connector-audit-events?${params.toString()}`, signal);
+    const body = await apiGet<{ events: ConnectorAuditEvent[] | null; nextCursor?: string }>(`connector-audit-events?${params.toString()}`, signal);
     if (signal?.aborted || current !== generation.current) return;
     setEvents((previous) => (cursor ? [...(previous ?? []), ...(body.events ?? [])] : body.events ?? []));
     setNextCursor(body.nextCursor || undefined);
@@ -70,6 +71,9 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
       .catch((cause) => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
     return () => controller.abort();
   }, [load]);
+
+  const reload = () => load().catch((cause) => setError(errorMessage(cause)));
+  useRefreshOnReturn(active, reload);
 
   async function loadMore() {
     if (!nextCursor) return;
@@ -105,25 +109,25 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
       </div>
 
       {error ? (
-        <LoadError title="Could not load audit log" message={error} onRetry={() => void load().catch((cause) => setError(errorMessage(cause)))} />
+        <LoadError title="Could not load audit log" message={error} onRetry={() => void reload()} />
       ) : events === undefined ? (
         <TableSkeleton label="Loading audit log" />
       ) : events.length === 0 ? (
         <Empty className="border">
           <EmptyHeader>
-            <EmptyTitle>{filtered ? "No matching events" : "No audit events"}</EmptyTitle>
+            <EmptyMedia variant="icon"><ListMagnifyingGlassIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{filtered ? "No matching events" : "No audit events"}</EmptyTitle>
           </EmptyHeader>
         </Empty>
       ) : (
         <>
-          <div className="min-w-0 overflow-x-auto border">
+          <div className="min-w-0 overflow-x-auto rounded-lg border">
             <Table className="table-fixed" aria-label="Connector audit log">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-full min-w-0">Request</TableHead>
                   {!fixedSlug && <TableHead className="hidden w-36 @xl:table-cell">Connector</TableHead>}
                   <TableHead className="hidden w-40 @4xl:table-cell">Task</TableHead>
-                  <TableHead className="w-20">Decision</TableHead>
+                  <TableHead className="w-24">Decision</TableHead>
                   <TableHead className="hidden w-16 @lg:table-cell">Status</TableHead>
                   <TableHead className="hidden w-24 @lg:table-cell">Time</TableHead>
                 </TableRow>
@@ -143,8 +147,8 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
                           <RelativeTime className="shrink-0 whitespace-nowrap @lg:hidden" value={event.createdAt} />
                           {hasRun && (
                             <span className="flex w-full min-w-0 gap-3 @xl:w-auto">
-                              {event.taskId && <Link className="min-w-0 truncate font-mono hover:underline" title={event.taskId} href={`/tasks/${encodeURIComponent(event.taskId)}`}>{event.taskId}</Link>}
-                              {event.executionId && <Link className="min-w-0 truncate font-mono hover:underline" title={event.executionId} href={`/executions/${encodeURIComponent(event.executionId)}`}>{event.executionId}</Link>}
+                              {event.taskId && <Link prefetch={false} className="min-w-0 truncate font-mono hover:underline" title={event.taskId} href={`/tasks/${encodeURIComponent(event.taskId)}`}>{event.taskId}</Link>}
+                              {event.executionId && <Link prefetch={false} className="min-w-0 truncate font-mono hover:underline" title={event.executionId} href={`/executions/${encodeURIComponent(event.executionId)}`}>{event.executionId}</Link>}
                             </span>
                           )}
                         </span>
@@ -155,8 +159,8 @@ export function ConnectorAudit({ connectors = [], fixedSlug }: { connectors?: Co
                         </TableCell>
                       )}
                       <TableCell className="hidden font-mono text-xs text-muted-foreground @4xl:table-cell">
-                        {event.taskId && <Link className="block truncate hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`} title={event.taskId}>{event.taskId}</Link>}
-                        {event.executionId && <Link className="block truncate hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`} title={event.executionId}>{event.executionId}</Link>}
+                        {event.taskId && <Link prefetch={false} className="block truncate hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`} title={event.taskId}>{event.taskId}</Link>}
+                        {event.executionId && <Link prefetch={false} className="block truncate hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`} title={event.executionId}>{event.executionId}</Link>}
                         {!event.taskId && !event.executionId && "-"}
                       </TableCell>
                       <TableCell><DecisionBadge decision={event.decision} /></TableCell>

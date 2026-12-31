@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Fragment } from "react";
+import { adminResourceTabs, adminSettingsTabs, readQueryValue } from "@/lib/query-state";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 
 const labels: Record<string, string> = {
@@ -27,6 +28,7 @@ const labels: Record<string, string> = {
   tasks: "Tasks",
   schedules: "Schedules",
   quotas: "Tenant quotas",
+  instructions: "Instructions",
   terminal: "Terminal",
   tokens: "Tokens & sessions",
   users: "Users",
@@ -40,10 +42,10 @@ export function RouteBreadcrumb() {
   const segments = pathname.split("/").filter(Boolean);
   if (!segments.length) segments.push("overview");
   if (pathname === "/admin/resources") {
-    segments.push(tab === "agents" || tab === "tasks" ? tab : "sandboxes");
+    segments.push(readQueryValue(tab, adminResourceTabs, "sandboxes"));
   }
   if (pathname === "/admin/settings") {
-    segments.push(tab === "users" ? "users" : tab === "quotas" ? "quotas" : "platform");
+    segments.push(readQueryValue(tab, adminSettingsTabs, "platform"));
   }
   if (pathname === "/schedules/new") {
     segments[segments.length - 1] = "Create schedule";

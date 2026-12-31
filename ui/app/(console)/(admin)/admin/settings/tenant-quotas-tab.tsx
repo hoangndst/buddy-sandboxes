@@ -246,7 +246,7 @@ export function TenantQuotasTab({
       </div>
 
       {policy === undefined ? (
-        <Skeleton className="h-64 w-full" aria-label="Loading tenant quota" />
+        <Skeleton className="h-64 rounded-lg w-full" aria-label="Loading tenant quota" />
       ) : status === "missing" ? (
         <Empty className="border">
           <EmptyHeader>
@@ -274,7 +274,7 @@ export function TenantQuotasTab({
                 <CardTitle>Usage against hard limits</CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="min-w-0 overflow-x-auto border">
+                <div className="min-w-0 overflow-x-auto rounded-lg border">
                   <Table>
                     <TableHeader>
                       <TableRow>

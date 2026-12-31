@@ -19,6 +19,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { gatewayClientFetch } from "@/lib/gateway-client";
+import { parseGatewayErrorText } from "@/lib/gateway-error";
 import {
   draftFromPolicy,
   draftsEqual,
@@ -74,7 +75,7 @@ export function DefaultTenantPolicyCard({
             onSaved(data.defaultTenantPolicy ?? null);
           }
         }
-        throw new Error(text.trim() || `Could not save default policy (${response.status})`);
+        throw new Error(parseGatewayErrorText(text, response.status, response.headers.get("content-type")));
       }
       const updated = JSON.parse(text) as { defaultTenantPolicy?: TenantPolicy | null };
       onSaved(updated.defaultTenantPolicy ?? policyFromDraft(draft));

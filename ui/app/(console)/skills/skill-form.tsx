@@ -3,10 +3,10 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MarkdownContent } from "@/components/markdown-content";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { SectionLegend } from "@/components/section-legend";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -16,19 +16,10 @@ import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { OptionSelect } from "@/components/connector-controls";
 import { SlashWrap } from "@/components/slash-wrap";
-import { connectorGet } from "@/lib/connector-client";
+import { apiGet } from "@/lib/api-client";
 import { connectorOptionLabel, type Connector } from "@/lib/connector-types";
 import { ImportSkillButton, skillRequest } from "./skill-client";
 import { blankSkill, formatBytes, skillContentLimit, skillImportStorageKey, skillNamePattern, skillPath, skillStats, type Skill, type SkillDraft } from "./skill-types";
-
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
-      {title}
-    </FieldLegend>
-  );
-}
 
 export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skill; initial?: SkillDraft; fromImport?: boolean }) {
   const router = useRouter();
@@ -57,7 +48,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
 
   useEffect(() => {
     const controller = new AbortController();
-    void connectorGet<{ connectors: Connector[] | null }>("connectors", controller.signal)
+    void apiGet<{ connectors: Connector[] | null }>("connectors", controller.signal)
       .then((body) => { if (!controller.signal.aborted) setConnectors(body.connectors ?? []); })
       .catch(() => undefined);
     return () => controller.abort();
@@ -152,7 +143,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
                 onChange={(next) => setDraft({ ...draft, connectorSlug: next === "__none__" ? "" : next })}
               />
             </Field>
-            <Field orientation="horizontal" className="h-8 sm:self-end">
+            <Field orientation="horizontal" className="h-(--control-height) sm:self-end">
               <Switch id="skill-default" checked={draft.defaultForNamespace} disabled={busy} onCheckedChange={(defaultForNamespace) => setDraft({ ...draft, defaultForNamespace })} />
               <FieldLabel htmlFor="skill-default">Namespace default</FieldLabel>
             </Field>
@@ -204,7 +195,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
         </FieldSet>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>
@@ -235,7 +226,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
         </Card>
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
-        <div className="flex gap-2">
+        <div className="flex gap-2 *:h-(--control-height-lg)">
           <Button type="submit" className="flex-1" disabled={busy || tooLarge || !draft.name.trim()}>
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Saving…" : skill ? "Save changes" : "Create skill"}

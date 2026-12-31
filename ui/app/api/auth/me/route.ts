@@ -1,3 +1,4 @@
+import { parseGatewayErrorText } from "@/lib/gateway-error";
 import { buddyApiUrl, getSession } from "@/lib/session";
 import { hasSameOrigin } from "@/lib/request-origin";
 
@@ -20,8 +21,8 @@ export async function DELETE(request: Request) {
     return Response.json({ error: "Buddy API is unavailable" }, { status: 502 });
   }
   if (!response.ok) {
-    const message = await response.text();
-    return new Response(message || "Could not delete account", { status: response.status, headers: { "content-type": response.headers.get("content-type") ?? "text/plain", "cache-control": "no-store" } });
+    const message = parseGatewayErrorText(await response.text(), response.status, response.headers.get("content-type"));
+    return Response.json({ error: message || "Could not delete account" }, { status: response.status, headers: { "cache-control": "no-store" } });
   }
   session.destroy();
   return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });

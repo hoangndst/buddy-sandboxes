@@ -4,7 +4,6 @@ import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { StatusBadge } from "@/components/status-badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Separator } from "@/components/ui/separator";
 import { gatewayGet } from "@/lib/gateway";
 import type { Skill } from "../skill-types";
 import { SkillContentView, SkillDetailsCard, SkillHeaderActions } from "./skill-detail";
@@ -39,15 +38,14 @@ export default async function SkillDetailPage({ params }: { params: Promise<{ na
             <div>
               <StatusBadge status={skill.enabled ? "enabled" : "disabled"} label={skill.enabled ? "Enabled" : "Disabled"} />
             </div>
-            <h1 className="wrap-anywhere font-mono text-3xl font-medium tracking-tight">{skill.name}</h1>
+            <h1 className="wrap-anywhere font-mono text-2xl font-medium tracking-tight">{skill.name}</h1>
             {skill.description && <p className="text-sm text-muted-foreground">{skill.description}</p>}
           </div>
           <SkillHeaderActions skill={skill} />
         </header>
-        <Separator />
         <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
           <SkillContentView skill={skill} />
-          <aside className="min-w-0 xl:sticky xl:top-4" aria-label="Skill details">
+          <aside className="min-w-0 xl:sticky xl:top-18" aria-label="Skill details">
             <SkillDetailsCard skill={skill} />
           </aside>
         </div>
