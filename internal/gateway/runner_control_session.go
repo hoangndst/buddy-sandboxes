@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -40,22 +41,7 @@ type runnerControlEndpoint struct {
 type runnerControlCache struct {
 	mu      sync.RWMutex
 	entries map[string]runnerControlEndpoint
-	locks   map[string]*sync.Mutex
-}
-
-func (c *runnerControlCache) lockKey(key string) func() {
-	c.mu.Lock()
-	if c.locks == nil {
-		c.locks = make(map[string]*sync.Mutex)
-	}
-	km, ok := c.locks[key]
-	if !ok {
-		km = &sync.Mutex{}
-		c.locks[key] = km
-	}
-	c.mu.Unlock()
-	km.Lock()
-	return km.Unlock
+	flight  singleflight.Group
 }
 
 func (c *runnerControlCache) get(key, podUID string) (runnerControlEndpoint, bool) {
@@ -159,37 +145,44 @@ func (d *TaskDispatcher) ensureRunnerControl(ctx context.Context, runner RunnerI
 		return ep, true
 	}
 
-	unlock := d.controlCache.lockKey(key)
-	defer unlock()
-	if ep, ok := d.controlCache.get(key, podUID); ok {
-		return ep, true
-	}
+	v, err, _ := d.controlCache.flight.Do(key+"/"+podUID, func() (any, error) {
+		if ep, ok := d.controlCache.get(key, podUID); ok {
+			return ep, nil
+		}
+		rawToken := make([]byte, 32)
+		if _, randErr := rand.Read(rawToken); randErr != nil {
+			return runnerControlEndpoint{}, randErr
+		}
+		token := hex.EncodeToString(rawToken)
+		baseURL := "http://" + net.JoinHostPort(strings.TrimSpace(pod.Status.PodIP), strconv.Itoa(DefaultRunnerControlPort))
 
-	rawToken := make([]byte, 32)
-	if _, err := rand.Read(rawToken); err != nil {
+		bootCtx, bootCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer bootCancel()
+		code, bootErr := d.executor.StreamExec(
+			bootCtx,
+			ns,
+			podName,
+			[]string{buddyRunnerBinary, "control-token"},
+			false,
+			strings.NewReader(token+"\n"),
+			io.Discard,
+			io.Discard,
+			nil,
+		)
+		if bootErr != nil || code != 0 {
+			if bootErr == nil {
+				bootErr = errors.New("control-token exited non-zero")
+			}
+			return runnerControlEndpoint{}, bootErr
+		}
+
+		ep := runnerControlEndpoint{baseURL: baseURL, token: token, podUID: podUID}
+		d.controlCache.set(key, ep)
+		return ep, nil
+	})
+	if err != nil {
 		return runnerControlEndpoint{}, false
 	}
-	token := hex.EncodeToString(rawToken)
-	baseURL := "http://" + net.JoinHostPort(strings.TrimSpace(pod.Status.PodIP), strconv.Itoa(DefaultRunnerControlPort))
-
-	bootCtx, bootCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer bootCancel()
-	code, bootErr := d.executor.StreamExec(
-		bootCtx,
-		ns,
-		podName,
-		[]string{buddyRunnerBinary, "control-token"},
-		false,
-		strings.NewReader(token+"\n"),
-		io.Discard,
-		io.Discard,
-		nil,
-	)
-	if bootErr != nil || code != 0 {
-		return runnerControlEndpoint{}, false
-	}
-
-	ep := runnerControlEndpoint{baseURL: baseURL, token: token, podUID: podUID}
-	d.controlCache.set(key, ep)
-	return ep, true
+	ep, ok := v.(runnerControlEndpoint)
+	return ep, ok
 }
