@@ -122,6 +122,16 @@ func (c *RunnerControlClient) Stop(ctx context.Context, baseURL, token, sessionI
 	return c.doJSON(ctx, baseURL, token, "/v1/stop", map[string]string{"sessionId": sessionID}, nil)
 }
 
+// WriteStdin writes bytes to an active interactive exec session's stdin pipe via POST /v1/stdin.
+func (c *RunnerControlClient) WriteStdin(ctx context.Context, baseURL, token, execID string, data []byte, closeStdin bool) error {
+	payload := map[string]any{
+		"execId": execID,
+		"data":   data,
+		"close":  closeStdin,
+	}
+	return c.doJSON(ctx, baseURL, token, "/v1/stdin", payload, nil)
+}
+
 // ExecStream executes a command via POST /v1/exec and streams NDJSON stdout/stderr frames until exit.
 func (c *RunnerControlClient) ExecStream(
 	ctx context.Context,
@@ -131,11 +141,39 @@ func (c *RunnerControlClient) ExecStream(
 	stdin []byte,
 	stdout, stderr io.Writer,
 ) (int, error) {
-	raw, err := json.Marshal(map[string]any{
+	return c.execStreamRequest(ctx, baseURL, token, map[string]any{
 		"command": command,
 		"workDir": workDir,
 		"stdin":   stdin,
-	})
+	}, "", nil, stdout, stderr)
+}
+
+// ExecStreamWithStdin executes an interactive command via POST /v1/exec and forwards stdinR chunks via POST /v1/stdin.
+func (c *RunnerControlClient) ExecStreamWithStdin(
+	ctx context.Context,
+	baseURL, token, execID string,
+	command []string,
+	workDir string,
+	stdinR io.Reader,
+	stdout, stderr io.Writer,
+) (int, error) {
+	return c.execStreamRequest(ctx, baseURL, token, map[string]any{
+		"command":     command,
+		"workDir":     workDir,
+		"execId":      execID,
+		"interactive": stdinR != nil && execID != "",
+	}, execID, stdinR, stdout, stderr)
+}
+
+func (c *RunnerControlClient) execStreamRequest(
+	ctx context.Context,
+	baseURL, token string,
+	body map[string]any,
+	execID string,
+	stdinR io.Reader,
+	stdout, stderr io.Writer,
+) (int, error) {
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return 1, fmt.Errorf("%w: marshal exec request: %w", errRunnerExecNotStarted, err)
 	}
@@ -157,6 +195,12 @@ func (c *RunnerControlClient) ExecStream(
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return 1, fmt.Errorf("%w: runner control /v1/exec returned HTTP %d: %s",
 			errRunnerExecNotStarted, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	forwardCtx, cancelForward := context.WithCancel(ctx)
+	defer cancelForward()
+	if stdinR != nil && execID != "" {
+		go c.forwardStdin(forwardCtx, baseURL, token, execID, stdinR)
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -186,4 +230,24 @@ func (c *RunnerControlClient) ExecStream(
 		return 1, err
 	}
 	return 1, errors.New("runner control stream closed before exit event")
+}
+
+func (c *RunnerControlClient) forwardStdin(ctx context.Context, baseURL, token, execID string, src io.Reader) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			if err := c.WriteStdin(ctx, baseURL, token, execID, chunk, false); err != nil {
+				return
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) && ctx.Err() == nil {
+				_ = c.WriteStdin(ctx, baseURL, token, execID, nil, true)
+			}
+			return
+		}
+	}
 }

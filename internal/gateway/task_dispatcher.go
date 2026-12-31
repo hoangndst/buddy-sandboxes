@@ -2685,7 +2685,7 @@ func (d *TaskDispatcher) streamHarnessExec(
 		waitMu.Unlock()
 	}
 
-	code, err := d.executor.StreamExec(streamCtx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
+	code, err := d.streamHarnessWithInput(streamCtx, runner, execID, cmd, stdinR, stdout, stderr)
 	waitMu.Lock()
 	reqID := waitingReqID
 	isDetached := detached

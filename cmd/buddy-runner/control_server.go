@@ -83,9 +83,90 @@ type controlSnapshotRequest struct {
 }
 
 type controlExecRequest struct {
-	Command []string `json:"command"`
-	Stdin   []byte   `json:"stdin,omitempty"`
-	WorkDir string   `json:"workDir,omitempty"`
+	Command     []string `json:"command"`
+	Stdin       []byte   `json:"stdin,omitempty"`
+	WorkDir     string   `json:"workDir,omitempty"`
+	ExecID      string   `json:"execId,omitempty"`
+	Interactive bool     `json:"interactive,omitempty"`
+}
+
+type controlStdinRequest struct {
+	ExecID string `json:"execId"`
+	Data   []byte `json:"data,omitempty"`
+	Close  bool   `json:"close,omitempty"`
+}
+
+var (
+	errExecStdinNotFound = errors.New("exec stdin not found")
+	errExecStdinExists   = errors.New("exec id already active")
+	errExecStdinClosed   = errors.New("exec stdin closed")
+)
+
+type execStdinPipe struct {
+	mu     sync.Mutex
+	w      io.WriteCloser
+	closed bool
+}
+
+type execStdinRegistry struct {
+	mu    sync.Mutex
+	pipes map[string]*execStdinPipe
+}
+
+func newExecStdinRegistry() *execStdinRegistry {
+	return &execStdinRegistry{pipes: make(map[string]*execStdinPipe)}
+}
+
+func (r *execStdinRegistry) register(execID string, w io.WriteCloser) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.pipes[execID]; exists {
+		return errExecStdinExists
+	}
+	r.pipes[execID] = &execStdinPipe{w: w}
+	return nil
+}
+
+func (r *execStdinRegistry) write(execID string, data []byte, closeAfter bool) error {
+	r.mu.Lock()
+	p, ok := r.pipes[execID]
+	r.mu.Unlock()
+	if !ok {
+		return errExecStdinNotFound
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errExecStdinClosed
+	}
+	if len(data) > 0 {
+		if _, err := p.w.Write(data); err != nil {
+			return err
+		}
+	}
+	if closeAfter {
+		p.closed = true
+		return p.w.Close()
+	}
+	return nil
+}
+
+func (r *execStdinRegistry) unregister(execID string) {
+	r.mu.Lock()
+	p, ok := r.pipes[execID]
+	if ok {
+		delete(r.pipes, execID)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		_ = p.w.Close()
+	}
 }
 
 type controlExecEvent struct {
@@ -100,13 +181,15 @@ type controlStopRequest struct {
 }
 
 func newControlHandler(store *controlTokenStore) http.Handler {
+	stdinReg := newExecStdinRegistry()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeControlJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/files", requireControlAuth(store, handleControlFiles))
 	mux.HandleFunc("POST /v1/finish-snapshot", requireControlAuth(store, handleControlFinishSnapshot))
-	mux.HandleFunc("POST /v1/exec", requireControlAuth(store, handleControlExec))
+	mux.HandleFunc("POST /v1/exec", requireControlAuth(store, makeHandleControlExec(stdinReg)))
+	mux.HandleFunc("POST /v1/stdin", requireControlAuth(store, makeHandleControlStdin(stdinReg)))
 	mux.HandleFunc("POST /v1/stop", requireControlAuth(store, handleControlStop))
 	return mux
 }
@@ -183,7 +266,41 @@ func sanitizedChildEnv() []string {
 	return out
 }
 
-func handleControlExec(w http.ResponseWriter, r *http.Request) {
+func makeHandleControlStdin(stdinReg *execStdinRegistry) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxControlBodySz)
+		var req controlStdinRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeControlJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		execID := strings.TrimSpace(req.ExecID)
+		if execID == "" {
+			writeControlJSON(w, http.StatusBadRequest, map[string]string{"error": "execId is required"})
+			return
+		}
+		if err := stdinReg.write(execID, req.Data, req.Close); err != nil {
+			switch {
+			case errors.Is(err, errExecStdinNotFound):
+				writeControlJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			case errors.Is(err, errExecStdinClosed):
+				writeControlJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			default:
+				writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			}
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"written": len(req.Data), "closed": req.Close})
+	}
+}
+
+func makeHandleControlExec(stdinReg *execStdinRegistry) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handleControlExec(w, r, stdinReg)
+	}
+}
+
+func handleControlExec(w http.ResponseWriter, r *http.Request, stdinReg *execStdinRegistry) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodySz)
 	var req controlExecRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -208,7 +325,27 @@ func handleControlExec(w http.ResponseWriter, r *http.Request) {
 		}
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	if len(req.Stdin) > 0 {
+
+	execID := strings.TrimSpace(req.ExecID)
+	if req.Interactive && execID != "" {
+		stdinPipe, err := cmd.StdinPipe()
+		if err != nil {
+			writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := stdinReg.register(execID, stdinPipe); err != nil {
+			_ = stdinPipe.Close()
+			writeControlJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		defer stdinReg.unregister(execID)
+		if len(req.Stdin) > 0 {
+			if err := stdinReg.write(execID, req.Stdin, false); err != nil {
+				writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+	} else if len(req.Stdin) > 0 {
 		cmd.Stdin = strings.NewReader(string(req.Stdin))
 	}
 
@@ -230,6 +367,9 @@ func handleControlExec(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
 
 	var writeMu sync.Mutex
 	emit := func(ev controlExecEvent) {

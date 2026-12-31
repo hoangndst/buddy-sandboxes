@@ -118,6 +118,24 @@ func (d *TaskDispatcher) streamHarnessNoInput(
 	return d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
 }
 
+func (d *TaskDispatcher) streamHarnessWithInput(
+	ctx context.Context,
+	runner RunnerInstance,
+	execID string,
+	cmd []string,
+	stdinR io.Reader,
+	stdout, stderr io.Writer,
+) (int, error) {
+	if ep, ok := d.ensureRunnerControl(ctx, runner); ok {
+		code, err := d.getRunnerControlClient().ExecStreamWithStdin(ctx, ep.baseURL, ep.token, execID, cmd, "", stdinR, stdout, stderr)
+		if err == nil || ctx.Err() != nil || !errors.Is(err, errRunnerExecNotStarted) {
+			return code, err
+		}
+		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+	}
+	return d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
+}
+
 func (d *TaskDispatcher) ensureRunnerControl(ctx context.Context, runner RunnerInstance) (runnerControlEndpoint, bool) {
 	if d.client == nil || d.executor == nil || runner == nil {
 		return runnerControlEndpoint{}, false

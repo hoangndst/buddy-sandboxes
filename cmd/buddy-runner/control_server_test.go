@@ -175,3 +175,75 @@ func TestControlTokenSocketEndToEnd(t *testing.T) {
 		t.Fatalf("expected token store to match bootstrapped token")
 	}
 }
+
+func TestControlExecInteractiveStdin(t *testing.T) {
+	const token = "test-control-token"
+	srv := httptest.NewServer(newControlHandler(newControlTokenStore(token)))
+	t.Cleanup(srv.Close)
+
+	execBody, _ := json.Marshal(controlExecRequest{
+		Command:     []string{"cat"},
+		ExecID:      "exec-interactive-1",
+		Interactive: true,
+	})
+	execReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/exec", bytes.NewReader(execBody))
+	execReq.Header.Set(controlTokenHdr, token)
+	execResp, err := http.DefaultClient.Do(execReq)
+	if err != nil {
+		t.Fatalf("POST /v1/exec: %v", err)
+	}
+	defer func() { _ = execResp.Body.Close() }()
+	if execResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /v1/exec, got %d", execResp.StatusCode)
+	}
+
+	sendStdin := func(data string, closeAfter bool) int {
+		t.Helper()
+		b, _ := json.Marshal(controlStdinRequest{
+			ExecID: "exec-interactive-1",
+			Data:   []byte(data),
+			Close:  closeAfter,
+		})
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/stdin", bytes.NewReader(b))
+		req.Header.Set(controlTokenHdr, token)
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatalf("POST /v1/stdin: %v", doErr)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := sendStdin("hello ", false); code != http.StatusOK {
+		t.Fatalf("expected 200 for first stdin chunk, got %d", code)
+	}
+	if code := sendStdin("world", true); code != http.StatusOK {
+		t.Fatalf("expected 200 for closing stdin chunk, got %d", code)
+	}
+
+	var stdout strings.Builder
+	gotExit := false
+	scanner := bufio.NewScanner(execResp.Body)
+	for scanner.Scan() {
+		var ev controlExecEvent
+		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
+			t.Fatalf("decode event: %v", err)
+		}
+		switch ev.Type {
+		case "stdout":
+			_, _ = stdout.Write(ev.Data)
+		case "exit":
+			gotExit = true
+			if ev.Code != 0 {
+				t.Fatalf("expected exit 0, got %d (%s)", ev.Code, ev.Err)
+			}
+		}
+	}
+	if !gotExit || stdout.String() != "hello world" {
+		t.Fatalf("unexpected interactive output: exit=%v stdout=%q", gotExit, stdout.String())
+	}
+
+	if code := sendStdin("late", false); code != http.StatusNotFound && code != http.StatusConflict {
+		t.Fatalf("expected 404 or 409 after exec finished, got %d", code)
+	}
+}
