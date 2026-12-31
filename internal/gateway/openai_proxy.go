@@ -384,15 +384,20 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstreamReq = upstreamReq.WithContext(llmCtx)
 	response, err := p.client.Do(upstreamReq)
 	defer func() {
+		llmDur := time.Since(llmStart)
 		if finalUsage.Known {
 			llmSpan.SetAttributes(
 				attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
 				attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
 				attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
 			)
+			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "input", finalUsage.InputTokens)
+			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "output", finalUsage.OutputTokens)
+			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "cache_read", finalUsage.CacheReadTokens)
 		}
 		llmSpan.End()
-		telemetry.RecordGenAIOperation("openai", reqInfo.model, strings.Contains(accept, providerEventStream), time.Since(llmStart))
+		telemetry.RecordGenAIOperation("openai", reqInfo.model, strings.Contains(accept, providerEventStream), llmDur)
+		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
 	}()
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)

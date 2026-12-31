@@ -223,7 +223,9 @@ func (b *Broker) handleHTTPConnector(w http.ResponseWriter, r *http.Request) {
 			toolErr = errors.New(event.Reason)
 		}
 		toolSpan.End()
-		telemetry.RecordToolExecution("connector", slug, time.Since(start), toolErr)
+		toolDur := time.Since(start)
+		telemetry.RecordToolExecution("connector", slug, toolDur, toolErr)
+		telemetry.RecordExecutionToolDuration(capRow.ExecutionID, toolDur)
 	}()
 
 	conn, upstreamURL, ok := b.authorizeAndResolve(r, w, capRow, &event, start)

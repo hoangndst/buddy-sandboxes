@@ -60,9 +60,11 @@ func parseSlogLevel(raw string) slog.Level {
 }
 
 // LogHandler wraps an slog.Handler to inject valid trace_id/span_id fields from
-// context and redact known sensitive attribute keys.
+// context at the top level and redact known sensitive attribute keys.
 type LogHandler struct {
-	next slog.Handler
+	next       slog.Handler
+	groups     []string
+	groupAttrs []slog.Attr
 }
 
 // NewLogHandler wraps next with trace correlation and sensitive key redaction.
@@ -84,10 +86,19 @@ func (h *LogHandler) Handle(ctx context.Context, record slog.Record) error {
 			slog.String("span_id", sc.SpanID().String()),
 		)
 	}
+	var attrs []slog.Attr
+	if len(h.groupAttrs) > 0 {
+		attrs = append(attrs, h.groupAttrs...)
+	}
 	record.Attrs(func(a slog.Attr) bool {
-		cleaned.AddAttrs(redactAttr(a))
+		attrs = append(attrs, redactAttr(a))
 		return true
 	})
+	if len(h.groups) > 0 && len(attrs) > 0 {
+		cleaned.AddAttrs(nestGroups(h.groups, attrs))
+	} else {
+		cleaned.AddAttrs(attrs...)
+	}
 	return h.next.Handle(ctx, cleaned)
 }
 
@@ -97,12 +108,36 @@ func (h *LogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	for i, a := range attrs {
 		redacted[i] = redactAttr(a)
 	}
+	if len(h.groups) > 0 {
+		merged := make([]slog.Attr, 0, len(h.groupAttrs)+len(redacted))
+		merged = append(merged, h.groupAttrs...)
+		merged = append(merged, redacted...)
+		return &LogHandler{next: h.next, groups: h.groups, groupAttrs: merged}
+	}
 	return &LogHandler{next: h.next.WithAttrs(redacted)}
 }
 
 // WithGroup implements slog.Handler.
 func (h *LogHandler) WithGroup(name string) slog.Handler {
-	return &LogHandler{next: h.next.WithGroup(name)}
+	if name == "" {
+		return h
+	}
+	nextGroups := make([]string, len(h.groups)+1)
+	copy(nextGroups, h.groups)
+	nextGroups[len(h.groups)] = name
+	return &LogHandler{next: h.next, groups: nextGroups, groupAttrs: h.groupAttrs}
+}
+
+func nestGroups(groups []string, attrs []slog.Attr) slog.Attr {
+	vals := make([]any, len(attrs))
+	for i, a := range attrs {
+		vals[i] = a
+	}
+	nested := slog.Group(groups[len(groups)-1], vals...)
+	for i := len(groups) - 2; i >= 0; i-- {
+		nested = slog.Group(groups[i], nested)
+	}
+	return nested
 }
 
 func redactAttr(a slog.Attr) slog.Attr {

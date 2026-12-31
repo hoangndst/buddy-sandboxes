@@ -2342,6 +2342,7 @@ func (d *TaskDispatcher) populateConnectorsDigest(ctx context.Context, task *sto
 }
 
 func startTaskExecuteSpan(ctx context.Context, task *store.Task, exec *store.Execution, agentID string) (context.Context, func(*store.ExecutionResult, *int64)) {
+	start := time.Now()
 	var queueToStartMS *int64
 	if !exec.CreatedAt.IsZero() {
 		qms := time.Since(exec.CreatedAt).Milliseconds()
@@ -2368,6 +2369,11 @@ func startTaskExecuteSpan(ctx context.Context, task *store.Task, exec *store.Exe
 		if sandboxAcquireMS != nil {
 			result.SandboxAcquireMS = sandboxAcquireMS
 		}
+		if llmMS, toolMS := telemetry.DrainExecutionTimings(exec.ID); llmMS != nil || toolMS != nil {
+			result.LLMTotalMS = llmMS
+			result.ToolTotalMS = toolMS
+		}
+		telemetry.RecordGenAIInvokeDuration(result.Status, time.Since(start))
 		execSpan.End()
 	}
 }
@@ -2544,6 +2550,8 @@ func (d *TaskDispatcher) executeHarnessWithResume(ctx context.Context, task *sto
 	}
 
 	var finalSuccess bool
+	telemetry.BindSandboxExecution(runner.Namespace(), runner.SandboxName(), exec.ID)
+	defer telemetry.UnbindSandboxExecution(runner.Namespace(), runner.SandboxName(), exec.ID)
 	defer d.activity.BeginTurn(runner.Namespace(), runner.SandboxName())()
 	defer func() {
 		forceDelete := finalSuccess || errors.Is(context.Cause(ctx), errBudgetExceeded)

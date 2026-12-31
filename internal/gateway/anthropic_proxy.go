@@ -248,15 +248,20 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstream = upstream.WithContext(context.WithValue(llmCtx, egressProxyTokenContextKey{}, proxyToken))
 	response, err := p.client.Do(upstream)
 	defer func() {
+		llmDur := time.Since(llmStart)
 		if finalUsage.Known {
 			llmSpan.SetAttributes(
 				attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
 				attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
 				attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
 			)
+			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "input", finalUsage.InputTokens)
+			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "output", finalUsage.OutputTokens)
+			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "cache_read", finalUsage.CacheReadTokens)
 		}
 		llmSpan.End()
-		telemetry.RecordGenAIOperation("anthropic", input.Model, strings.Contains(r.Header.Get("Accept"), providerEventStream), time.Since(llmStart))
+		telemetry.RecordGenAIOperation("anthropic", input.Model, strings.Contains(r.Header.Get("Accept"), providerEventStream), llmDur)
+		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
 	}()
 	if err != nil {
 		http.Error(w, "Provider request failed", http.StatusBadGateway)

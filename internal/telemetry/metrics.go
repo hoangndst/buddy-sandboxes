@@ -11,6 +11,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
+const labelUnknown = "unknown"
+
 var defaultMetrics atomic.Pointer[Metrics]
 
 // Metrics bundles low-cardinality Prometheus collectors registered into an
@@ -27,6 +29,8 @@ type Metrics struct {
 	RunnerControlRequestsTotal   *prometheus.CounterVec
 	RunnerControlDurationSeconds *prometheus.HistogramVec
 	GenAIOperationDuration       *prometheus.HistogramVec
+	GenAITokenUsage              *prometheus.CounterVec
+	GenAIInvokeDuration          *prometheus.HistogramVec
 	GenAIToolDuration            *prometheus.HistogramVec
 	EgressRequestsTotal          *prometheus.CounterVec
 }
@@ -80,6 +84,15 @@ func NewMetrics() *Metrics {
 			Help:    "GenAI upstream request duration in seconds by provider, model, and stream mode.",
 			Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120},
 		}, []string{"provider", "model", "stream"}),
+		GenAITokenUsage: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gen_ai_client_token_usage_total",
+			Help: "Total GenAI tokens consumed by provider, model, and token type (input, output, cache_read).",
+		}, []string{"provider", "model", "token_type"}),
+		GenAIInvokeDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "gen_ai_invoke_agent_duration_seconds",
+			Help:    "End-to-end agent execution duration in seconds by outcome.",
+			Buckets: []float64{.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600, 1200},
+		}, []string{"result"}),
 		GenAIToolDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "gen_ai_execute_tool_duration_seconds",
 			Help:    "Tool execution duration in seconds by source, tool name, and result.",
@@ -100,6 +113,8 @@ func NewMetrics() *Metrics {
 		m.RunnerControlRequestsTotal,
 		m.RunnerControlDurationSeconds,
 		m.GenAIOperationDuration,
+		m.GenAITokenUsage,
+		m.GenAIInvokeDuration,
 		m.GenAIToolDuration,
 		m.EgressRequestsTotal,
 	)
@@ -173,7 +188,7 @@ func RecordReaperAction(action, result string) {
 func RecordSandboxTermination(reason string, exitCode int32) {
 	if m := defaultMetrics.Load(); m != nil {
 		if reason == "" {
-			reason = "unknown"
+			reason = labelUnknown
 		}
 		m.SandboxTerminationsTotal.WithLabelValues(reason, strconv.Itoa(int(exitCode))).Inc()
 	}
@@ -195,7 +210,7 @@ func RecordRunnerControl(endpoint string, d time.Duration, err error) {
 func RecordSandboxAcquire(mode string, d time.Duration) {
 	if m := defaultMetrics.Load(); m != nil {
 		if mode == "" {
-			mode = "unknown"
+			mode = labelUnknown
 		}
 		m.SandboxAcquireDuration.WithLabelValues(mode).Observe(d.Seconds())
 	}
@@ -212,6 +227,38 @@ func RecordGenAIOperation(provider, model string, stream bool, d time.Duration) 
 	}
 }
 
+// RecordGenAITokenUsage adds consumed token counts for a provider, model, and token type.
+func RecordGenAITokenUsage(provider, model, tokenType string, count int64) {
+	if count <= 0 {
+		return
+	}
+	if m := defaultMetrics.Load(); m != nil {
+		m.GenAITokenUsage.WithLabelValues(provider, model, tokenType).Add(float64(count))
+	}
+}
+
+// RecordGenAIInvokeDuration observes end-to-end agent execution duration.
+func RecordGenAIInvokeDuration(result string, d time.Duration) {
+	if result == "" {
+		result = labelUnknown
+	}
+	if m := defaultMetrics.Load(); m != nil {
+		m.GenAIInvokeDuration.WithLabelValues(result).Observe(d.Seconds())
+	}
+}
+
+func normalizeToolLabel(source, tool string) string {
+	// External connectors can have user-defined slugs and arbitrary tool names.
+	// Bucket them to keep Prometheus metric cardinality bounded.
+	if source != "platform_mcp" {
+		return "external"
+	}
+	if tool == "" {
+		return labelUnknown
+	}
+	return tool
+}
+
 // RecordToolExecution observes tool execution duration by source and outcome.
 func RecordToolExecution(source, tool string, d time.Duration, err error) {
 	if m := defaultMetrics.Load(); m != nil {
@@ -219,7 +266,7 @@ func RecordToolExecution(source, tool string, d time.Duration, err error) {
 		if err != nil {
 			result = levelError
 		}
-		m.GenAIToolDuration.WithLabelValues(source, tool, result).Observe(d.Seconds())
+		m.GenAIToolDuration.WithLabelValues(source, normalizeToolLabel(source, tool), result).Observe(d.Seconds())
 	}
 }
 

@@ -603,7 +603,9 @@ func (h *PlatformMCPHandler) handleToolCall(
 		toolErr = errors.New(msg)
 	}
 	toolSpan.End()
-	telemetry.RecordToolExecution("platform_mcp", toolName, time.Since(start), toolErr)
+	toolDur := time.Since(start)
+	telemetry.RecordToolExecution("platform_mcp", toolName, toolDur, toolErr)
+	telemetry.RecordExecutionToolDuration(capRow.ExecutionID, toolDur)
 
 	// Single guaranteed audit write using a detached context so cancellations do not drop audit events.
 	auditCtx, cancel := context.WithTimeout(outerRequestContext(ctx), platformMCPRequestTimeout)
