@@ -96,16 +96,16 @@ func (c *runnerControlCache) set(key string, ep runnerControlEndpoint) {
 	}
 }
 
-func (c *runnerControlCache) delete(key string) {
+func (c *runnerControlCache) deleteIfMatch(key string, target runnerControlEndpoint) {
 	c.mu.Lock()
 	ep, ok := c.entries[key]
-	if ok {
-		delete(c.entries, key)
+	if !ok || ep.podUID != target.podUID || ep.httpClient != target.httpClient {
+		c.mu.Unlock()
+		return
 	}
+	delete(c.entries, key)
 	c.mu.Unlock()
-	if ok {
-		ep.closeIdle()
-	}
+	ep.closeIdle()
 }
 
 func compactJSON(raw []byte) ([]byte, error) {
@@ -138,8 +138,8 @@ func (d *TaskDispatcher) streamHarnessNoInput(
 	}
 	if ok {
 		code, execErr := ep.client().ExecStream(ctx, ep.baseURL, cmd, "", nil, stdout, stderr)
-		if execErr != nil && errors.Is(execErr, errRunnerExecNotStarted) {
-			d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+		if execErr != nil && errors.Is(execErr, errRunnerExecNotStarted) && isRunnerControlTransportError(execErr) {
+			d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
 		}
 		return code, execErr
 	}
@@ -160,8 +160,8 @@ func (d *TaskDispatcher) streamHarnessWithInput(
 	}
 	if ok {
 		code, execErr := ep.client().ExecStreamWithStdin(ctx, ep.baseURL, execID, cmd, "", stdinR, stdout, stderr)
-		if execErr != nil && errors.Is(execErr, errRunnerExecNotStarted) {
-			d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+		if execErr != nil && errors.Is(execErr, errRunnerExecNotStarted) && isRunnerControlTransportError(execErr) {
+			d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
 		}
 		return code, execErr
 	}

@@ -2506,6 +2506,9 @@ func (d *TaskDispatcher) stopHarnessIfNeeded(ctx, harnessCtx context.Context, ru
 	}
 	if ok {
 		if stopErr := ep.client().Stop(stopCtx, ep.baseURL, sessionID); stopErr != nil {
+			if isRunnerControlTransportError(stopErr) {
+				d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
+			}
 			slog.Warn("failed to stop harness via runner control channel",
 				"namespace", runner.Namespace(),
 				"pod", runner.PodName(),
@@ -2819,6 +2822,9 @@ func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podN
 			snapCtx, ep.baseURL, agents.DefaultResultFile, "/workspace", includeDiff,
 		)
 		if snapErr != nil {
+			if isRunnerControlTransportError(snapErr) {
+				d.controlCache.deleteIfMatch(namespace+"/"+podName, ep)
+			}
 			return runnerFinishSnapshot{}, false, snapErr
 		}
 		if snap.HasResult == nil {
@@ -3289,6 +3295,9 @@ func (d *TaskDispatcher) deliverControlFiles(ctx context.Context, runner RunnerI
 			files = append(files, RunnerControlFile{Path: in.path, Content: in.data})
 		}
 		if writeErr := ep.client().WriteFiles(ctx, ep.baseURL, files); writeErr != nil {
+			if isRunnerControlTransportError(writeErr) {
+				d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
+			}
 			exitCode := 1
 			return store.ExecutionResult{
 				Status:       statusFailed,
@@ -3595,12 +3604,26 @@ func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerIns
 				if unpackErr == nil && uCode == 0 {
 					return nil
 				}
+				if errors.Is(unpackErr, errRunnerExecNotStarted) && isRunnerControlTransportError(unpackErr) {
+					d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
+					return fmt.Errorf("unpack-skills transport error: %w", unpackErr)
+				}
 				slog.Warn("unpack-skills failed over mTLS, falling back to WriteFiles staging", "code", uCode, "err", unpackErr)
 			} else {
+				if errors.Is(checkErr, errRunnerExecNotStarted) && isRunnerControlTransportError(checkErr) {
+					d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
+					return fmt.Errorf("unpack-skills check-digest transport error: %w", checkErr)
+				}
 				slog.Warn("unpack-skills check-digest failed over mTLS, falling back to WriteFiles staging", "target", targetDir, "code", code, "err", checkErr)
 			}
 		}
-		return d.writeStagedSkillFilesOverControl(ctx, ep, files)
+		if writeErr := d.writeStagedSkillFilesOverControl(ctx, ep, files); writeErr != nil {
+			if isRunnerControlTransportError(writeErr) {
+				d.controlCache.deleteIfMatch(runner.Namespace()+"/"+runner.PodName(), ep)
+			}
+			return writeErr
+		}
+		return nil
 	}
 
 	if strings.TrimSpace(targetDir) != "" {
@@ -3857,6 +3880,9 @@ func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 	}
 	if ok {
 		code, err = ep.client().ExecStream(verifyCtx, ep.baseURL, verifyCmd, "", nil, &out, &errBuf)
+		if errors.Is(err, errRunnerExecNotStarted) && isRunnerControlTransportError(err) {
+			d.controlCache.deleteIfMatch(namespace+"/"+podName, ep)
+		}
 	} else {
 		code, err = d.executor.StreamExec(
 			verifyCtx,

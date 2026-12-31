@@ -150,23 +150,18 @@ func newExecStdinRegistry() *execStdinRegistry {
 	return &execStdinRegistry{pipes: make(map[string]*execStdinPipe)}
 }
 
-func (r *execStdinRegistry) register(execID string, w io.WriteCloser) error {
+func (r *execStdinRegistry) register(execID string, w io.WriteCloser) (*execStdinPipe, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.pipes[execID]; exists {
-		return errExecStdinExists
+		return nil, errExecStdinExists
 	}
-	r.pipes[execID] = &execStdinPipe{w: w}
-	return nil
+	p := &execStdinPipe{w: w}
+	r.pipes[execID] = p
+	return p, nil
 }
 
-func (r *execStdinRegistry) write(execID string, data []byte, closeAfter bool) error {
-	r.mu.Lock()
-	p, ok := r.pipes[execID]
-	r.mu.Unlock()
-	if !ok {
-		return errExecStdinNotFound
-	}
+func (p *execStdinPipe) write(data []byte, closeAfter bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -184,6 +179,16 @@ func (r *execStdinRegistry) write(execID string, data []byte, closeAfter bool) e
 	return nil
 }
 
+func (r *execStdinRegistry) write(execID string, data []byte, closeAfter bool) error {
+	r.mu.Lock()
+	p, ok := r.pipes[execID]
+	r.mu.Unlock()
+	if !ok {
+		return errExecStdinNotFound
+	}
+	return p.write(data, closeAfter)
+}
+
 func (r *execStdinRegistry) unregister(execID string) {
 	r.mu.Lock()
 	p, ok := r.pipes[execID]
@@ -195,11 +200,14 @@ func (r *execStdinRegistry) unregister(execID string) {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.closed {
-		p.closed = true
-		_ = p.w.Close()
+	if p.closed {
+		p.mu.Unlock()
+		return
 	}
+	p.closed = true
+	w := p.w
+	p.mu.Unlock()
+	_ = w.Close()
 }
 
 type controlExecEvent struct {
@@ -350,24 +358,23 @@ func handleControlExec(w http.ResponseWriter, r *http.Request, stdinReg *execStd
 	}
 
 	execID := strings.TrimSpace(req.ExecID)
+	var initialInteractiveStdin []byte
+	var registeredStdin *execStdinPipe
 	if req.Interactive && execID != "" {
 		stdinPipe, err := cmd.StdinPipe()
 		if err != nil {
 			writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := stdinReg.register(execID, stdinPipe); err != nil {
+		pipeEntry, err := stdinReg.register(execID, stdinPipe)
+		if err != nil {
 			_ = stdinPipe.Close()
 			writeControlJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
+		registeredStdin = pipeEntry
 		defer stdinReg.unregister(execID)
-		if len(req.Stdin) > 0 {
-			if err := stdinReg.write(execID, req.Stdin, false); err != nil {
-				writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
-		}
+		initialInteractiveStdin = req.Stdin
 	} else if len(req.Stdin) > 0 {
 		cmd.Stdin = strings.NewReader(string(req.Stdin))
 	}
@@ -385,6 +392,11 @@ func handleControlExec(w http.ResponseWriter, r *http.Request, stdinReg *execStd
 	if err := cmd.Start(); err != nil {
 		writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if registeredStdin != nil && len(initialInteractiveStdin) > 0 {
+		go func(p *execStdinPipe, data []byte) {
+			_ = p.write(data, false)
+		}(registeredStdin, initialInteractiveStdin)
 	}
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -493,9 +505,6 @@ func signalNotify(ch chan<- os.Signal) {
 }
 
 func ensureControlDaemonRunning(socketPath string) {
-	if _, err := os.Stat(socketPath); err == nil {
-		return
-	}
 	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
 	if addr == "" {
 		return
@@ -596,7 +605,7 @@ func startControlTokenSocketAt(socketPath string, store *controlTLSStore) func()
 			if acceptErr != nil {
 				return
 			}
-			handleControlTokenConn(conn, store)
+			go handleControlTokenConn(conn, store)
 		}
 	}()
 	return func() {
@@ -622,12 +631,11 @@ func handleControlTokenConn(conn net.Conn, store *controlTLSStore) {
 
 func startControlServer(addr string) (func(), error) {
 	store := newControlTLSStore()
-	closeSock := startControlTokenSocket(store)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		closeSock()
 		return nil, fmt.Errorf("control server listen on %q: %w", addr, err)
 	}
+	closeSock := startControlTokenSocket(store)
 	tlsLn := newControlTLSListener(ln, store)
 	srv := &http.Server{
 		Handler:           newControlHandler(),

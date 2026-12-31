@@ -28,6 +28,24 @@ type RunnerControlFile struct {
 // errRunnerExecNotStarted marks ExecStream failures that happened before the remote command started.
 var errRunnerExecNotStarted = errors.New("runner exec not started")
 
+type runnerControlHTTPError struct {
+	path   string
+	status int
+	body   string
+}
+
+func (e *runnerControlHTTPError) Error() string {
+	return fmt.Sprintf("runner control %s returned HTTP %d: %s", e.path, e.status, e.body)
+}
+
+func isRunnerControlTransportError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var httpErr *runnerControlHTTPError
+	return !errors.As(err, &httpErr)
+}
+
 type runnerControlExecEvent struct {
 	Type string `json:"type"`
 	Data []byte `json:"data,omitempty"`
@@ -84,7 +102,7 @@ func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, path string, 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("runner control %s returned HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return &runnerControlHTTPError{path: path, status: resp.StatusCode, body: strings.TrimSpace(string(msg))}
 	}
 	if respBody != nil {
 		if err := json.NewDecoder(resp.Body).Decode(respBody); err != nil && !errors.Is(err, io.EOF) {
@@ -190,8 +208,11 @@ func (c *RunnerControlClient) execStreamRequest(
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 1, fmt.Errorf("%w: runner control /v1/exec returned HTTP %d: %s",
-			errRunnerExecNotStarted, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, &runnerControlHTTPError{
+			path:   "/v1/exec",
+			status: resp.StatusCode,
+			body:   strings.TrimSpace(string(msg)),
+		})
 	}
 
 	forwardCtx, cancelForward := context.WithCancel(ctx)
