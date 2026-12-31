@@ -1,6 +1,6 @@
 import { Fragment, Suspense } from "react";
 import { redirect } from "next/navigation";
-import { AppSidebar } from "@/components/app-sidebar";
+import { AppSidebar, AppSidebarFallback } from "@/components/app-sidebar";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getConsoleIdentity, namespaceDisplayName, requireConsoleSession } from "@/lib/console-identity";
@@ -10,7 +10,7 @@ export default function ConsoleGroupLayout({ children }: { children: React.React
   return (
     <TooltipProvider>
       <SidebarProvider>
-        <Suspense fallback={<AppSidebar />}>
+        <Suspense fallback={<AppSidebarFallback />}>
           <AuthenticatedConsole>{children}</AuthenticatedConsole>
         </Suspense>
       </SidebarProvider>
@@ -25,7 +25,7 @@ async function AuthenticatedConsole({ children }: { children: React.ReactNode })
   const fallback = session.identity ? sidebarIdentity(session.identity, namespace) : undefined;
   return (
     <>
-      <Suspense fallback={<AppSidebar identity={fallback} pending />}>
+      <Suspense fallback={<AppSidebarFallback identity={fallback} pending />}>
         <ConsoleSidebar namespace={namespace} fallback={session.identity} />
       </Suspense>
       {/* Remount resource state on a namespace change, keeping the sidebar provider intact. */}

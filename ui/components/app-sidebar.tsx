@@ -53,6 +53,56 @@ function IdentitySkeleton() {
   );
 }
 
+const workspaceLinks = [
+  { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
+  { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
+  { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
+  { title: "Threads", url: "/threads", icon: <Chats aria-hidden="true"/> },
+  { title: "Skills", url: "/skills", icon: <Scroll aria-hidden="true"/> },
+  { title: "Tasks", url: "/tasks", icon: <ListChecks weight="regular" aria-hidden="true"/> },
+  { title: "Schedules", url: "/schedules", icon: <Clock weight="regular" aria-hidden="true"/> },
+  { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
+  { title: "Connectors", url: "/connectors", icon: <Plugs weight="regular" aria-hidden="true"/> },
+];
+
+const adminItems = [
+  { title: "Platform resources", url: "/admin/resources" },
+  { title: "Runtimes", url: "/admin/runtimes" },
+  { title: "Audit log", url: "/admin/audit-log" },
+  { title: "Settings", url: "/admin/settings" },
+];
+
+function namespaceLinks(identity?: SidebarIdentity) {
+  const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin";
+  return [
+    { title: "Settings", url: "/namespace/settings", icon: <Gear weight="regular" aria-hidden="true"/> },
+    ...(canViewAudit ? [{ title: "Audit log", url: "/namespace/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/> }] : []),
+  ];
+}
+
+// Prerender fallback for routes whose pathname is only known at request time.
+export function AppSidebarFallback({ identity, pending, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity; pending?: boolean }) {
+  return (
+    <Sidebar variant="inset" collapsible="icon" {...props}>
+      <SidebarHeader>
+        {identity ? (
+          <NamespaceSwitcher key={identity.namespace} pending={pending} mood="idle" activeNamespace={identity.namespace} label={identity.namespaceLabel}
+            activeRole={identity.namespaceRole} items={identity.namespaces}
+            ownedCount={identity.ownedNamespaces} maxOwned={identity.effectiveMaxOwnedNamespaces} />
+        ) : <IdentitySkeleton />}
+      </SidebarHeader>
+      <SidebarContent>
+        <NavMain label="Workspace" items={workspaceLinks}/>
+        <NavSecondary label="Namespace" items={namespaceLinks(identity)}/>
+      </SidebarContent>
+      <SidebarFooter>
+        {identity ? <ConsoleUserMenu user={identity.user} namespace={identity.namespaceLabel}/> : <IdentitySkeleton />}
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+  );
+}
+
 export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeof Sidebar> & { identity?: SidebarIdentity; pending?: boolean }) {
   const pathname = usePathname();
   const { state, isMobile, setOpenMobile } = useSidebar();
@@ -60,28 +110,8 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
   // The overview page brings its own data, so wait for it there.
   const live = useLiveOverview(pending ? undefined : identity?.namespace, pathname === "/");
   const status = live.data === undefined ? undefined : workspaceStatus(live.data);
-  const workspaceItems = [
-    { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
-    { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
-    { title: "Agents", url: "/agents", icon: <Robot weight="regular" aria-hidden="true"/> },
-    { title: "Threads", url: "/threads", icon: <Chats aria-hidden="true"/> },
-    { title: "Skills", url: "/skills", icon: <Scroll aria-hidden="true"/> },
-    { title: "Tasks", url: "/tasks", icon: <ListChecks weight="regular" aria-hidden="true"/> },
-    { title: "Schedules", url: "/schedules", icon: <Clock weight="regular" aria-hidden="true"/> },
-    { title: "Credentials", url: "/credentials", icon: <Key weight="regular" aria-hidden="true"/> },
-    { title: "Connectors", url: "/connectors", icon: <Plugs weight="regular" aria-hidden="true"/> },
-  ].map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
-  const canViewAudit = identity?.namespaceRole === "owner" || identity?.namespaceRole === "admin";
-  const namespaceItems = [
-    { title: "Settings", url: "/namespace/settings", icon: <Gear weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/settings" },
-    ...(canViewAudit ? [{ title: "Audit log", url: "/namespace/audit-log", icon: <Scroll weight="regular" aria-hidden="true"/>, isActive: pathname === "/namespace/audit-log" }] : []),
-  ];
-  const adminItems = [
-    { title: "Platform resources", url: "/admin/resources" },
-    { title: "Runtimes", url: "/admin/runtimes" },
-    { title: "Audit log", url: "/admin/audit-log" },
-    { title: "Settings", url: "/admin/settings" },
-  ];
+  const workspaceItems = workspaceLinks.map((item) => ({ ...item, isActive: pathname === item.url || (item.url !== "/" && pathname.startsWith(`${item.url}/`)) }));
+  const namespaceItems = namespaceLinks(identity).map((item) => ({ ...item, isActive: pathname === item.url }));
 
   return (
     <Sidebar variant="inset" collapsible="icon" {...props}>
