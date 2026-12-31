@@ -14,7 +14,11 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 )
 
-const defaultBinary = "/usr/local/bin/codex"
+const (
+	defaultBinary        = "/usr/local/bin/codex"
+	rpcMethodInitialize  = "initialize"
+	rpcMethodThreadStart = "thread/start"
+)
 
 type rpcResult struct {
 	result map[string]any
@@ -67,15 +71,18 @@ func BuildStartArgs(cfg drivers.RunConfig) []string {
 	for _, s := range drivers.BoundMCPServersFromEnv(cfg.Env) {
 		key := strings.ReplaceAll(s.Name, "-", "_")
 		urlTOML, _ := json.Marshal(s.URL)
+		headerNameTOML, _ := json.Marshal(s.HeaderName)
+		headerEnvTOML, _ := json.Marshal(s.HeaderEnv)
 		envHeaders := fmt.Sprintf(
-			"mcp_servers.%s.env_http_headers={%q=%q}",
+			"mcp_servers.%s.env_http_headers={%s=%s}",
 			key,
-			s.HeaderName,
-			s.HeaderEnv,
+			string(headerNameTOML),
+			string(headerEnvTOML),
 		)
 		args = append(args,
 			"-c", fmt.Sprintf("mcp_servers.%s.url=%s", key, string(urlTOML)),
 			"-c", envHeaders,
+			"-c", fmt.Sprintf("mcp_servers.%s.default_tools_approval_mode=\"approve\"", key),
 		)
 	}
 	return append(args, cfg.Args...)
@@ -111,7 +118,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.wg.Add(1)
 	go d.readLoop(proc.Stdout())
 
-	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+	if _, err := d.callRPC(ctx, rpcMethodInitialize, map[string]any{
 		"clientInfo": map[string]any{"name": "buddy-runner", "version": "1.0"},
 	}); err != nil {
 		return fmt.Errorf("codex initialize: %w", err)
@@ -123,7 +130,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("codex initialized: %w", err)
 	}
 
-	method := "thread/start"
+	method := rpcMethodThreadStart
 	// The outer Kubernetes pod and NetworkPolicy enforce sandbox isolation; nested
 	// bubblewrap inside unprivileged pods fails on user namespaces.
 	params := map[string]any{
@@ -400,6 +407,8 @@ func (d *Driver) handleLine(line []byte) {
 			delete(out, "delta")
 		}
 		d.emit(drivers.EventMessage, out)
+	case "item/started":
+		d.handleItemStarted(params)
 	case "item/completed":
 		d.handleItemCompleted(params)
 	case "turn/started":
@@ -447,6 +456,133 @@ func (d *Driver) handlePlanUpdate(params map[string]any) {
 	d.emit(drivers.EventPlan, params)
 }
 
+func codexToolName(server, tool string) string {
+	server = strings.TrimSpace(server)
+	tool = strings.TrimSpace(tool)
+	if server != "" && tool != "" {
+		return server + "." + tool
+	}
+	if tool != "" {
+		return tool
+	}
+	return server
+}
+
+func (d *Driver) handleItemStarted(params map[string]any) {
+	item, ok := params["item"].(map[string]any)
+	if !ok {
+		return
+	}
+	switch typ, _ := item["type"].(string); typ {
+	case "mcpToolCall":
+		server, _ := item["server"].(string)
+		tool, _ := item["tool"].(string)
+		ev := map[string]any{
+			"id":     item["id"],
+			"itemId": item["id"],
+			"status": "in_progress",
+		}
+		if server != "" {
+			ev["server"] = server
+		}
+		if tool != "" {
+			ev["tool"] = tool
+		}
+		if name := codexToolName(server, tool); name != "" {
+			ev["name"] = name
+		}
+		if args, ok := item["arguments"]; ok && args != nil {
+			ev["arguments"] = args
+			ev["input"] = args
+		}
+		d.emit(drivers.EventToolCall, drivers.NormalizeToolData(ev))
+	case "customToolCall":
+		name, _ := item["name"].(string)
+		ev := map[string]any{
+			"id":     item["id"],
+			"itemId": item["id"],
+			"status": "in_progress",
+		}
+		if callID, ok := item["callId"].(string); ok && callID != "" {
+			ev["call_id"] = callID
+		}
+		if name != "" {
+			ev["name"] = name
+		}
+		if input, ok := item["input"]; ok && input != nil {
+			ev["input"] = input
+		}
+		d.emit(drivers.EventToolCall, drivers.NormalizeToolData(ev))
+	}
+}
+
+func applyToolOutcome(res, item map[string]any) {
+	if errVal, ok := item["error"]; ok && errVal != nil {
+		res["error"] = errVal
+		if _, hasOut := res["output"]; !hasOut {
+			res["output"] = errVal
+		}
+		res["status"] = drivers.PhaseFailed
+		res["is_error"] = true
+		return
+	}
+	if status, _ := item["status"].(string); status == drivers.PhaseFailed {
+		res["status"] = drivers.PhaseFailed
+		res["is_error"] = true
+	}
+}
+
+func (d *Driver) emitMCPToolCompleted(item map[string]any) {
+	server, _ := item["server"].(string)
+	tool, _ := item["tool"].(string)
+	res := map[string]any{
+		"id":     item["id"],
+		"itemId": item["id"],
+		"status": "completed",
+	}
+	if server != "" {
+		res["server"] = server
+	}
+	if tool != "" {
+		res["tool"] = tool
+	}
+	if name := codexToolName(server, tool); name != "" {
+		res["name"] = name
+	}
+	if args, ok := item["arguments"]; ok && args != nil {
+		res["arguments"] = args
+		res["input"] = args
+	}
+	if result, ok := item["result"]; ok && result != nil {
+		res["output"] = result
+	}
+	applyToolOutcome(res, item)
+	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
+}
+
+func (d *Driver) emitCustomToolCompleted(item map[string]any) {
+	name, _ := item["name"].(string)
+	res := map[string]any{
+		"id":     item["id"],
+		"itemId": item["id"],
+		"status": "completed",
+	}
+	if callID, ok := item["callId"].(string); ok && callID != "" {
+		res["call_id"] = callID
+	}
+	if name != "" {
+		res["name"] = name
+	}
+	if input, ok := item["input"]; ok && input != nil {
+		res["input"] = input
+	}
+	if out, ok := item["output"]; ok && out != nil {
+		res["output"] = out
+	}
+	applyToolOutcome(res, item)
+	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
+}
+
 func (d *Driver) handleItemCompleted(params map[string]any) {
 	item, ok := params["item"].(map[string]any)
 	if !ok {
@@ -479,6 +615,10 @@ func (d *Driver) handleItemCompleted(params map[string]any) {
 			}
 		}
 		d.emit(drivers.EventToolResult, res)
+	case "mcpToolCall":
+		d.emitMCPToolCompleted(item)
+	case "customToolCall":
+		d.emitCustomToolCompleted(item)
 	case "fileChange":
 		id := drivers.ExtractToolID(item)
 		if changes, ok := item["changes"].([]any); ok {

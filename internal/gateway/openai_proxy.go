@@ -267,6 +267,18 @@ func (p *openAIProxy) budgetEnforcer() *BudgetEnforcer {
 	return b
 }
 
+func isOpenAIInferenceRequest(method, relPath string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	switch relPath {
+	case openAIResponsesSubpath, openAIChatSubpath, openAICompletionsSubpath:
+		return true
+	default:
+		return false
+	}
+}
+
 func genAIChatSpanAttrs(provider, model string, session *credentialSession) []attribute.KeyValue {
 	attrs := []attribute.KeyValue{
 		attribute.String(telemetry.AttrGenAIOperationName, "chat"),
@@ -397,32 +409,42 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provider service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	llmStart := time.Now()
-	llmCtx, llmSpan := otel.Tracer("buddy-api").Start(upstreamReq.Context(), telemetry.SpanGenAIChat,
-		trace.WithAttributes(genAIChatSpanAttrs("openai", reqInfo.model, session)...),
+	var (
+		llmStart time.Time
+		llmSpan  trace.Span
 	)
-	upstreamReq = upstreamReq.WithContext(llmCtx)
+	recordGenAI := isOpenAIInferenceRequest(r.Method, relPath)
+	if recordGenAI {
+		llmStart = time.Now()
+		var llmCtx context.Context
+		llmCtx, llmSpan = otel.Tracer("buddy-api").Start(upstreamReq.Context(), telemetry.SpanGenAIChat,
+			trace.WithAttributes(genAIChatSpanAttrs("openai", reqInfo.model, session)...),
+		)
+		upstreamReq = upstreamReq.WithContext(llmCtx)
+	}
 	response, err := p.client.Do(upstreamReq)
-	defer func() {
-		llmDur := time.Since(llmStart)
-		if finalUsage.Known {
-			llmSpan.SetAttributes(
-				attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
-				attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
-				attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
-			)
-			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "input", finalUsage.InputTokens)
-			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "output", finalUsage.OutputTokens)
-			telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "cache_read", finalUsage.CacheReadTokens)
-		}
-		llmSpan.End()
-		metricModel := reqInfo.model
-		if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
-			metricModel = "invalid"
-		}
-		telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), llmDur)
-		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
-	}()
+	if recordGenAI {
+		defer func() {
+			llmDur := time.Since(llmStart)
+			if finalUsage.Known {
+				llmSpan.SetAttributes(
+					attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
+					attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
+					attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
+				)
+				telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "input", finalUsage.InputTokens)
+				telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "output", finalUsage.OutputTokens)
+				telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "cache_read", finalUsage.CacheReadTokens)
+			}
+			llmSpan.End()
+			metricModel := reqInfo.model
+			if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
+				metricModel = "invalid"
+			}
+			telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), llmDur)
+			telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
+		}()
+	}
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Provider request failed: %v", err), http.StatusBadGateway)
 		return
