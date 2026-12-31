@@ -78,6 +78,10 @@ func TestMetricsMiddlewareAndIsolatedRegistry(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
+	customReq := httptest.NewRequest("CUSTOM_FOO", "/api/v1/tasks/task-456", nil)
+	customRec := httptest.NewRecorder()
+	handler.ServeHTTP(customRec, customReq)
+
 	RecordReaperAction("delete_ephemeral", "ok")
 	RecordSandboxTermination("OOMKilled", 137)
 	RecordRunnerControl("/v1/exec", 25*time.Millisecond, nil)
@@ -89,6 +93,7 @@ func TestMetricsMiddlewareAndIsolatedRegistry(t *testing.T) {
 
 	for _, want := range []string{
 		`buddy_http_requests_total{code="200",method="GET",route="/api/v1/tasks/{id}"} 1`,
+		`buddy_http_requests_total{code="200",method="OTHER",route="/api/v1/tasks/{id}"} 1`,
 		`buddy_sandbox_reaper_actions_total{action="delete_ephemeral",result="ok"} 1`,
 		`buddy_sandbox_terminations_total{exit_code="137",reason="OOMKilled"} 1`,
 		`buddy_runner_control_requests_total{endpoint="/v1/exec",result="ok"} 1`,
@@ -96,6 +101,9 @@ func TestMetricsMiddlewareAndIsolatedRegistry(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing metric line %q in:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "CUSTOM_FOO") {
+		t.Fatal("custom HTTP method leaked into Prometheus metrics labels")
 	}
 	if strings.Contains(body, "task-123") {
 		t.Fatal("raw task ID leaked into Prometheus metrics labels")

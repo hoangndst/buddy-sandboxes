@@ -101,8 +101,24 @@ func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 }
 
+func normalizeHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet,
+		http.MethodPost,
+		http.MethodPut,
+		http.MethodPatch,
+		http.MethodDelete,
+		http.MethodHead,
+		http.MethodOptions,
+		http.MethodConnect:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 // HTTPMiddleware records request count, duration, and inflight gauge using
-// route-template normalization to avoid high-cardinality labels.
+// route-template and HTTP-method normalization to avoid high-cardinality labels.
 func (m *Metrics) HTTPMiddleware(routePattern RoutePatternFunc) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,10 +133,11 @@ func (m *Metrics) HTTPMiddleware(routePattern RoutePatternFunc) func(http.Handle
 			rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
 
+			method := normalizeHTTPMethod(r.Method)
 			route := resolveRoutePattern(r, routePattern)
 			code := strconv.Itoa(rec.status)
-			m.HTTPRequestsTotal.WithLabelValues(r.Method, route, code).Inc()
-			m.HTTPRequestDurationSeconds.WithLabelValues(r.Method, route, code).Observe(time.Since(start).Seconds())
+			m.HTTPRequestsTotal.WithLabelValues(method, route, code).Inc()
+			m.HTTPRequestDurationSeconds.WithLabelValues(method, route, code).Observe(time.Since(start).Seconds())
 		})
 	}
 }
