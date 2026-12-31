@@ -145,6 +145,50 @@ func (r *dedicatedSandboxRunner) Release(ctx context.Context, attemptNumber int,
 	return suspendSandboxForDebug(releaseCtx, r.client, r.namespace, r.name, time.Now().UTC().Add(retainedForDebugDuration))
 }
 
+func sandboxSupportsSuspend(sbx *sandboxesv1alpha1.Sandbox) bool {
+	if sbx == nil {
+		return false
+	}
+	if sbx.Spec.WorkspaceRef != nil {
+		return true
+	}
+	ws := sbx.Spec.Workspace
+	if ws.PersistentVolumeClaim != nil && !ws.PersistentVolumeClaim.ReadOnly {
+		return true
+	}
+	if ws.Ephemeral != nil && !*ws.Ephemeral && strings.TrimSpace(ws.Size) != "" {
+		return true
+	}
+	return false
+}
+
+func streamExecErrorMessage(ctx context.Context, c client.Client, namespace, podName string, execErr error) string {
+	base := fmt.Sprintf("stream exec: %v", execErr)
+	if c == nil || podName == "" || (!errors.Is(execErr, io.ErrUnexpectedEOF) && !strings.Contains(execErr.Error(), "unexpected EOF")) {
+		return base
+	}
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	pod := &corev1.Pod{}
+	if err := c.Get(lookupCtx, client.ObjectKey{Namespace: namespace, Name: podName}, pod); err != nil {
+		return base
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name != agentLogContainer {
+			continue
+		}
+		term := cs.State.Terminated
+		if term == nil {
+			term = cs.LastTerminationState.Terminated
+		}
+		if term == nil {
+			continue
+		}
+		return fmt.Sprintf("%s (agent terminated: reason=%s exitCode=%d)", base, term.Reason, term.ExitCode)
+	}
+	return base
+}
+
 func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, name string, retainUntil time.Time) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		sbx := &sandboxesv1alpha1.Sandbox{}
@@ -153,6 +197,12 @@ func suspendSandboxForDebug(ctx context.Context, c client.Client, namespace, nam
 				return nil
 			}
 			return err
+		}
+		if !sandboxSupportsSuspend(sbx) {
+			if err := c.Delete(ctx, sbx); err != nil && !k8serrors.IsNotFound(err) {
+				return err
+			}
+			return nil
 		}
 		patch := client.MergeFrom(sbx.DeepCopy())
 		sbx.Spec.Suspend = true
@@ -2754,7 +2804,7 @@ func (d *TaskDispatcher) finishHarnessExecution(
 		return store.ExecutionResult{
 			Status:       statusFailed,
 			ExitCode:     &exitCode,
-			ErrorMessage: fmt.Sprintf("stream exec: %v", execErr),
+			ErrorMessage: streamExecErrorMessage(ctx, d.client, runner.Namespace(), runner.PodName(), execErr),
 			LogBuffer:    fullLog,
 		}, false, execErr
 	}
