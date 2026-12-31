@@ -1,0 +1,19 @@
+apiVersion: v2
+name: buddy-sandboxes
+description: Kubernetes operator, egress proxy, connector gateway, and control-plane API for isolated agent sandboxes.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.28.0-0"
+home: https://github.com/hoangndst/buddy-sandboxes
+sources:
+  - https://github.com/hoangndst/buddy-sandboxes
+keywords:
+  - kubernetes
+  - operator
+  - sandboxes
+  - agents
+  - security
+maintainers:
+  - name: hoangndst
+    url: https://github.com/hoangndst

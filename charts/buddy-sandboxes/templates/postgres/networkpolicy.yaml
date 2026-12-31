@@ -1,0 +1,33 @@
+{{- if and .Values.database.postgres.enabled .Values.networkPolicies.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "buddy-sandboxes.postgresName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: buddy-postgres
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buddy-api
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buddy-api-migrate
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buddy-connector-gateway
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}

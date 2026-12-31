@@ -1,0 +1,58 @@
+{{- if and .Values.api.enabled .Values.api.migrate.enabled -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-api-migrate
+  annotations:
+    {{- if .Values.database.postgres.enabled }}
+    "helm.sh/hook": post-install,pre-upgrade
+    {{- else }}
+    "helm.sh/hook": pre-install,pre-upgrade
+    {{- end }}
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.api.migrate.backoffLimit }}
+  ttlSecondsAfterFinished: {{ .Values.api.migrate.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buddy-api-migrate
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/part-of: buddy-sandboxes
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ include "buddy-sandboxes.image" (dict "image" .Values.api.image "global" .Values.global "appVersion" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command: ["/buddy-api", "migrate"]
+          env:
+            - name: BUDDY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buddy-sandboxes.databaseSecret" . }}
+                  key: {{ .Values.database.existingSecretUrlKey }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.api.migrate.resources | nindent 12 }}
+{{- end }}

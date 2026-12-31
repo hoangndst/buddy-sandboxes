@@ -1,0 +1,14 @@
+{{- if and .Values.prepull.enabled .Values.networkPolicies.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "buddy-sandboxes.fullname" . }}-prepull-deny-all
+  namespace: {{ .Values.prepull.namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+{{- end }}

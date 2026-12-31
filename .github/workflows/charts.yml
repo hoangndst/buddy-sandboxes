@@ -1,0 +1,76 @@
+name: Charts
+
+on:
+  pull_request:
+    paths:
+      - "charts/**"
+      - "config/crd/bases/**"
+      - ".github/workflows/charts.yml"
+  push:
+    branches: [main]
+    paths:
+      - "charts/**"
+      - "config/crd/bases/**"
+      - ".github/workflows/charts.yml"
+
+jobs:
+  validate:
+    name: Lint & Render Chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v3.17.1"
+
+      - name: Check CRD sync with config/crd/bases
+        run: |
+          diff -ru config/crd/bases charts/buddy-sandboxes/crds
+
+      - name: Lint chart (strict)
+        run: |
+          helm lint --strict charts/buddy-sandboxes \
+            --set secrets.egressHmac.existingSecret=buddy-egress-hmac \
+            --set secrets.encryptionKeys.existingSecret=buddy-encryption-keys \
+            --set database.existingSecret=buddy-database
+
+      - name: Render default namespace and verify explicit env vars
+        run: |
+          helm template buddy-sandboxes charts/buddy-sandboxes \
+            --namespace buddy-sandboxes-system \
+            --set secrets.egressHmac.existingSecret=buddy-egress-hmac \
+            --set secrets.encryptionKeys.existingSecret=buddy-encryption-keys \
+            --set database.existingSecret=buddy-database > /tmp/render-default.yaml
+          grep -q "BUDDY_SYSTEM_NAMESPACE" /tmp/render-default.yaml
+          grep -q "BUDDY_EGRESS_GATEWAY_ADDR" /tmp/render-default.yaml
+          grep -q "BUDDY_API_INTERNAL_URL" /tmp/render-default.yaml
+          grep -q "PLATFORM_MCP_URL" /tmp/render-default.yaml
+          grep -q "CONNECTOR_GATEWAY_URL" /tmp/render-default.yaml
+
+      - name: Render custom namespace with fullnameOverride
+        run: |
+          helm template custom-rel charts/buddy-sandboxes \
+            --namespace platform-sandboxes \
+            --set fullnameOverride=platform-buddy \
+            --set secrets.egressHmac.existingSecret=buddy-egress-hmac \
+            --set secrets.encryptionKeys.existingSecret=buddy-encryption-keys \
+            --set database.existingSecret=buddy-database \
+            --set database.postgres.enabled=true \
+            --set database.postgres.existingSecret=buddy-postgres \
+            --set api.networkPolicy.apiServerCIDRs[0]=10.0.0.1/32 > /tmp/render-custom.yaml
+          grep -q "platform-buddy-egress-gateway.platform-sandboxes.svc.cluster.local:8080" /tmp/render-custom.yaml
+          grep -q "http://platform-buddy-api.platform-sandboxes.svc:8080" /tmp/render-custom.yaml
+          grep -q "http://platform-buddy-api.platform-sandboxes.svc:8082/mcp" /tmp/render-custom.yaml
+          grep -q "http://platform-buddy-connector-gateway.platform-sandboxes.svc:8080" /tmp/render-custom.yaml
+          grep -q 'app.kubernetes.io/name: buddy-api' /tmp/render-custom.yaml
+          grep -q 'app.kubernetes.io/name: buddy-egress-gateway' /tmp/render-custom.yaml
+          grep -q 'app.kubernetes.io/name: buddy-connector-gateway' /tmp/render-custom.yaml
+
+      - name: Reproducible package check
+        run: |
+          mkdir -p /tmp/pkg
+          SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct) helm package charts/buddy-sandboxes --destination /tmp/pkg
+          ls -la /tmp/pkg

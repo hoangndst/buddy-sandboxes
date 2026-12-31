@@ -1,0 +1,20 @@
+{{- if .Values.egressGateway.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "buddy-sandboxes.egressGatewayName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-egress-gateway
+spec:
+  type: {{ .Values.egressGateway.service.type }}
+  selector:
+    app.kubernetes.io/name: buddy-egress-gateway
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http-proxy
+      port: {{ .Values.egressGateway.service.port }}
+      targetPort: http-proxy
+      protocol: TCP
+{{- end }}

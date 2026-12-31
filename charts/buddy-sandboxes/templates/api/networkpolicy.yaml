@@ -1,0 +1,123 @@
+{{- if and .Values.api.enabled .Values.networkPolicies.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: buddy-api
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              sandboxes.buddy.io/tenant: enabled
+          podSelector:
+            matchLabels:
+              sandboxes.buddy.io/api-broker: "true"
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.service.port }}
+        {{- if .Values.api.platformMCP.enabled }}
+        - protocol: TCP
+          port: {{ .Values.api.service.platformMCPPort }}
+        {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              sandboxes.buddy.io/tenant: enabled
+          podSelector:
+            matchLabels:
+              sandboxes.buddy.io/git-credential-redemption: "true"
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.service.port }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- if .Values.egressGateway.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buddy-egress-gateway
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.egressGateway.service.port }}
+    {{- end }}
+    {{- if .Values.connectorGateway.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buddy-connector-gateway
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.connectorGateway.service.port }}
+    {{- end }}
+    {{- if .Values.database.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: buddy-postgres
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- else }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              sandboxes.buddy.io/tenant: enabled
+      ports:
+        - protocol: TCP
+          port: 9095
+    {{- with .Values.api.networkPolicy.apiServerCIDRs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.api.networkPolicy.apiServerPort }}
+    {{- end }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443
+{{- end }}

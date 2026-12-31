@@ -1,0 +1,20 @@
+{{- if .Values.connectorGateway.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "buddy-sandboxes.connectorGatewayName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-connector-gateway
+spec:
+  type: {{ .Values.connectorGateway.service.type }}
+  selector:
+    app.kubernetes.io/name: buddy-connector-gateway
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.connectorGateway.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
