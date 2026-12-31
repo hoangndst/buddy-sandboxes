@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
@@ -299,6 +300,71 @@ func runControlToken(stdin io.Reader) error {
 	return runControlTokenToSocket(stdin, controlTokenSocket)
 }
 
+func runServeControl(args []string) error {
+	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
+	_ = os.Unsetenv(controlAddrEnv)
+	token := strings.TrimSpace(os.Getenv(controlTokenEnv))
+	_ = os.Unsetenv(controlTokenEnv)
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "--addr=") {
+			addr = strings.TrimSpace(strings.TrimPrefix(args[i], "--addr="))
+		} else if args[i] == "--addr" && i+1 < len(args) {
+			addr = strings.TrimSpace(args[i+1])
+			i++
+		}
+	}
+	if addr == "" {
+		addr = ":9095"
+	}
+	shutdown, err := startControlServer(addr, token)
+	if err != nil {
+		return err
+	}
+	defer shutdown()
+	sigCh := make(chan os.Signal, 2)
+	signalNotify(sigCh)
+	<-sigCh
+	return nil
+}
+
+func signalNotify(ch chan<- os.Signal) {
+	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+}
+
+func ensureControlDaemonRunning(socketPath string) {
+	if _, err := os.Stat(socketPath); err == nil {
+		return
+	}
+	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
+	if addr == "" {
+		return
+	}
+	self, err := os.Executable()
+	if err != nil || self == "" {
+		self = "/opt/buddy/bin/buddy-runner"
+	}
+	cmd := exec.Command(self, "serve", "--addr="+addr)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0); err == nil {
+		cmd.Stdin = devNull
+		cmd.Stdout = devNull
+		cmd.Stderr = devNull
+		defer func() { _ = devNull.Close() }()
+	}
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	_ = cmd.Process.Release()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, dialErr := net.DialTimeout("unix", socketPath, 100*time.Millisecond); dialErr == nil {
+			_ = c.Close()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func runControlTokenToSocket(stdin io.Reader, socketPath string) error {
 	raw, err := io.ReadAll(io.LimitReader(stdin, 4096))
 	if err != nil {
@@ -308,9 +374,15 @@ func runControlTokenToSocket(stdin io.Reader, socketPath string) error {
 	if len(token) < minControlTokenLen {
 		return fmt.Errorf("control token must be at least %d bytes", minControlTokenLen)
 	}
-	conn, err := net.DialTimeout("unix", socketPath, 3*time.Second)
+	conn, err := net.DialTimeout("unix", socketPath, 1*time.Second)
 	if err != nil {
-		return fmt.Errorf("dial control token socket: %w", err)
+		if socketPath == controlTokenSocket {
+			ensureControlDaemonRunning(socketPath)
+			conn, err = net.DialTimeout("unix", socketPath, 2*time.Second)
+		}
+		if err != nil {
+			return fmt.Errorf("dial control token socket: %w", err)
+		}
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
@@ -380,21 +452,13 @@ func handleControlTokenConn(conn net.Conn, store *controlTokenStore) {
 	_, _ = io.WriteString(conn, "ok\n")
 }
 
-func startControlServerFromEnv() func() {
-	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
-	token := strings.TrimSpace(os.Getenv(controlTokenEnv))
-	_ = os.Unsetenv(controlAddrEnv)
-	_ = os.Unsetenv(controlTokenEnv)
-	if addr == "" {
-		return func() {}
-	}
+func startControlServer(addr, token string) (func(), error) {
 	store := newControlTokenStore(token)
 	closeSock := startControlTokenSocket(store)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		closeSock()
-		fmt.Fprintf(os.Stderr, "Control server listen error on %q: %v\n", addr, err)
-		return func() {}
+		return nil, fmt.Errorf("control server listen on %q: %w", addr, err)
 	}
 	srv := &http.Server{
 		Handler:           newControlHandler(store),
@@ -410,5 +474,21 @@ func startControlServerFromEnv() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+	}, nil
+}
+
+func startControlServerFromEnv() func() {
+	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
+	token := strings.TrimSpace(os.Getenv(controlTokenEnv))
+	_ = os.Unsetenv(controlAddrEnv)
+	_ = os.Unsetenv(controlTokenEnv)
+	if addr == "" {
+		return func() {}
 	}
+	shutdown, err := startControlServer(addr, token)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return func() {}
+	}
+	return shutdown
 }

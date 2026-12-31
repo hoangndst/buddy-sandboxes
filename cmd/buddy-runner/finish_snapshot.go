@@ -58,6 +58,11 @@ func dispatchUtilityCommand(cmd string, args []string) error {
 			return fmt.Errorf("control token error: %w", err)
 		}
 		return nil
+	case "serve":
+		if err := runServeControl(args); err != nil {
+			return fmt.Errorf("control serve error: %w", err)
+		}
+		return nil
 	default:
 		return dispatchSkillsCommand(cmd, args)
 	}
