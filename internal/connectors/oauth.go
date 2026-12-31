@@ -691,6 +691,15 @@ func BuildOAuthAuthorizationURL(authEndpoint, clientID, redirectURI, state, code
 	if strings.TrimSpace(resource) != "" {
 		q.Set("resource", strings.TrimSpace(resource))
 	}
+	// Google only returns a refresh_token when offline access and consent are requested.
+	if strings.EqualFold(parsed.Hostname(), "accounts.google.com") {
+		if q.Get("access_type") == "" {
+			q.Set("access_type", "offline")
+		}
+		if q.Get("prompt") == "" {
+			q.Set("prompt", "consent")
+		}
+	}
 	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil
 }
