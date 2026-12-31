@@ -898,6 +898,38 @@ a:hover {
   cursor: pointer;
 }
 
+.console-lightbox-arrow {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 25%);
+  border-radius: var(--radius);
+  background: rgb(20 18 17 / 88%);
+  color: #fff;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.console-lightbox-prev {
+  left: 1.25rem;
+}
+
+.console-lightbox-next {
+  right: 1.25rem;
+}
+
+.console-lightbox-arrow:focus-visible,
+.console-lightbox-close:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
 .console-lightbox-image {
   display: block;
   width: 100%;
