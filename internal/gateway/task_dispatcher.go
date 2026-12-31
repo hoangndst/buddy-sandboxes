@@ -732,8 +732,9 @@ type TaskDispatcher struct {
 	customHarnesses           CustomHarnessConfig
 	client                    client.Client
 	executor                  RemoteStreamExecutor
-	controlInitOnce           sync.Once
-	controlClient             *RunnerControlClient
+	runnerCAInitOnce          sync.Once
+	runnerCA                  *RunnerCA
+	runnerCAErr               error
 	controlCache              runnerControlCache
 	workerID                  string
 	runnerFunc                TaskRunnerFunc
@@ -2493,11 +2494,26 @@ func (d *TaskDispatcher) stopHarnessIfNeeded(ctx, harnessCtx context.Context, ru
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopCancel()
 	sessionID := fmt.Sprintf("harness-%s", cleanExecID)
-	if ep, ok := d.ensureRunnerControl(stopCtx, runner); ok {
-		if err := d.getRunnerControlClient().Stop(stopCtx, ep.baseURL, ep.token, sessionID); err == nil {
-			return
+	ep, ok, err := d.ensureRunnerControl(stopCtx, runner)
+	if err != nil {
+		slog.Warn("failed to establish runner control channel to stop harness",
+			"namespace", runner.Namespace(),
+			"pod", runner.PodName(),
+			"sessionID", sessionID,
+			"error", err,
+		)
+		return
+	}
+	if ok {
+		if stopErr := ep.client().Stop(stopCtx, ep.baseURL, sessionID); stopErr != nil {
+			slog.Warn("failed to stop harness via runner control channel",
+				"namespace", runner.Namespace(),
+				"pod", runner.PodName(),
+				"sessionID", sessionID,
+				"error", stopErr,
+			)
 		}
-		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+		return
 	}
 	stopCmd := []string{buddyRunnerBinary, "stop", sessionID}
 	_, _ = d.executor.StreamExec(stopCtx, runner.Namespace(), runner.PodName(), stopCmd, false, nil, nil, io.Discard, nil)
@@ -2749,22 +2765,31 @@ func (d *TaskDispatcher) finishHarnessExecution(
 		diff     string
 		usedSnap bool
 	)
-	if snap, okSnap := d.readFinishSnapshot(ctx, runner.Namespace(), runner.PodName(), includeDiff); okSnap {
+	snap, okSnap, snapErr := d.readFinishSnapshot(ctx, runner.Namespace(), runner.PodName(), includeDiff)
+	if snapErr != nil {
+		failCode := exitCode
+		if failCode == 0 {
+			failCode = 1
+		}
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &failCode,
+			ErrorMessage: fmt.Sprintf("read finish snapshot: %v", snapErr),
+			LogBuffer:    fullLog,
+		}, false, snapErr
+	}
+	if okSnap {
 		usedSnap = true
 		snapRaw = snap.Result
 		diffStat = snap.DiffStat
 		diff = snap.Diff
 	}
-	result, ok, err := d.evaluateInGuestResultWithRaw(ctx, task, exec.ID, profile, runner, exitCode, fullLog, usedSnap, snapRaw)
+	result, ok, err := d.evaluateInGuestResultWithRaw(ctx, task, exec.ID, profile, exitCode, fullLog, usedSnap, snapRaw)
 	if !ok || err != nil {
 		return result, false, err
 	}
-	if includeDiff {
-		if usedSnap {
-			result.DiffStat, result.Diff = diffStat, diff
-		} else {
-			result.DiffStat, result.Diff = d.extractGitDiff(ctx, runner.Namespace(), runner.PodName())
-		}
+	if includeDiff && usedSnap {
+		result.DiffStat, result.Diff = diffStat, diff
 	}
 	result.Status = statusSucceeded
 	return result, true, nil
@@ -2777,7 +2802,7 @@ type runnerFinishSnapshot struct {
 	Diff      string          `json:"diff,omitempty"`
 }
 
-func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podName string, includeDiff bool) (runnerFinishSnapshot, bool) {
+func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podName string, includeDiff bool) (runnerFinishSnapshot, bool, error) {
 	timeout := 10 * time.Second
 	if includeDiff {
 		timeout = 30 * time.Second
@@ -2785,14 +2810,21 @@ func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podN
 	snapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
-	if ep, ok := d.ensureRunnerControl(snapCtx, &staticRunnerRef{namespace: namespace, podName: podName}); ok {
-		snap, err := d.getRunnerControlClient().FinishSnapshot(
-			snapCtx, ep.baseURL, ep.token, agents.DefaultResultFile, "/workspace", includeDiff,
+	ep, ok, err := d.ensureRunnerControl(snapCtx, &staticRunnerRef{namespace: namespace, podName: podName})
+	if err != nil {
+		return runnerFinishSnapshot{}, false, err
+	}
+	if ok {
+		snap, snapErr := ep.client().FinishSnapshot(
+			snapCtx, ep.baseURL, agents.DefaultResultFile, "/workspace", includeDiff,
 		)
-		if err == nil && snap.HasResult != nil {
-			return snap, true
+		if snapErr != nil {
+			return runnerFinishSnapshot{}, false, snapErr
 		}
-		d.controlCache.delete(namespace + "/" + podName)
+		if snap.HasResult == nil {
+			return runnerFinishSnapshot{}, false, nil
+		}
+		return snap, true, nil
 	}
 
 	cmd := []string{
@@ -2802,27 +2834,15 @@ func (d *TaskDispatcher) readFinishSnapshot(ctx context.Context, namespace, podN
 		fmt.Sprintf("--include-diff=%t", includeDiff),
 	}
 	var out bytes.Buffer
-	code, err := d.executor.StreamExec(snapCtx, namespace, podName, cmd, false, nil, &out, io.Discard, nil)
-	if err != nil || code != 0 || out.Len() == 0 {
-		return runnerFinishSnapshot{}, false
+	code, execErr := d.executor.StreamExec(snapCtx, namespace, podName, cmd, false, nil, &out, io.Discard, nil)
+	if execErr != nil || code != 0 || out.Len() == 0 {
+		return runnerFinishSnapshot{}, false, nil
 	}
 	var snap runnerFinishSnapshot
 	if err := json.Unmarshal(out.Bytes(), &snap); err != nil || snap.HasResult == nil {
-		return runnerFinishSnapshot{}, false
+		return runnerFinishSnapshot{}, false, nil
 	}
-	return snap, true
-}
-
-func (d *TaskDispatcher) evaluateInGuestResult(
-	ctx context.Context,
-	task *store.Task,
-	execID string,
-	profile *store.Agent,
-	runner RunnerInstance,
-	exitCode int,
-	fullLog string,
-) (store.ExecutionResult, bool, error) {
-	return d.evaluateInGuestResultWithRaw(ctx, task, execID, profile, runner, exitCode, fullLog, false, nil)
+	return snap, true, nil
 }
 
 func (d *TaskDispatcher) evaluateInGuestResultWithRaw(
@@ -2830,7 +2850,6 @@ func (d *TaskDispatcher) evaluateInGuestResultWithRaw(
 	task *store.Task,
 	execID string,
 	profile *store.Agent,
-	runner RunnerInstance,
 	exitCode int,
 	fullLog string,
 	usedSnap bool,
@@ -2842,16 +2861,7 @@ func (d *TaskDispatcher) evaluateInGuestResultWithRaw(
 	}
 
 	rawResult := snapRaw
-	if !usedSnap {
-		// Fallback for older sandbox images without buddy-runner finish-snapshot.
-		readResultCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer readCancel()
-		var resultBuf bytes.Buffer
-		_, _ = d.executor.StreamExec(readResultCtx, runner.Namespace(), runner.PodName(), []string{"cat", agents.DefaultResultFile}, false, nil, &resultBuf, nil, nil)
-		rawResult = resultBuf.Bytes()
-	}
-
-	if len(rawResult) == 0 {
+	if !usedSnap || len(rawResult) == 0 {
 		failCode := exitCode
 		if failCode == 0 {
 			failCode = 1
@@ -3264,15 +3274,29 @@ func (d *TaskDispatcher) deliverControlFiles(ctx context.Context, runner RunnerI
 	if len(toWrite) == 0 {
 		return store.ExecutionResult{}, nil
 	}
-	if ep, ok := d.ensureRunnerControl(ctx, runner); ok {
+	ep, ok, err := d.ensureRunnerControl(ctx, runner)
+	if err != nil {
+		exitCode := 1
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &exitCode,
+			ErrorMessage: fmt.Sprintf("runner control mTLS: %v", err),
+		}, err
+	}
+	if ok {
 		files := make([]RunnerControlFile, 0, len(toWrite))
 		for _, in := range toWrite {
 			files = append(files, RunnerControlFile{Path: in.path, Content: in.data})
 		}
-		if err := d.getRunnerControlClient().WriteFiles(ctx, ep.baseURL, ep.token, files); err == nil {
-			return store.ExecutionResult{}, nil
+		if writeErr := ep.client().WriteFiles(ctx, ep.baseURL, files); writeErr != nil {
+			exitCode := 1
+			return store.ExecutionResult{
+				Status:       statusFailed,
+				ExitCode:     &exitCode,
+				ErrorMessage: fmt.Sprintf("write control files: %v", writeErr),
+			}, writeErr
 		}
-		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+		return store.ExecutionResult{}, nil
 	}
 	tarBytes, relPaths, packErr := packControlFilesTar(toWrite)
 	if packErr != nil {
@@ -3548,6 +3572,37 @@ func packStagedSkillsTarGz(files []stagedSkillFile) ([]byte, error) {
 }
 
 func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerInstance, targetDir string, files []stagedSkillFile) error {
+	ep, ok, err := d.ensureRunnerControl(ctx, runner)
+	if err != nil {
+		return fmt.Errorf("runner control mTLS: %w", err)
+	}
+	if ok {
+		if strings.TrimSpace(targetDir) != "" {
+			digest := computeStagedSkillsDigest(files)
+			var outBuf bytes.Buffer
+			checkCmd := []string{"/opt/buddy/bin/buddy-runner", "unpack-skills", "--target", targetDir, "--digest", digest, "--check-digest"}
+			code, checkErr := ep.client().ExecStream(ctx, ep.baseURL, checkCmd, "", nil, &outBuf, nil)
+			if checkErr == nil && code == 0 {
+				if strings.TrimSpace(outBuf.String()) == "HIT" {
+					return nil
+				}
+				bundle, packErr := packStagedSkillsTarGz(files)
+				if packErr != nil {
+					return packErr
+				}
+				unpackCmd := []string{"/opt/buddy/bin/buddy-runner", "unpack-skills", "--target", targetDir, "--digest", digest}
+				uCode, unpackErr := ep.client().ExecStream(ctx, ep.baseURL, unpackCmd, "", bundle, nil, nil)
+				if unpackErr == nil && uCode == 0 {
+					return nil
+				}
+				slog.Warn("unpack-skills failed over mTLS, falling back to WriteFiles staging", "code", uCode, "err", unpackErr)
+			} else {
+				slog.Warn("unpack-skills check-digest failed over mTLS, falling back to WriteFiles staging", "target", targetDir, "code", code, "err", checkErr)
+			}
+		}
+		return d.writeStagedSkillFilesOverControl(ctx, ep, files)
+	}
+
 	if strings.TrimSpace(targetDir) != "" {
 		digest := computeStagedSkillsDigest(files)
 		var outBuf bytes.Buffer
@@ -3571,6 +3626,33 @@ func (d *TaskDispatcher) deliverSkillFiles(ctx context.Context, runner RunnerIns
 		}
 	}
 	return d.writeStagedSkillFiles(ctx, runner, files)
+}
+
+func (d *TaskDispatcher) writeStagedSkillFilesOverControl(ctx context.Context, ep runnerControlEndpoint, files []stagedSkillFile) error {
+	var cleanErrBuf bytes.Buffer
+	cleanCmd := []string{"/bin/sh", "-c", "mkdir -p /run/buddy/skills && find /run/buddy/skills -mindepth 1 -maxdepth 1 -type d -exec rm -rf -- {} +"}
+	code, err := ep.client().ExecStream(ctx, ep.baseURL, cleanCmd, "", nil, nil, &cleanErrBuf)
+	if err != nil || code != 0 {
+		detail := strings.TrimSpace(cleanErrBuf.String())
+		if err == nil {
+			err = fmt.Errorf("exit code %d", code)
+		}
+		if detail != "" {
+			err = fmt.Errorf("%w: %s", err, detail)
+		}
+		return fmt.Errorf("reset staged skill dirs: %w", err)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	rcFiles := make([]RunnerControlFile, 0, len(files))
+	for _, sf := range files {
+		rcFiles = append(rcFiles, RunnerControlFile{Path: sf.path, Content: sf.data})
+	}
+	if err := ep.client().WriteFiles(ctx, ep.baseURL, rcFiles); err != nil {
+		return fmt.Errorf("write staged skill files: %w", err)
+	}
+	return nil
 }
 
 func (d *TaskDispatcher) writeStagedSkillFiles(ctx context.Context, runner RunnerInstance, files []stagedSkillFile) error {
@@ -3748,70 +3830,6 @@ func (w *liveLogWriter) String() string {
 	return w.buf.String()
 }
 
-type limitedBuffer struct {
-	buf   bytes.Buffer
-	limit int
-}
-
-func newLimitedBuffer(limit int) *limitedBuffer {
-	return &limitedBuffer{limit: limit}
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	remaining := b.limit - b.buf.Len()
-	if remaining <= 0 {
-		return len(p), nil
-	}
-	if len(p) > remaining {
-		_, err := b.buf.Write(p[:remaining])
-		return len(p), err
-	}
-	return b.buf.Write(p)
-}
-
-func (b *limitedBuffer) String() string {
-	return b.buf.String()
-}
-
-func (d *TaskDispatcher) extractGitDiff(ctx context.Context, namespace, podName string) (string, string) {
-	diffCtx, diffCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer diffCancel()
-
-	// Check if git repository
-	checkCmd := []string{"git", "-C", "/workspace", "rev-parse", "--is-inside-work-tree"}
-	var checkOut bytes.Buffer
-	code, err := d.executor.StreamExec(diffCtx, namespace, podName, checkCmd, false, nil, &checkOut, nil, nil)
-	if err != nil || code != 0 {
-		return "", ""
-	}
-
-	// Check if HEAD exists
-	headCmd := []string{"git", "-C", "/workspace", "rev-parse", "--verify", "HEAD"}
-	hCode, _ := d.executor.StreamExec(diffCtx, namespace, podName, headCmd, false, nil, nil, io.Discard, nil)
-	hasHEAD := (hCode == 0)
-
-	// Stage intent-to-add
-	addCmd := []string{"git", "-C", "/workspace", "add", "-A", "-N", "--", ".", ":(exclude).buddy"}
-	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, addCmd, false, nil, nil, io.Discard, nil)
-
-	diffRef := "HEAD"
-	if !hasHEAD {
-		diffRef = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-	}
-
-	// Diff stat
-	statCmd := []string{"git", "-C", "/workspace", "-c", "core.fsmonitor=", "diff", "--no-ext-diff", "--stat", diffRef, "--", ".", ":(exclude).buddy"}
-	statOut := newLimitedBuffer(64 * 1024)
-	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, statCmd, false, nil, statOut, nil, nil)
-
-	// Diff patch
-	patchCmd := []string{"git", "-C", "/workspace", "-c", "core.fsmonitor=", "diff", "--no-ext-diff", diffRef, "--", ".", ":(exclude).buddy"}
-	patchOut := newLimitedBuffer(64 * 1024)
-	_, _ = d.executor.StreamExec(diffCtx, namespace, podName, patchCmd, false, nil, patchOut, nil, nil)
-
-	return statOut.String(), patchOut.String()
-}
-
 func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 	ctx context.Context,
 	namespace, podName, fullLog string,
@@ -3819,19 +3837,39 @@ func (d *TaskDispatcher) verifyTestOracleFromControlPlane(
 	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
+	verifyCmd := []string{"/opt/buddy/bin/buddy-runner", "verify-oracle", "--workdir", "/workspace", "--pristine", agents.DefaultPristineTestsMountPath}
 	var out bytes.Buffer
 	var errBuf bytes.Buffer
-	code, err := d.executor.StreamExec(
-		verifyCtx,
-		namespace,
-		podName,
-		[]string{"/opt/buddy/bin/buddy-runner", "verify-oracle", "--workdir", "/workspace", "--pristine", agents.DefaultPristineTestsMountPath},
-		false,
-		nil,
-		&out,
-		&errBuf,
-		nil,
+	var (
+		code int
+		err  error
 	)
+	ep, ok, ctrlErr := d.ensureRunnerControl(verifyCtx, &staticRunnerRef{namespace: namespace, podName: podName})
+	if ctrlErr != nil {
+		failCode := 1
+		errMsg := fmt.Sprintf("test oracle verification mTLS bootstrap failed: %v", ctrlErr)
+		return store.ExecutionResult{
+			Status:       statusFailed,
+			ExitCode:     &failCode,
+			ErrorMessage: errMsg,
+			LogBuffer:    fullLog,
+		}, fmt.Errorf("%s", errMsg)
+	}
+	if ok {
+		code, err = ep.client().ExecStream(verifyCtx, ep.baseURL, verifyCmd, "", nil, &out, &errBuf)
+	} else {
+		code, err = d.executor.StreamExec(
+			verifyCtx,
+			namespace,
+			podName,
+			verifyCmd,
+			false,
+			nil,
+			&out,
+			&errBuf,
+			nil,
+		)
+	}
 	if code == 86 {
 		msg := strings.TrimSpace(out.String())
 		if msg == "" {

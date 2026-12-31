@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,14 +15,43 @@ import (
 	"testing"
 )
 
-func TestRunnerControlClient(t *testing.T) {
-	const token = "runner-secret"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(runnerControlTokenHeader) != token {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
-			return
-		}
+func newTestMTLSServer(t *testing.T, handler http.Handler) (*httptest.Server, *tls.Config) {
+	t.Helper()
+	ca, err := NewRunnerCA()
+	if err != nil {
+		t.Fatalf("NewRunnerCA: %v", err)
+	}
+	bundleJSON, clientTLSCfg, err := ca.IssueServerBundle("127.0.0.1")
+	if err != nil {
+		t.Fatalf("IssueServerBundle: %v", err)
+	}
+	var bundle RunnerMTLSBundle
+	if err := json.Unmarshal(bundleJSON, &bundle); err != nil {
+		t.Fatalf("unmarshal bundle: %v", err)
+	}
+	serverCert, err := tls.X509KeyPair([]byte(bundle.ServerCertPEM), []byte(bundle.ServerKeyPEM))
+	if err != nil {
+		t.Fatalf("load server key pair: %v", err)
+	}
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM([]byte(bundle.CACertPEM)) {
+		t.Fatalf("append CA cert failed")
+	}
+
+	srv := httptest.NewUnstartedServer(handler)
+	srv.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    caPool,
+		Certificates: []tls.Certificate{serverCert},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, clientTLSCfg
+}
+
+func TestRunnerControlClientMTLS(t *testing.T) {
+	srv, clientTLSCfg := newTestMTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/files":
 			w.Header().Set("Content-Type", "application/json")
@@ -49,18 +80,17 @@ func TestRunnerControlClient(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(srv.Close)
 
-	client := NewRunnerControlClient()
+	client := NewRunnerControlClient(clientTLSCfg)
 	ctx := t.Context()
 
-	if err := client.WriteFiles(ctx, srv.URL, token, []RunnerControlFile{
+	if err := client.WriteFiles(ctx, srv.URL, []RunnerControlFile{
 		{Path: "/run/buddy/task.json", Content: []byte(`{}`)},
 	}); err != nil {
 		t.Fatalf("WriteFiles: %v", err)
 	}
 
-	snap, err := client.FinishSnapshot(ctx, srv.URL, token, "/run/buddy/result.json", "/workspace", true)
+	snap, err := client.FinishSnapshot(ctx, srv.URL, "/run/buddy/result.json", "/workspace", true)
 	if err != nil {
 		t.Fatalf("FinishSnapshot: %v", err)
 	}
@@ -68,12 +98,12 @@ func TestRunnerControlClient(t *testing.T) {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 
-	if err := client.Stop(ctx, srv.URL, token, "harness-1"); err != nil {
+	if err := client.Stop(ctx, srv.URL, "harness-1"); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
 	var stdout, stderr bytes.Buffer
-	code, err := client.ExecStream(ctx, srv.URL, token, []string{"echo", "hi"}, "/workspace", nil, &stdout, &stderr)
+	code, err := client.ExecStream(ctx, srv.URL, []string{"echo", "hi"}, "/workspace", nil, &stdout, &stderr)
 	if err != nil || code != 0 {
 		t.Fatalf("ExecStream: code=%d err=%v", code, err)
 	}
@@ -81,23 +111,56 @@ func TestRunnerControlClient(t *testing.T) {
 		t.Fatalf("unexpected streams: out=%q err=%q", stdout.String(), stderr.String())
 	}
 
-	if err := client.Stop(ctx, srv.URL, "wrong", "harness-1"); err == nil {
-		t.Fatalf("expected error on unauthorized request")
+	// Missing client cert must be rejected by TLS 1.3 mTLS server.
+	noCertTLS := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    clientTLSCfg.RootCAs,
+		ServerName: "127.0.0.1",
+	}
+	noCertClient := NewRunnerControlClient(noCertTLS)
+	if err := noCertClient.Stop(ctx, srv.URL, "harness-1"); err == nil {
+		t.Fatalf("expected TLS error when client cert is missing")
+	}
+	if _, err := noCertClient.ExecStream(ctx, srv.URL, []string{"echo", "hi"}, "/workspace", nil, &stdout, &stderr); !errors.Is(err, errRunnerExecNotStarted) {
+		t.Fatalf("expected errRunnerExecNotStarted when client cert is missing, got %v", err)
 	}
 
-	if _, err := client.ExecStream(ctx, srv.URL, "wrong", []string{"echo", "hi"}, "/workspace", nil, &stdout, &stderr); !errors.Is(err, errRunnerExecNotStarted) {
-		t.Fatalf("expected errRunnerExecNotStarted on HTTP 401, got %v", err)
+	// Client cert signed by an untrusted CA must be rejected.
+	otherCA, err := NewRunnerCA()
+	if err != nil {
+		t.Fatalf("NewRunnerCA (other): %v", err)
+	}
+	wrongCertTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{otherCA.clientCert},
+		RootCAs:      clientTLSCfg.RootCAs,
+		ServerName:   "127.0.0.1",
+	}
+	wrongCertClient := NewRunnerControlClient(wrongCertTLS)
+	if err := wrongCertClient.Stop(ctx, srv.URL, "harness-1"); err == nil {
+		t.Fatalf("expected TLS error when client cert is from untrusted CA")
 	}
 
-	dropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// Pre-start HTTP error returns errRunnerExecNotStarted.
+	errSrv, errTLSCfg := newTestMTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	}))
+	errClient := NewRunnerControlClient(errTLSCfg)
+	if _, err := errClient.ExecStream(ctx, errSrv.URL, []string{"echo", "hi"}, "/workspace", nil, &stdout, &stderr); !errors.Is(err, errRunnerExecNotStarted) {
+		t.Fatalf("expected errRunnerExecNotStarted on HTTP 500, got %v", err)
+	}
+
+	// Mid-stream disconnect returns a started error (not errRunnerExecNotStarted).
+	dropSrv, dropTLSCfg := newTestMTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		chunk := base64.StdEncoding.EncodeToString([]byte("partial"))
 		_, _ = w.Write([]byte(`{"type":"stdout","data":"` + chunk + `"}` + "\n"))
 	}))
-	t.Cleanup(dropSrv.Close)
+	dropClient := NewRunnerControlClient(dropTLSCfg)
 
 	var partial bytes.Buffer
-	if _, err := client.ExecStream(ctx, dropSrv.URL, token, []string{"echo", "hi"}, "/workspace", nil, &partial, nil); err == nil || errors.Is(err, errRunnerExecNotStarted) {
+	if _, err := dropClient.ExecStream(ctx, dropSrv.URL, []string{"echo", "hi"}, "/workspace", nil, &partial, nil); err == nil || errors.Is(err, errRunnerExecNotStarted) {
 		t.Fatalf("expected started stream error (not errRunnerExecNotStarted), got %v", err)
 	}
 	if partial.String() != "partial" {
@@ -106,16 +169,11 @@ func TestRunnerControlClient(t *testing.T) {
 }
 
 func TestRunnerControlClientInteractiveStdin(t *testing.T) {
-	const token = "runner-secret"
 	var stdinMu sync.Mutex
 	var gotStdin bytes.Buffer
 	stdinClosed := make(chan struct{}, 1)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(runnerControlTokenHeader) != token {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
+	srv, clientTLSCfg := newTestMTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/exec":
 			w.Header().Set("Content-Type", "application/x-ndjson")
@@ -149,9 +207,8 @@ func TestRunnerControlClientInteractiveStdin(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(srv.Close)
 
-	client := NewRunnerControlClient()
+	client := NewRunnerControlClient(clientTLSCfg)
 	pr, pw := io.Pipe()
 	go func() {
 		_, _ = pw.Write([]byte("ping "))
@@ -160,7 +217,7 @@ func TestRunnerControlClientInteractiveStdin(t *testing.T) {
 	}()
 
 	var out bytes.Buffer
-	code, err := client.ExecStreamWithStdin(t.Context(), srv.URL, token, "exec-1", []string{"cat"}, "/workspace", pr, &out, nil)
+	code, err := client.ExecStreamWithStdin(t.Context(), srv.URL, "exec-1", []string{"cat"}, "/workspace", pr, &out, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("ExecStreamWithStdin: code=%d err=%v", code, err)
 	}

@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,45 +27,76 @@ import (
 
 const (
 	controlAddrEnv     = "BUDDY_RUNNER_CONTROL_ADDR"
-	controlTokenEnv    = "BUDDY_RUNNER_CONTROL_TOKEN"
-	controlTokenHdr    = "X-Buddy-Runner-Token"
 	controlTokenSocket = "/tmp/buddy/control.sock"
-	minControlTokenLen = 16
 	maxControlBodySz   = 16 << 20 // 16 MiB
+	maxControlBundleSz = 32 << 10 // 32 KiB
 )
 
-type controlTokenStore struct {
-	ptr atomic.Pointer[[]byte]
+var errControlTLSNotBootstrapped = errors.New("control tls not bootstrapped")
+
+type controlMTLSBundle struct {
+	ServerCertPEM string `json:"serverCertPEM"`
+	ServerKeyPEM  string `json:"serverKeyPEM"`
+	CACertPEM     string `json:"caCertPEM"`
 }
 
-func newControlTokenStore(initial string) *controlTokenStore {
-	s := &controlTokenStore{}
-	if trimmed := strings.TrimSpace(initial); trimmed != "" {
-		b := []byte(trimmed)
-		s.ptr.Store(&b)
-	}
-	return s
+type controlTLSStore struct {
+	ptr atomic.Pointer[tls.Config]
 }
 
-func (s *controlTokenStore) Set(token string) error {
-	trimmed := strings.TrimSpace(token)
-	if len(trimmed) < minControlTokenLen {
-		return fmt.Errorf("control token must be at least %d bytes", minControlTokenLen)
+func newControlTLSStore() *controlTLSStore {
+	return &controlTLSStore{}
+}
+
+func (s *controlTLSStore) SetBundle(rawJSON []byte) error {
+	trimmed := bytes.TrimSpace(rawJSON)
+	if len(trimmed) == 0 {
+		return errors.New("empty control mTLS bundle")
 	}
-	b := []byte(trimmed)
-	s.ptr.Store(&b)
+	var bundle controlMTLSBundle
+	if err := json.Unmarshal(trimmed, &bundle); err != nil {
+		return fmt.Errorf("decode control mTLS bundle: %w", err)
+	}
+	if strings.TrimSpace(bundle.ServerCertPEM) == "" ||
+		strings.TrimSpace(bundle.ServerKeyPEM) == "" ||
+		strings.TrimSpace(bundle.CACertPEM) == "" {
+		return errors.New("control mTLS bundle requires serverCertPEM, serverKeyPEM, and caCertPEM")
+	}
+	pair, err := tls.X509KeyPair([]byte(bundle.ServerCertPEM), []byte(bundle.ServerKeyPEM))
+	if err != nil {
+		return fmt.Errorf("load server keypair: %w", err)
+	}
+	caPool := x509.NewCertPool()
+	if !caPool.AppendCertsFromPEM([]byte(bundle.CACertPEM)) {
+		return errors.New("invalid caCertPEM in control mTLS bundle")
+	}
+	cfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    caPool,
+		Certificates: []tls.Certificate{pair},
+	}
+	s.ptr.Store(cfg)
 	return nil
 }
 
-func (s *controlTokenStore) Match(got string) bool {
+func (s *controlTLSStore) GetConfigForClient(_ *tls.ClientHelloInfo) (*tls.Config, error) {
 	if s == nil {
-		return false
+		return nil, errControlTLSNotBootstrapped
 	}
-	exp := s.ptr.Load()
-	if exp == nil || len(*exp) == 0 {
-		return false
+	cfg := s.ptr.Load()
+	if cfg == nil {
+		return nil, errControlTLSNotBootstrapped
 	}
-	return subtle.ConstantTimeCompare([]byte(got), *exp) == 1
+	return cfg, nil
+}
+
+func newControlTLSListener(ln net.Listener, store *controlTLSStore) net.Listener {
+	return tls.NewListener(ln, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		ClientAuth:         tls.RequireAndVerifyClientCert,
+		GetConfigForClient: store.GetConfigForClient,
+	})
 }
 
 type controlFileItem struct {
@@ -180,28 +213,18 @@ type controlStopRequest struct {
 	SessionID string `json:"sessionId"`
 }
 
-func newControlHandler(store *controlTokenStore) http.Handler {
+func newControlHandler() http.Handler {
 	stdinReg := newExecStdinRegistry()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeControlJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /v1/files", requireControlAuth(store, handleControlFiles))
-	mux.HandleFunc("POST /v1/finish-snapshot", requireControlAuth(store, handleControlFinishSnapshot))
-	mux.HandleFunc("POST /v1/exec", requireControlAuth(store, makeHandleControlExec(stdinReg)))
-	mux.HandleFunc("POST /v1/stdin", requireControlAuth(store, makeHandleControlStdin(stdinReg)))
-	mux.HandleFunc("POST /v1/stop", requireControlAuth(store, handleControlStop))
+	mux.HandleFunc("POST /v1/files", handleControlFiles)
+	mux.HandleFunc("POST /v1/finish-snapshot", handleControlFinishSnapshot)
+	mux.HandleFunc("POST /v1/exec", makeHandleControlExec(stdinReg))
+	mux.HandleFunc("POST /v1/stdin", makeHandleControlStdin(stdinReg))
+	mux.HandleFunc("POST /v1/stop", handleControlStop)
 	return mux
-}
-
-func requireControlAuth(store *controlTokenStore, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !store.Match(r.Header.Get(controlTokenHdr)) {
-			writeControlJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		next(w, r)
-	}
 }
 
 func writeControlJSON(w http.ResponseWriter, status int, payload any) {
@@ -443,8 +466,6 @@ func runControlToken(stdin io.Reader) error {
 func runServeControl(args []string) error {
 	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
 	_ = os.Unsetenv(controlAddrEnv)
-	token := strings.TrimSpace(os.Getenv(controlTokenEnv))
-	_ = os.Unsetenv(controlTokenEnv)
 	for i := 0; i < len(args); i++ {
 		if strings.HasPrefix(args[i], "--addr=") {
 			addr = strings.TrimSpace(strings.TrimPrefix(args[i], "--addr="))
@@ -456,7 +477,7 @@ func runServeControl(args []string) error {
 	if addr == "" {
 		addr = ":9095"
 	}
-	shutdown, err := startControlServer(addr, token)
+	shutdown, err := startControlServer(addr)
 	if err != nil {
 		return err
 	}
@@ -506,13 +527,19 @@ func ensureControlDaemonRunning(socketPath string) {
 }
 
 func runControlTokenToSocket(stdin io.Reader, socketPath string) error {
-	raw, err := io.ReadAll(io.LimitReader(stdin, 4096))
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxControlBundleSz+1))
 	if err != nil {
-		return fmt.Errorf("read control token: %w", err)
+		return fmt.Errorf("read control mTLS bundle: %w", err)
 	}
-	token := strings.TrimSpace(string(raw))
-	if len(token) < minControlTokenLen {
-		return fmt.Errorf("control token must be at least %d bytes", minControlTokenLen)
+	if len(raw) > maxControlBundleSz {
+		return fmt.Errorf("control mTLS bundle exceeds %d bytes", maxControlBundleSz)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, bytes.TrimSpace(raw)); err != nil {
+		return fmt.Errorf("invalid control mTLS bundle json: %w", err)
+	}
+	if compact.Len() >= maxControlBundleSz {
+		return fmt.Errorf("control mTLS bundle exceeds %d bytes", maxControlBundleSz)
 	}
 	conn, err := net.DialTimeout("unix", socketPath, 1*time.Second)
 	if err != nil {
@@ -521,32 +548,33 @@ func runControlTokenToSocket(stdin io.Reader, socketPath string) error {
 			conn, err = net.DialTimeout("unix", socketPath, 2*time.Second)
 		}
 		if err != nil {
-			return fmt.Errorf("dial control token socket: %w", err)
+			return fmt.Errorf("dial control socket: %w", err)
 		}
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := io.WriteString(conn, token+"\n"); err != nil {
-		return fmt.Errorf("send control token: %w", err)
+	compact.WriteByte('\n')
+	if _, err := conn.Write(compact.Bytes()); err != nil {
+		return fmt.Errorf("send control mTLS bundle: %w", err)
 	}
 	if uc, ok := conn.(*net.UnixConn); ok {
 		_ = uc.CloseWrite()
 	}
 	reply, err := bufio.NewReader(io.LimitReader(conn, 64)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("read control token reply: %w", err)
+		return fmt.Errorf("read control reply: %w", err)
 	}
 	if strings.TrimSpace(reply) != "ok" {
-		return fmt.Errorf("control server rejected token")
+		return errors.New("control server rejected mTLS bundle")
 	}
 	return nil
 }
 
-func startControlTokenSocket(store *controlTokenStore) func() {
+func startControlTokenSocket(store *controlTLSStore) func() {
 	return startControlTokenSocketAt(controlTokenSocket, store)
 }
 
-func startControlTokenSocketAt(socketPath string, store *controlTokenStore) func() {
+func startControlTokenSocketAt(socketPath string, store *controlTLSStore) func() {
 	dir := socketDir
 	if idx := strings.LastIndex(socketPath, "/"); idx > 0 {
 		dir = socketPath[:idx]
@@ -577,35 +605,36 @@ func startControlTokenSocketAt(socketPath string, store *controlTokenStore) func
 	}
 }
 
-func handleControlTokenConn(conn net.Conn, store *controlTokenStore) {
+func handleControlTokenConn(conn net.Conn, store *controlTLSStore) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	line, err := bufio.NewReader(io.LimitReader(conn, 4096)).ReadString('\n')
+	line, err := bufio.NewReader(io.LimitReader(conn, maxControlBundleSz)).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		_, _ = io.WriteString(conn, "err\n")
 		return
 	}
-	if err := store.Set(line); err != nil {
+	if err := store.SetBundle(line); err != nil {
 		_, _ = io.WriteString(conn, "err\n")
 		return
 	}
 	_, _ = io.WriteString(conn, "ok\n")
 }
 
-func startControlServer(addr, token string) (func(), error) {
-	store := newControlTokenStore(token)
+func startControlServer(addr string) (func(), error) {
+	store := newControlTLSStore()
 	closeSock := startControlTokenSocket(store)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		closeSock()
 		return nil, fmt.Errorf("control server listen on %q: %w", addr, err)
 	}
+	tlsLn := newControlTLSListener(ln, store)
 	srv := &http.Server{
-		Handler:           newControlHandler(store),
+		Handler:           newControlHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
-		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if serveErr := srv.Serve(tlsLn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			fmt.Fprintf(os.Stderr, "Control server error: %v\n", serveErr)
 		}
 	}()
@@ -619,13 +648,11 @@ func startControlServer(addr, token string) (func(), error) {
 
 func startControlServerFromEnv() func() {
 	addr := strings.TrimSpace(os.Getenv(controlAddrEnv))
-	token := strings.TrimSpace(os.Getenv(controlTokenEnv))
 	_ = os.Unsetenv(controlAddrEnv)
-	_ = os.Unsetenv(controlTokenEnv)
 	if addr == "" {
 		return func() {}
 	}
-	shutdown, err := startControlServer(addr, token)
+	shutdown, err := startControlServer(addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return func() {}

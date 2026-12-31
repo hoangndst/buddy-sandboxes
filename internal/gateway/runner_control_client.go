@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +15,8 @@ import (
 	"time"
 )
 
-const (
-	// DefaultRunnerControlPort is the default TCP port for buddy-runner's direct HTTP/NDJSON control server.
-	DefaultRunnerControlPort = 9095
-	runnerControlTokenHeader = "X-Buddy-Runner-Token"
-)
+// DefaultRunnerControlPort is the default TCP port for buddy-runner's direct mTLS control server.
+const DefaultRunnerControlPort = 9095
 
 // RunnerControlFile represents a single file written via POST /v1/files.
 type RunnerControlFile struct {
@@ -37,29 +35,34 @@ type runnerControlExecEvent struct {
 	Err  string `json:"err,omitempty"`
 }
 
-// RunnerControlClient calls buddy-runner's direct HTTP/NDJSON control server over keep-alive connections.
+// RunnerControlClient calls buddy-runner's direct mTLS HTTP/NDJSON control server over keep-alive connections.
 type RunnerControlClient struct {
 	httpClient *http.Client
 }
 
-// NewRunnerControlClient constructs a RunnerControlClient with a shared keep-alive transport.
-func NewRunnerControlClient() *RunnerControlClient {
-	return &RunnerControlClient{
-		httpClient: &http.Client{
-			Transport: &http.Transport{
-				DialContext: (&net.Dialer{
-					Timeout:   2 * time.Second,
-					KeepAlive: 30 * time.Second,
-				}).DialContext,
-				MaxIdleConns:        128,
-				MaxIdleConnsPerHost: 8,
-				IdleConnTimeout:     90 * time.Second,
-			},
+func newRunnerControlHTTPClient(tlsCfg *tls.Config) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg,
+			DialContext: (&net.Dialer{
+				Timeout:   2 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			MaxIdleConns:        128,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     90 * time.Second,
 		},
 	}
 }
 
-func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, token, path string, reqBody, respBody any) error {
+// NewRunnerControlClient constructs a RunnerControlClient with a keep-alive mTLS transport.
+func NewRunnerControlClient(tlsCfg *tls.Config) *RunnerControlClient {
+	return &RunnerControlClient{
+		httpClient: newRunnerControlHTTPClient(tlsCfg),
+	}
+}
+
+func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, path string, reqBody, respBody any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -74,9 +77,6 @@ func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, token, path s
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set(runnerControlTokenHeader, token)
-	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -95,14 +95,14 @@ func (c *RunnerControlClient) doJSON(ctx context.Context, baseURL, token, path s
 }
 
 // WriteFiles writes one or more files atomically under /run/buddy in a single HTTP request.
-func (c *RunnerControlClient) WriteFiles(ctx context.Context, baseURL, token string, files []RunnerControlFile) error {
-	return c.doJSON(ctx, baseURL, token, "/v1/files", map[string]any{"files": files}, nil)
+func (c *RunnerControlClient) WriteFiles(ctx context.Context, baseURL string, files []RunnerControlFile) error {
+	return c.doJSON(ctx, baseURL, "/v1/files", map[string]any{"files": files}, nil)
 }
 
 // FinishSnapshot collects result.json and optional git diff stat/patch in a single HTTP request.
 func (c *RunnerControlClient) FinishSnapshot(
 	ctx context.Context,
-	baseURL, token, resultFile, workDir string,
+	baseURL, resultFile, workDir string,
 	includeDiff bool,
 ) (runnerFinishSnapshot, error) {
 	var snap runnerFinishSnapshot
@@ -111,37 +111,37 @@ func (c *RunnerControlClient) FinishSnapshot(
 		"workDir":     workDir,
 		"includeDiff": includeDiff,
 	}
-	if err := c.doJSON(ctx, baseURL, token, "/v1/finish-snapshot", payload, &snap); err != nil {
+	if err := c.doJSON(ctx, baseURL, "/v1/finish-snapshot", payload, &snap); err != nil {
 		return runnerFinishSnapshot{}, err
 	}
 	return snap, nil
 }
 
 // Stop sends a stop request for a running buddy-runner session ID.
-func (c *RunnerControlClient) Stop(ctx context.Context, baseURL, token, sessionID string) error {
-	return c.doJSON(ctx, baseURL, token, "/v1/stop", map[string]string{"sessionId": sessionID}, nil)
+func (c *RunnerControlClient) Stop(ctx context.Context, baseURL, sessionID string) error {
+	return c.doJSON(ctx, baseURL, "/v1/stop", map[string]string{"sessionId": sessionID}, nil)
 }
 
 // WriteStdin writes bytes to an active interactive exec session's stdin pipe via POST /v1/stdin.
-func (c *RunnerControlClient) WriteStdin(ctx context.Context, baseURL, token, execID string, data []byte, closeStdin bool) error {
+func (c *RunnerControlClient) WriteStdin(ctx context.Context, baseURL, execID string, data []byte, closeStdin bool) error {
 	payload := map[string]any{
 		"execId": execID,
 		"data":   data,
 		"close":  closeStdin,
 	}
-	return c.doJSON(ctx, baseURL, token, "/v1/stdin", payload, nil)
+	return c.doJSON(ctx, baseURL, "/v1/stdin", payload, nil)
 }
 
 // ExecStream executes a command via POST /v1/exec and streams NDJSON stdout/stderr frames until exit.
 func (c *RunnerControlClient) ExecStream(
 	ctx context.Context,
-	baseURL, token string,
+	baseURL string,
 	command []string,
 	workDir string,
 	stdin []byte,
 	stdout, stderr io.Writer,
 ) (int, error) {
-	return c.execStreamRequest(ctx, baseURL, token, map[string]any{
+	return c.execStreamRequest(ctx, baseURL, map[string]any{
 		"command": command,
 		"workDir": workDir,
 		"stdin":   stdin,
@@ -151,13 +151,13 @@ func (c *RunnerControlClient) ExecStream(
 // ExecStreamWithStdin executes an interactive command via POST /v1/exec and forwards stdinR chunks via POST /v1/stdin.
 func (c *RunnerControlClient) ExecStreamWithStdin(
 	ctx context.Context,
-	baseURL, token, execID string,
+	baseURL, execID string,
 	command []string,
 	workDir string,
 	stdinR io.Reader,
 	stdout, stderr io.Writer,
 ) (int, error) {
-	return c.execStreamRequest(ctx, baseURL, token, map[string]any{
+	return c.execStreamRequest(ctx, baseURL, map[string]any{
 		"command":     command,
 		"workDir":     workDir,
 		"execId":      execID,
@@ -167,7 +167,7 @@ func (c *RunnerControlClient) ExecStreamWithStdin(
 
 func (c *RunnerControlClient) execStreamRequest(
 	ctx context.Context,
-	baseURL, token string,
+	baseURL string,
 	body map[string]any,
 	execID string,
 	stdinR io.Reader,
@@ -183,9 +183,6 @@ func (c *RunnerControlClient) execStreamRequest(
 		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set(runnerControlTokenHeader, token)
-	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return 1, fmt.Errorf("%w: %w", errRunnerExecNotStarted, err)
@@ -200,7 +197,7 @@ func (c *RunnerControlClient) execStreamRequest(
 	forwardCtx, cancelForward := context.WithCancel(ctx)
 	defer cancelForward()
 	if stdinR != nil && execID != "" {
-		go c.forwardStdin(forwardCtx, baseURL, token, execID, stdinR)
+		go c.forwardStdin(forwardCtx, baseURL, execID, stdinR)
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -232,20 +229,20 @@ func (c *RunnerControlClient) execStreamRequest(
 	return 1, errors.New("runner control stream closed before exit event")
 }
 
-func (c *RunnerControlClient) forwardStdin(ctx context.Context, baseURL, token, execID string, src io.Reader) {
+func (c *RunnerControlClient) forwardStdin(ctx context.Context, baseURL, execID string, src io.Reader) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, readErr := src.Read(buf)
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			if err := c.WriteStdin(ctx, baseURL, token, execID, chunk, false); err != nil {
+			if err := c.WriteStdin(ctx, baseURL, execID, chunk, false); err != nil {
 				return
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) && ctx.Err() == nil {
-				_ = c.WriteStdin(ctx, baseURL, token, execID, nil, true)
+				_ = c.WriteStdin(ctx, baseURL, execID, nil, true)
 			}
 			return
 		}

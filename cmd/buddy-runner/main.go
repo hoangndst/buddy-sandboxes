@@ -160,8 +160,8 @@ Commands:
   sync-skills [flags]                     Sync staged skill files into target directory
   unpack-skills [flags]                   Check digest and unpack skill archive
   finish-snapshot [flags]                 Collect result.json and git diff in one JSON response
-  control-token                           Register bearer token over /tmp/buddy/control.sock
-  serve [--addr=:9095]                    Run the HTTP/NDJSON control server
+  control-token                           Bootstrap mTLS bundle over /tmp/buddy/control.sock
+  serve [--addr=:9095]                    Run the mTLS HTTPS/NDJSON control server
   wait                                    Sleep until SIGTERM or SIGINT (PID 1 standby)
 `)
 }

@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,10 +34,23 @@ func (r *staticRunnerRef) Release(context.Context, int, int, bool) error {
 }
 
 type runnerControlEndpoint struct {
-	baseURL   string
-	token     string
-	podUID    string
-	expiresAt time.Time
+	baseURL    string
+	podUID     string
+	httpClient *http.Client
+	expiresAt  time.Time
+}
+
+func (ep runnerControlEndpoint) client() *RunnerControlClient {
+	return &RunnerControlClient{httpClient: ep.httpClient}
+}
+
+func (ep runnerControlEndpoint) closeIdle() {
+	if ep.httpClient == nil {
+		return
+	}
+	if tr, ok := ep.httpClient.Transport.(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
 }
 
 type runnerControlCache struct {
@@ -60,32 +75,55 @@ func (c *runnerControlCache) get(key, podUID string) (runnerControlEndpoint, boo
 func (c *runnerControlCache) set(key string, ep runnerControlEndpoint) {
 	now := time.Now()
 	ep.expiresAt = now.Add(runnerControlCacheTTL)
+	var stale []runnerControlEndpoint
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[string]runnerControlEndpoint)
 	}
 	for k, v := range c.entries {
 		if now.After(v.expiresAt) {
+			stale = append(stale, v)
 			delete(c.entries, k)
 		}
 	}
+	if prev, ok := c.entries[key]; ok {
+		stale = append(stale, prev)
+	}
 	c.entries[key] = ep
+	c.mu.Unlock()
+	for _, s := range stale {
+		s.closeIdle()
+	}
 }
 
 func (c *runnerControlCache) delete(key string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, key)
+	ep, ok := c.entries[key]
+	if ok {
+		delete(c.entries, key)
+	}
+	c.mu.Unlock()
+	if ok {
+		ep.closeIdle()
+	}
 }
 
-func (d *TaskDispatcher) getRunnerControlClient() *RunnerControlClient {
-	d.controlInitOnce.Do(func() {
-		if d.controlClient == nil {
-			d.controlClient = NewRunnerControlClient()
+func compactJSON(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		return nil, err
+	}
+	buf.WriteByte('\n')
+	return buf.Bytes(), nil
+}
+
+func (d *TaskDispatcher) getRunnerCA() (*RunnerCA, error) {
+	d.runnerCAInitOnce.Do(func() {
+		if d.runnerCA == nil {
+			d.runnerCA, d.runnerCAErr = NewRunnerCA()
 		}
 	})
-	return d.controlClient
+	return d.runnerCA, d.runnerCAErr
 }
 
 func (d *TaskDispatcher) streamHarnessNoInput(
@@ -94,12 +132,16 @@ func (d *TaskDispatcher) streamHarnessNoInput(
 	cmd []string,
 	stdout, stderr io.Writer,
 ) (int, error) {
-	if ep, ok := d.ensureRunnerControl(ctx, runner); ok {
-		code, err := d.getRunnerControlClient().ExecStream(ctx, ep.baseURL, ep.token, cmd, "", nil, stdout, stderr)
-		if err == nil || ctx.Err() != nil || !errors.Is(err, errRunnerExecNotStarted) {
-			return code, err
+	ep, ok, err := d.ensureRunnerControl(ctx, runner)
+	if err != nil {
+		return 1, err
+	}
+	if ok {
+		code, execErr := ep.client().ExecStream(ctx, ep.baseURL, cmd, "", nil, stdout, stderr)
+		if execErr != nil && errors.Is(execErr, errRunnerExecNotStarted) {
+			d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
 		}
-		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+		return code, execErr
 	}
 	return d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(), cmd, false, nil, stdout, stderr, nil)
 }
@@ -112,24 +154,32 @@ func (d *TaskDispatcher) streamHarnessWithInput(
 	stdinR io.Reader,
 	stdout, stderr io.Writer,
 ) (int, error) {
-	if ep, ok := d.ensureRunnerControl(ctx, runner); ok {
-		code, err := d.getRunnerControlClient().ExecStreamWithStdin(ctx, ep.baseURL, ep.token, execID, cmd, "", stdinR, stdout, stderr)
-		if err == nil || ctx.Err() != nil || !errors.Is(err, errRunnerExecNotStarted) {
-			return code, err
+	ep, ok, err := d.ensureRunnerControl(ctx, runner)
+	if err != nil {
+		return 1, err
+	}
+	if ok {
+		code, execErr := ep.client().ExecStreamWithStdin(ctx, ep.baseURL, execID, cmd, "", stdinR, stdout, stderr)
+		if execErr != nil && errors.Is(execErr, errRunnerExecNotStarted) {
+			d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
 		}
-		d.controlCache.delete(runner.Namespace() + "/" + runner.PodName())
+		return code, execErr
 	}
 	return d.executor.StreamExec(ctx, runner.Namespace(), runner.PodName(), cmd, false, stdinR, stdout, stderr, nil)
 }
 
-func (d *TaskDispatcher) ensureRunnerControl(ctx context.Context, runner RunnerInstance) (runnerControlEndpoint, bool) {
+// ensureRunnerControl resolves or bootstraps the mTLS control endpoint for a runner pod.
+// It returns (zero, false, nil) only when d.client or pod.Status.PodIP is unavailable so
+// unit tests using a mock StreamExec without a real PodIP continue to work.
+// When a real pod with PodIP fails mTLS CA init or bootstrap, it returns a non-nil error.
+func (d *TaskDispatcher) ensureRunnerControl(ctx context.Context, runner RunnerInstance) (runnerControlEndpoint, bool, error) {
 	if d.client == nil || d.executor == nil || runner == nil {
-		return runnerControlEndpoint{}, false
+		return runnerControlEndpoint{}, false, nil
 	}
 	ns := runner.Namespace()
 	podName := runner.PodName()
 	if ns == "" || podName == "" {
-		return runnerControlEndpoint{}, false
+		return runnerControlEndpoint{}, false, nil
 	}
 	key := ns + "/" + podName
 
@@ -137,52 +187,73 @@ func (d *TaskDispatcher) ensureRunnerControl(ctx context.Context, runner RunnerI
 	getCtx, getCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	err := d.client.Get(getCtx, client.ObjectKey{Namespace: ns, Name: podName}, &pod)
 	getCancel()
-	if err != nil || strings.TrimSpace(pod.Status.PodIP) == "" {
-		return runnerControlEndpoint{}, false
+	podIP := strings.TrimSpace(pod.Status.PodIP)
+	if err != nil || podIP == "" {
+		return runnerControlEndpoint{}, false, nil
 	}
 	podUID := string(pod.UID)
 	if ep, ok := d.controlCache.get(key, podUID); ok {
-		return ep, true
+		return ep, true, nil
 	}
 
 	v, err, _ := d.controlCache.flight.Do(key+"/"+podUID, func() (any, error) {
 		if ep, ok := d.controlCache.get(key, podUID); ok {
 			return ep, nil
 		}
-		rawToken := make([]byte, 32)
-		if _, randErr := rand.Read(rawToken); randErr != nil {
-			return runnerControlEndpoint{}, randErr
+		ca, caErr := d.getRunnerCA()
+		if caErr != nil {
+			return runnerControlEndpoint{}, fmt.Errorf("init runner CA: %w", caErr)
 		}
-		token := hex.EncodeToString(rawToken)
-		baseURL := "http://" + net.JoinHostPort(strings.TrimSpace(pod.Status.PodIP), strconv.Itoa(DefaultRunnerControlPort))
+		bundleJSON, tlsCfg, issueErr := ca.IssueServerBundle(podIP)
+		if issueErr != nil {
+			return runnerControlEndpoint{}, fmt.Errorf("issue runner server bundle: %w", issueErr)
+		}
+		bootPayload, compactErr := compactJSON(bundleJSON)
+		if compactErr != nil {
+			return runnerControlEndpoint{}, fmt.Errorf("compact runner mTLS bundle: %w", compactErr)
+		}
+
+		baseURL := "https://" + net.JoinHostPort(podIP, strconv.Itoa(DefaultRunnerControlPort))
 
 		bootCtx, bootCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer bootCancel()
+		var bootStderr bytes.Buffer
 		code, bootErr := d.executor.StreamExec(
 			bootCtx,
 			ns,
 			podName,
 			[]string{buddyRunnerBinary, "control-token"},
 			false,
-			strings.NewReader(token+"\n"),
+			bytes.NewReader(bootPayload),
 			io.Discard,
-			io.Discard,
+			&bootStderr,
 			nil,
 		)
 		if bootErr != nil || code != 0 {
+			detail := strings.TrimSpace(bootStderr.String())
 			if bootErr == nil {
-				bootErr = errors.New("control-token exited non-zero")
+				bootErr = fmt.Errorf("control-token exited with code %d", code)
 			}
-			return runnerControlEndpoint{}, bootErr
+			if detail != "" {
+				return runnerControlEndpoint{}, fmt.Errorf("bootstrap runner mTLS: %w: %s", bootErr, detail)
+			}
+			return runnerControlEndpoint{}, fmt.Errorf("bootstrap runner mTLS: %w", bootErr)
 		}
 
-		ep := runnerControlEndpoint{baseURL: baseURL, token: token, podUID: podUID}
+		ep := runnerControlEndpoint{
+			baseURL:    baseURL,
+			podUID:     podUID,
+			httpClient: newRunnerControlHTTPClient(tlsCfg),
+		}
 		d.controlCache.set(key, ep)
 		return ep, nil
 	})
 	if err != nil {
-		return runnerControlEndpoint{}, false
+		return runnerControlEndpoint{}, false, err
 	}
 	ep, ok := v.(runnerControlEndpoint)
-	return ep, ok
+	if !ok {
+		return runnerControlEndpoint{}, false, errors.New("unexpected runner control endpoint type")
+	}
+	return ep, true, nil
 }
