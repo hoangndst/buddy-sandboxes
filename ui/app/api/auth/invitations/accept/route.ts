@@ -1,3 +1,4 @@
+import { parseGatewayErrorText } from "@/lib/gateway-error";
 import { buddyApiUrl, getSession, type UserIdentity } from "@/lib/session";
 import { hasSameOrigin } from "@/lib/request-origin";
 
@@ -23,8 +24,8 @@ export async function POST(request: Request) {
     return Response.json({ error: "Buddy API is unavailable" }, { status: 502 });
   }
   if (!accepted.ok) {
-    const message = await accepted.text();
-    return new Response(message || "Could not accept invitation", { status: accepted.status, headers: { "content-type": accepted.headers.get("content-type") ?? "text/plain", "cache-control": "no-store" } });
+    const message = parseGatewayErrorText(await accepted.text(), accepted.status, accepted.headers.get("content-type"));
+    return Response.json({ error: message || "Could not accept invitation" }, { status: accepted.status, headers: { "cache-control": "no-store" } });
   }
   const membership = await accepted.json().catch(() => null) as { namespace?: string } | null;
   if (!membership?.namespace) return Response.json({ error: "Buddy API returned an invalid membership" }, { status: 502 });

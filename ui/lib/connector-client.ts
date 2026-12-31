@@ -1,42 +1,5 @@
-import { gatewayClientFetch } from "@/lib/gateway-client";
-import { readGatewayError } from "@/lib/gateway-error";
+import { apiSend, errorMessage, errorStatus } from "@/lib/api-client";
 import { oauthStartBody, type StartOAuthRequest, type StartOAuthResponse } from "@/lib/connector-types";
-
-export type ConnectorRequestError = Error & { status?: number };
-
-function requestError(message: string, status: number): ConnectorRequestError {
-  const error = new Error(message) as ConnectorRequestError;
-  error.status = status;
-  return error;
-}
-
-export function errorMessage(cause: unknown) {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-export function errorStatus(cause: unknown) {
-  return cause && typeof cause === "object" && "status" in cause ? Number((cause as ConnectorRequestError).status) : 0;
-}
-
-export async function connectorGet<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await gatewayClientFetch(`/api/gateway/${path}`, { cache: "no-store", signal });
-  if (!response.ok) throw requestError(await readGatewayError(response), response.status);
-  return (await response.json()) as T;
-}
-
-export async function connectorSend<T>(path: string, method: string, body?: object): Promise<T | undefined> {
-  const response = await fetch(`/api/gateway/${path}`, {
-    method,
-    headers: body ? { "content-type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (response.status === 204) return undefined;
-  if (!response.ok) throw requestError(await readGatewayError(response), response.status);
-  if (response.status === 201 || response.headers.get("content-type")?.includes("application/json")) {
-    return (await response.json()) as T;
-  }
-  return undefined;
-}
 
 export function oauthUnavailable(cause: unknown) {
   const status = errorStatus(cause);
@@ -55,7 +18,7 @@ export function needsOAuthClient(cause: unknown) {
 
 export async function startOAuth(slug: string, options: Omit<StartOAuthRequest, "returnTo"> = {}) {
   const body = oauthStartBody(slug, options);
-  const result = await connectorSend<StartOAuthResponse>(`connectors/${encodeURIComponent(slug)}/oauth/start`, "POST", body);
+  const result = await apiSend<StartOAuthResponse>(`connectors/${encodeURIComponent(slug)}/oauth/start`, "POST", body);
   let target: URL | undefined;
   try {
     target = result?.authorizationUrl ? new URL(result.authorizationUrl) : undefined;
@@ -68,5 +31,5 @@ export async function startOAuth(slug: string, options: Omit<StartOAuthRequest, 
 }
 
 export async function disconnectOAuth(credentialId: string) {
-  await connectorSend<{ status: string }>(`connector-credentials/${encodeURIComponent(credentialId)}/oauth/disconnect`, "POST");
+  await apiSend<{ status: string }>(`connector-credentials/${encodeURIComponent(credentialId)}/oauth/disconnect`, "POST");
 }

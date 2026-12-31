@@ -16,8 +16,8 @@ import { fileTree, type FileChange, type FileNode } from "@/lib/ai-elements";
 import { cn } from "@/lib/utils";
 
 const opTone: Record<string, string> = {
-  create: "text-emerald-600 dark:text-emerald-400",
-  edit: "text-amber-600 dark:text-amber-400",
+  create: "text-success-foreground",
+  edit: "text-warning-foreground",
   delete: "text-destructive",
   move: "text-muted-foreground",
 };
@@ -41,7 +41,7 @@ function DiffText({ diff }: { diff: string }) {
               className={cn(
                 "-mx-1.5 px-1.5",
                 added &&
-                  "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                  "bg-success/10 text-success-foreground",
                 removed && "bg-destructive/10 text-destructive",
               )}
             >

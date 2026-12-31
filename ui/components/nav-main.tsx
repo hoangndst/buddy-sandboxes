@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { NavHighlight } from "@/components/nav-highlight";
 import {
   Collapsible,
   CollapsibleContent,
@@ -46,6 +47,7 @@ export function NavMain({
           const button = (
             <SidebarMenuButton
               tooltip={item.title}
+              className="relative transition-colors data-active:bg-transparent data-active:[&_svg]:text-primary"
               render={
                 <Link
                   prefetch={false}
@@ -61,7 +63,7 @@ export function NavMain({
             </SidebarMenuButton>
           );
           if (!item.items?.length) {
-            return <SidebarMenuItem key={item.title}>{button}</SidebarMenuItem>;
+            return <SidebarMenuItem key={item.title}>{item.isActive && <NavHighlight />}{button}</SidebarMenuItem>;
           }
           return (
             <Collapsible

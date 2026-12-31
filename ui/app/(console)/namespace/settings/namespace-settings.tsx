@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { NamespaceSummary } from "@/lib/session";
 import { useRouter } from "next/navigation";
 import { gatewayClientFetch, invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
-import { Copy, UserPlus, Trash, DotsThree, UserMinus, Crown, SignOut } from "@phosphor-icons/react";
+import { readGatewayError } from "@/lib/gateway-error";
+import { UsersIcon, Copy, UserPlus, Trash, DotsThree, UserMinus, Crown, SignOut } from "@phosphor-icons/react";
 import { CopyButton } from "@/components/copy-button";
 import { formatRelativeTime } from "@/lib/relative-time";
 import {
@@ -35,8 +36,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SettingsSkeleton } from "@/components/loading-content";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
+import { LoadError } from "@/components/load-error";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
@@ -67,14 +69,7 @@ type Invitation = {
 };
 
 async function responseError(response: Response) {
-  const body = await response.text();
-  if (!body) return `Request failed (${response.status})`;
-  try {
-    const parsed = JSON.parse(body) as { error?: unknown; message?: unknown; detail?: unknown };
-    for (const value of [parsed.error, parsed.message, parsed.detail])
-      if (typeof value === "string" && value.trim()) return value;
-  } catch {}
-  return body;
+  return readGatewayError(response);
 }
 
 export function NamespaceSettings({
@@ -350,20 +345,10 @@ export function NamespaceSettings({
   if (status === "loading") return <SettingsSkeleton />;
   if (status === "failed")
     return (
-      <Empty className="border">
-        <EmptyHeader>
-          <EmptyTitle>Could not load namespace settings</EmptyTitle>
-        </EmptyHeader>
-        <Button
-          variant="outline"
-          onClick={() => {
+      <LoadError title="Could not load namespace settings" onRetry={() => {
             setStatus("loading");
             setAttempt((value) => value + 1);
-          }}
-        >
-          Retry loading settings
-        </Button>
-      </Empty>
+          }} />
     );
 
   const pendingInvitations = invitations.filter((item) => !item.acceptedAt && !item.revokedAt);
@@ -526,7 +511,7 @@ export function NamespaceSettings({
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
           {members.length ? (
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-lg border">
             <Table aria-label="Members" className="table-fixed">
               <TableHeader>
                 <TableRow>
@@ -534,7 +519,7 @@ export function NamespaceSettings({
                   <TableHead className="w-24 sm:w-32">Role</TableHead>
                   <TableHead className="hidden w-24 md:table-cell">Joined</TableHead>
                   {showActions && (
-                    <TableHead className="w-10">
+                    <TableHead className="w-11">
                       <span className="sr-only">Actions</span>
                     </TableHead>
                   )}
@@ -635,14 +620,14 @@ export function NamespaceSettings({
           ) : (
             <Empty className="border">
               <EmptyHeader>
-                <EmptyTitle>No members</EmptyTitle>
+                <EmptyMedia variant="icon"><UsersIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No members</EmptyTitle>
               </EmptyHeader>
             </Empty>
           )}
           {canManage && pendingInvitations.length > 0 && (
             <section className="flex min-w-0 flex-col gap-2">
               <h2 className="text-sm font-medium">Pending invitations</h2>
-              <div className="min-w-0 overflow-x-auto border">
+              <div className="min-w-0 overflow-x-auto rounded-lg border">
               <Table aria-label="Pending invitations" className="table-fixed">
                 <TableBody>
                   {pendingInvitations.map((item) => (

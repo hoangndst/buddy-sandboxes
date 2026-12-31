@@ -15,6 +15,8 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { gatewayGet } from "@/lib/gateway";
 import { LocalTime } from "@/components/local-time";
+import { ExecutionErrorSummary } from "@/components/execution-failure";
+import { isFailedOutcome } from "@/lib/execution-events";
 
 export const instant = false;
 
@@ -52,6 +54,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
   const hasResponse = Boolean(execution.response?.trim());
   const hasVerificationOutput = Boolean(execution.verificationOutput);
   const isActive = ["pending", "queued", "starting", "scheduled", "running", "verifying", "waking", "waiting_for_input", "waiting_for_input_detached"].includes(execution.status.toLowerCase());
+  const failed = isFailedOutcome(execution.status);
   const details = [
     { label: "Execution", value: execution.id },
     { label: "Task", value: execution.taskId },
@@ -62,22 +65,22 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
     { label: "Created", value: <LocalTime value={execution.createdAt} /> },
     { label: "Started", value: execution.startedAt ? <LocalTime value={execution.startedAt} /> : "-" },
     { label: "Completed", value: execution.completedAt ? <LocalTime value={execution.completedAt} /> : "-" },
-    ...(execution.errorMessage ? [{ label: "Error", value: execution.errorMessage, wide: true }] : []),
+    ...(execution.errorMessage ? [{ label: "Error", value: <ExecutionErrorSummary message={execution.errorMessage} />, wide: true }] : []),
     ...(execution.diffStat ? [{ label: "Diff", value: execution.diffStat, wide: true }] : []),
   ];
   return <ConsoleLayout breadcrumb={breadcrumb} fullWidth><div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4">
-    <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-3xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
+    <header className="flex shrink-0 flex-wrap items-center gap-3"><h1 className="text-xl font-medium tracking-tight">Execution {execution.attemptNumber}</h1><StatusBadge status={execution.status}/></header>
     <ExecutionWorkspace
       details={details}
-      activity={<ExecutionActivity id={execution.id} live={isActive} initialStatus={execution.status} debugDetails />}
-      defaultTab={isActive ? "activity" : hasResponse ? "response" : "logs"}
+      activity={<ExecutionActivity id={execution.id} live={isActive} initialStatus={execution.status} errorMessage={execution.errorMessage} debugDetails />}
+      defaultTab={isActive ? "activity" : hasResponse ? "response" : failed && !hasVerificationOutput ? "activity" : "logs"}
       hasVerificationOutput={hasVerificationOutput}
       response={
         <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
           {hasResponse && <CardHeader className="flex shrink-0 flex-row justify-end"><CopyResponseButton content={execution.response!}/></CardHeader>}
           <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
             {hasResponse ? (
-              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-muted p-2 sm:p-4">
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                 <MarkdownContent content={execution.response!} />
               </div>
             ) : (
@@ -85,7 +88,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
                 <EmptyHeader className="items-start">
                   <EmptyTitle>{isActive ? "Response not available yet" : "No response returned"}</EmptyTitle>
                   <EmptyDescription>
-                    {isActive ? "The execution is still running. Check Logs for current output." : "Check Logs for output from this execution."}
+                    {isActive ? "The execution is still running. Check Logs for current output." : failed ? "This execution failed before returning a response. Check Activity for details." : "Check Logs for output from this execution."}
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -97,7 +100,7 @@ export default async function ExecutionPage({ params }: { params: Promise<{ id: 
       verification={hasVerificationOutput ? (
         <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
           <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
+            <pre className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-muted p-4 font-mono text-xs leading-5">{execution.verificationOutput}</pre>
           </CardContent>
         </Card>
       ) : undefined}

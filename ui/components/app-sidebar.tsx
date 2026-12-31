@@ -5,6 +5,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePathname } from "next/navigation";
+import { useLiveOverview } from "@/hooks/use-live-overview";
+import { workspaceStatus } from "@/lib/buddy-mood";
 import type { NamespaceSummary } from "@/lib/session";
 import type { ComponentProps } from "react";
 import { CaretRight, Chats, Clock, Cube, Gear, House, Key, ListChecks, Plugs, Robot, Scroll, ShieldCheck } from "@phosphor-icons/react";
@@ -55,6 +57,9 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
   const pathname = usePathname();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const inAdmin = pathname.startsWith("/admin/");
+  // The overview page brings its own data, so wait for it there.
+  const live = useLiveOverview(pending ? undefined : identity?.namespace, pathname === "/");
+  const status = live.data === undefined ? undefined : workspaceStatus(live.data);
   const workspaceItems = [
     { title: "Overview", url: "/", icon: <House weight="regular" aria-hidden="true"/> },
     { title: "Sandboxes", url: "/sandboxes", icon: <Cube weight="regular" aria-hidden="true"/> },
@@ -82,7 +87,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
     <Sidebar variant="inset" collapsible="icon" {...props}>
       <SidebarHeader>
         {identity ? (
-          <NamespaceSwitcher key={identity.namespace} pending={pending} activeNamespace={identity.namespace} label={identity.namespaceLabel}
+          <NamespaceSwitcher key={identity.namespace} pending={pending} mood={status?.mood ?? "idle"} status={status?.title} activeNamespace={identity.namespace} label={identity.namespaceLabel}
             activeRole={identity.namespaceRole} items={identity.namespaces}
             ownedCount={identity.ownedNamespaces} maxOwned={identity.effectiveMaxOwnedNamespaces} />
         ) : <IdentitySkeleton />}
@@ -115,7 +120,7 @@ export function AppSidebar({ identity, pending, ...props }: ComponentProps<typeo
                     <CollapsibleTrigger render={<SidebarMenuButton className="group/admin" />}>
                       <ShieldCheck aria-hidden="true" />
                       <span>Administration</span>
-                      <CaretRight aria-hidden="true" className="ml-auto group-aria-expanded/admin:rotate-90" />
+                      <CaretRight aria-hidden="true" className="ml-auto transition-transform duration-200 group-aria-expanded/admin:rotate-90" />
                     </CollapsibleTrigger>
                     <CollapsibleContent>
                       <SidebarMenuSub>

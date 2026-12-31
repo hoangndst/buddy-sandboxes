@@ -11,7 +11,7 @@ import { WrenchIcon } from "@phosphor-icons/react";
 import { StatusIcon } from "@/components/status-badge";
 import { statusPresentation, traceStatus } from "@/lib/status";
 import { compactToolTitle } from "@/lib/ai-elements";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import {
   Trace,
   TraceLine,
@@ -73,13 +73,13 @@ export function Tool({
 export type ToolHeaderProps = {
   title?: string;
   type: ToolUIPart["type"];
-  state: ToolUIPart["state"];
+  state: ToolUIPart["state"] | "cancelled";
   className?: string;
 };
 const inlineStatusTone: Record<string, string> = {
-  success: "text-emerald-600 dark:text-emerald-400",
+  success: "text-success-foreground",
   error: "text-destructive",
-  warning: "text-amber-600 dark:text-amber-400",
+  warning: "text-warning-foreground",
   running: "text-muted-foreground",
   neutral: "text-muted-foreground",
 };

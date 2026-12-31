@@ -1,0 +1,64 @@
+/* Shared console motion. Everything that moves sits inside the no-preference query. */
+
+@theme {
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes console-enter { from { opacity: 0; translate: 0 6px; } }
+@keyframes console-fade { from { opacity: 0; } }
+@keyframes console-grow-x { from { scale: 0 1; } }
+@keyframes console-rise { from { opacity: 0; translate: 0 40%; } }
+@keyframes console-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+
+.rolling-number { display: inline-flex; height: 1lh; overflow: hidden; vertical-align: top; font-variant-numeric: tabular-nums; user-select: none; }
+.rolling-number > span { display: block; height: 1lh; }
+.rolling-digit > span { display: flex; flex-direction: column; translate: 0 calc(var(--digit) * -10%); }
+.rolling-digit > span > span { height: 1lh; }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-console-content] > * { animation: console-enter 240ms var(--ease-out-soft) backwards; }
+  [data-slot="tabs-content"] { animation: console-fade 180ms ease-out backwards; }
+  [data-slot="empty"], [data-slot="alert"], [data-load-error] { animation: console-enter 260ms var(--ease-out-soft) backwards; }
+
+  [data-slot="table-body"] > tr,
+  [data-stagger] > * { animation: console-fade 200ms ease-out 160ms backwards; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(1) { animation-delay: 0ms; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(2) { animation-delay: 25ms; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(3) { animation-delay: 50ms; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(4) { animation-delay: 75ms; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(5) { animation-delay: 100ms; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(6) { animation-delay: 120ms; }
+  :is([data-slot="table-body"], [data-stagger]) > :nth-child(7) { animation-delay: 140ms; }
+
+  .motion-grow-x { transform-origin: left; animation: console-grow-x 600ms var(--ease-out-soft) 120ms backwards; }
+  .motion-rise { animation: console-rise 520ms var(--ease-out-soft) 120ms backwards; }
+  .rolling-digit > span {
+    transition: translate 650ms var(--ease-out-soft);
+    @starting-style { translate: 0 0; }
+  }
+
+  [data-slot="skeleton"] {
+    background-image: linear-gradient(100deg, transparent 30%, color-mix(in oklch, var(--foreground) 7%, transparent) 50%, transparent 70%);
+    background-size: 200% 100%;
+    background-repeat: no-repeat;
+    animation: console-shimmer 1.6s ease-in-out infinite;
+  }
+
+  [data-slot="collapsible-content"]:not([data-static]) {
+    height: var(--collapsible-panel-height);
+    transition: height 200ms var(--ease-standard), opacity 200ms var(--ease-standard);
+  }
+  [data-slot="collapsible-content"]:not([data-static]):is([data-starting-style], [data-ending-style]) { height: 0; opacity: 0; overflow: clip; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}

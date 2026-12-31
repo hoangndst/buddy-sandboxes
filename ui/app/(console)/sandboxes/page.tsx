@@ -28,7 +28,7 @@ export default async function SandboxesPage() {
       <div className="mx-auto w-full max-w-7xl">
         <PageHeader
           title="Sandboxes"
-          description={`${running} of ${items.length} running`}
+          description={items.length ? `${running} of ${items.length} running` : undefined}
           actions={
             <Button nativeButton={false} render={<Link href="/sandboxes/new" />}>
               <Plus data-icon="inline-start" aria-hidden="true" />

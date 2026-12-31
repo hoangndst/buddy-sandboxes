@@ -548,8 +548,8 @@ export function WorkspaceExplorer({
                       : undefined
                   }
                   className={cn(
-                    "flex h-7 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs transition-colors hover:bg-muted/70",
-                    isExpanded && "sticky border-b border-border/60 bg-background",
+                    "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-xs transition-colors hover:bg-muted/70",
+                    isExpanded && "sticky border-b border-(color:--tree-divider) bg-background",
                     activeDirectory === entry.path && !selected && "bg-muted font-medium text-foreground",
                   )}
                 >
@@ -619,7 +619,7 @@ export function WorkspaceExplorer({
             sandboxName={resolvedSandbox}
             path={selected.path}
             alt={selected.name}
-            className="max-h-full max-w-full"
+            className="max-h-full max-w-full rounded-md"
           />
           <Button type="button" variant="outline" size="sm" onClick={downloadFile}>
             <DownloadSimple data-icon="inline-start" aria-hidden="true" />
@@ -648,7 +648,7 @@ export function WorkspaceExplorer({
             <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
               <MarkdownContent
                 content={preview.content ?? ""}
-                className="mx-0 max-w-none text-sm"
+                className="max-w-none text-sm"
                 allowSafeHtml
                 onOpenRelativeLink={(href) => {
                   const target = selected ? resolveWorkspacePath(selected.path, href) : null;
@@ -787,7 +787,7 @@ export function WorkspaceExplorer({
         </div>
       )}
       {rootExpanded && (
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-(--tree-inset)">
           {root?.error ? (
             <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground">
               <span>{root.error}</span>
@@ -857,7 +857,7 @@ export function WorkspaceExplorer({
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       aria-label="Show parent folders"
-                      className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                      className="flex items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-(length:--focus-ring-width) focus-visible:ring-ring"
                     >
                       <BreadcrumbEllipsis className="size-4" />
                     </DropdownMenuTrigger>

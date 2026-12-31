@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { createParser } from "eventsource-parser";
 import {
@@ -12,6 +12,7 @@ import {
   Message,
   MessageContent,
   MessageResponse,
+  StreamingResponse,
 } from "@/components/ai-elements/message";
 import {
   Reasoning,
@@ -21,22 +22,25 @@ import {
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { ExecutionFailure } from "@/components/execution-failure";
+import { RawEvents } from "./raw-events";
 
 import {
+  errorText,
   eventText,
+  executionOutcome,
   foldEvent,
   inputTargetLabel,
+  isCancelledOutcome,
+  isFailedOutcome,
   isInputAnswered,
   isTerminalPhase,
   isWaitingPhase,
   lastInputResponseSeqs,
   normalizeRequestID,
   type Frame,
+  type Progress,
 } from "@/lib/execution-events";
 import {
   ApprovalCard,
@@ -44,6 +48,11 @@ import {
 } from "@/components/ai-elements/approval-card";
 import { Plan } from "@/components/ai-elements/plan";
 import { StatusBadge } from "@/components/status-badge";
+import { createHistoryCache, createLimiter } from "@/lib/event-history";
+import { MessageFooter } from "@/components/ui/message";
+import { createReplayGate } from "@/lib/smooth-text";
+import { onClientCacheReset } from "@/lib/gateway-client";
+import { isActiveStatus } from "@/lib/status";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { Trace, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { Context } from "@/components/ai-elements/context";
@@ -61,41 +70,76 @@ import { Checkpoint } from "@/components/ai-elements/checkpoint";
 import { Suggestion } from "@/components/ai-elements/suggestion";
 import {
   activitySteps,
+  compactToolTitle,
   eventSources,
   eventSuites,
   records,
 } from "@/lib/ai-elements";
 import {
+  activityFailureLabel,
   activitySummaryTitle,
+  currentActivityLabel,
+  isFailedActivity,
+  isFailedStep,
   frameDurationSeconds,
   groupActivityRuns,
+  runningActivityIndex,
   isTurnActivityType,
   turnDurationSeconds,
 } from "@/lib/activity-summary";
 
-function useExecutionEvents(id: string, live: boolean) {
-  const router = useRouter();
-  const [rows, setRows] = useState<[string, Frame][]>([]);
+type EventStream = { id: string; cursor: number; entries: Map<string, Frame>; liveSeqs?: Set<number>; raw?: Frame[] };
+
+// Finished executions never change, so their events are read once and reused.
+const history = createHistoryCache<EventStream>(40);
+const takeHistorySlot = createLimiter(4);
+onClientCacheReset(history.clear);
+
+function useExecutionEvents(id: string, live: boolean, { enabled, cacheable, keepRaw, onEnd }: { enabled: boolean; cacheable: boolean; keepRaw: boolean; onEnd: () => void }) {
+  const end = useEffectEvent(onEnd);
+  const [rows, setRows] = useState<[string, Frame][]>(() => (cacheable && history.get(id) ? [...history.get(id)!.entries] : []));
+  // Sequence numbers of text that arrived while this page was watching. Replayed history is left out.
+  const [liveSeqs, setLiveSeqs] = useState<ReadonlySet<number>>(() => new Set());
+  const [raw, setRaw] = useState<Frame[]>([]);
+  const [loaded, setLoaded] = useState(() => Boolean(cacheable && history.get(id)));
+  const [ended, setEnded] = useState(false);
   const [status, setStatus] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const streamRef = useRef<{
-    id: string;
-    cursor: number;
-    entries: Map<string, Frame>;
-  }>({ id, cursor: 0, entries: new Map() });
+  const streamRef = useRef<EventStream>({ id, cursor: 0, entries: new Map() });
   useEffect(() => {
+    if (!enabled) return;
+    const cached = cacheable ? history.get(id) : undefined;
+    if (cached) {
+      streamRef.current = cached;
+      const frame = requestAnimationFrame(() => {
+        setRows([...cached.entries]);
+        setRaw(cached.raw?.slice() ?? []);
+        setLoaded(true);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    history.delete(id);
     const controller = new AbortController();
     const { signal } = controller;
     if (streamRef.current.id !== id) {
       streamRef.current = { id, cursor: 0, entries: new Map() };
     }
     const stream = streamRef.current;
+    const arrived = (stream.liveSeqs ??= new Set());
+    const commit = () => {
+      setRows([...stream.entries]);
+      if (stream.raw) setRaw(stream.raw.slice());
+      setLiveSeqs((current) => (current.size === arrived.size ? current : new Set(arrived)));
+    };
     let timer: number | undefined;
     let paint: number | undefined;
     let failures = 0;
     async function read() {
       let ended = false;
+      let release: (() => void) | undefined;
+      let openedAt: number | undefined;
       try {
+        if (!live) release = await takeHistorySlot(signal);
         const response = await fetch(
           "/api/gateway/executions/" +
             encodeURIComponent(id) +
@@ -119,6 +163,9 @@ function useExecutionEvents(id: string, live: boolean) {
           return;
         }
         setStatus("");
+        setEnded(false);
+        openedAt = performance.now();
+        const isReplay = createReplayGate(openedAt);
         const parser = createParser({
           onEvent(event) {
             if (event.event === "end") {
@@ -127,7 +174,8 @@ function useExecutionEvents(id: string, live: boolean) {
                 cancelAnimationFrame(paint);
                 paint = undefined;
               }
-              setRows([...stream.entries]);
+              commit();
+              setEnded(true);
               return;
             }
             let frame: Frame;
@@ -148,10 +196,12 @@ function useExecutionEvents(id: string, live: boolean) {
             failures = 0;
             setStatus("");
             foldEvent(stream.entries, frame);
+            if (keepRaw) (stream.raw ??= []).push(frame);
+            if (live && !isReplay(performance.now()) && frame.type === "message") arrived.add(frame.seq);
             if (paint === undefined)
               paint = requestAnimationFrame(() => {
                 paint = undefined;
-                setRows([...stream.entries]);
+                commit();
               });
           },
         });
@@ -170,12 +220,18 @@ function useExecutionEvents(id: string, live: boolean) {
         if (signal.aborted) return;
         if (ended || !live) {
           setStatus("");
-          if (live) router.refresh();
+          setLoaded(true);
+          if (cacheable && ended) history.set(id, stream);
+          if (live) end();
           return;
         }
       } catch {
         if (signal.aborted) return;
+      } finally {
+        release?.();
       }
+      // A quiet stream still closes after 10 minutes. A connection that stayed open worked.
+      if (openedAt !== undefined && performance.now() - openedAt >= 30_000) failures = 0;
       if (++failures > 5) {
         setStatus("Activity unavailable");
         return;
@@ -192,8 +248,23 @@ function useExecutionEvents(id: string, live: boolean) {
       clearTimeout(timer);
       if (paint !== undefined) cancelAnimationFrame(paint);
     };
-  }, [id, live, router, attempt]);
-  return { rows, status, retry: () => setAttempt((n) => n + 1) };
+  }, [id, live, enabled, cacheable, keepRaw, attempt]);
+  return { rows, raw, loaded, liveSeqs, ended, status, retry: () => setAttempt((n) => n + 1) };
+}
+
+// Appears only after streamed text has been quiet for a while.
+function PauseHint({ seq }: { seq: number }) {
+  const [quietSeq, setQuietSeq] = useState(-1);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuietSeq(seq), 2500);
+    return () => window.clearTimeout(timer);
+  }, [seq]);
+  if (quietSeq !== seq) return null;
+  return (
+    <TraceLine status="running">
+      <TraceTitle>Working…</TraceTitle>
+    </TraceLine>
+  );
 }
 
 export function ExecutionActivity({
@@ -201,27 +272,60 @@ export function ExecutionActivity({
   live,
   inline = false,
   initialStatus,
+  errorMessage,
   fallbackResponse,
   onSuggestion,
   debugDetails = false,
+  onEnd,
+  defer = false,
+  footer,
 }: {
   id: string;
   live: boolean;
   inline?: boolean;
   initialStatus?: string;
+  errorMessage?: string;
   fallbackResponse?: string;
   onSuggestion?: (text: string) => void;
   debugDetails?: boolean;
+  // Runs when a live stream ends. Defaults to refreshing the page.
+  onEnd?: () => void;
+  // Waits until a finished turn scrolls near the viewport before reading its events.
+  defer?: boolean;
+  // Shown under an inline turn. While the turn runs, the same space holds its progress.
+  footer?: ReactNode;
 }) {
+  const router = useRouter();
+  const ref = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(!defer);
   const [resume, setResume] = useState<{ mode: string; after: number }>();
   const resuming = !!resume && resume.mode !== "conflict";
-  const { rows, status, retry } = useExecutionEvents(id, live || resuming);
+  const following = live || resuming;
+  const cacheable = !following && !isActiveStatus(initialStatus) && !isWaitingPhase(initialStatus);
+  const enabled = seen || !cacheable;
+  useEffect(() => {
+    const node = ref.current;
+    if (enabled || !node) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setSeen(true);
+    }, {
+      // The margin only reaches past the edges of the element that scrolls.
+      root: node.closest("[data-slot=message-scroller-viewport]"),
+      rootMargin: "600px 0px",
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [enabled]);
+  const { rows, raw, loaded, liveSeqs, ended, status, retry } = useExecutionEvents(id, following, { enabled, cacheable, keepRaw: debugDetails, onEnd: onEnd ?? router.refresh });
   const {
     responseSeqs,
     inputLabels,
     hasVisibleContent,
     hasMessage,
     latestPhase,
+    progress,
+    lastError,
+    hasRows,
     lastFinalMessageSeq,
     firstFileChangeKey,
     groupedFileChanges,
@@ -235,6 +339,9 @@ export function ExecutionActivity({
     let visible = false;
     let sawMessage = false;
     let phase: string | undefined;
+    let reached: Progress | undefined;
+    let error: string | undefined;
+    let anyRow = false;
     let finalMsgSeq = -1;
 
     for (const entry of rows) {
@@ -253,6 +360,8 @@ export function ExecutionActivity({
       ) {
         visible = true;
       }
+      if (!["status", "log", "usage", "context"].includes(t)) anyRow = true;
+      if (t === "error") error = errorText(f.data.message ?? f.data.error ?? f.data.text) ?? error;
       if (t === "message") {
         sawMessage = true;
         if ((f.data.final || f.data.done) && f.seq > finalMsgSeq) {
@@ -260,6 +369,7 @@ export function ExecutionActivity({
         }
       } else if (t === "status") {
         phase = f.data.phase;
+        reached = f.progress;
       } else if (t === "file_change") {
         if (!firstFileKey) firstFileKey = key;
         fileChanges.push({
@@ -283,6 +393,9 @@ export function ExecutionActivity({
       hasVisibleContent: visible,
       hasMessage: sawMessage,
       latestPhase: phase,
+      progress: reached,
+      lastError: error,
+      hasRows: anyRow,
       lastFinalMessageSeq: finalMsgSeq,
       firstFileChangeKey: firstFileKey,
       groupedFileChanges: fileChanges,
@@ -291,6 +404,7 @@ export function ExecutionActivity({
   }, [rows]);
 
   const onResolved = (mode: string) => {
+    history.delete(id);
     setResume({ mode, after: Math.max(0, ...rows.map(([, f]) => f.seq)) });
     if (mode === "cold_resume" || !live) retry();
   };
@@ -305,8 +419,37 @@ export function ExecutionActivity({
   const isFinished = isWaitingPhase(initialStatus)
     ? isTerminalPhase(latestPhase)
     : !live || isTerminalPhase(latestPhase);
-  const terminalOutcome = (latestPhase ?? initialStatus ?? "").toLowerCase();
-  const isTerminalFailure = ["failed", "cancelled"].includes(terminalOutcome);
+  const outcome = executionOutcome(initialStatus, progress);
+  const failed = isFailedOutcome(outcome);
+  const cancelled = isCancelledOutcome(outcome);
+  const isTerminalFailure = failed || cancelled;
+  const terminalOutcome = failed ? "failed" : "cancelled";
+  const stopped = isFinished && !resuming && isTerminalFailure;
+  // Wait for the history, so the summary does not claim there was no activity too early.
+  const settled = loaded || status === "Activity unavailable" || (live && isTerminalPhase(latestPhase));
+  const noActivity = settled && !hasRows && !(inline && fallbackResponse);
+  const failureMessage = errorMessage || progress?.error;
+  // An error event in the timeline already says the same thing.
+  const shownInline = Boolean(lastError && (!failureMessage || failureMessage.includes(lastError) || lastError.includes(failureMessage)));
+  const showFailure = stopped && settled && (failed ? !shownInline : !inline && noActivity);
+  const failureNote = !noActivity || status
+    ? undefined
+    : cancelled
+      ? "It was canceled before the agent produced any activity."
+      : progress?.stage === "waking" || progress?.stage === "starting"
+        ? "The agent never started, so there is no activity to show."
+        : "The agent produced no activity.";
+  const failure = showFailure && (
+    <ExecutionFailure
+      id={id}
+      outcome={outcome}
+      stage={progress?.stage}
+      message={failureMessage}
+      note={failureNote}
+      lazy={inline}
+      className={inline ? "max-w-2xl" : undefined}
+    />
+  );
   const workingLabel =
     latestPhase === "waking"
       ? "Waking sandbox…"
@@ -328,37 +471,16 @@ export function ExecutionActivity({
           <TraceTitle>{workingLabel}</TraceTitle>
         </TraceLine>
       )}
-      {!rows.length && initialStatus && !inline && (
+      {!rows.length && initialStatus && !inline && !isFinished && (
         <StatusBadge status={initialStatus} />
       )}
-      {debugDetails && rows.length > 0 && (
-        <Collapsible className="my-2">
-          <CollapsibleTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground"
-              />
-            }
-          >
-            Structured event data ({rows.length})
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-2 space-y-2">
-            {rows.map(([key, frame]) => (
-              <div key={key} className="space-y-1">
-                <p className="text-xs text-muted-foreground">
-                  Event #{frame.seq}: {frame.type}
-                </p>
-                <CodeBlock size="sm">
-                  <CodeBlockContent wrap className="max-h-48">
-                    {JSON.stringify(frame.data, null, 2)}
-                  </CodeBlockContent>
-                </CodeBlock>
-              </div>
-            ))}
-          </CollapsibleContent>
-        </Collapsible>
+      {!inline && isFinished && !isTerminalFailure && noActivity && !status && (
+        <Empty className="py-8">
+          <EmptyHeader>
+            <EmptyTitle>No activity recorded</EmptyTitle>
+            <EmptyDescription>Check Logs for output from this execution.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       )}
       {(() => {
         const renderRow = (
@@ -370,6 +492,8 @@ export function ExecutionActivity({
         switch (type) {
           case "status": {
             const phase = d.phase ?? d.status;
+            // Once a run ends, the page header or the turn shows its outcome.
+            if (isFinished && !resuming) return null;
             if (
               inline &&
               phase &&
@@ -377,9 +501,12 @@ export function ExecutionActivity({
                 "finished",
                 "completed",
                 "succeeded",
+                "failed",
+                "cancelled",
                 "running",
                 "starting",
                 "waking",
+                "verifying",
               ].includes(phase)
             )
               return null;
@@ -389,7 +516,11 @@ export function ExecutionActivity({
             return (
               <Message key={key} from="assistant">
                 <MessageContent>
-                  <MessageResponse>{d.text}</MessageResponse>
+                  <StreamingResponse
+                    text={d.text ?? ""}
+                    live={liveSeqs.has(seq)}
+                    done={Boolean(d.final || d.done) || ended || !following || isFinished}
+                  />
                 </MessageContent>
               </Message>
             );
@@ -436,9 +567,7 @@ export function ExecutionActivity({
                 "in_progress",
                 "awaiting_approval",
               ].includes(rawToolStatus)
-                ? ["failed", "cancelled"].includes(
-                    (latestPhase ?? initialStatus ?? "").toLowerCase(),
-                  )
+                ? isTerminalFailure
                   ? "cancelled"
                   : "completed"
                 : rawToolStatus;
@@ -515,7 +644,9 @@ export function ExecutionActivity({
                     ? "input-streaming"
                     : toolStatus === "awaiting_approval"
                       ? "approval-requested"
-                      : "input-available";
+                      : toolStatus === "cancelled"
+                        ? "cancelled"
+                        : "input-available";
             const toolRunning = [
               "running",
               "pending",
@@ -638,18 +769,26 @@ export function ExecutionActivity({
                 label={d.text ?? d.message ?? String(d.label ?? "Checkpoint")}
               />
             );
-          case "chain_of_thought":
+          case "chain_of_thought": {
+            const steps = activitySteps(d.steps);
             return (
               <ChainOfThought
                 key={key}
+                id={`${id}:${key}`}
+                defaultOpen={!inline}
                 title={String(d.title ?? "Activity")}
                 status={d.status}
+                failure={activityFailureLabel(
+                  steps.filter((step) => isFailedStep(step.status)).length,
+                  isFailedStep(d.status),
+                )}
               >
-                {activitySteps(d.steps).map((step, i) => (
+                {steps.map((step, i) => (
                   <Task key={i} {...step} />
                 ))}
               </ChainOfThought>
             );
+          }
           case "queue":
             return <Queue key={key} items={activitySteps(d.items)} />;
           case "task":
@@ -736,8 +875,8 @@ export function ExecutionActivity({
                 key={key}
                 variant={type === "error" ? "destructive" : "warning"}
               >
-                <AlertTitle>
-                  {eventText(d.message ?? d.error ?? d.text ?? type)}
+                <AlertTitle className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+                  {errorText(d.message ?? d.error ?? d.text) ?? eventText(d.message ?? d.error ?? d.text ?? type)}
                 </AlertTitle>
               </Alert>
             );
@@ -747,47 +886,41 @@ export function ExecutionActivity({
             return null;
         }
         };
-        if (!inline) return rows.map(([key, frame]) => renderRow(key, frame));
         const groups = groupActivityRuns(
           rows,
           ([, frame]) => isTurnActivityType(frame.type),
           ([key, frame]) => renderRow(key, frame) == null,
         );
-        const turnLive =
-          (live || resuming) && !isFinished && lastFinalMessageSeq < 0;
+        const lastActivity = groups.findLastIndex((group) => group.kind === "activity");
+        // Some agents mark every message final, so only the turn's own state ends live work.
+        const runningActivity = (live || resuming) && !isFinished ? runningActivityIndex(groups, ([, frame]) => frame) : -1;
+        const runFailed = isFinished && !resuming && failed;
         return groups.map((group, index) => {
           if (group.kind === "item") {
             const [key, frame] = group.item;
             return renderRow(key, frame);
           }
           const activity = group.items;
-          const summaryRunning = turnLive && index === groups.length - 1;
-          const failedCount = activity.filter(([, frame]) => {
-            const status = String(frame.data.status ?? "");
-            return (
-              frame.data.is_error === true ||
-              status === "failed" ||
-              status === "error"
-            );
-          }).length;
+          const frames = activity.map(([, item]) => item);
+          const summaryRunning = index === runningActivity;
+          const failure = activityFailureLabel(
+            frames.filter(isFailedActivity).length,
+            runFailed && index === lastActivity,
+          );
+          const current = summaryRunning ? currentActivityLabel(frames) : undefined;
           return (
             <ChainOfThought
               key={`activity-${activity[0][0]}`}
+              id={`${id}:activity-${activity[0][0]}`}
+              defaultOpen={!inline}
               title={activitySummaryTitle({
                 running: summaryRunning,
                 stepCount: activity.length,
-                durationSeconds: turnDurationSeconds(
-                  activity.map(([, item]) => item),
-                ),
-                failedCount,
+                durationSeconds: turnDurationSeconds(frames),
               })}
-              status={
-                summaryRunning
-                  ? "running"
-                  : failedCount > 0
-                    ? "failed"
-                    : "completed"
-              }
+              status={summaryRunning ? "running" : "completed"}
+              current={current && compactToolTitle(current)}
+              failure={failure}
             >
               {activity.map(([activityKey, activityFrame]) =>
                 renderRow(activityKey, activityFrame),
@@ -822,6 +955,7 @@ export function ExecutionActivity({
             </MessageContent>
           </Message>
         )}
+      {inline && failure}
       {(status === "Reconnecting…" || status === "Activity unavailable") && (
         <div
           role="status"
@@ -837,14 +971,41 @@ export function ExecutionActivity({
       )}
     </Trace>
   );
-  return inline ? (
-    <div className="grid min-w-0 max-w-full gap-2 wrap-anywhere">{content}</div>
-  ) : (
-    <Conversation className="min-h-0 border">
-      <ConversationContent className="gap-2 wrap-anywhere">
-        {content}
-      </ConversationContent>
-      <ConversationScrollButton />
-    </Conversation>
+  if (inline) {
+    const body = <div ref={ref} className="grid min-h-6 min-w-0 max-w-full gap-2 wrap-anywhere [&_[data-slot=trace-line]]:text-sm">{content}</div>;
+    if (!live) return <>{body}{footer}</>;
+    const last = rows.findLast(([, f]) => f.type === "message" || isTurnActivityType(f.type) || f.type === "input_required");
+    const working = hasVisibleContent && !waking && !isFinished && !status && pendingInputs.length === 0 && !isWaitingPhase(latestPhase);
+    return (
+      <>
+        {body}
+        <MessageFooter role="status" className="min-h-7 px-0">
+          {working && latestPhase === "verifying" ? (
+            <TraceLine status="running">
+              <TraceTitle>{workingLabel}</TraceTitle>
+            </TraceLine>
+          ) : working && !ended && last?.[1].type === "message" ? (
+            <PauseHint seq={last[1].seq} />
+          ) : null}
+        </MessageFooter>
+      </>
+    );
+  }
+  const timeline = !failure || hasRows || Boolean(status);
+  // A live run follows its newest entry. A finished run reads from the top in one scrolling column.
+  const follow = following && !isFinished;
+  return (
+    <div className="-m-1 flex min-h-0 flex-col gap-3 p-1 h-[calc(100%+0.5rem)] overflow-y-auto">
+      {failure && <div className="shrink-0">{failure}</div>}
+      {timeline && (
+        <Conversation className={follow ? "min-h-32 flex-1 rounded-lg border" : "h-auto min-h-32 flex-auto shrink-0 rounded-lg border *:data-[slot=message-scroller-viewport]:h-auto *:data-[slot=message-scroller-viewport]:overflow-visible *:data-[slot=message-scroller-viewport]:overscroll-auto *:data-[slot=message-scroller-viewport]:contain-none"}>
+          <ConversationContent className="gap-2 wrap-anywhere">
+            {content}
+          </ConversationContent>
+          {follow && <ConversationScrollButton />}
+        </Conversation>
+      )}
+      {debugDetails && raw.length > 0 && <RawEvents events={raw} bounded={follow} />}
+    </div>
   );
 }

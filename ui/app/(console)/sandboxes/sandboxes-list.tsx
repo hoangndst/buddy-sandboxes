@@ -1,10 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useStatusState } from "@/hooks/use-query-state";
+import { sandboxStatuses } from "@/lib/query-state";
 import Link from "next/link";
 import {
   ArrowSquareOut,
   Copy,
+  Cube,
   DotsThree,
   MagnifyingGlass,
   Plus,
@@ -32,6 +35,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Empty,
+  EmptyContent,
+  EmptyMedia,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
@@ -75,7 +80,7 @@ export type SandboxListItem = {
   credentialService?: string | null;
 };
 
-type PhaseFilter = "all" | "running" | "sleeping" | "failed";
+type PhaseFilter = (typeof sandboxStatuses)[number];
 
 function formatSandboxCredential(sandbox: SandboxListItem) {
   if (sandbox.credentialName) {
@@ -131,11 +136,11 @@ function SandboxRowActions({ sandbox }: { sandbox: SandboxListItem }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link href={`/sandboxes/${encoded}`} />}>
+          <DropdownMenuItem render={<Link prefetch={false} href={`/sandboxes/${encoded}`} />}>
             <ArrowSquareOut aria-hidden="true" />
             View details
           </DropdownMenuItem>
-          <DropdownMenuItem render={<Link href={`/sandboxes/${encoded}/terminal`} />}>
+          <DropdownMenuItem render={<Link prefetch={false} href={`/sandboxes/${encoded}/terminal`} />}>
             <TerminalWindow aria-hidden="true" />
             Open terminal
           </DropdownMenuItem>
@@ -151,7 +156,7 @@ function SandboxRowActions({ sandbox }: { sandbox: SandboxListItem }) {
 
 export function SandboxesList({ items }: { items: SandboxListItem[] }) {
   const [query, setQuery] = useState("");
-  const [phase, setPhase] = useState<PhaseFilter>("all");
+  const [phase, setPhase] = useStatusState(sandboxStatuses, "all");
   const [imageFilter, setImageFilter] = useState<string>("all");
 
   const counts = useMemo(() => {
@@ -192,13 +197,16 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
         <CardContent>
           <Empty>
             <EmptyHeader>
+              <EmptyMedia variant="icon"><Cube aria-hidden="true" /></EmptyMedia>
               <EmptyTitle>Create your first sandbox</EmptyTitle>
               <EmptyDescription>Choose an image to get started.</EmptyDescription>
             </EmptyHeader>
-            <Button nativeButton={false} render={<Link href="/sandboxes/new" />}>
-              <Plus data-icon="inline-start" aria-hidden="true" />
-              Create sandbox
-            </Button>
+            <EmptyContent>
+              <Button nativeButton={false} variant="outline" render={<Link href="/sandboxes/new" />}>
+                <Plus data-icon="inline-start" aria-hidden="true" />
+                Create sandbox
+              </Button>
+            </EmptyContent>
           </Empty>
         </CardContent>
       </Card>
@@ -216,8 +224,9 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
             <InputGroupInput
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Filter by name, image, or namespace…"
-              aria-label="Filter sandboxes"
+              type="search"
+              placeholder="Search sandboxes"
+              aria-label="Search sandboxes"
             />
           </InputGroup>
 
@@ -229,20 +238,20 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
               value={[phase]}
               onValueChange={(values) => {
                 const next = values[0];
-                if (next) setPhase(next as PhaseFilter);
+                if (sandboxStatuses.some((status) => status === next)) setPhase(next as PhaseFilter);
               }}
             >
               <ToggleGroupItem value="all">
-                All <span className="font-mono text-muted-foreground">{counts.all}</span>
+                All <span className="font-mono text-muted-foreground tabular-nums">{counts.all}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="running">
-                Running <span className="font-mono text-muted-foreground">{counts.running}</span>
+                Running <span className="font-mono text-muted-foreground tabular-nums">{counts.running}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="sleeping">
-                Sleeping <span className="font-mono text-muted-foreground">{counts.sleeping}</span>
+                Sleeping <span className="font-mono text-muted-foreground tabular-nums">{counts.sleeping}</span>
               </ToggleGroupItem>
               <ToggleGroupItem value="failed">
-                Failed <span className="font-mono text-muted-foreground">{counts.failed}</span>
+                Failed <span className="font-mono text-muted-foreground tabular-nums">{counts.failed}</span>
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
@@ -301,11 +310,11 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-full min-w-0">Sandbox</TableHead>
-                    <TableHead className="hidden w-36 lg:table-cell">Image</TableHead>
+                    <TableHead className="hidden w-44 lg:table-cell">Image</TableHead>
                     <TableHead className="hidden w-32 xl:table-cell">Credential</TableHead>
-                    <TableHead className="w-28 whitespace-nowrap">Phase</TableHead>
+                    <TableHead className="w-32 whitespace-nowrap">Status</TableHead>
                     <TableHead className="hidden w-28 whitespace-nowrap text-right lg:table-cell">Created</TableHead>
-                    <TableHead className="w-32 whitespace-nowrap text-right">Actions</TableHead>
+                    <TableHead className="w-40 whitespace-nowrap text-right"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -317,7 +326,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                     return (
                       <TableRow key={item.name}>
                         <TableCell className="min-w-0 whitespace-normal">
-                          <Link
+                          <Link prefetch={false}
                             className="block wrap-anywhere font-mono font-medium hover:text-primary hover:underline"
                             href={`/sandboxes/${encoded}`}
                             title={item.name}
@@ -361,7 +370,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                                 nativeButton={false}
                                 variant="outline"
                                 size="sm"
-                                render={<Link href={`/sandboxes/${encoded}/terminal`} />}
+                                render={<Link prefetch={false} href={`/sandboxes/${encoded}/terminal`} />}
                               >
                                 <TerminalWindow data-icon="inline-start" aria-hidden="true" />
                                 Terminal
@@ -373,7 +382,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                                 nativeButton={false}
                                 variant="outline"
                                 size="sm"
-                                render={<Link href={`/sandboxes/${encoded}`} />}
+                                render={<Link prefetch={false} href={`/sandboxes/${encoded}`} />}
                               >
                                 Details
                               </Button>
@@ -387,7 +396,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                 </TableBody>
               </Table>
             </CardContent>
-            <CardFooter className="justify-between text-xs text-muted-foreground">
+            <CardFooter className="justify-between text-xs text-muted-foreground cn-card-footer-divided">
               <span>
                 Showing {filtered.length} of {items.length}{" "}
                 {items.length === 1 ? "sandbox" : "sandboxes"}
@@ -395,7 +404,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
             </CardFooter>
           </Card>
 
-          <div className="flex flex-col gap-3 md:hidden">
+          <div data-stagger className="flex flex-col gap-3 md:hidden">
             {filtered.map((item) => {
               const encoded = encodeURIComponent(item.name);
               const status = sandboxDisplayStatus(item);
@@ -403,7 +412,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                 <Card key={item.name} size="sm">
                   <CardHeader>
                     <CardTitle className="min-w-0">
-                      <Link
+                      <Link prefetch={false}
                         className="block wrap-anywhere font-mono hover:text-primary hover:underline"
                         href={`/sandboxes/${encoded}`}
                         title={item.name}

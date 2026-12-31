@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { StatusBadge } from "@/components/status-badge";
+import { useHydrated } from "@/hooks/use-motion";
 
 function formatRemaining(ms: number) {
   if (ms <= 0) return "0m";
@@ -19,30 +20,26 @@ function formatRemaining(ms: number) {
 function useCountdown(expiresAt?: string | null) {
   const target = expiresAt ? new Date(expiresAt).getTime() : null;
   const valid = target !== null && !Number.isNaN(target);
-  const [now, setNow] = useState(() => Date.now());
+  const hydrated = useHydrated();
+  const [now, setNow] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!valid || target === null) return;
+    if (!hydrated || !valid || target === null) return;
     let timer: number | undefined;
     const schedule = () => {
       const remaining = target - Date.now();
-      if (remaining <= 0) {
-        setNow(Date.now());
-        return;
-      }
+      setNow(Date.now());
+      if (remaining <= 0) return;
       const delay = remaining <= 60_000 ? 1000 : 15_000;
-      timer = window.setTimeout(() => {
-        setNow(Date.now());
-        schedule();
-      }, delay);
+      timer = window.setTimeout(schedule, delay);
     };
     schedule();
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [valid, target]);
+  }, [hydrated, valid, target]);
 
-  if (!valid || target === null) return null;
+  if (!hydrated || !valid || target === null || now === null) return null;
   return Math.max(0, target - now);
 }
 
@@ -115,6 +112,7 @@ export function ThreadComputePill({
 
   return (
     <StatusBadge
+      quiet
       status={presentation.status}
       label={presentation.label}
       href={presentation.href}

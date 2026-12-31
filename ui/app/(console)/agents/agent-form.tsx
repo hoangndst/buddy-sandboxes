@@ -1,5 +1,6 @@
 "use client";
 
+import { resettableForm, useFormSubmitted } from "@/components/resettable-form";
 import { CredentialSelect } from "@/components/credential-select";
 import type { ProviderCredential } from "@/lib/credential-label";
 import { ControlSkeleton } from "@/components/loading-content";
@@ -15,10 +16,10 @@ import type { Agent } from "@/app/(console)/agents/agent-types";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SectionLegend } from "@/components/section-legend";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -26,6 +27,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { MarkdownField } from "@/components/markdown-field";
+import { agentTextError, agentTextPayload, identityTemplate, keepLineBreaks, maxIdentityBytes, maxSoulBytes, soulTemplate } from "@/lib/agent-context";
 import { toast } from "@/components/ui/toast";
 
 type HarnessSummary = {
@@ -38,17 +40,14 @@ type HarnessSummary = {
   preferredApiMode?: string;
 };
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
-      {title}
-    </FieldLegend>
-  );
-}
+const limitFields = [["maxSteps", "Max steps"], ["timeoutSeconds", "Timeout (sec)"], ["verificationTimeoutSeconds", "Verify timeout (sec)"]] as const;
+type LimitField = (typeof limitFields)[number][0];
 
-export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean }) {
+export const AgentForm = resettableForm(AgentFormFields);
+
+function AgentFormFields({ agent, canManage = false, namespace = "" }: { agent?: Agent; canManage?: boolean; namespace?: string; namespaceRole?: string; sharedNamespace?: boolean }) {
   const router = useRouter();
+  const submitted = useFormSubmitted();
   const [harnesses, setHarnesses] = useState<HarnessSummary[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
   const [harnessId, setHarnessId] = useState(agent?.harnessId ?? "");
@@ -58,7 +57,15 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
   const [name, setName] = useState(agent?.name ?? "");
   const [modelName, setModelName] = useState(agent?.modelName ?? "");
   const [description, setDescription] = useState(agent?.description ?? "");
+  const [identity, setIdentity] = useState(agent?.identity ?? "");
   const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt ?? "");
+  // Advanced fields unmount while collapsed, so their values live here.
+  const [verificationCommand, setVerificationCommand] = useState(agent?.verificationCommand ?? "");
+  const [limits, setLimits] = useState<Record<LimitField, string>>(() => ({
+    maxSteps: agent?.maxSteps ? String(agent.maxSteps) : "",
+    timeoutSeconds: agent?.timeoutSeconds ? String(agent.timeoutSeconds) : "",
+    verificationTimeoutSeconds: agent?.verificationTimeoutSeconds ? String(agent.verificationTimeoutSeconds) : "",
+  }));
   const [busy, setBusy] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
@@ -88,8 +95,17 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
     });
     return () => { current = false; };
   }, []);
+  const textError = agentTextError(agent, identity, systemPrompt);
   async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true);
+    event.preventDefault();
+    if (textError) return;
+    const invalidLimit = limitFields.find(([key]) => limits[key] !== "" && !(Number.isInteger(Number(limits[key])) && Number(limits[key]) >= 1));
+    if (invalidLimit) {
+      setAdvancedOpen(true);
+      toast.add({ title: `${invalidLimit[1]} must be a whole number of 1 or more`, type: "error" });
+      return;
+    }
+    setBusy(true);
     const form = new FormData(event.currentTarget);
     const value = (key: string) => String(form.get(key) ?? "").trim();
     const payload = {
@@ -97,15 +113,17 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
       ...(!agent ? { ownerKind, ...(ownerKind !== "platform" && namespace ? { ownerNamespace: namespace } : {}) } : {}),
       credentialId,
       modelName: value("modelName"), description: description.trim(),
-      systemPrompt: systemPrompt.trim(), verificationCommand: value("verificationCommand"), enabled,
-      ...(value("maxSteps") ? { maxSteps: Number(value("maxSteps")) } : {}), ...(value("timeoutSeconds") ? { timeoutSeconds: Number(value("timeoutSeconds")) } : {}),
-      ...(value("verificationTimeoutSeconds") ? { verificationTimeoutSeconds: Number(value("verificationTimeoutSeconds")) } : {}),
+      ...agentTextPayload(agent, identity, systemPrompt), verificationCommand: verificationCommand.trim(), enabled,
+      ...Object.fromEntries(limitFields.filter(([key]) => limits[key] !== "").map(([key]) => [key, Number(limits[key])])),
     };
     try {
       const response = await fetch(agent ? `/api/gateway/agents/${encodeURIComponent(agent.id)}` : "/api/gateway/agents", { method: agent ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-      if (!response.ok) throw new Error((await response.text()) || `Could not ${agent ? "save" : "create"} agent (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: agent ? "Agent updated" : "Agent created", type: "success" });
+      submitted();
       router.push(agent ? `/agents/${encodeURIComponent(agent.id)}` : "/agents");
+      // Without this, going back reopens the form with the values from before the save.
+      if (agent) router.refresh();
     } catch (cause) { toast.add({ title: "Could not save agent", description: cause instanceof Error ? cause.message : undefined, type: "error" }); setBusy(false); }
   }
   const choices = useMemo(() => {
@@ -160,7 +178,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
     <form onSubmit={save} className="grid min-w-0 gap-8 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <FieldGroup className="min-w-0">
         <FieldSet className="min-w-0">
-          <SectionLegend step={1} title="Identity" />
+          <SectionLegend step={1} title="Basics" />
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="agent-name">Name</FieldLabel>
@@ -173,6 +191,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
               </Field>
             )}
           </div>
+          <MarkdownField id="agent-description" label="Description (optional)" description="A note for people who use this agent. The model never sees it. Supports Markdown." value={description} onChange={setDescription} rows={2} />
           {agent && (
             <Field orientation="horizontal">
               <FieldContent>
@@ -266,10 +285,31 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
         <Separator />
 
         <FieldSet className="min-w-0">
-          <SectionLegend step={4} title="Instructions" />
+          <SectionLegend step={4} title="Identity and soul" />
           <FieldDescription>Supports Markdown.</FieldDescription>
-          <MarkdownField id="agent-description" label="Description" value={description} onChange={setDescription} rows={2} />
-          <MarkdownField id="agent-system-prompt" label="System prompt" value={systemPrompt} onChange={setSystemPrompt} rows={6} />
+          <MarkdownField
+            id="agent-identity"
+            label="Identity"
+            description={<>Who this agent is. Its name{name.trim() ? <>, <span className="text-foreground">{name.trim()}</span>,</> : null} is added above this automatically.</>}
+            placeholder={identityTemplate}
+            value={identity}
+            onChange={setIdentity}
+            rows={4}
+            editorClassName="max-sm:min-h-36"
+            maxBytes={maxIdentityBytes}
+            savedValue={agent?.identity}
+            formatPreview={keepLineBreaks}
+          />
+          <MarkdownField
+            id="agent-system-prompt"
+            label="Soul (Persona & Tone)"
+            value={systemPrompt}
+            onChange={setSystemPrompt}
+            rows={8}
+            maxBytes={maxSoulBytes}
+            savedValue={agent?.systemPrompt}
+            action={!systemPrompt.trim() && <Button type="button" variant="ghost" onClick={() => setSystemPrompt(soulTemplate)}>Use template</Button>}
+          />
         </FieldSet>
 
         <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
@@ -280,13 +320,13 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
               <FieldLegend>Execution</FieldLegend>
               <Field>
                 <FieldLabel htmlFor="agent-verification">Verification command</FieldLabel>
-                <Input id="agent-verification" name="verificationCommand" className="font-mono" defaultValue={agent?.verificationCommand} placeholder="npm test"/>
+                <Input id="agent-verification" name="verificationCommand" className="font-mono" value={verificationCommand} onChange={(event) => setVerificationCommand(event.target.value)} placeholder="npm test"/>
               </Field>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                {([["maxSteps", "Max steps"], ["timeoutSeconds", "Timeout (sec)"], ["verificationTimeoutSeconds", "Verify timeout (sec)"]] as const).map(([key, label]) => (
+                {limitFields.map(([key, label]) => (
                   <Field key={key}>
                     <FieldLabel htmlFor={`agent-${key}`}>{label}</FieldLabel>
-                    <Input id={`agent-${key}`} name={key} type="number" min="1" defaultValue={agent?.[key]}/>
+                    <Input id={`agent-${key}`} name={key} type="number" min="1" value={limits[key]} onChange={(event) => { const next = event.target.value; setLimits((current) => ({ ...current, [key]: next })); }}/>
                   </Field>
                 ))}
               </div>
@@ -295,7 +335,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
         </Collapsible>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>
@@ -312,7 +352,7 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
             </dl>
           </CardContent>
           <CardFooter className="hidden flex-col gap-2 xl:flex">
-            <Button type="submit" className="w-full" disabled={busy || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>
+            <Button type="submit" className="w-full" disabled={busy || Boolean(textError) || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>
               {busy && <Spinner data-icon="inline-start" />}
               {busy ? "Saving…" : agent ? "Save changes" : "Create agent"}
             </Button>
@@ -322,8 +362,8 @@ export function AgentForm({ agent, canManage = false, namespace = "" }: { agent?
         {namespace && ownerKind !== "platform" && <p className="truncate text-center font-mono text-xs text-muted-foreground">{agent ? "Owned by" : "Creates in"} {agent?.ownerNamespace || namespace}</p>}
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
-        <div className="flex gap-2">
-          <Button type="submit" className="flex-1" disabled={busy || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>
+        <div className="flex gap-2 *:h-(--control-height-lg)">
+          <Button type="submit" className="flex-1" disabled={busy || Boolean(textError) || !harnesses || !harnessId || (ownerKind !== "platform" && !credentials)}>
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Saving…" : agent ? "Save changes" : "Create agent"}
           </Button>

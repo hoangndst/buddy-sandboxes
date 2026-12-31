@@ -4,7 +4,6 @@ import Link from "next/link";
 import {
   ArrowSquareOutIcon,
   ArrowUpIcon,
-  ChatCircleDotsIcon,
   CheckIcon,
   CopyIcon,
   InfoIcon,
@@ -19,11 +18,11 @@ import {
   type ReactNode,
 } from "react";
 
-import { useRouter } from "next/navigation";
+import { Buddy } from "@/components/buddy";
+import { StatusBadge } from "@/components/status-badge";
 import { readGatewayError } from "@/lib/gateway-error";
 import { ExecutionActivity } from "@/app/(console)/executions/execution-activity";
-import { StatusIcon } from "@/components/status-badge";
-import { traceStatus, isActiveStatus } from "@/lib/status";
+import { traceStatus, isActiveStatus, statusPresentation } from "@/lib/status";
 import { MarkdownContent } from "@/components/markdown-content";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -32,7 +31,6 @@ import {
   Empty,
   EmptyDescription,
   EmptyHeader,
-  EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
 import {
@@ -60,7 +58,6 @@ import {
 import {
   Sheet,
   SheetContent,
-  SheetDescription,
   SheetHeader,
   SheetTitle,
   SheetTrigger,
@@ -72,7 +69,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 
 const chatColumn = "mx-auto w-full max-w-3xl px-1 sm:px-0 lg:max-w-4xl";
 
@@ -152,17 +149,18 @@ function ThreadComposer({
   onDraftChange,
   disabled,
   busyTaskId,
+  onRefresh,
 }: {
   threadId: string;
   draft: string;
   onDraftChange: (value: string) => void;
   disabled?: boolean;
   busyTaskId?: string;
+  onRefresh: (change?: "sent") => Promise<void>;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const wasPending = useRef(false);
   const [stopping, setStopping] = useState(false);
-  const router = useRouter();
   const submission = useRef<{ payload: string; key: string } | null>(null);
   const [state, action, pending] = useActionState(
     async (
@@ -189,7 +187,7 @@ function ThreadComposer({
         });
         if (!response.ok) throw new Error(await readGatewayError(response));
         submission.current = null;
-        router.refresh();
+        await onRefresh("sent");
         return null;
       } catch (cause) {
         return {
@@ -236,7 +234,7 @@ function ThreadComposer({
           placeholder="Next message"
           disabled={pending}
           aria-label="Next message"
-          className="min-h-12 p-3"
+          className="min-h-14 px-4 pt-3.5 pb-2 md:text-sm"
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -270,7 +268,7 @@ function ThreadComposer({
                     { method: "DELETE" },
                   );
                   if (!res.ok) throw new Error(await readGatewayError(res));
-                  router.refresh();
+                  await onRefresh();
                 } catch (cause) {
                   toast.add({
                     title: "Could not stop turn",
@@ -304,6 +302,12 @@ function ThreadComposer({
   );
 }
 
+// A check mark is enough for success. Every other state is spelled out.
+function TurnStatus({ status }: { status: string }) {
+  const done = statusPresentation(status).kind === "success";
+  return <StatusBadge quiet iconOnly={done} status={status} className="text-xs text-muted-foreground" />;
+}
+
 function turnTraceStatus(status: string) {
   return traceStatus(status);
 }
@@ -316,6 +320,9 @@ export function ThreadChat({
   details,
   header,
   headerActions,
+  notice,
+  unloaded,
+  onRefresh,
 }: {
   threadId: string;
   agentName?: string | null;
@@ -324,6 +331,10 @@ export function ThreadChat({
   details: ReactNode;
   header: ReactNode;
   headerActions?: ReactNode;
+  notice?: ReactNode;
+  // A saved change that has not loaded yet. Sending waits so a message is not sent twice.
+  unloaded?: "sent" | "changed";
+  onRefresh: (change?: "sent") => Promise<void>;
 }) {
   const [draft, setDraft] = useState("");
   const assistant = agentName?.trim() || "Assistant";
@@ -335,12 +346,7 @@ export function ThreadChat({
   return (
     <MessageScrollerProvider autoScroll>
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-        <div
-          className={cn(
-            chatColumn,
-            "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b pb-3",
-          )}
-        >
+        <div className={cn(chatColumn, "flex shrink-0 items-center justify-between gap-3 border-b pb-3")}>
           <div className="min-w-0 flex-1">{header}</div>
           <div className="flex shrink-0 items-center gap-2">
             {headerActions}
@@ -362,9 +368,6 @@ export function ThreadChat({
               <SheetContent className="w-[min(24rem,calc(100vw-1rem))] max-w-none overflow-y-auto p-0 sm:max-w-none">
                 <SheetHeader className="border-b">
                   <SheetTitle>Thread details</SheetTitle>
-                  <SheetDescription>
-                    Rename, metadata, and thread actions.
-                  </SheetDescription>
                 </SheetHeader>
                 <div className="p-4">{details}</div>
               </SheetContent>
@@ -375,11 +378,9 @@ export function ThreadChat({
         <div className="relative min-h-0 flex-1 overflow-hidden">
           {turns.length === 0 ? (
             <Empty className="h-full border-0">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <ChatCircleDotsIcon />
-                </EmptyMedia>
-                <EmptyTitle>
+              <EmptyHeader className="items-center">
+                <Buddy mood={archived ? "sleeping" : "idle"} interactive={!archived} className="mb-2 h-28" />
+                <EmptyTitle className="text-base">
                   {archived ? "No turns recorded" : "Start the thread"}
                 </EmptyTitle>
                 <EmptyDescription>
@@ -389,12 +390,7 @@ export function ThreadChat({
                 </EmptyDescription>
               </EmptyHeader>
               {archived ? null : (
-                <div
-                  className={cn(
-                    chatColumn,
-                    "flex scroll-fade-x scrollbar-none gap-2 overflow-x-auto overscroll-x-contain",
-                  )}
-                >
+                <div data-stagger className="flex max-w-xl flex-wrap justify-center gap-2">
                   {emptySuggestions.map((suggestion) => (
                     <Suggestion
                       key={suggestion}
@@ -415,7 +411,7 @@ export function ThreadChat({
               <MessageScrollerViewport className="h-full">
                 <MessageScrollerContent
                   aria-busy={Boolean(busyTurn)}
-                  className={cn(chatColumn, "gap-5 py-3")}
+                  className={cn(chatColumn, "gap-5 py-3 [&_.typeset-markdown]:[--typeset-leading:1.65] [&_.typeset-markdown]:[--typeset-size:0.8125rem]")}
                 >
                   {turns.map((turn, index) => (
                     <MessageScrollerItem
@@ -427,10 +423,10 @@ export function ThreadChat({
                       <Message align="end">
                         <MessageContent className="max-w-[min(100%,36rem)] gap-2">
                           <Bubble align="end" variant="muted">
-                            <BubbleContent>
+                            <BubbleContent className="px-3 text-sm">
                               <MarkdownContent
                                 content={turn.prompt}
-                                className="mx-0 max-w-none text-sm leading-relaxed"
+                                className="max-w-none text-sm leading-relaxed"
                               />
                             </BubbleContent>
                           </Bubble>
@@ -446,7 +442,7 @@ export function ThreadChat({
                             <span className="font-medium text-foreground">
                               {assistant}
                             </span>
-                            <StatusIcon status={turn.executionStatus || turn.status} />
+                            <TurnStatus status={turn.executionStatus || turn.status} />
                             <Button
                               nativeButton={false}
                               variant="ghost"
@@ -454,6 +450,7 @@ export function ThreadChat({
                               className="ml-auto h-auto px-0 text-muted-foreground"
                               render={
                                 <Link
+                                  prefetch={false}
                                   href={`/tasks/${encodeURIComponent(turn.taskId)}`}
                                 />
                               }
@@ -464,27 +461,27 @@ export function ThreadChat({
                           </div>
 
                           {turn.executionId ? (
-                            <>
-                              <ExecutionActivity
+                            <ExecutionActivity
                                 key={turn.executionId}
                                 id={turn.executionId}
                                 live={turn === busyTurn}
                                 inline
+                                defer={index < turns.length - 2}
+                                onEnd={onRefresh}
                                 initialStatus={turn.executionStatus || turn.status}
                                 fallbackResponse={turn.response ?? undefined}
                                 onSuggestion={setDraft}
+                                footer={turn.response ? (
+                                  <MessageFooter className="px-0 opacity-70 transition-opacity hover:opacity-100">
+                                    <CopyMessageAction text={turn.response} />
+                                  </MessageFooter>
+                                ) : null}
                               />
-                              {turn !== busyTurn && turn.response ? (
-                                <MessageFooter className="px-0 opacity-70 transition-opacity hover:opacity-100">
-                                  <CopyMessageAction text={turn.response} />
-                                </MessageFooter>
-                              ) : null}
-                            </>
                           ) : turn.response ? (
                             <>
                               <MarkdownContent
                                 content={turn.response}
-                                className="mx-0 max-w-none"
+                                className="max-w-none"
                               />
                               <MessageFooter className="px-0 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-focus-within/message:opacity-100 sm:group-hover/message:opacity-100">
                                 <CopyMessageAction text={turn.response} />
@@ -515,19 +512,22 @@ export function ThreadChat({
           )}
         </div>
 
+        {notice && <div className={cn(chatColumn, "shrink-0 pt-3")}>{notice}</div>}
+
         {archived ? null : (
           <div
             className={cn(
               chatColumn,
-              "flex shrink-0 flex-col gap-2 border-t pt-3",
+              "flex shrink-0 flex-col gap-2 p-1 pt-3",
             )}
           >
             <ThreadComposer
               threadId={threadId}
               draft={draft}
-              disabled={Boolean(busyTurn)}
+              disabled={Boolean(busyTurn) || unloaded === "sent"}
               busyTaskId={busyTurn?.taskId}
               onDraftChange={setDraft}
+              onRefresh={onRefresh}
             />
           </div>
         )}

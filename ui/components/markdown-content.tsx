@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { normalizeLatexDelimiters } from "@/lib/latex";
+import { normalizeMath } from "@/lib/latex";
 import { createMathPlugin } from "@streamdown/math";
 import "katex/dist/katex.min.css";
 import ReactMarkdown from "react-markdown";
@@ -45,7 +45,7 @@ export function MarkdownContent({
   return (
     <div
       className={cn(
-        "typeset typeset-markdown mx-auto w-full min-w-0 max-w-prose wrap-anywhere",
+        "typeset typeset-markdown w-full min-w-0 max-w-prose wrap-anywhere",
         className,
       )}
     >
@@ -108,7 +108,7 @@ export function MarkdownContent({
             : {}),
         }}
       >
-        {normalizeLatexDelimiters(content)}
+        {normalizeMath(content)}
       </ReactMarkdown>
     </div>
   );

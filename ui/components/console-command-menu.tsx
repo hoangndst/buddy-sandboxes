@@ -43,19 +43,20 @@ type CommandSection = {
   items: CommandEntry[];
 };
 
+// Pages follow the sidebar order in components/app-sidebar.tsx.
 const COMMAND_SECTIONS: CommandSection[] = [
   {
     heading: "Workspace",
     items: [
       { id: "overview", title: "Overview", href: "/", keywords: ["home", "dashboard"], icon: House },
       { id: "sandboxes", title: "Sandboxes", href: "/sandboxes", keywords: ["pods", "containers", "compute"], icon: Cube },
-      { id: "tasks", title: "Tasks", href: "/tasks", keywords: ["runs", "executions", "jobs"], icon: ListChecks },
-      { id: "credentials", title: "Credentials", href: "/credentials", keywords: ["secrets", "api keys"], icon: Key },
-      { id: "connectors", title: "Connectors", href: "/connectors", keywords: ["apps", "mcp", "catalog"], icon: Plugs },
+      { id: "agents", title: "Agents", href: "/agents", keywords: ["models", "bots"], icon: Robot },
       { id: "threads", title: "Threads", href: "/threads", keywords: ["chat", "conversations"], icon: Chats },
       { id: "skills", title: "Skills", href: "/skills", keywords: ["prompts", "instructions"], icon: Scroll },
-      { id: "agents", title: "Agents", href: "/agents", keywords: ["models", "bots"], icon: Robot },
+      { id: "tasks", title: "Tasks", href: "/tasks", keywords: ["runs", "executions", "jobs"], icon: ListChecks },
       { id: "schedules", title: "Schedules", href: "/schedules", keywords: ["cron", "recurring", "jobs"], icon: Clock },
+      { id: "credentials", title: "Credentials", href: "/credentials", keywords: ["secrets", "api keys"], icon: Key },
+      { id: "connectors", title: "Connectors", href: "/connectors", keywords: ["apps", "mcp", "catalog"], icon: Plugs },
     ],
   },
   {
@@ -103,7 +104,7 @@ export function ConsoleCommandMenu() {
       <Button
         type="button"
         variant="outline"
-        size="icon-sm"
+        size="icon"
         className="sm:hidden"
         onClick={() => setOpen(true)}
         aria-label="Open command search"
@@ -113,14 +114,13 @@ export function ConsoleCommandMenu() {
       <Button
         type="button"
         variant="outline"
-        size="sm"
-        className="hidden sm:inline-flex"
+        className="hidden min-w-32 justify-start gap-1.5 pr-(--kbd-inset) pl-2 sm:inline-flex"
         onClick={() => setOpen(true)}
         aria-label="Open command search"
       >
-        <MagnifyingGlass data-icon="inline-start" aria-hidden="true" />
+        <MagnifyingGlass aria-hidden="true" />
         <span>Search</span>
-        <Kbd>⌘K</Kbd>
+        <Kbd className="ml-auto h-[calc(var(--control-height)-2*var(--kbd-inset)-2px)] min-w-0 rounded-[max(0px,calc(var(--radius)*0.8-var(--kbd-inset)))] px-1 text-(length:--kbd-size) leading-none">⌘K</Kbd>
       </Button>
 
       <CommandDialog
@@ -144,7 +144,7 @@ export function ConsoleCommandMenu() {
                   >
                     <item.icon weight="regular" aria-hidden="true" />
                     <span className="truncate">{item.title}</span>
-                    <span data-slot="command-shortcut" className="ml-auto hidden truncate font-mono text-muted-foreground sm:inline">{item.href}</span>
+                    <span data-slot="command-shortcut" className="ml-auto hidden truncate font-mono text-(length:--hint-size) leading-4 text-muted-foreground sm:inline">{item.href}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

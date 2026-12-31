@@ -1,18 +1,13 @@
-export const instant = false;
-
 import { redirect } from "next/navigation";
-import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
 import { TasksConsole } from "@/app/(console)/tasks/tasks-console";
-import { getConsoleIdentity } from "@/lib/console-identity";
-import { getSession } from "@/lib/session";
+import { requireConsoleSession } from "@/lib/console-identity";
 
 export const metadata = { title: "Tasks" };
 
 export default async function TasksPage() {
-  await connection();
-  const [session, freshIdentity] = await Promise.all([getSession(), getConsoleIdentity()]);
-  const identity = freshIdentity ?? session.identity;
+  const session = await requireConsoleSession();
+  const identity = session.identity;
   const namespace = identity?.activeNamespace || session.activeNamespace || identity?.namespace;
   if (!namespace) redirect("/");
   const role = identity?.activeNamespaceRole ?? "member";

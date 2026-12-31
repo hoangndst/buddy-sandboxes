@@ -12,7 +12,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, disconnectOAuth, needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
+import { apiGet } from "@/lib/api-client";
+import { disconnectOAuth, needsOAuthClient, oauthErrorMessage, startOAuth } from "@/lib/connector-client";
 import { oauthScopes, type Connector, type ConnectorCatalogItem, type ConnectorCredential } from "@/lib/connector-types";
 
 export type OAuthClientDraft = { clientId: string; clientSecret: string; scope: string };
@@ -86,7 +87,7 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
           <InputGroupAddon><MagnifyingGlassIcon aria-hidden="true" /></InputGroupAddon>
           <InputGroupInput type="search" aria-label="Search scopes" placeholder="Search scopes" value={query} onChange={(event) => setQuery(event.target.value)} />
         </InputGroup>
-        <ul className="flex max-h-64 min-h-0 flex-col divide-y overflow-y-auto border" aria-label="OAuth scopes">
+        <ul className="flex max-h-64 min-h-0 flex-col divide-y overflow-y-auto rounded-lg border" aria-label="OAuth scopes">
           {visible.map((item) => <li key={item} className="px-2 py-1.5 font-mono wrap-anywhere">{item}</li>)}
           {visible.length === 0 && <li className="px-2 py-1.5 text-muted-foreground">No matching scopes</li>}
         </ul>
@@ -105,7 +106,7 @@ export function OAuthDialog({ slug, title, catalogSlug, template, onClose }: { s
   useEffect(() => {
     if (!advanced || !catalogSlug || template || loaded) return;
     const controller = new AbortController();
-    void connectorGet<{ items: ConnectorCatalogItem[] | null }>("connector-catalog", controller.signal)
+    void apiGet<{ items: ConnectorCatalogItem[] | null }>("connector-catalog", controller.signal)
       .then((body) => { if (!controller.signal.aborted) setLoaded(body.items?.find((item) => item.slug === catalogSlug)); })
       .catch(() => undefined);
     return () => controller.abort();

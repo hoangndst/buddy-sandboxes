@@ -1,13 +1,15 @@
 "use client";
 
+import { useVisiblePoll } from "@/hooks/use-visible-poll";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useState } from "react";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LoadError } from "@/components/load-error";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   Select,
   SelectContent,
@@ -22,7 +24,7 @@ import { readGatewayError } from "@/lib/gateway-error";
 import { toast } from "@/components/ui/toast";
 import { Switch } from "@/components/ui/switch";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { CaretDown, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { ListMagnifyingGlassIcon, CaretDown, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { CodeBlock, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle, CodeBlockActions } from "@/components/ui/code-block";
 
 type NamespaceAuditEvent = {
@@ -187,12 +189,8 @@ export function AuditLog({ namespace, namespaces }: {
     setCursors(history);
   }
 
-  // Live mode refreshes the current page silently (no skeleton) every 15 seconds.
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => setRetry((n) => n + 1), 15000);
-    return () => clearInterval(timer);
-  }, [live]);
+  // Live mode refreshes the current page silently (no skeleton) every 15 seconds while the tab is visible.
+  useVisiblePoll(() => setRetry((n) => n + 1), live ? 15000 : null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -348,19 +346,14 @@ export function AuditLog({ namespace, namespaces }: {
       {page === undefined ? (
         <TableSkeleton label="Loading audit log" />
       ) : page === null ? (
-        <Button
-          variant="outline"
-          onClick={() => {
+        <LoadError title="Could not load audit log" onRetry={() => {
             setPage(undefined);
             setRetry((n) => n + 1);
-          }}
-        >
-          Retry loading audit log
-        </Button>
+          }} />
       ) : matches.length === 0 ? (
         <Empty className="border">
           <EmptyHeader>
-            <EmptyTitle>
+            <EmptyMedia variant="icon"><ListMagnifyingGlassIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>
               {hasActiveFilter ? "No matching audit events" : "No audit events"}
             </EmptyTitle>
             <EmptyDescription>
@@ -371,7 +364,7 @@ export function AuditLog({ namespace, namespaces }: {
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="min-w-0 overflow-x-auto border">
+        <div className="min-w-0 overflow-x-auto rounded-lg border">
           <Table aria-label="Audit log" className="table-fixed">
             <TableHeader>
               {table.getHeaderGroups().map((group) => (
@@ -381,7 +374,7 @@ export function AuditLog({ namespace, namespaces }: {
                       {flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
-                  <TableHead className="w-10">
+                  <TableHead className="w-11">
                     <span className="sr-only">Event details</span>
                   </TableHead>
                 </TableRow>

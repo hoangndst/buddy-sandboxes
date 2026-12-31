@@ -15,6 +15,8 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/toast";
+import { LocalTime } from "@/components/local-time";
+import { readGatewayError } from "@/lib/gateway-error";
 import { invalidatePendingGetsForNamespaceChange } from "@/lib/gateway-client";
 
 type Preview = {
@@ -54,7 +56,7 @@ export function AcceptInvitation({
         body: JSON.stringify({ token }),
       });
       if (!response.ok)
-        throw new Error((await response.text()) || `Could not accept invitation (${response.status})`);
+        throw new Error(await readGatewayError(response));
       const result = (await response.json()) as { namespace: string; switched?: boolean };
       setAccepted(true);
       if (!result.switched) {
@@ -125,7 +127,7 @@ export function AcceptInvitation({
               <Separator />
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <dt className="text-sm text-muted-foreground">Expires</dt>
-                <dd className="text-sm">{new Date(preview.expiresAt).toLocaleString()}</dd>
+                <dd className="text-sm"><LocalTime value={preview.expiresAt} /></dd>
               </div>
             </dl>
           ) : (

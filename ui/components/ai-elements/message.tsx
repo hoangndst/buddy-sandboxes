@@ -3,11 +3,13 @@ import {
   createContext,
   useContext,
   memo,
+  useState,
   type ComponentProps,
   type HTMLAttributes,
 } from "react";
 import type { UIMessage } from "ai";
-import { Streamdown } from "streamdown";
+import { Streamdown, type AnimateOptions, type Components, type ControlsConfig } from "streamdown";
+import { useSmoothText } from "@/hooks/use-smooth-text";
 import { createMathPlugin } from "@streamdown/math";
 import "katex/dist/katex.min.css";
 import {
@@ -15,7 +17,7 @@ import {
   MessageContent as RowContent,
 } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { normalizeLatexDelimiters } from "@/lib/latex";
+import { normalizeMath } from "@/lib/latex";
 import { cn } from "@/lib/utils";
 const MessageRole = createContext<UIMessage["role"]>("assistant");
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
@@ -54,56 +56,50 @@ export function MessageContent({
 const streamdownPlugins = {
   math: createMathPlugin({ singleDollarTextMath: true }),
 };
+const streamdownControls: ControlsConfig = {
+  table: { copy: true, download: false, fullscreen: false },
+  code: { copy: true, download: false },
+};
+const linkSafety = { enabled: false };
+const remend = { linkMode: "text-only" } as const;
+const fadeIn: AnimateOptions = { animation: "fadeIn", duration: 200, stagger: 0 };
+// Streamdown memoizes each block on these props, so they stay stable between updates.
+const streamdownComponents: Components = {
+  table: ({ children }) => (
+    <div className="typeset-scroll">
+      <table>{children}</table>
+    </div>
+  ),
+  a: ({ href, children, ...linkProps }) => {
+    delete linkProps.node;
+    const isWeb = typeof href === "string" && /^https?:\/\//i.test(href);
+    if (!isWeb) {
+      return <code className="font-mono text-[0.85em]">{children}</code>;
+    }
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer" {...linkProps}>
+        {children}
+      </a>
+    );
+  },
+};
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown>;
+export type MessageResponseProps = Omit<ComponentProps<typeof Streamdown>, "plugins" | "components" | "controls">;
 export const MessageResponse = memo(
   ({
     className,
-    controls,
-    components,
-    plugins,
     children,
     ...props
   }: MessageResponseProps) => {
     const content =
-      typeof children === "string"
-        ? normalizeLatexDelimiters(children)
-        : children;
+      typeof children === "string" ? normalizeMath(children) : children;
     return (
       <Streamdown
-        plugins={{ ...streamdownPlugins, ...plugins }}
-        controls={
-          controls ?? {
-            table: { copy: true, download: false, fullscreen: false },
-            code: { copy: true, download: false },
-          }
-        }
-        linkSafety={{ enabled: false }}
-        components={{
-          table: ({ children }) => (
-            <div className="typeset-scroll">
-              <table>{children}</table>
-            </div>
-          ),
-          a: ({ href, children, ...linkProps }) => {
-            const isWeb =
-              typeof href === "string" && /^https?:\/\//i.test(href);
-            if (!isWeb) {
-              return <code className="font-mono text-[0.85em]">{children}</code>;
-            }
-            return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                {...linkProps}
-              >
-                {children}
-              </a>
-            );
-          },
-          ...components,
-        }}
+        plugins={streamdownPlugins}
+        controls={streamdownControls}
+        linkSafety={linkSafety}
+        remend={remend}
+        components={streamdownComponents}
         className={cn(
           "typeset typeset-markdown size-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className,
@@ -116,3 +112,23 @@ export const MessageResponse = memo(
   },
 );
 MessageResponse.displayName = "MessageResponse";
+
+// A reply that is still arriving. Only this component re-renders while words appear.
+export const StreamingResponse = memo(function StreamingResponse({
+  text,
+  live,
+  done,
+}: {
+  text: string;
+  live: boolean;
+  done: boolean;
+}) {
+  const { text: shown, pacing } = useSmoothText(text, { live, finishing: done });
+  // Streamdown fades every word when animation starts, so replies that began as history only pace.
+  const [fade] = useState(live);
+  return (
+    <MessageResponse animated={fade ? fadeIn : undefined} isAnimating={fade && pacing}>
+      {shown}
+    </MessageResponse>
+  );
+});

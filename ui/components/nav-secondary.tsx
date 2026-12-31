@@ -12,6 +12,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import Link from "next/link"
+import { NavHighlight } from "@/components/nav-highlight"
 
 export function NavSecondary({
   label,
@@ -34,7 +35,8 @@ export function NavSecondary({
         <SidebarMenu>
           {items.map((item) => (
             <SidebarMenuItem key={item.title}>
-              <SidebarMenuButton size="sm" render={<Link onNavigate={() => setOpenMobile(false)} href={item.url} aria-current={item.isActive ? "page" : undefined} />} isActive={item.isActive}>
+              {item.isActive && <NavHighlight />}
+              <SidebarMenuButton className="relative transition-colors data-active:bg-transparent data-active:[&_svg]:text-primary" render={<Link prefetch={false} onNavigate={() => setOpenMobile(false)} href={item.url} aria-current={item.isActive ? "page" : undefined} />} isActive={item.isActive}>
                 {item.icon}
                 <span>{item.title}</span>
               </SidebarMenuButton>

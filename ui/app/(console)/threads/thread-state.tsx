@@ -16,9 +16,10 @@ export type Thread = {
   idleExpiresAt?: string;
 };
 
-export function ThreadState({ thread }: { thread: Thread }) {
+export function ThreadState({ thread, quiet }: { thread: Thread; quiet?: boolean }) {
   return (
     <StatusBadge
+      quiet={quiet}
       status={
         thread.status === "archived"
           ? "archived"

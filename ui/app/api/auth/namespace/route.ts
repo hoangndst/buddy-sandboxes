@@ -1,3 +1,4 @@
+import { parseGatewayErrorText } from "@/lib/gateway-error";
 import { buddyApiUrl, getSession, type UserIdentity } from "@/lib/session";
 import { hasSameOrigin } from "@/lib/request-origin";
 
@@ -26,7 +27,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Buddy API is unavailable" }, { status: 502 });
   }
   const payload = await response.text();
-  if (!response.ok) return new Response(payload || "Could not switch namespace", { status: response.status, headers: { "content-type": response.headers.get("content-type") ?? "text/plain", "cache-control": "no-store" } });
+  if (!response.ok) return Response.json({ error: parseGatewayErrorText(payload, response.status, response.headers.get("content-type")) || "Could not switch namespace" }, { status: response.status, headers: { "cache-control": "no-store" } });
 
   let identity: UserIdentity;
   try { identity = JSON.parse(payload) as UserIdentity; }

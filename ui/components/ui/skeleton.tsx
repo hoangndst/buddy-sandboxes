@@ -1,11 +1,11 @@
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 
 function Skeleton({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       aria-hidden="true"
       data-slot="skeleton"
-      className={cn("motion-safe:animate-pulse rounded-none bg-muted", className)}
+      className={cn("cn-skeleton", className)}
       {...props}
     />
   )

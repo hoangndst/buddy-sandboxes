@@ -2,16 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { ScrollIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { toast } from "@/components/ui/toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { connectorGet, connectorSend, errorMessage } from "@/lib/connector-client";
+import { apiGet, apiSend, errorMessage } from "@/lib/api-client";
 import type { Skill } from "@/app/(console)/skills/skill-types";
 
 export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: string; canManage: boolean; connectorSlugs: string[] }) {
@@ -23,8 +23,8 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const [all, assigned] = await Promise.all([
-      connectorGet<{ skills: Skill[] | null }>("skills", signal),
-      connectorGet<{ skills: Skill[] | null }>(`agents/${encodeURIComponent(agentId)}/skills`, signal),
+      apiGet<{ skills: Skill[] | null }>("skills", signal),
+      apiGet<{ skills: Skill[] | null }>(`agents/${encodeURIComponent(agentId)}/skills`, signal),
     ]);
     if (signal?.aborted) return;
     setSkills(all.skills ?? []);
@@ -53,7 +53,7 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
     if (!canManage) return;
     setPending(skill.id);
     try {
-      await connectorSend(`agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skill.id)}`, next ? "PUT" : "DELETE");
+      await apiSend(`agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skill.id)}`, next ? "PUT" : "DELETE");
       setBound((current) => next ? [...(current ?? []), skill] : (current ?? []).filter((item) => item.id !== skill.id));
     } catch (cause) {
       toast.add({ title: "Could not update skill binding", description: errorMessage(cause), type: "error" });
@@ -69,7 +69,7 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
 
   if (error) return <LoadError title="Could not load skills" message={error} onRetry={() => void refresh().catch((cause) => setError(errorMessage(cause)))} />;
   if (skills === undefined || bound === undefined) return <TableSkeleton label="Loading agent skills" rows={2} />;
-  if (skills.length === 0) return <Empty className="border"><EmptyHeader><EmptyTitle>No skills</EmptyTitle></EmptyHeader></Empty>;
+  if (skills.length === 0) return <Empty className="border"><EmptyHeader><EmptyMedia variant="icon"><ScrollIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No skills</EmptyTitle></EmptyHeader></Empty>;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -78,13 +78,13 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
         <InputGroupInput type="search" aria-label="Search skills" placeholder="Search skills" value={query} onChange={(event) => setQuery(event.target.value)} />
       </InputGroup>
       {visible.length === 0 ? (
-        <Empty className="border"><EmptyHeader><EmptyTitle>No matching skills</EmptyTitle></EmptyHeader></Empty>
+        <Empty className="border"><EmptyHeader><EmptyMedia variant="icon"><ScrollIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No matching skills</EmptyTitle></EmptyHeader></Empty>
       ) : (
-        <div className="@container min-w-0 overflow-x-auto border">
+        <div className="@container min-w-0 overflow-x-auto rounded-lg border">
           <Table className="table-fixed" aria-label="Agent skills">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-10"><span className="sr-only">Bound</span></TableHead>
+                <TableHead className="w-11"><span className="sr-only">Bound</span></TableHead>
                 <TableHead className="w-full min-w-0">Skill</TableHead>
                 <TableHead className="hidden w-40 @md:table-cell">Source</TableHead>
               </TableRow>
@@ -104,7 +104,7 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
                       />
                     </TableCell>
                     <TableCell className="min-w-0 whitespace-normal">
-                      <Link className="block truncate font-mono font-medium hover:underline" href={`/skills/${encodeURIComponent(skill.name)}`} title={skill.name}>{skill.name}</Link>
+                      <Link prefetch={false} className="block truncate font-mono font-medium hover:underline" href={`/skills/${encodeURIComponent(skill.name)}`} title={skill.name}>{skill.name}</Link>
                       {skill.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={skill.description}>{skill.description}</span>}
                       {badge && <span className="mt-1 block @md:hidden">{badge}</span>}
                     </TableCell>

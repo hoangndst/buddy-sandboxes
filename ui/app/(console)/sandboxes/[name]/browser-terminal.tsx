@@ -5,11 +5,14 @@ import { StatusBadge } from "@/components/status-badge";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTheme } from "@teispace/next-themes";
+import { useAppearance } from "@/hooks/use-appearance";
+import { preferences } from "@/lib/appearance";
 import { ArrowClockwise, ArrowsIn, ArrowsOut, Minus, Plus, SlidersHorizontal, TerminalWindow } from "@phosphor-icons/react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { Button } from "@/components/ui/button";
+import { readGatewayError } from "@/lib/gateway-error";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -61,6 +64,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
   const fitRef = useRef<FitAddon | null>(null);
   const fontOptions = useRef<{ size: number; family: string }>({ size: 12, family: terminalFonts.system });
   const { resolvedTheme } = useTheme();
+  const palette = useAppearance(preferences.theme).id;
   const router = useRouter();
   const [status, setStatus] = useState<TerminalStatus>("connecting");
   const [attempt, setAttempt] = useState(0);
@@ -79,7 +83,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ command: [command], workingDir, tty: true }),
       });
-      if (!response.ok) throw new Error((await response.text()) || `Could not start terminal (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const session = await response.json() as { id?: string };
       if (!session.id) throw new Error("The API did not return a terminal session ID");
       router.replace(`/sandboxes/${encodeURIComponent(name)}/sessions/${encodeURIComponent(session.id)}`);
@@ -135,6 +139,9 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
 
     async function start() {
       try {
+        // Skip minting a ticket for a mount that is torn down right away.
+        await Promise.resolve();
+        if (disposed) return;
         const response = await fetch("/api/gateway/ws-tickets", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -233,7 +240,7 @@ export function BrowserTerminal({ name, wsOrigin, enabled, hostClassName = "h-96
     const foreground = styles.getPropertyValue("--foreground").trim();
     terminalRef.current.options.theme = { background, foreground, cursor: foreground };
     terminalRef.current.element?.querySelector<HTMLElement>(".xterm-viewport")?.style.setProperty("background-color", background, "important");
-  }, [resolvedTheme]);
+  }, [resolvedTheme, palette]);
 
   if (!enabled) return <Empty><EmptyHeader><EmptyTitle>Sandbox is not running</EmptyTitle><EmptyDescription>Resume it before opening a terminal.</EmptyDescription></EmptyHeader></Empty>;
 

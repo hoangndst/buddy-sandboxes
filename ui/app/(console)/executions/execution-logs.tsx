@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { isHtmlResponse, readGatewayError } from "@/lib/gateway-error";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/toast";
 
 export function ExecutionLogs({ id, className }: { id: string; className?: string }) {
@@ -90,7 +90,7 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
         </Button>
       </CardHeader>
       <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {refreshing && !logs ? <TextSkeleton label="Loading execution logs" /> : <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] bg-muted p-4 font-mono text-xs leading-5">
+        {refreshing && !logs ? <TextSkeleton label="Loading execution logs" /> : <pre ref={logOutputRef} className="min-h-0 w-full flex-1 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-muted p-4 font-mono text-xs leading-5">
             {matchingLines === 0 ? "No matching log lines." : matchingLogs ? (
               matchingLogs.map((line, index) => (
                 <span key={index}>

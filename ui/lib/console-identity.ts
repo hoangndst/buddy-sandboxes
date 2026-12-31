@@ -24,6 +24,8 @@ export const getConsoleIdentity = cache(async () => {
       identity = await gatewayGet<UserIdentity>("auth/whoami", { namespace: null });
     }
     if (!identity) return null;
+    // whoami carries the same membership list as /namespaces. Ask only when it is absent.
+    if (identity.namespaces?.length) return identity;
     const namespaces = await gatewayGet<{ items?: UserIdentity["namespaces"] }>(
       "namespaces",
       fallbackNamespace ? { namespace: null } : undefined,

@@ -1,113 +1,65 @@
-import Link from "next/link";
-import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
 import type { Agent } from "@/app/(console)/agents/agent-types";
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb";
+import { agentChoices } from "@/lib/agent-choices";
+import { canManageNamespace } from "@/lib/console-access";
+import { requireConsoleSession } from "@/lib/console-identity";
 import { gatewayGet } from "@/lib/gateway";
+import { agentThreadsPath, isComplete, oversizedBatch, readThreadView, selectedThreadAgent, sortAgentsByActivity, threadBatchSize, threadPagePath, toThreadBatch, type ThreadBatch } from "@/lib/thread-list";
 import type { Thread } from "./thread-state";
-import { ThreadsBrowser } from "./threads-browser";
+import { ThreadsBreadcrumb, ThreadsBrowser } from "./threads-browser";
 
 export const instant = false;
 export const metadata = { title: "Threads" };
 
-export default async function Threads({
-  searchParams,
-}: {
-  searchParams: Promise<{ agent?: string; page?: string }>;
-}) {
-  await connection();
-  const query = await searchParams;
-  const requestedAgent = typeof query.agent === "string" ? query.agent : "";
-  const page = Math.max(1, Number.parseInt(query.page ?? "", 10) || 1);
-  const offset = (page - 1) * 20;
+type Query = Promise<{ agent?: string; status?: string; page?: string }>;
 
-  const [agentsRes, recentRes, prefetchedThreadsRes] = await Promise.all([
+async function load(path: string) {
+  const response = await gatewayGet<{ threads?: Thread[] | null; total?: number }>(path);
+  if (!response) redirect("/login");
+  return toThreadBatch(response);
+}
+
+export default async function Threads({ searchParams }: { searchParams: Query }) {
+  const session = await requireConsoleSession();
+  const view = readThreadView(await searchParams);
+  const [agentsRes, recent] = await Promise.all([
     gatewayGet<{ agents?: Agent[]; items?: Agent[] }>("agents"),
-    gatewayGet<{ threads: Thread[] }>("threads?limit=100"),
-    requestedAgent
-      ? gatewayGet<{ threads: Thread[]; total: number }>(
-          "threads?" +
-            new URLSearchParams({
-              agentId: requestedAgent,
-              limit: "20",
-              offset: String(offset),
-            }),
-        )
-      : Promise.resolve(undefined),
+    load(`threads?limit=${threadBatchSize}`),
   ]);
   if (!agentsRes) redirect("/login");
-  const rawAgents = agentsRes.agents ?? agentsRes.items ?? [];
-  const latestByAgent = new Map<string, number>();
-  for (const t of recentRes?.threads ?? []) {
-    if (!t.agentId) continue;
-    const ts = new Date(t.updatedAt || 0).getTime();
-    if (Number.isFinite(ts) && ts > (latestByAgent.get(t.agentId) ?? 0)) {
-      latestByAgent.set(t.agentId, ts);
+  // The browser needs only these fields.
+  const listed = agentsRes.agents ?? agentsRes.items ?? [];
+  const namespace = session.activeNamespace || session.identity?.activeNamespace || session.identity?.namespace || "";
+  const usable = new Set(agentChoices(listed, namespace).map((item) => item.id));
+  const agents = sortAgentsByActivity(listed, recent.threads)
+    .map(({ id, name, harnessId, modelName, threadCount }) => ({ id, name, harnessId, modelName, threadCount, usable: usable.has(id) }));
+  const agent = selectedThreadAgent(agents, view.agentId);
+  const agentId = agent?.id ?? "";
+
+  // With more than one batch of threads, load the selected agent's threads and learn who may see them all.
+  const batches: Record<string, ThreadBatch<Thread>> = {};
+  let seesAll = false;
+  if (agentId && !isComplete(recent)) {
+    const path = agentThreadsPath(agentId);
+    const oversized = oversizedBatch<Thread>(agent?.threadCount);
+    const early = oversized ? undefined : await load(path);
+    seesAll = canManageNamespace(session.identity);
+    const batch = early ?? (seesAll && oversized ? oversized : await load(path));
+    batches[path] = batch;
+    if (!isComplete(batch)) {
+      const pagePath = threadPagePath({ ...view, agentId });
+      batches[pagePath] = await load(pagePath);
     }
   }
-  const agents = [...rawAgents].sort((a, b) => {
-    const ta = latestByAgent.get(a.id) ?? 0;
-    const tb = latestByAgent.get(b.id) ?? 0;
-    if (ta !== tb) return tb - ta;
-    return a.name.localeCompare(b.name);
-  });
-  const activeAgent =
-    (requestedAgent ? agents.find((a) => a.id === requestedAgent) : undefined) ??
-    agents[0];
-  const agent = activeAgent?.id ?? "";
-
-  const threadsRes =
-    agent && agent === requestedAgent && prefetchedThreadsRes !== undefined
-      ? prefetchedThreadsRes
-      : agent
-        ? await gatewayGet<{ threads: Thread[]; total: number }>(
-            "threads?" +
-              new URLSearchParams({
-                agentId: agent,
-                limit: "20",
-                offset: String(offset),
-              }),
-          )
-        : { threads: [] as Thread[], total: 0 };
-  if (!threadsRes) redirect("/login");
 
   return (
-    <ConsoleLayout
-      fullWidth
-      breadcrumb={
-        activeAgent ? (
-          <Breadcrumb>
-            <BreadcrumbList>
-              <BreadcrumbItem>
-                <BreadcrumbLink render={<Link href="/threads" />}>
-                  Threads
-                </BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem className="min-w-0">
-                <BreadcrumbPage className="truncate">
-                  {activeAgent.name}
-                </BreadcrumbPage>
-              </BreadcrumbItem>
-            </BreadcrumbList>
-          </Breadcrumb>
-        ) : undefined
-      }
-    >
+    <ConsoleLayout fullWidth flush breadcrumb={<ThreadsBreadcrumb agents={agents.map(({ id, name }) => ({ id, name }))} />}>
       <ThreadsBrowser
         agents={agents}
-        threads={threadsRes.threads}
-        total={threadsRes.total}
-        selectedAgentId={agent}
-        page={page}
+        recent={recent}
+        batches={batches}
+        seesAll={seesAll}
       />
     </ConsoleLayout>
   );

@@ -1,17 +1,17 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
 import { CaretRight, Info } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
+import { useTabState } from "@/hooks/use-query-state";
+import { executionTabs, type ExecutionTab } from "@/lib/query-state";
 
 type Detail = { label: string; value: ReactNode; wide?: boolean };
-type ExecutionTab = "activity" | "response" | "logs" | "verification";
 
 export function ExecutionWorkspace({
   details,
@@ -31,21 +31,9 @@ export function ExecutionWorkspace({
   verification?: ReactNode;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(true);
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const availableTabs: ExecutionTab[] = hasVerificationOutput
-    ? ["activity", "response", "logs", "verification"]
-    : ["activity", "response", "logs"];
-  const selectedTab = availableTabs.find((tab) => tab === searchParams.get("tab")) ?? defaultTab;
-
-  function changeTab(value: string) {
-    if (!availableTabs.includes(value as ExecutionTab)) return;
-    const params = new URLSearchParams(searchParams.toString());
-    if (value === defaultTab) params.delete("tab");
-    else params.set("tab", value);
-    const query = params.toString();
-    window.history.pushState(null, "", query ? `${pathname}?${query}` : pathname);
-  }
+  const availableTabs = hasVerificationOutput ? executionTabs : executionTabs.filter((tab) => tab !== "verification");
+  // The default tab changes as the run finishes, so a chosen tab is always written.
+  const [selectedTab, changeTab] = useTabState(availableTabs, defaultTab, { alwaysWrite: true });
 
   return (
     <Collapsible
@@ -58,17 +46,17 @@ export function ExecutionWorkspace({
     >
       <Tabs value={selectedTab} onValueChange={changeTab} className="contents">
         <div className="col-span-full flex min-w-0 items-center justify-between gap-2">
-          <TabsList className="min-w-0 max-w-full shrink overflow-x-auto [&>*]:shrink-0">
-            <TabsTrigger value="activity">Activity</TabsTrigger>
-            <TabsTrigger value="response">Response</TabsTrigger>
-            <TabsTrigger value="logs">Logs</TabsTrigger>
-            {hasVerificationOutput && <TabsTrigger value="verification">Verification</TabsTrigger>}
+          <TabsList className="no-scrollbar min-w-0 max-w-full shrink overflow-x-auto [&>*]:shrink-0">
+            <TabsTrigger value="activity" onClick={() => changeTab("activity")}>Activity</TabsTrigger>
+            <TabsTrigger value="response" onClick={() => changeTab("response")}>Response</TabsTrigger>
+            <TabsTrigger value="logs" onClick={() => changeTab("logs")}>Logs</TabsTrigger>
+            {hasVerificationOutput && <TabsTrigger value="verification" onClick={() => changeTab("verification")}>Verification</TabsTrigger>}
           </TabsList>
           <div className="shrink-0">
             <Sheet>
-              <SheetTrigger render={<Button type="button" variant="outline" size="sm" className="xl:hidden" />}>
+              <SheetTrigger render={<Button type="button" variant="outline" size="sm" className="max-sm:size-8 xl:hidden" aria-label="Details" />}>
                 <Info data-icon="inline-start" aria-hidden="true" />
-                Details
+                <span className="max-sm:sr-only">Details</span>
               </SheetTrigger>
               <SheetContent className="w-[min(24rem,calc(100vw-1rem))] max-w-none overflow-y-auto p-0 sm:max-w-none">
                 <SheetHeader className="border-b">
@@ -88,7 +76,7 @@ export function ExecutionWorkspace({
             )}
           </div>
         </div>
-        <TabsContent value="activity" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">
+        <TabsContent retain value="activity" className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">
           <Card className="flex min-h-[18rem] min-w-0 flex-1 flex-col">
             <CardContent className="min-h-0 min-w-0 flex-1 overflow-auto p-4">
               {activity}
@@ -102,7 +90,7 @@ export function ExecutionWorkspace({
         )}
       </Tabs>
       {detailsOpen && (
-        <CollapsibleContent className="hidden min-h-0 min-w-0 overflow-hidden xl:col-start-2 xl:row-start-2 xl:block">
+        <CollapsibleContent data-static className="hidden min-h-0 min-w-0 overflow-hidden xl:col-start-2 xl:row-start-2 xl:block">
           <aside className="h-full min-w-0">
             <Card className="flex h-full min-h-0 min-w-0 flex-col">
               <CardHeader className="flex flex-row items-start justify-between gap-2">

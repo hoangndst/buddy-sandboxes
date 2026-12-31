@@ -1,24 +1,20 @@
-import { connection } from "next/server";
 import { ConsoleLayout } from "@/app/console-layout";
-import { getConsoleIdentity } from "@/lib/console-identity";
-import { getSession } from "@/lib/session";
 import { canManageNamespace, isPlatformAdmin } from "@/lib/console-access";
+import { requireConsoleSession } from "@/lib/console-identity";
 import { ConnectorsConsole } from "./connectors-console";
 
-export const instant = false;
 export const metadata = { title: "Connectors" };
 
 export default async function ConnectorsPage() {
-  await connection();
-  const [session, identity] = await Promise.all([getSession(), getConsoleIdentity()]);
-  const currentIdentity = identity ?? session.identity;
-  const namespace = session.activeNamespace || currentIdentity?.activeNamespace || currentIdentity?.namespace || "";
+  const session = await requireConsoleSession();
+  const identity = session.identity;
+  const namespace = session.activeNamespace || identity?.activeNamespace || identity?.namespace || "";
   return (
     <ConsoleLayout>
       <ConnectorsConsole
         key={namespace}
-        canManageNamespace={canManageNamespace(currentIdentity)}
-        platformAdmin={isPlatformAdmin(currentIdentity)}
+        canManageNamespace={canManageNamespace(identity)}
+        platformAdmin={isPlatformAdmin(identity)}
       />
     </ConsoleLayout>
   );

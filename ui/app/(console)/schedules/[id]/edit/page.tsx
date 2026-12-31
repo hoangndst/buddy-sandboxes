@@ -12,9 +12,8 @@ import {
 } from "@/components/ui/breadcrumb";
 import { FolderSimple, Hash } from "@phosphor-icons/react/dist/ssr";
 import { DetailMeta } from "@/components/detail-meta";
-import { Separator } from "@/components/ui/separator";
 import { gatewayGet } from "@/lib/gateway";
-import type { Schedule } from "@/lib/schedule";
+import { scheduleEditKey, type Schedule } from "@/lib/schedule";
 import { ScheduleForm } from "../../schedule-form";
 
 export const instant = false;
@@ -60,7 +59,7 @@ export default async function EditSchedulePage({ params }: { params: Promise<{ i
     <ConsoleLayout breadcrumb={breadcrumb}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <header className="flex flex-col gap-2">
-          <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">Edit schedule</h1>
+          <h1 className="wrap-anywhere text-2xl font-medium tracking-tight">Edit schedule</h1>
           <DetailMeta
             items={[
               { icon: Hash, label: "Schedule", value: schedule.id, valueClassName: "wrap-anywhere" },
@@ -68,8 +67,7 @@ export default async function EditSchedulePage({ params }: { params: Promise<{ i
             ]}
           />
         </header>
-        <Separator />
-        <ScheduleForm schedule={schedule} />
+        <ScheduleForm key={scheduleEditKey(schedule)} schedule={schedule} namespace={schedule.namespace} />
       </div>
     </ConsoleLayout>
   );

@@ -2,10 +2,10 @@ import * as React from "react"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { cn, styled } from "@/lib/utils"
 
-const markerVariants = cva(
-  "group/marker relative flex min-h-4 w-full items-center gap-2 text-left text-xs text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5 [a]:underline [a]:underline-offset-3 [a]:hover:text-foreground",
+const markerVariants = styled(cva(
+  "cn-marker",
   {
     variants: {
       variant: {
@@ -16,7 +16,7 @@ const markerVariants = cva(
       },
     },
   }
-)
+))
 
 function Marker({
   className,

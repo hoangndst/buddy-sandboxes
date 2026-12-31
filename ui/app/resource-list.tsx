@@ -28,8 +28,8 @@ export async function ResourceList({ title, description, endpoint, rowsKey = "it
   return (
     <ConsoleLayout>
       <div className="mx-auto w-full max-w-7xl">
-        <header className="mb-8">
-          <h1 className="text-3xl font-medium tracking-tight">{title}</h1>
+        <header className="mb-6">
+          <h1 className="text-2xl font-medium tracking-tight">{title}</h1>
           <p className="mt-3 max-w-prose text-sm text-muted-foreground">{description}</p>
         </header>
         <div className="mb-3 flex items-baseline justify-between gap-4">

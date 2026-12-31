@@ -3,7 +3,9 @@ import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
 import { AuditLog } from "@/app/(console)/namespace/audit-log/audit-log";
 import { adminNamespaces } from "../namespace-options";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { FolderSimpleIcon } from "@phosphor-icons/react/dist/ssr";
+import { LoadError } from "@/components/load-error";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 
 export const instant = false;
 
@@ -26,14 +28,14 @@ export default async function AdminAuditPage({
   return (
     <ConsoleLayout>
       <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
-        <h1 className="text-3xl font-medium tracking-tight">Administration audit log</h1>
-        {unavailable && <p role="status">Could not load namespaces.</p>}
+        <h1 className="text-2xl font-medium tracking-tight">Administration audit log</h1>
+        {unavailable && <LoadError title="Could not load namespaces" refreshOnRetry />}
         {namespace ? (
           <AuditLog key={namespace} namespace={namespace} namespaces={options} />
         ) : (
           <Empty className="border">
             <EmptyHeader>
-              <EmptyTitle>No namespaces available</EmptyTitle>
+              <EmptyMedia variant="icon"><FolderSimpleIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No namespaces available</EmptyTitle>
             </EmptyHeader>
           </Empty>
         )}

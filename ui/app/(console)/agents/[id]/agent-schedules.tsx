@@ -79,21 +79,21 @@ export function AgentSchedules({ agentId }: { agentId: string }) {
             </EmptyContent>
           </Empty>
         ) : (
-          <div className="min-w-0 overflow-x-auto border">
+          <div className="min-w-0 overflow-x-auto rounded-lg border">
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-full min-w-0">Name</TableHead>
                   <TableHead className="hidden w-44 lg:table-cell">Schedule</TableHead>
                   <TableHead className="hidden w-28 lg:table-cell">Next run</TableHead>
-                  <TableHead className="w-24">Status</TableHead>
+                  <TableHead className="w-28">Status</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((schedule) => (
                   <TableRow key={schedule.id}>
                     <TableCell className="min-w-0 whitespace-normal">
-                      <Link
+                      <Link prefetch={false}
                         className="block wrap-anywhere font-medium hover:underline"
                         href={`/schedules/${encodeURIComponent(schedule.id)}`}
                       >

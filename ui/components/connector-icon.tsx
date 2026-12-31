@@ -100,7 +100,7 @@ export function ConnectorIcon({
   const Glyph = Object.hasOwn(glyphs, key) ? glyphs[key] : undefined;
   const asset = Object.hasOwn(assets, key) ? assets[key] : undefined;
   const remote = iconUrl?.startsWith("https://") && iconUrl !== failedUrl ? iconUrl : undefined;
-  const box = size === "sm" ? "size-[18px]" : "size-8 border bg-muted/40";
+  const box = size === "sm" ? "size-[18px]" : "size-8 rounded-md border bg-muted/40";
   const glyph = size === "sm" ? "size-[18px]" : "size-4";
 
   return (

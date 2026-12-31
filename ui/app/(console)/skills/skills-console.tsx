@@ -1,8 +1,10 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useStatusState } from "@/hooks/use-query-state";
+import { skillStatuses } from "@/lib/query-state";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon, ScrollIcon } from "@phosphor-icons/react";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { formatRelativeTime } from "@/lib/relative-time";
@@ -13,7 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -22,14 +24,14 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { copySkillYaml, ImportSkillButton, skillRequest } from "./skill-client";
 import { skillImportStorageKey, skillStats, starterSkills, type Skill, type SkillDraft } from "./skill-types";
 
-type StatusFilter = "all" | "enabled" | "disabled";
+type StatusFilter = (typeof skillStatuses)[number];
 
 export function SkillsConsole() {
   const router = useRouter();
   const [skills, setSkills] = useState<Skill[]>();
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<StatusFilter>("all");
+  const [status, setStatus] = useStatusState(skillStatuses, "all");
   const [pending, setPending] = useState<string>();
   const [target, setTarget] = useState<Skill>();
   const [deleting, setDeleting] = useState(false);
@@ -102,12 +104,12 @@ export function SkillsConsole() {
 
   return (
     <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex min-w-0 flex-col gap-2">
-          <h1 className="text-3xl font-medium tracking-tight">Skills</h1>
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-2xl font-medium tracking-tight">Skills</h1>
           <p className="text-sm text-muted-foreground">Reusable instructions for agents in this namespace.</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex w-full flex-wrap gap-2 *:grow sm:w-auto sm:*:grow-0">
           <ImportSkillButton onImport={openImported} />
           <Button nativeButton={false} render={<Link href="/skills/new" />}>
             <PlusIcon data-icon="inline-start" aria-hidden="true" />
@@ -124,26 +126,26 @@ export function SkillsConsole() {
         <>
           <Empty className="border">
             <EmptyHeader>
+              <EmptyMedia variant="icon"><ScrollIcon aria-hidden="true" /></EmptyMedia>
               <EmptyTitle>No skills yet</EmptyTitle>
               <EmptyDescription>Create a skill to share instructions across agents.</EmptyDescription>
             </EmptyHeader>
             <EmptyContent className="flex-row flex-wrap justify-center">
-              <Button nativeButton={false} render={<Link href="/skills/new" />}>
+              <Button variant="outline" nativeButton={false} render={<Link href="/skills/new" />}>
                 <PlusIcon data-icon="inline-start" aria-hidden="true" />
                 Create skill
               </Button>
-              <ImportSkillButton onImport={openImported} />
             </EmptyContent>
           </Empty>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div data-stagger className="grid gap-4 sm:grid-cols-3">
             {starterSkills.map((template) => (
               <Card key={template.name} size="sm">
                 <CardHeader>
                   <CardTitle className="font-mono">{template.name}</CardTitle>
                   <CardDescription>{template.description}</CardDescription>
                 </CardHeader>
-                <CardFooter>
-                  <Button variant="link" size="sm" className="h-auto p-0" nativeButton={false} render={<Link href={`/skills/new?template=${encodeURIComponent(template.name)}`} />}>
+                <CardFooter className="mt-auto">
+                  <Button variant="link" size="sm" className="h-auto p-0" nativeButton={false} render={<Link prefetch={false} href={`/skills/new?template=${encodeURIComponent(template.name)}`} />}>
                     Use template
                   </Button>
                 </CardFooter>
@@ -153,7 +155,7 @@ export function SkillsConsole() {
         </>
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <InputGroup className="w-full sm:max-w-xs">
               <InputGroupAddon>
                 <MagnifyingGlassIcon aria-hidden="true" />
@@ -163,9 +165,8 @@ export function SkillsConsole() {
             <ToggleGroup
               aria-label="Filter by status"
               value={[status]}
-              onValueChange={(values) => { const next = values[0]; if (next === "all" || next === "enabled" || next === "disabled") setStatus(next); }}
+              onValueChange={(values) => { const next = values[0]; if (skillStatuses.some((status) => status === next)) setStatus(next as StatusFilter); }}
               variant="outline"
-              size="sm"
               spacing={0}
             >
               <ToggleGroupItem value="all">All <span className="font-mono tabular-nums text-muted-foreground">{counts.all}</span></ToggleGroupItem>
@@ -180,9 +181,10 @@ export function SkillsConsole() {
                 <EmptyTitle>No matching skills</EmptyTitle>
                 <EmptyDescription>Try a different search or status filter.</EmptyDescription>
               </EmptyHeader>
+              <EmptyContent><Button variant="outline" onClick={() => { setQuery(""); setStatus("all"); }}>Clear filters</Button></EmptyContent>
             </Empty>
           ) : (
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-lg border">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
@@ -190,8 +192,8 @@ export function SkillsConsole() {
                     <TableHead className="hidden w-44 lg:table-cell xl:w-64">Description</TableHead>
                     <TableHead className="hidden w-24 lg:table-cell">Size</TableHead>
                     <TableHead className="hidden w-24 sm:table-cell">Updated</TableHead>
-                    <TableHead className="w-16">Enabled</TableHead>
-                    <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                    <TableHead className="w-18">Enabled</TableHead>
+                    <TableHead className="w-14 text-right"><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -202,7 +204,7 @@ export function SkillsConsole() {
                       <TableRow key={skill.id}>
                         <TableCell className="min-w-0 whitespace-normal">
                           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                            <Link className="block min-w-0 wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
+                            <Link prefetch={false} className="block min-w-0 wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
                             {(skill.defaultForNamespace || skill.connectorSlug || skill.sourceType === "git_pointer") && (
                               <span className="flex min-w-0 max-w-full flex-wrap gap-1">
                                 {skill.defaultForNamespace && <Badge variant="secondary" className="max-w-full"><span className="truncate">Namespace default</span></Badge>}
@@ -225,9 +227,9 @@ export function SkillsConsole() {
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
                               <DropdownMenuGroup>
-                                <DropdownMenuItem render={<Link href={href} />}>View</DropdownMenuItem>
-                                <DropdownMenuItem render={<Link href={`${href}/edit`} />}>Edit</DropdownMenuItem>
-                                <DropdownMenuItem render={<Link href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link prefetch={false} href={href} />}>View</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link prefetch={false} href={`${href}/edit`} />}>Edit</DropdownMenuItem>
+                                <DropdownMenuItem render={<Link prefetch={false} href={`/skills/new?from=${encodeURIComponent(skill.name)}`} />}>Duplicate</DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => void copySkillYaml(skill)}>Copy YAML</DropdownMenuItem>
                               </DropdownMenuGroup>
                               <DropdownMenuSeparator />

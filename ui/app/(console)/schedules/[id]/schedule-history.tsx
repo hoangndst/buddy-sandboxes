@@ -98,7 +98,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
       loadController.current?.abort();
       const controller = new AbortController();
       loadController.current = controller;
-      void load(cursor, statusFilter, controller.signal).catch((cause) => {
+      void Promise.resolve().then(() => load(cursor, statusFilter, controller.signal)).catch((cause) => {
         if (!controller.signal.aborted) {
           setRuns(undefined);
           setError(cause instanceof Error ? cause.message : String(cause));
@@ -115,12 +115,10 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void gatewayClientFetch("/api/gateway/agents", { cache: "no-store", signal: controller.signal })
+    void gatewayClientFetch(`/api/gateway/agents/${encodeURIComponent(schedule.agentId)}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) return;
-        const body = (await response.json()) as { agents?: { id: string; name: string }[]; items?: { id: string; name: string }[] };
-        const agents = body.agents ?? body.items ?? [];
-        const match = agents.find((agent) => agent.id === schedule.agentId);
+        const match = (await response.json()) as { name?: string };
         if (match?.name && !controller.signal.aborted) setAgentName(match.name);
       })
       .catch(() => undefined);
@@ -156,7 +154,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
             <div className="flex items-start justify-between gap-3 sm:flex-col sm:justify-start">
               <dt className="text-muted-foreground">Agent</dt>
               <dd className="min-w-0 wrap-anywhere sm:text-left">
-                <Link className="hover:underline" href={`/agents/${encodeURIComponent(schedule.agentId)}`}>
+                <Link prefetch={false} className="hover:underline" href={`/agents/${encodeURIComponent(schedule.agentId)}`}>
                   {agentName}
                 </Link>
               </dd>
@@ -189,7 +187,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
               <div className="flex items-start justify-between gap-3 sm:flex-col sm:justify-start">
                 <dt className="text-muted-foreground">Last task</dt>
                 <dd className="min-w-0 wrap-anywhere">
-                  <Link className="font-mono hover:underline" href={`/tasks/${encodeURIComponent(schedule.lastTaskId)}`}>
+                  <Link prefetch={false} className="font-mono hover:underline" href={`/tasks/${encodeURIComponent(schedule.lastTaskId)}`}>
                     {schedule.lastTaskId}
                   </Link>
                 </dd>
@@ -199,7 +197,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
               <div className="flex items-start justify-between gap-3 sm:flex-col sm:justify-start">
                 <dt className="text-muted-foreground">Thread</dt>
                 <dd className="min-w-0 wrap-anywhere">
-                  <Link className="font-mono hover:underline" href={`/threads/${encodeURIComponent(schedule.threadId)}`}>
+                  <Link prefetch={false} className="font-mono hover:underline" href={`/threads/${encodeURIComponent(schedule.threadId)}`}>
                     {schedule.threadId}
                   </Link>
                 </dd>
@@ -268,7 +266,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
           </Empty>
         ) : (
           <>
-            <div className="min-w-0 overflow-x-auto border">
+            <div className="min-w-0 overflow-x-auto rounded-lg border">
               <Table className="table-fixed">
                 <TableHeader>
                   <TableRow>
@@ -289,7 +287,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                     return (
                       <TableRow key={run.id}>
                         <TableCell className="min-w-0 whitespace-normal">
-                          <Link
+                          <Link prefetch={false}
                             className="block min-w-0 truncate font-medium hover:underline"
                             href={`/tasks/${encodeURIComponent(run.id)}`}
                             title={fullPrompt || run.id}
@@ -303,7 +301,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                             {started || "-"}
                           </span>
                           {run.threadId ? (
-                            <Link
+                            <Link prefetch={false}
                               className="mt-0.5 block truncate text-xs text-muted-foreground hover:underline"
                               href={`/threads/${encodeURIComponent(run.threadId)}`}
                             >

@@ -2,16 +2,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { ScrollIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import type { Skill } from "@/app/(console)/skills/skill-types";
 import { LoadError } from "@/components/load-error";
 import { TableSkeleton } from "@/components/loading-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { connectorGet, errorMessage } from "@/lib/connector-client";
+import { apiGet, errorMessage } from "@/lib/api-client";
 import { catalogSkills, type Connector, type ConnectorCatalogItem } from "@/lib/connector-types";
 
 export type TemplateState = { item?: ConnectorCatalogItem; missing?: boolean; error?: string };
@@ -21,7 +21,7 @@ export function useConnectorSkills(slug: string) {
   const [error, setError] = useState("");
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const body = await connectorGet<{ skills: Skill[] | null }>("skills", signal);
+    const body = await apiGet<{ skills: Skill[] | null }>("skills", signal);
     if (signal?.aborted) return;
     setSkills((body.skills ?? []).filter((skill) => skill.connectorSlug === slug).sort((a, b) => a.name.localeCompare(b.name)));
     setError("");
@@ -92,7 +92,7 @@ export function ConnectorSkillsTab({ connector, template, skills, error, onRetry
       {rows.length === 0 ? (
         !error && (
           <Empty className="border">
-            <EmptyHeader><EmptyTitle>No skills</EmptyTitle></EmptyHeader>
+            <EmptyHeader><EmptyMedia variant="icon"><ScrollIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No skills</EmptyTitle></EmptyHeader>
             <EmptyContent>{create}</EmptyContent>
           </Empty>
         )
@@ -106,9 +106,9 @@ export function ConnectorSkillsTab({ connector, template, skills, error, onRetry
             {create}
           </div>
           {visible.length === 0 ? (
-            <Empty className="border"><EmptyHeader><EmptyTitle>No matching skills</EmptyTitle></EmptyHeader></Empty>
+            <Empty className="border"><EmptyHeader><EmptyMedia variant="icon"><ScrollIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No matching skills</EmptyTitle></EmptyHeader></Empty>
           ) : (
-            <div className="@container min-w-0 overflow-x-auto border">
+            <div className="@container min-w-0 overflow-x-auto rounded-lg border">
               <Table className="table-fixed" aria-label="Connector skills">
                 <TableHeader>
                   <TableRow>

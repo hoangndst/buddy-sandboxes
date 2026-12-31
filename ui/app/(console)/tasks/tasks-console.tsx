@@ -13,12 +13,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
-import { DotsThreeIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, ListChecksIcon, MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
+import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
@@ -91,8 +91,8 @@ const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_inp
 
 const taskColumnVisibility: Record<string, string> = {
   task: "w-full min-w-0 whitespace-normal",
-  status: "w-28 whitespace-nowrap",
-  action: "w-12",
+  status: "w-32 whitespace-nowrap",
+  action: "w-14",
   namespace: "hidden w-36 lg:table-cell xl:w-44",
   agent: "hidden w-36 lg:table-cell xl:w-44",
   submitted: "hidden w-36 lg:table-cell lg:w-40",
@@ -191,7 +191,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     try {
       const suffix = method === "POST" ? "/cancel" : "";
       const response = await fetch(`/api/gateway/tasks/${encodeURIComponent(id)}${suffix}`, { method });
-      if (!response.ok) throw new Error((await response.text()) || `Cancel failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const refreshed = await fetchTasks(0, namespace, platform, "", userFilter, limit, appliedSearch, statusFilter);
       if (requestGenRef.current === gen) resetTasks(refreshed);
       toast.add({ title: "Task cancellation requested", type: "success" });
@@ -221,7 +221,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         header: "Task",
         cell: ({ row: { original: task } }) => (
           <div className="min-w-0">
-            <Link className="line-clamp-2 font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
+            <Link prefetch={false} className="line-clamp-2 font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
             <span className="block truncate font-mono text-xs text-muted-foreground" title={task.id}>{task.id}</span>
           </div>
         ),
@@ -234,7 +234,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       {
         id: "agent",
         header: "Agent",
-        cell: ({ row: { original: task } }) => <div className="min-w-0">{task.agentId ? <Link className="block truncate hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`} title={task.agentName || "Unnamed agent"}>{task.agentName || "Unnamed agent"}</Link> : <span className="block truncate">{task.agentName || "-"}</span>}{task.modelName && <span className="block truncate text-xs text-muted-foreground" title={task.modelName}>{task.modelName}</span>}</div>,
+        cell: ({ row: { original: task } }) => <div className="min-w-0">{task.agentId ? <Link prefetch={false} className="block truncate hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`} title={task.agentName || "Unnamed agent"}>{task.agentName || "Unnamed agent"}</Link> : <span className="block truncate">{task.agentName || "-"}</span>}{task.modelName && <span className="block truncate text-xs text-muted-foreground" title={task.modelName}>{task.modelName}</span>}</div>,
       },
       {
         id: "submitted",
@@ -258,7 +258,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       {
         id: "usage",
         header: "Usage",
-        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)} tok</div>{task.maxTotalTokens ? <Progress className="mt-1 w-24" value={Math.min(100, (taskTokenTotal(task) / task.maxTotalTokens) * 100)}><ProgressTrack><ProgressIndicator /></ProgressTrack></Progress> : null}{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
+        cell: ({ row: { original: task } }) => <div className="whitespace-nowrap font-mono text-xs text-muted-foreground"><div>{formatTaskTokens(task)}{formatTaskTokens(task) !== "-" && " tok"}</div>{task.maxTotalTokens ? <Progress aria-label="Token budget used" className="mt-1 w-24 max-w-full" value={Math.min(100, (taskTokenTotal(task) / task.maxTotalTokens) * 100)} /> : null}{(task.usedCostCents || task.maxCostCents) ? <div>{formatTaskCost(task)}</div> : null}{task.usedTurns || task.maxTurns ? <div>{task.usedTurns ?? 0}{task.maxTurns ? `/${task.maxTurns}` : ""} {task.usedTurns === 1 && !task.maxTurns ? "turn" : "turns"}</div> : null}</div>,
       },
     ];
     if (platform) base.splice(1, 0, { accessorKey: "namespace", header: "Namespace", cell: ({ row }) => <span className="block truncate" title={row.original.namespace}>{row.original.namespace}</span> });
@@ -283,8 +283,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuGroup>
-                          <DropdownMenuItem render={<Link href={`/tasks/${encodeURIComponent(task.id)}`} />}>View</DropdownMenuItem>
-                          {task.agentId && <DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(task.agentId)}`} />}>Agent</DropdownMenuItem>}
+                          <DropdownMenuItem render={<Link prefetch={false} href={`/tasks/${encodeURIComponent(task.id)}`} />}>View</DropdownMenuItem>
+                          {task.agentId && <DropdownMenuItem render={<Link prefetch={false} href={`/agents/${encodeURIComponent(task.agentId)}`} />}>Agent</DropdownMenuItem>}
                         </DropdownMenuGroup>
                         {canCancel && (
                           <>
@@ -320,8 +320,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuGroup>
-                        <DropdownMenuItem render={<Link href={`/tasks/${encodeURIComponent(task.id)}`} />}>View</DropdownMenuItem>
-                        {task.agentId && <DropdownMenuItem render={<Link href={`/agents/${encodeURIComponent(task.agentId)}`} />}>Agent</DropdownMenuItem>}
+                        <DropdownMenuItem render={<Link prefetch={false} href={`/tasks/${encodeURIComponent(task.id)}`} />}>View</DropdownMenuItem>
+                        {task.agentId && <DropdownMenuItem render={<Link prefetch={false} href={`/agents/${encodeURIComponent(task.agentId)}`} />}>Agent</DropdownMenuItem>}
                       </DropdownMenuGroup>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -397,7 +397,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       return <Empty className="border"><EmptyHeader><EmptyTitle>{emptyTitle}</EmptyTitle></EmptyHeader></Empty>;
     }
     return (
-      <div className="min-w-0 overflow-x-auto border">
+      <div className="min-w-0 overflow-x-auto rounded-lg border">
         <Table className="table-fixed" aria-label={table === history ? "Task history" : "Active runs"}>
           <TableHeader>
             {table.getHeaderGroups().map(group => (
@@ -444,8 +444,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         </AlertDialogContent>
       </AlertDialog>
     {!platform && (
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <h1 className="text-3xl font-medium tracking-tight">Tasks</h1>
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-medium tracking-tight">Tasks</h1>
         <Button nativeButton={false} render={<Link href="/tasks/new" />}>
           <PlusIcon data-icon="inline-start" aria-hidden="true" />
           Submit task
@@ -455,7 +455,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
     <section className="flex min-w-0 flex-col gap-6">
       {(hasActiveFilter || (tasks && tasks.length > 0)) && (
         <form
-          className="flex min-w-0 flex-wrap items-center gap-3"
+          className="flex min-w-0 flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             const trimmed = search.trim();
@@ -497,7 +497,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
               }
             }}
           >
-            <SelectTrigger className="w-full sm:w-44" aria-label="Filter by status">
+            <SelectTrigger className="min-w-0 flex-1 sm:w-44 sm:flex-none" aria-label="Filter by status">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -531,7 +531,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         </form>
       )}
       {tasks === undefined ? <TableSkeleton label="Loading tasks" /> : tasks === null ? <LoadError title="Could not load tasks" message="Check your connection or retry." onRetry={retryLoad} /> : tasks.length ? <div className="grid min-w-0 gap-8">
-        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-baseline justify-between gap-3"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
+        {activeTasks.length > 0 && <section className="min-w-0" aria-labelledby="active-tasks-heading"><div className="mb-3 flex items-center gap-2"><h2 id="active-tasks-heading" className="text-sm font-medium">Active runs</h2><span className="font-mono text-xs tabular-nums text-muted-foreground">{activeTasks.length}</span></div>{taskTable(active, "No active runs")}</section>}
         <section className="flex min-w-0 flex-col gap-3" aria-labelledby="task-history-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="task-history-heading" className="text-sm font-medium">History<span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{finishedTasks.length}{hasMore ? "+" : ""}</span></h2>
@@ -540,7 +540,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
           {(finishedTasks.length > 0 || hasMore) && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="text-sm">Rows per page</span>
+                <span className="text-xs text-muted-foreground">Rows per page</span>
                 <Select disabled={busy || paging} value={String(pageSize)} onValueChange={value => {
                   if (value) void showHistoryPage(0, Number(value));
                 }}>
@@ -551,7 +551,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
                 </Select>
               </div>
               <div className="flex items-center gap-2">
-                <span aria-live="polite" className="mr-2 text-sm text-muted-foreground">
+                <span aria-live="polite" className="mr-2 text-xs text-muted-foreground tabular-nums">
                   Page {pageIndex + 1}{!hasMore && ` of ${history.getPageCount()}`}
                 </span>
                 <Button variant="outline" size="sm" disabled={busy || paging || !history.getCanPreviousPage()} onClick={() => history.previousPage()}>Previous</Button>
@@ -564,11 +564,12 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         </section>
       </div> : <Empty className="border">
         <EmptyHeader>
+          <EmptyMedia variant="icon"><ListChecksIcon aria-hidden="true" /></EmptyMedia>
           <EmptyTitle>{hasActiveFilter ? "No matching tasks" : "No tasks yet"}</EmptyTitle>
         </EmptyHeader>
         {!hasActiveFilter && !platform && (
           <EmptyContent>
-            <Button nativeButton={false} render={<Link href="/tasks/new" />}>
+            <Button variant="outline" nativeButton={false} render={<Link href="/tasks/new" />}>
               <PlusIcon data-icon="inline-start" aria-hidden="true" />
               Submit task
             </Button>

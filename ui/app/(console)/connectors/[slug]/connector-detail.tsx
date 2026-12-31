@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTabState } from "@/hooks/use-query-state";
+import { connectorDetailTabs, updateQuery } from "@/lib/query-state";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FolderSimpleIcon, GlobeIcon, HashIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import { LinkSimpleIcon, FolderSimpleIcon, GlobeIcon, HashIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { BindingDialog, targetHref, targetLabel, useBindingTargets } from "@/components/connector-bindings";
 import { OAuthStatusBadge, OptionSelect } from "@/components/connector-controls";
 import { ConnectorIcon } from "@/components/connector-icon";
@@ -18,7 +20,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -28,7 +30,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
-import { connectorGet, connectorSend, errorMessage, errorStatus } from "@/lib/connector-client";
+import { apiGet, apiSend, errorMessage, errorStatus } from "@/lib/api-client";
 import {
   authTypeLabel,
   catalogSkills,
@@ -84,7 +86,7 @@ function EditConnectorDialog({ connector, credentials, onClose, onSaved }: { con
       const body: Record<string, unknown> = { displayName: displayName.trim(), description: description.trim(), rateLimitRps };
       if (upstreamUrl.trim() !== connector.upstreamUrl) body.upstreamUrl = upstreamUrl.trim();
       if (credentialId !== connector.credentialId) body.credentialId = credentialId;
-      const next = await connectorSend<Connector>(`connectors/${encodeURIComponent(connector.slug)}`, "PATCH", body);
+      const next = await apiSend<Connector>(`connectors/${encodeURIComponent(connector.slug)}`, "PATCH", body);
       if (next) onSaved(next);
       toast.add({ title: "Connector updated", type: "success" });
       onClose();
@@ -147,20 +149,21 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   const template = templateState?.item;
   const skills = useConnectorSkills(slug);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState("policy");
+  const [tab, setTab] = useTabState(connectorDetailTabs, "policy");
   const [setup, setSetup] = useState(false);
   const [editing, setEditing] = useState(false);
   const [binding, setBinding] = useState(false);
   const [busy, setBusy] = useState(false);
   const handledQuery = useRef(false);
-  const targets = useBindingTargets(namespace, Boolean(connector));
+  // Sandbox targets are labelled by their id, so only the other kinds need a lookup.
+  const targets = useBindingTargets(namespace, tab === "bindings" ? bindings.map((entry) => entry.targetType).filter((type) => type !== "sandbox") : []);
   const path = `connectors/${encodeURIComponent(slug)}`;
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const [item, creds, binds] = await Promise.all([
-      connectorGet<Connector>(`connectors/${encodeURIComponent(slug)}`, signal),
-      connectorGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", signal),
-      connectorGet<{ bindings: ConnectorBinding[] | null }>("connector-bindings", signal),
+      apiGet<Connector>(`connectors/${encodeURIComponent(slug)}`, signal),
+      apiGet<{ credentials: ConnectorCredential[] | null }>("connector-credentials", signal),
+      apiGet<{ bindings: ConnectorBinding[] | null }>("connector-bindings", signal),
     ]);
     if (signal?.aborted) return;
     setConnector(item);
@@ -186,11 +189,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             setSetup(true);
           }
           if (oauth || params.has("setup")) {
-            params.delete("oauth");
-            params.delete("reason");
-            params.delete("setup");
-            const query = params.toString();
-            window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+            updateQuery({ oauth: null, reason: null, setup: null }, "replace");
           }
         }
         return refresh(controller.signal);
@@ -199,11 +198,16 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
     return () => controller.abort();
   }, [refresh]);
 
+  async function refreshBindings(connectorId: string) {
+    const body = await apiGet<{ bindings: ConnectorBinding[] | null }>("connector-bindings");
+    setBindings((body.bindings ?? []).filter((entry) => entry.connectorId === connectorId));
+  }
+
   const catalogSlug = connector?.catalogSlug;
   useEffect(() => {
     if (!catalogSlug) return;
     const controller = new AbortController();
-    void connectorGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(catalogSlug)}`, controller.signal)
+    void apiGet<ConnectorCatalogItem>(`connector-catalog/${encodeURIComponent(catalogSlug)}`, controller.signal)
       .then((item) => { if (!controller.signal.aborted) setTemplateState({ item }); })
       .catch((cause) => {
         if (controller.signal.aborted) return;
@@ -231,7 +235,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   async function toggleEnabled(enabled: boolean) {
     setBusy(true);
     try {
-      const next = await connectorSend<Connector>(path, "PATCH", { enabled });
+      const next = await apiSend<Connector>(path, "PATCH", { enabled });
       if (next) setConnector(next);
       toast.add({ title: enabled ? "Connector enabled" : "Connector disabled", type: "success" });
     } catch (cause) {
@@ -244,7 +248,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   async function removeBinding(id: string) {
     setBusy(true);
     try {
-      await connectorSend(`connector-bindings/${encodeURIComponent(id)}`, "DELETE");
+      await apiSend(`connector-bindings/${encodeURIComponent(id)}`, "DELETE");
       setBindings((current) => current.filter((entry) => entry.id !== id));
       toast.add({ title: "Binding removed", type: "success" });
     } catch (cause) {
@@ -257,9 +261,9 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
   async function removeConnector() {
     setBusy(true);
     try {
-      await connectorSend(path, "DELETE");
+      await apiSend(path, "DELETE");
       toast.add({ title: "Connector deleted", type: "success" });
-      router.push("/connectors");
+      router.push("/connectors?tab=connected");
       router.refresh();
     } catch (cause) {
       toast.add({ title: "Could not delete connector", description: errorMessage(cause), type: "error" });
@@ -292,7 +296,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             <StatusBadge status={connector.enabled ? "enabled" : "disabled"} />
             {oauth && credential && <OAuthStatusBadge status={credential.oauthStatus} prefix />}
           </div>
-          <h1 className="wrap-anywhere text-3xl font-medium tracking-tight">{connectorLabel(connector)}</h1>
+          <h1 className="wrap-anywhere text-2xl font-medium tracking-tight">{connectorLabel(connector)}</h1>
           {connector.description && <p className="max-w-2xl wrap-anywhere text-sm text-muted-foreground">{connector.description}</p>}
           <DetailMeta
             items={[
@@ -309,12 +313,11 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
           </div>
         )}
       </header>
-      <Separator />
 
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
         <section className="flex min-w-0 flex-col gap-6" aria-label="Connector configuration">
-          <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }}>
-            <TabsList variant="line" className="no-scrollbar w-full max-w-full justify-start overflow-x-auto">
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList variant="page">
               <TabsTrigger className="flex-none shrink-0" value="policy">Policy</TabsTrigger>
               <TabsTrigger className="flex-none shrink-0" value="bindings">
                 Bindings <span className="font-mono tabular-nums text-muted-foreground">{bindings.length}</span>
@@ -330,7 +333,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             <TabsContent value="bindings" className="flex flex-col gap-4 pt-5">
               {bindings.length === 0 ? (
                 <Empty className="border">
-                  <EmptyHeader><EmptyTitle>No bindings</EmptyTitle></EmptyHeader>
+                  <EmptyHeader><EmptyMedia variant="icon"><LinkSimpleIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No bindings</EmptyTitle></EmptyHeader>
                   {canManageNamespace && (
                     <EmptyContent><Button variant="outline" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button></EmptyContent>
                   )}
@@ -340,14 +343,14 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                   {canManageNamespace && (
                     <Button variant="outline" size="sm" className="self-end" onClick={() => setBinding(true)}><PlusIcon data-icon="inline-start" aria-hidden="true" />Add binding</Button>
                   )}
-                  <div className="@container min-w-0 overflow-x-auto border">
+                  <div className="@container min-w-0 overflow-x-auto rounded-lg border">
                     <Table className="table-fixed" aria-label="Connector bindings">
                       <TableHeader>
                         <TableRow>
                           <TableHead className="w-full min-w-0">Target</TableHead>
                           <TableHead className="hidden w-24 @md:table-cell">Type</TableHead>
                           <TableHead className="hidden w-32 @md:table-cell">Access</TableHead>
-                          {canManageNamespace && <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>}
+                          {canManageNamespace && <TableHead className="w-14"><span className="sr-only">Actions</span></TableHead>}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -358,8 +361,8 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
                           return (
                             <TableRow key={entry.id}>
                               <TableCell className="min-w-0 whitespace-normal">
-                                {href ? <Link className="block truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="block truncate font-medium" title={entry.targetId}>{label}</span>}
-                                <span className="block truncate text-muted-foreground @md:hidden">{targetTypeLabel(entry.targetType)}, {access}</span>
+                                {href ? <Link prefetch={false} className="block truncate font-medium hover:underline" href={href} title={entry.targetId}>{label}</Link> : <span className="block truncate font-medium" title={entry.targetId}>{label}</span>}
+                                <span className="flex gap-3 text-muted-foreground @md:hidden"><span>{targetTypeLabel(entry.targetType)}</span><span className="truncate">{access}</span></span>
                               </TableCell>
                               <TableCell className="hidden @md:table-cell">{targetTypeLabel(entry.targetType)}</TableCell>
                               <TableCell className="hidden truncate text-muted-foreground @md:table-cell">{access}</TableCell>
@@ -382,13 +385,13 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
             <TabsContent value="skills" className="pt-5">
               <ConnectorSkillsTab connector={connector} template={templateState} skills={skills.skills} error={skills.error} onRetry={skills.retry} />
             </TabsContent>
-            <TabsContent value="audit" className="pt-5">
-              <ConnectorAudit fixedSlug={connector.slug} />
+            <TabsContent value="audit" className="pt-5" retain>
+              <ConnectorAudit fixedSlug={connector.slug} active={tab === "audit"} />
             </TabsContent>
           </Tabs>
         </section>
 
-        <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-4" aria-label="Connector details">
+        <aside className="flex min-w-0 flex-col gap-4 xl:sticky xl:top-18" aria-label="Connector details">
           <Card>
             <CardHeader><CardTitle>Details</CardTitle></CardHeader>
             <CardContent className="flex flex-col gap-4">
@@ -436,7 +439,7 @@ export function ConnectorDetail({ slug, namespace, canManageNamespace }: { slug:
 
       {editing && <EditConnectorDialog connector={connector} credentials={credentials} onClose={() => setEditing(false)} onSaved={setConnector} />}
       {binding && (
-        <BindingDialog open onOpenChange={setBinding} connectors={[connector]} fixedConnector={connector} targets={targets} existing={bindings} onCreated={() => refresh()} />
+        <BindingDialog open onOpenChange={setBinding} connectors={[connector]} fixedConnector={connector} targets={targets} namespace={namespace} existing={bindings} onCreated={() => refreshBindings(connector.id)} />
       )}
     </article>
   );

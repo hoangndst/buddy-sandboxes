@@ -1,3 +1,5 @@
+import { isActiveStatus, statusPresentation } from "./status.ts";
+
 export type EventData = Record<string, unknown> & {
   id?: string;
   key?: string;
@@ -38,6 +40,14 @@ export type Frame = {
   data: EventData;
   ts?: string;
   endedTs?: string;
+  // Status rows only: what earlier status events said before this one replaced them.
+  progress?: Progress;
+};
+export type Progress = {
+  // The last phase before the run ended.
+  stage?: string;
+  outcome?: string;
+  error?: string;
 };
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -57,10 +67,22 @@ export function normalizeRequestID(value: unknown): string | undefined {
   }
   return undefined;
 }
+const lower = (value?: string | null) => (value ?? "").trim().toLowerCase();
 export function isTerminalPhase(phase?: string | null): boolean {
-  return ["completed", "finished", "succeeded", "failed", "cancelled"].includes(
-    (phase ?? "").trim().toLowerCase(),
-  );
+  return ["completed", "finished", "succeeded", "failed", "cancelled"].includes(lower(phase));
+}
+export function isCancelledOutcome(outcome?: string | null) {
+  return ["cancelled", "canceled"].includes(lower(outcome));
+}
+export function isFailedOutcome(outcome?: string | null) {
+  return statusPresentation(outcome).kind === "error" && !isCancelledOutcome(outcome);
+}
+// How a run ended. "finished" only closes the event stream, so it never counts as an outcome.
+// The execution's own status wins once it has settled. Before that, the events decide.
+export function executionOutcome(status?: string | null, progress?: Progress): string {
+  const own = (status ?? "").trim();
+  if (own && !isActiveStatus(own) && !isWaitingPhase(own)) return own;
+  return progress?.outcome ?? "";
 }
 export function isWaitingPhase(phase?: string | null): boolean {
   const normalized = (phase ?? "").trim().toLowerCase();
@@ -159,11 +181,6 @@ export function normalizeEvent(frame: Frame): Frame {
       d.rawOutput ??
       d.aggregatedOutput ??
       (frame.type === "tool_result" ? (d.content ?? d.text) : undefined),
-    is_error:
-      d.is_error === true ||
-      d.isError === true ||
-      d.status === "failed" ||
-      (typeof d.exitCode === "number" && d.exitCode !== 0),
     inputTokens:
       usage.inputTokens != null || usage.input_tokens != null
         ? Number(usage.inputTokens ?? usage.input_tokens)
@@ -219,6 +236,12 @@ export function normalizeEvent(frame: Frame): Frame {
     typeof d.delta === "string"
   )
     normalized.output = d.delta;
+  if (frame.type === "tool_call" || frame.type === "tool_result")
+    normalized.is_error =
+      d.is_error === true ||
+      d.isError === true ||
+      d.status === "failed" ||
+      (typeof d.exitCode === "number" && d.exitCode !== 0);
   if (typeof d.delta === "string") normalized.delta = true;
   return { ...frame, data: normalized };
 }
@@ -228,6 +251,22 @@ function stampFrame(previous: Frame | undefined, next: Frame): Frame {
     ts: previous?.ts ?? next.ts,
     endedTs: next.ts ?? previous?.endedTs ?? next.endedTs,
   };
+}
+// Text of an error that may be a string or an object with a message.
+export function errorText(value: unknown): string | undefined {
+  if (typeof value === "string") return string(value);
+  const v = record(value);
+  return string(v.message, v.text, v.error);
+}
+function nextProgress(previous: Progress = {}, data: EventData): Progress {
+  const phase = lower(data.phase ?? data.status);
+  const error = errorText(data.error) ?? previous.error;
+  // The gateway closes every stream with "finished", whatever happened.
+  if (phase === "finished") return { ...previous, error };
+  if (isTerminalPhase(phase)) return { ...previous, outcome: phase, error };
+  // The gateway verifies after the agent reports its result.
+  if (phase === "verifying") return { ...previous, stage: phase, error };
+  return { stage: phase || previous.stage };
 }
 export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
   const frame = normalizeEvent(raw);
@@ -304,6 +343,10 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
         data: merged,
       }),
     );
+  } else if (type === "status") {
+    const progress = nextProgress(previousFrame?.progress, data);
+    const phase = lower(data.phase) === "finished" && progress.outcome ? progress.outcome : data.phase;
+    rows.set(key, stampFrame(undefined, { ...frame, data: { ...data, phase }, progress }));
   } else if (previous && type === "subagent") {
     const merged = { ...previous };
     for (const [k, value] of Object.entries(data))

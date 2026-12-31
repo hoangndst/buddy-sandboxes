@@ -5,20 +5,20 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { TableSkeleton } from "@/components/loading-content";
 import { LoadError } from "@/components/load-error";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { gatewayClientFetch } from "@/lib/gateway-client";
-import { DotsThreeIcon, LinkSimple, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { KeyIcon, DotsThreeIcon, LinkSimple, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 import { GithubMark } from "@/components/icons/github-mark";
+import { readGatewayError } from "@/lib/gateway-error";
 import { formatRelativeTime } from "@/lib/relative-time";
 
 type Token = { id: string; kind: string; clientLabel?: string; createdAt: string; expiresAt?: string; absoluteExpiresAt?: string; lastUsedAt?: string; current?: boolean };
@@ -38,7 +38,6 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState("");
   const [linking, setLinking] = useState(false);
-  const router = useRouter();
   const notificationShown = useRef(false);
   const pageSize = 10;
 
@@ -68,12 +67,12 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
     setBusy(token.id);
     try {
       const response = await fetch(`/api/gateway/auth/tokens/${encodeURIComponent(token.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Revoke failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       toast.add({ title: token.current ? "Signed out" : "Token revoked", type: "success" });
       if (token.current) {
         await fetch("/api/auth/logout", { method: "POST" });
-        router.replace("/login");
-        router.refresh();
+        // A full load drops the signed-in pages that Next keeps in memory.
+        window.location.replace("/login");
       } else await refresh();
     } catch (cause) { toast.add({ title: "Could not revoke token", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(""); }
@@ -264,7 +263,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
           {visibleTokens.map((token) => {
             const canRevoke = token.kind === "session" || token.kind === "cli";
             return (
-              <div key={token.id} className="flex flex-col gap-2 border p-3">
+              <div key={token.id} className="flex flex-col gap-2 rounded-lg border p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant="outline">{token.kind}</Badge>
                   {token.current && <Badge variant="secondary">Current</Badge>}
@@ -287,7 +286,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
             );
           })}
         </div>
-        <div className="hidden min-w-0 overflow-x-auto border md:block">
+        <div className="hidden min-w-0 overflow-x-auto rounded-lg border md:block">
           <Table className="table-fixed">
             <TableHeader>
               <TableRow>
@@ -295,7 +294,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                 <TableHead className="w-24 whitespace-nowrap">Created</TableHead>
                 <TableHead className="hidden w-24 whitespace-nowrap lg:table-cell">Last used</TableHead>
                 <TableHead className="hidden w-24 whitespace-nowrap xl:table-cell">Expires</TableHead>
-                <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                <TableHead className="w-14 text-right"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -347,7 +346,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
             <Button variant="outline" size="sm" disabled={safePage >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>Next</Button>
           </div>
         )}
-      </> : <Empty className="border"><EmptyHeader><EmptyTitle>{term ? "No matching tokens or sessions" : "No active tokens or sessions"}</EmptyTitle></EmptyHeader></Empty>}
+      </> : <Empty className="border"><EmptyHeader><EmptyMedia variant="icon"><KeyIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{term ? "No matching tokens or sessions" : "No active tokens or sessions"}</EmptyTitle></EmptyHeader></Empty>}
     </section>
   </div>;
 }

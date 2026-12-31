@@ -1,5 +1,6 @@
 "use client";
 
+import { resettableForm, useFormSubmitted } from "@/components/resettable-form";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -8,10 +9,10 @@ import { inWorkspace } from "@/app/(console)/agents/agent-types";
 import { CredentialSelect } from "@/components/credential-select";
 import { ControlSkeleton } from "@/components/loading-content";
 import { MarkdownField } from "@/components/markdown-field";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SectionLegend } from "@/components/section-legend";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -27,17 +28,11 @@ type Agent = CredentialBinding & { id: string; name: string; harnessId?: string;
 type ProviderConnectionResult = { connection: string; authentication: string; chatCompletions: string; responsesApi: string };
 type CreatedTask = { id: string };
 
-function SectionLegend({ step, title }: { step: number; title: string }) {
-  return (
-    <FieldLegend className="flex items-center gap-2">
-      <Badge variant="outline" className="font-mono tabular-nums">{step}</Badge>
-      {title}
-    </FieldLegend>
-  );
-}
+export const TaskForm = resettableForm(TaskFormFields);
 
-export function TaskForm({ namespace, canManageNamespace = false }: { namespace: string; canManageNamespace?: boolean }) {
+function TaskFormFields({ namespace, canManageNamespace = false }: { namespace: string; canManageNamespace?: boolean }) {
   const router = useRouter();
+  const submitted = useFormSubmitted();
   const [agents, setAgents] = useState<Agent[]>();
   const [credentials, setCredentials] = useState<ProviderCredential[]>();
   const [workspaceName, setWorkspaceName] = useState("");
@@ -153,10 +148,11 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
       const key = submissionRef.current?.payload === payload ? submissionRef.current.key : crypto.randomUUID();
       submissionRef.current = { payload, key };
       const response = await fetch("/api/gateway/tasks", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: payload });
-      if (!response.ok) throw new Error((await response.text()) || `Submit failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       const created = await response.json() as CreatedTask;
       submissionRef.current = null;
       toast.add({ title: "Task submitted", type: "success" });
+      submitted();
       router.push(`/tasks/${encodeURIComponent(created.id)}`);
       router.refresh();
     } catch (cause) {
@@ -286,7 +282,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
         </Collapsible>
       </FieldGroup>
 
-      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-4">
+      <div className="flex min-w-0 flex-col gap-2 xl:sticky xl:top-18">
         <Card className="max-xl:has-data-[slot=card-footer]:pb-4">
           <CardHeader>
             <CardTitle>Summary</CardTitle>
@@ -313,7 +309,7 @@ export function TaskForm({ namespace, canManageNamespace = false }: { namespace:
         {namespace && <p className="truncate text-center font-mono text-xs text-muted-foreground">Runs in {namespace}</p>}
       </div>
       <div className="sticky bottom-0 z-20 col-span-full -mx-4 border-t bg-background/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm lg:-mx-8 lg:px-8 xl:hidden">
-        <div className="flex gap-2">
+        <div className="flex gap-2 *:h-(--control-height-lg)">
           <Button type="submit" className="flex-1" disabled={busy || !canSubmit || agents === undefined}>
             {busy && <Spinner data-icon="inline-start" />}
             {busy ? "Submitting" : "Submit task"}

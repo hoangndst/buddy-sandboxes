@@ -4,19 +4,20 @@ import { StatusBadge } from "@/components/status-badge";
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { DotsThreeIcon, Plus } from "@phosphor-icons/react";
+import { CubeIcon, DotsThreeIcon, Plus } from "@phosphor-icons/react";
 import { HarnessIcon } from "@/app/(console)/agents/harness-icon";
 import { harnessNames } from "@/app/(console)/agents/harness-names";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
+import { readGatewayError } from "@/lib/gateway-error";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
@@ -79,7 +80,7 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
     try {
       const path = editing ? `/api/gateway/admin/harnesses/${encodeURIComponent(editing.id)}` : "/api/gateway/admin/harnesses";
       const response = await fetch(path, { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-      if (!response.ok) throw new Error((await response.text()) || `Save failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       setDialogOpen(false); router.refresh(); toast.add({ title: editing ? "Runtime updated" : "Runtime added", type: "success" });
     } catch (cause) { toast.add({ title: "Could not save runtime", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
@@ -90,7 +91,7 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
     setBusy(true);
     try {
       const response = await fetch(`/api/gateway/admin/harnesses/${encodeURIComponent(deleteTarget.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error((await response.text()) || `Delete failed (${response.status})`);
+      if (!response.ok) throw new Error(await readGatewayError(response));
       setDeleteTarget(null); router.refresh(); toast.add({ title: "Runtime deleted", type: "success" });
     } catch (cause) { toast.add({ title: "Could not delete runtime", description: cause instanceof Error ? cause.message : undefined, type: "error" }); }
     finally { setBusy(false); }
@@ -100,15 +101,15 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <h1 className="text-3xl font-medium tracking-tight">Runtimes</h1>
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-medium tracking-tight">Runtimes</h1>
         <Button onClick={openCreate}>
           <Plus data-icon="inline-start" aria-hidden="true" />
           Add runtime
         </Button>
       </header>
       {harnesses.length ? (
-        <div className="min-w-0 overflow-x-auto border">
+        <div className="min-w-0 overflow-x-auto rounded-lg border">
           <Table className="table-fixed" aria-label="Runtimes">
             <TableHeader>
               <TableRow>
@@ -116,8 +117,8 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
                 <TableHead className="hidden w-24 sm:table-cell">Type</TableHead>
                 <TableHead className="hidden w-48 lg:table-cell">Image</TableHead>
                 <TableHead className="hidden w-28 lg:table-cell">Provider</TableHead>
-                <TableHead className="w-24">Status</TableHead>
-                <TableHead className="w-12 text-right"><span className="sr-only">Actions</span></TableHead>
+                <TableHead className="w-28">Status</TableHead>
+                <TableHead className="w-14 text-right"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -163,10 +164,10 @@ export function HarnessesConsole({ harnesses }: { harnesses: Harness[] }) {
       ) : (
         <Empty className="border">
           <EmptyHeader>
-            <EmptyTitle>No runtimes</EmptyTitle>
+            <EmptyMedia variant="icon"><CubeIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>No runtimes</EmptyTitle>
           </EmptyHeader>
           <EmptyContent>
-            <Button onClick={openCreate}>
+            <Button variant="outline" onClick={openCreate}>
               <Plus data-icon="inline-start" aria-hidden="true" />
               Add runtime
             </Button>

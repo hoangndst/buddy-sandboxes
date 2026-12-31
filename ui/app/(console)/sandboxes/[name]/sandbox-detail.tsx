@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useTabState } from "@/hooks/use-query-state";
+import { sandboxTabs } from "@/lib/query-state";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   Copy,
@@ -38,11 +40,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SandboxLogs } from "@/app/(console)/sandboxes/[name]/sandbox-logs";
 import { readGatewayError } from "@/lib/gateway-error";
-import { sandboxDisplayStatus } from "@/lib/sandbox-status";
+import { sandboxDisplayStatus, sandboxIsChanging } from "@/lib/sandbox-status";
+import { SandboxSessions } from "@/app/(console)/sandboxes/[name]/sandbox-sessions";
+import { useRefreshWhile } from "@/hooks/use-refresh-while";
+import { ResumeRefreshButton } from "@/components/resume-refresh-button";
 import { shortSandboxImage } from "@/lib/sandbox-image";
 import { toast } from "@/components/ui/toast";
 
-const sandboxTabs = ["overview", "runtime", "workspace", "sessions", "configuration"] as const;
 
 function shortImage(image?: string) {
   if (!image) return undefined;
@@ -73,25 +77,15 @@ export function SandboxDetail({
   logsUrl: string;
   overview: ReactNode;
   workspace: ReactNode;
-  sessions: ReactNode;
+  sessions: { enabled: boolean; workingDir?: string };
   configuration: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [suspendOpen, setSuspendOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const tab = sandboxTabs.find((value) => value === searchParams.get("tab")) ?? "overview";
+  const [tab, changeTab] = useTabState(sandboxTabs, "overview");
   const router = useRouter();
-
-  function changeTab(value: string) {
-    if (!sandboxTabs.some((t) => t === value)) return;
-    const params = new URLSearchParams(searchParams.toString());
-    if (value === "overview") params.delete("tab");
-    else params.set("tab", value);
-    const query = params.toString();
-    window.history.pushState(null, "", query ? `${pathname}?${query}` : pathname);
-  }
+  const updates = useRefreshWhile(sandboxIsChanging({ phase, suspensionPhase, suspend }));
 
   async function copyName() {
     try {
@@ -117,7 +111,7 @@ export function SandboxDetail({
         router.replace("/sandboxes");
       } else {
         toast.add({ title: `Sandbox ${kind} requested`, type: "success" });
-        router.refresh();
+        updates.resume();
       }
     } catch (error) {
       toast.add({
@@ -164,6 +158,7 @@ export function SandboxDetail({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {updates.paused && <ResumeRefreshButton onClick={updates.resume} />}
           {suspended ? (
             <Button disabled={busy} onClick={() => void action("resume")}>
               {busy ? <Spinner data-icon="inline-start" /> : <Play data-icon="inline-start" aria-hidden="true" />}
@@ -299,7 +294,7 @@ export function SandboxDetail({
       </AlertDialog>
 
       <Tabs value={tab} onValueChange={changeTab}>
-        <TabsList variant="line" className="no-scrollbar w-full max-w-full justify-start overflow-x-auto">
+        <TabsList variant="page" className="max-sm:justify-between max-sm:gap-0 max-sm:*:px-1">
           <TabsTrigger className="flex-none shrink-0" value="overview">Overview</TabsTrigger>
           <TabsTrigger className="flex-none shrink-0" value="runtime">Runtime</TabsTrigger>
           <TabsTrigger className="flex-none shrink-0" value="workspace">Workspace</TabsTrigger>
@@ -309,14 +304,14 @@ export function SandboxDetail({
         <TabsContent value="overview" className="pt-5">
           {overview}
         </TabsContent>
-        <TabsContent value="runtime" className="pt-5">
+        <TabsContent retain value="runtime" className="pt-5">
           <SandboxLogs name={name} logsUrl={logsUrl} active={tab === "runtime"} />
         </TabsContent>
-        <TabsContent value="workspace" className="pt-5">
+        <TabsContent retain value="workspace" className="pt-5">
           {workspace}
         </TabsContent>
-        <TabsContent value="sessions" className="grid gap-6 pt-5">
-          {sessions}
+        <TabsContent retain value="sessions" className="grid gap-6 pt-5">
+          <SandboxSessions key={name} name={name} {...sessions} active={tab === "sessions"} />
         </TabsContent>
         <TabsContent value="configuration" className="pt-5">
           {configuration}
