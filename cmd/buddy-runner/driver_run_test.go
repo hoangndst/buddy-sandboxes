@@ -66,8 +66,6 @@ func TestSelectDriverForHarness(t *testing.T) {
 		"claude":      "/usr/local/bin/claude",
 		"claude-code": "/usr/local/bin/claude",
 		"codex":       "/usr/local/bin/codex",
-		"opencode":    "/usr/local/bin/opencode",
-		"hermes":      "/usr/local/bin/hermes",
 		"shell":       "/bin/sh",
 	}
 	for id, wantBin := range cases {

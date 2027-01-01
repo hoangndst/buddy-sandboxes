@@ -32,16 +32,14 @@ func selectDriverFromManifest(m *contract.Manifest, fallbackHarnessID string) (d
 	return selectDriverForHarness(fallbackHarnessID)
 }
 
+// selectDriverForHarness handles only native drivers (claude, codex) and the
+// default shell driver. ACP and PTY harnesses dispatch via /etc/buddy/harness.json.
 func selectDriverForHarness(harnessID string) (drivers.Driver, string) {
 	switch strings.ToLower(strings.TrimSpace(harnessID)) {
 	case "claude", "claude-code":
 		return claude.New(nil), "/usr/local/bin/claude"
 	case "codex":
 		return codex.New(nil), "/usr/local/bin/codex"
-	case "opencode":
-		return acp.New(nil), "/usr/local/bin/opencode"
-	case "hermes":
-		return acp.New(nil), "/usr/local/bin/hermes"
 	default:
 		return shell.New(nil), "/bin/sh"
 	}
