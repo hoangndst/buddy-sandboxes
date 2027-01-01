@@ -197,7 +197,8 @@ func executeDriverRun(
 		case <-ctx.Done():
 		}
 	}()
-	go runControlLoop(ctx, os.Stdin, drv)
+	var outMu sync.Mutex
+	go runControlLoop(ctx, os.Stdin, drv, os.Stdout, &outMu)
 
 	promptPath := strings.TrimSpace(taskSpec.PromptFile)
 	if promptPath == "" {
@@ -220,7 +221,7 @@ func executeDriverRun(
 		return 1, "", drv.SessionID(), false, err
 	}
 
-	lastText, completed, turnErr := writeDriverEvents(ctx, os.Stdout, drv)
+	lastText, completed, turnErr := writeDriverEvents(ctx, os.Stdout, &outMu, drv)
 	closeErr := drv.Close()
 	if completed && isExpectedPostCompleteCloseErr(closeErr) {
 		closeErr = nil

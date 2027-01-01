@@ -369,3 +369,66 @@ func TestCodexMCPAndCustomToolCallLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCodexCommandExecutionDedupeOpenToolsAndMCPElicitation(t *testing.T) {
+	d, proc := startMockCodexForItems(t)
+	lines := []string{
+		// item/started for commandExecution followed by deprecated begin with same id must emit once.
+		`{"jsonrpc":"2.0","method":"item/started","params":{"item":{` +
+			`"id":"cmd-1","type":"commandExecution","command":"go test ./..."}}}`,
+		`{"jsonrpc":"2.0","method":"item/commandExecution/begin","params":{"id":"cmd-1","command":"go test ./..."}}`,
+		// Open MCP tool call that never receives item/completed before turn/completed.
+		`{"jsonrpc":"2.0","method":"item/started","params":{"item":{` +
+			`"id":"mcp-open","type":"mcpToolCall","server":"gh","tool":"list_prs"}}}`,
+		// MCP server elicitation request.
+		`{"jsonrpc":"2.0","id":"mcp-eli-1","method":"mcpServer/elicitation/request",` +
+			`"params":{"message":"confirm scope"}}`,
+		// Completing the turn must flush mcp-open and cmd-1 as failed/interrupted.
+		`{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"completed"}}}`,
+	}
+	go func() {
+		for _, l := range lines {
+			_, _ = io.WriteString(proc.outW, l+"\n")
+		}
+		_ = proc.outW.Close()
+	}()
+
+	assertEventFields(t, <-d.Events(), drivers.EventToolCall, map[string]any{
+		"id":      "cmd-1",
+		"kind":    drivers.ToolKindExecute,
+		"command": "go test ./...",
+	})
+	assertEventFields(t, <-d.Events(), drivers.EventToolCall, map[string]any{
+		"id":     "mcp-open",
+		"server": "gh",
+		"tool":   "list_prs",
+	})
+	assertEventFields(t, <-d.Events(), drivers.EventInputRequired, map[string]any{
+		"request_id": "mcp-eli-1",
+		"kind":       "elicitation",
+	})
+
+	flushed := map[string]drivers.Event{}
+	for range 2 {
+		ev := <-d.Events()
+		assertEventFields(t, ev, drivers.EventToolResult, map[string]any{
+			"status":   drivers.PhaseFailed,
+			"is_error": true,
+			"error":    "interrupted before completion",
+		})
+		id, _ := ev.Data["id"].(string)
+		flushed[id] = ev
+	}
+	if _, ok := flushed["cmd-1"]; !ok {
+		t.Fatalf("expected synthetic close for cmd-1, got %+v", flushed)
+	}
+	if _, ok := flushed["mcp-open"]; !ok {
+		t.Fatalf("expected synthetic close for mcp-open, got %+v", flushed)
+	}
+	assertEventFields(t, <-d.Events(), drivers.EventStatus, map[string]any{
+		"phase": "completed",
+	})
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

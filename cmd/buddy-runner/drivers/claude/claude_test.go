@@ -204,3 +204,34 @@ func TestClaudeSubagentLifecycle(t *testing.T) {
 		t.Fatalf("unexpected subagent failed event: %+v", failed)
 	}
 }
+
+func TestClaudeSplitMCPToolNameAndEventFields(t *testing.T) {
+	srv, tool, ok := splitMCPToolName("mcp__buddy_platform__call_tool")
+	if !ok || srv != "buddy_platform" || tool != "call_tool" {
+		t.Fatalf("unexpected split: server=%q tool=%q ok=%v", srv, tool, ok)
+	}
+	if _, _, ok := splitMCPToolName("Bash"); ok {
+		t.Fatal("expected non-mcp tool name to return ok=false")
+	}
+	if _, _, ok := splitMCPToolName("mcp__broken"); ok {
+		t.Fatal("expected malformed mcp tool name to return ok=false")
+	}
+
+	d := New(nil)
+	d.handleAssistant(map[string]any{
+		"message": map[string]any{
+			"content": []any{
+				map[string]any{
+					"type":  "tool_use",
+					"id":    "mcp-1",
+					"name":  "mcp__github__list_issues",
+					"input": map[string]any{"state": "open"},
+				},
+			},
+		},
+	})
+	ev := <-d.Events()
+	if ev.Type != drivers.EventToolCall || ev.Data["server"] != "github" || ev.Data["tool"] != "list_issues" {
+		t.Fatalf("expected server/tool populated on mcp tool_call, got %+v", ev)
+	}
+}

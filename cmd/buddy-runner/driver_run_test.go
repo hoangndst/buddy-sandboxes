@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,7 +87,7 @@ func TestControlLoopAndEventWriter(t *testing.T) {
 		`{"type":"steer","message":"focus on tests"}`,
 		`{"type":"cancel"}`,
 	}, "\n")
-	runControlLoop(context.Background(), strings.NewReader(in), fd)
+	runControlLoop(context.Background(), strings.NewReader(in), fd, nil, nil)
 	if len(fd.inputs) != 1 || fd.inputs[0].RequestID != "r1" {
 		t.Fatalf("unexpected inputs: %+v", fd.inputs)
 	}
@@ -100,7 +101,7 @@ func TestControlLoopAndEventWriter(t *testing.T) {
 	fd.events <- drivers.Event{Type: drivers.EventMessage, Data: map[string]any{"text": "final"}}
 	close(fd.events)
 	var out bytes.Buffer
-	last, completed, runErr := writeDriverEvents(context.Background(), &out, fd)
+	last, completed, runErr := writeDriverEvents(context.Background(), &out, nil, fd)
 	if runErr != nil || last != "final" || completed || !strings.Contains(out.String(), `"type":"message"`) {
 		t.Fatalf("unexpected output: last=%q completed=%v err=%v out=%q", last, completed, runErr, out.String())
 	}
@@ -208,5 +209,46 @@ func TestExecuteDriverRunShellCompletesCleanly(t *testing.T) {
 	code, _, _, _, err := executeDriverRun(spec, dir, responseFile, make(chan os.Signal, 1))
 	if err != nil || code != 0 {
 		t.Fatalf("expected shell executeDriverRun exit 0, got code=%d err=%v", code, err)
+	}
+}
+
+type failingControlDriver struct {
+	*fakeDriver
+	err error
+}
+
+func (f *failingControlDriver) SendPrompt(context.Context, string) error { return f.err }
+func (f *failingControlDriver) RespondInput(context.Context, drivers.InputResponse) error {
+	return f.err
+}
+func (f *failingControlDriver) Cancel(context.Context) error { return f.err }
+
+func TestControlLoopEmitsErrorsOnDriverFailure(t *testing.T) {
+	fd := &failingControlDriver{
+		fakeDriver: &fakeDriver{events: make(chan drivers.Event, 1)},
+		err:        errors.New("stdin broken"),
+	}
+	in := strings.Join([]string{
+		`{not-json`,
+		`{"type":"input_response","request_id":"r1","decision":"approve"}`,
+		`{"type":"steer","message":"keep going"}`,
+		`{"type":"cancel"}`,
+	}, "\n")
+	var out bytes.Buffer
+	var outMu sync.Mutex
+	runControlLoop(context.Background(), strings.NewReader(in), fd, &out, &outMu)
+
+	got := out.String()
+	for _, want := range []string{
+		`"type":"error"`,
+		`"action":"parse_control_frame"`,
+		`"action":"input_response"`,
+		`"action":"steer"`,
+		`"action":"cancel"`,
+		`stdin broken`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %s in control loop output, got: %s", want, got)
+		}
 	}
 }
