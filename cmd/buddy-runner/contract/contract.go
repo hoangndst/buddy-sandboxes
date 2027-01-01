@@ -32,7 +32,6 @@ const (
 const (
 	ProtocolACP    = "acp"
 	ProtocolNative = "native"
-	ProtocolPTY    = "pty"
 )
 
 // Capabilities advertises optional harness features.
@@ -92,7 +91,7 @@ func (m *Manifest) Validate() error {
 		return errors.New("manifest name is required")
 	}
 	switch m.Protocol {
-	case ProtocolACP, ProtocolNative, ProtocolPTY:
+	case ProtocolACP, ProtocolNative:
 	default:
 		return fmt.Errorf("unsupported manifest protocol %q", m.Protocol)
 	}

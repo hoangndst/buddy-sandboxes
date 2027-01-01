@@ -48,7 +48,6 @@ func TestHarnessDisplayName(t *testing.T) {
 		{"claude-code", "", "Claude Code"},
 		{"opencode", "", "OpenCode"},
 		{"hermes", "", "Hermes"},
-		{"antigravity", "", "Antigravity"},
 		{"shell", "", "Shell"},
 		{"codex", "Custom Codex", "Custom Codex"},
 		{"my-custom", "", "my-custom"},
@@ -86,7 +85,7 @@ func TestListPublicHarnesses_RedactionAndVisibility(t *testing.T) {
 			SupportedAPIModes: nil,
 		},
 		{
-			ID:                "antigravity",
+			ID:                "hermes",
 			Name:              "",
 			RequiresWorkspace: true,
 			Builtin:           true,
@@ -157,7 +156,7 @@ func TestListPublicHarnesses_RedactionAndVisibility(t *testing.T) {
 		t.Fatalf("items missing or wrong type: %#v", raw)
 	}
 	if len(itemsRaw) != 3 {
-		t.Fatalf("got %d items, want 3 (codex, claude-code, antigravity); body=%s", len(itemsRaw), rec.Body.String())
+		t.Fatalf("got %d items, want 3 (codex, claude-code, hermes); body=%s", len(itemsRaw), rec.Body.String())
 	}
 	for _, entry := range itemsRaw {
 		obj := entry.(map[string]any)
@@ -181,7 +180,7 @@ func TestListPublicHarnesses_RedactionAndVisibility(t *testing.T) {
 	if resp.Items[1].ID != "claude-code" || resp.Items[1].Name != "Claude Code" || resp.Items[1].SupportedAPIModes == nil {
 		t.Errorf("unexpected second item: %+v", resp.Items[1])
 	}
-	if resp.Items[2].ID != "antigravity" || resp.Items[2].Name != "Antigravity" || resp.Items[2].SupportedAPIModes == nil {
+	if resp.Items[2].ID != "hermes" || resp.Items[2].Name != "Hermes" || resp.Items[2].SupportedAPIModes == nil {
 		t.Errorf("unexpected third item: %+v", resp.Items[2])
 	}
 }
@@ -189,7 +188,7 @@ func TestListPublicHarnesses_RedactionAndVisibility(t *testing.T) {
 func TestListPublicHarnesses_EmptyNamespaceFailClosedAndAdminFilter(t *testing.T) {
 	hs := &stubHarnessStore{items: []store.Harness{
 		{ID: testHarnessCodex, Builtin: true, Enabled: true},
-		{ID: "antigravity", Builtin: true, Enabled: true, AllowedNamespaces: []string{"ns-a"}},
+		{ID: "hermes", Builtin: true, Enabled: true, AllowedNamespaces: []string{"ns-a"}},
 	}}
 	h := NewHarnessHandlers(hs)
 

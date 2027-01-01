@@ -731,7 +731,13 @@ func writeResultFile(path string, resultSpec agents.ResultSpec) {
 }
 
 func syncConfiguredSkills() error {
-	if target := os.Getenv("BUDDY_SKILLS_TARGET_DIR"); target != "" {
+	target := os.Getenv("BUDDY_SKILLS_TARGET_DIR")
+	if m, err := contract.LoadManifest(contract.DefaultManifestPath); err == nil && m != nil {
+		if dir := strings.TrimSpace(m.Capabilities.SkillsDir); dir != "" {
+			target = dir
+		}
+	}
+	if target != "" {
 		if !hasStagedSkillDirs("/run/buddy/skills") {
 			return nil
 		}

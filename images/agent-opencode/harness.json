@@ -7,6 +7,6 @@
   "args": ["acp"],
   "capabilities": {
     "mcp": true,
-    "skillsDir": "/home/sandbox/.config/opencode/skills"
+    "skillsDir": "/home/sandbox/.agents/skills"
   }
 }

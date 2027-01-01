@@ -5,6 +5,6 @@
   "entrypoint": "/usr/local/bin/buddy-harness",
   "capabilities": {
     "mcp": true,
-    "skillsDir": "/home/sandbox/.codex/skills"
+    "skillsDir": "/home/sandbox/.agents/skills"
   }
 }
