@@ -24,6 +24,12 @@ USER root
 COPY images/agent-antigravity/agy-wrapper.sh /usr/local/bin/agy
 RUN chmod 0755 /usr/local/bin/agy
 
+COPY images/agent-antigravity/harness.json /etc/buddy/harness.json
+COPY images/agent-antigravity/buddy-harness /usr/local/bin/buddy-harness
+RUN mkdir -p /etc/buddy \
+    && chmod 0644 /etc/buddy/harness.json \
+    && chmod 0755 /usr/local/bin/buddy-harness
+
 USER sandbox
 WORKDIR /workspace
 

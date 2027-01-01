@@ -26,6 +26,12 @@ COPY images/agent-hermes/config.yaml /etc/buddy/hermes/config.yaml
 COPY images/agent-hermes/hermes-wrapper.sh /usr/local/bin/hermes
 RUN chmod 0644 /etc/buddy/hermes/config.yaml && chmod 0755 /usr/local/bin/hermes
 
+COPY images/agent-hermes/harness.json /etc/buddy/harness.json
+COPY images/agent-hermes/buddy-harness /usr/local/bin/buddy-harness
+RUN mkdir -p /etc/buddy \
+    && chmod 0644 /etc/buddy/harness.json \
+    && chmod 0755 /usr/local/bin/buddy-harness
+
 USER sandbox
 WORKDIR /workspace
 ENV HERMES_DISABLE_LAZY_INSTALLS=1

@@ -726,10 +726,11 @@ func (d *TaskDispatcher) sweepOrphanedThreadRetainPVCs(ctx context.Context, now 
 		if !k8serrors.IsNotFound(err) {
 			continue
 		}
-		// Only prune truly orphaned PVCs that carry the thread-id label so
-		// existing sandboxes (including suspended ones) and regular non-thread
-		// Retain sandboxes never have their PVC deleted.
-		if strings.TrimSpace(pvc.Labels[labelThreadID]) == "" {
+		// Only prune truly orphaned PVCs that carry the thread-id label or use the
+		// deterministic thread sandbox prefix (sbx-thr-) so existing sandboxes
+		// (including suspended ones) and regular non-thread Retain sandboxes never
+		// have their PVC deleted.
+		if strings.TrimSpace(pvc.Labels[labelThreadID]) == "" && !strings.HasPrefix(sbxName, "sbx-thr-") {
 			continue
 		}
 

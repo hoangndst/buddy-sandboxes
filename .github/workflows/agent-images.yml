@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'images/agent-*/**'
+      - 'cmd/buddy-acp-smoke/**'
       - '.github/workflows/agent-images.yml'
   pull_request:
     branches: [main]
     paths:
       - 'images/agent-*/**'
+      - 'cmd/buddy-acp-smoke/**'
       - '.github/workflows/agent-images.yml'
 
 permissions:
@@ -181,3 +183,60 @@ jobs:
           tags: |
             ghcr.io/hoangndst/buddy-sandboxes-antigravity:sha-${{ github.sha }}
             ghcr.io/hoangndst/buddy-sandboxes-antigravity:latest
+
+  acp-smoke:
+    name: ACP Smoke (${{ matrix.agent }})
+    runs-on: ubuntu-latest
+    # The agents run here without provider credentials. Whether session/new
+    # completes unauthenticated has not been confirmed for each agent, so a
+    # failure is reported but does not turn the workflow red. Remove this line
+    # for an agent once its unauthenticated handshake is confirmed.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [antigravity, hermes, opencode]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Smoke Binary
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -o "${RUNNER_TEMP}/buddy-acp-smoke" ./cmd/buddy-acp-smoke
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+
+      - name: Build Base Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/agent-base/Dockerfile
+          load: true
+          tags: buddy-sandboxes-base:local
+
+      - name: Build Agent Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/agent-${{ matrix.agent }}/Dockerfile
+          build-args: |
+            BASE_IMAGE=buddy-sandboxes-base:local
+          load: true
+          tags: buddy-smoke-${{ matrix.agent }}:ci
+
+      - name: Run ACP Handshake Smoke Test
+        run: |
+          docker run --rm \
+            --entrypoint /usr/local/bin/buddy-acp-smoke \
+            -v "${RUNNER_TEMP}/buddy-acp-smoke:/usr/local/bin/buddy-acp-smoke:ro" \
+            "buddy-smoke-${{ matrix.agent }}:ci" \
+            --bin /usr/local/bin/buddy-harness --args acp --timeout 30s

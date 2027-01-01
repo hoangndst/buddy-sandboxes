@@ -29,6 +29,35 @@ func (e *rpcError) Error() string {
 	return fmt.Sprintf("rpc error (%d): %s", e.code, e.message)
 }
 
+// supportsSessionLoad reports whether the agent may be asked to session/load.
+// Only an explicit agentCapabilities.loadSession=false disables it; when the
+// capability is absent the load is attempted and falls back to session/new on error.
+func supportsSessionLoad(initRes map[string]any) bool {
+	caps, ok := initRes["agentCapabilities"].(map[string]any)
+	if !ok {
+		return true
+	}
+	v, ok := caps["loadSession"].(bool)
+	return !ok || v
+}
+
+// toolResultIsError reports whether a tool_call_update carries an MCP-style
+// result with isError=true, either at the top level or nested in the
+// result/rawOutput/output payload.
+func toolResultIsError(update map[string]any) bool {
+	if v, _ := update["isError"].(bool); v {
+		return true
+	}
+	for _, key := range []string{"result", "rawOutput", "output"} {
+		if m, ok := update[key].(map[string]any); ok {
+			if v, _ := m["isError"].(bool); v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isSessionLoadFallbackErr(err error) bool {
 	if err == nil {
 		return false
@@ -138,11 +167,12 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.wg.Add(1)
 	go d.readLoop(proc.Stdout())
 
-	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+	initRes, err := d.callRPC(ctx, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
 		"clientInfo":         map[string]any{"name": "buddy-runner", "version": "1.0"},
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("acp initialize: %w", err)
 	}
 
@@ -153,8 +183,21 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		"mcpServers": mcpServers,
 	}
 	if cfg.SessionID != "" {
-		method = methodSessionLoad
-		params["sessionId"] = cfg.SessionID
+		if supportsSessionLoad(initRes) {
+			method = methodSessionLoad
+			params["sessionId"] = cfg.SessionID
+		} else {
+			// The agent explicitly does not support loading sessions: start fresh
+			// and tell the caller that prior conversation context is not restored.
+			d.mu.Lock()
+			d.sessionID = ""
+			d.mu.Unlock()
+			d.emit(drivers.EventWarning, map[string]any{
+				"code":       "resume_unsupported",
+				"message":    "agent does not support session/load; starting a new session",
+				"session_id": cfg.SessionID,
+			})
+		}
 	}
 	res, err := d.callRPC(ctx, method, params)
 	if err != nil && method == methodSessionLoad && isSessionLoadFallbackErr(err) {
@@ -873,6 +916,12 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 	}
 	id := drivers.ExtractToolID(update)
 	norm := drivers.NormalizeToolData(update)
+	if toolResultIsError(update) {
+		norm["is_error"] = true
+		if st, _ := norm["status"].(string); st == "" || strings.EqualFold(st, statusCompleted) {
+			norm["status"] = drivers.PhaseFailed
+		}
+	}
 	if isDelta {
 		norm["delta"] = true
 	}
@@ -938,6 +987,9 @@ const (
 
 func isTerminalToolFailure(update map[string]any) bool {
 	if isErr, _ := update["is_error"].(bool); isErr {
+		return true
+	}
+	if toolResultIsError(update) {
 		return true
 	}
 	if errVal, hasErr := update["error"]; hasErr && errVal != nil {

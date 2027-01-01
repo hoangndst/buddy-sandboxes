@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stable harness entrypoint. Delegates to the hermes wrapper.
+exec /usr/local/bin/hermes "$@"

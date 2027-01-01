@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stable harness entrypoint. Delegates to the opencode wrapper.
+exec /usr/local/bin/opencode "$@"
