@@ -187,13 +187,10 @@ jobs:
   acp-smoke:
     name: ACP Smoke (${{ matrix.agent }})
     runs-on: ubuntu-latest
-    # hermes and opencode complete session/new unauthenticated; antigravity
-    # requires auth (-32000 Authentication required) in CI.
-    continue-on-error: ${{ matrix.agent == 'antigravity' }}
     strategy:
       fail-fast: false
       matrix:
-        agent: [antigravity, hermes, opencode]
+        agent: [hermes, opencode]
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4

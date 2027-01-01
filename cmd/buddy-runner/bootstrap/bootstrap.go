@@ -69,29 +69,6 @@ func ForHarness(harnessID string) Configurer {
 	}
 }
 
-// ExtraEnv returns additional environment variables required by a harness at runtime.
-// These keep rotating secrets in process memory instead of persisting them to disk.
-func ExtraEnv(harnessID string) []string {
-	switch strings.ToLower(strings.TrimSpace(harnessID)) {
-	case "hermes":
-		var extra []string
-		if os.Getenv("HERMES_DISABLE_LAZY_INSTALLS") == "" {
-			extra = append(extra, "HERMES_DISABLE_LAZY_INSTALLS=1")
-		}
-		if baseURL := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")); baseURL != "" {
-			if os.Getenv("CUSTOM_BASE_URL") == "" {
-				extra = append(extra, "CUSTOM_BASE_URL="+baseURL)
-			}
-			if apiKey := os.Getenv("OPENAI_API_KEY"); apiKey != "" && os.Getenv("CUSTOM_API_KEY") == "" {
-				extra = append(extra, "CUSTOM_API_KEY="+apiKey)
-			}
-		}
-		return extra
-	default:
-		return nil
-	}
-}
-
 // writeFileAtomic writes data to path via a temp file in the same directory and renames it.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)

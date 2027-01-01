@@ -190,9 +190,6 @@ func executeDriverRun(
 		if err := cfgFn.Configure(ctx, bootstrap.EnvFromOS()); err != nil {
 			return 1, "", "", false, fmt.Errorf("bootstrap harness %s: %w", taskSpec.HarnessID, err)
 		}
-		if manifest == nil {
-			env = append(env, bootstrap.ExtraEnv(taskSpec.HarnessID)...)
-		}
 		env = append(env, "BUDDY_HARNESS_BOOTSTRAPPED=1")
 	}
 
