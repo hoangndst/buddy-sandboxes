@@ -1,3 +1,0 @@
-#!/bin/sh
-# Stable harness entrypoint. Delegates to the antigravity wrapper.
-exec /usr/local/bin/agy "$@"
