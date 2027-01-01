@@ -21,8 +21,12 @@ type pgProcess struct {
 func (p *pgProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *pgProcess) Stdout() io.ReadCloser { return p.stdout }
 func (p *pgProcess) Stderr() io.ReadCloser { return p.stderr }
-func (p *pgProcess) Wait() error           { return p.cmd.Wait() }
-func (p *pgProcess) Kill() error           { return KillProcessGroup(p.cmd) }
+func (p *pgProcess) Wait() error {
+	err := p.cmd.Wait()
+	_ = KillProcessGroup(p.cmd)
+	return err
+}
+func (p *pgProcess) Kill() error { return KillProcessGroup(p.cmd) }
 
 // StartProcessGroup starts a subprocess in its own process group so Kill
 // terminates the entire child process tree.
@@ -37,6 +41,7 @@ func StartProcessGroup(
 	cmd.Dir = workDir
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return KillProcessGroup(cmd) }
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

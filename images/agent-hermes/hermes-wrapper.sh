@@ -69,6 +69,14 @@ if not isinstance(approvals, dict):
     approvals = {}
     data["approvals"] = approvals
 approvals.setdefault("mode", "smart")
+# Buddy manages connector OAuth and policy outside the sandbox via buddy-platform MCP.
+agent = data.setdefault("agent", {})
+if not isinstance(agent, dict):
+    agent = {}
+    data["agent"] = agent
+disabled = agent.setdefault("disabled_toolsets", [])
+if isinstance(disabled, list) and "connections" not in disabled:
+    disabled.append("connections")
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
 '
