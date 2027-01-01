@@ -1218,8 +1218,9 @@ func runBootstrap(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if cfg := bootstrap.ForHarness(*harness); cfg != nil {
-		return cfg.Configure(context.Background(), bootstrap.EnvFromOS())
+	cfg := bootstrap.ForHarness(*harness)
+	if cfg == nil {
+		return fmt.Errorf("unknown or unsupported harness %q", *harness)
 	}
-	return nil
+	return cfg.Configure(context.Background(), bootstrap.EnvFromOS())
 }

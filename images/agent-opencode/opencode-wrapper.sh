@@ -39,8 +39,9 @@ for arg in "$@"; do
     fi
 done
 
-if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x /opt/buddy/bin/buddy-runner ]; then
-    /opt/buddy/bin/buddy-runner bootstrap --harness opencode
+RUNNER_BIN="${BUDDY_RUNNER_BIN:-/opt/buddy/bin/buddy-runner}"
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x "$RUNNER_BIN" ]; then
+    "$RUNNER_BIN" bootstrap --harness opencode
 fi
 
 exec /usr/bin/tini -g -s -- /opt/opencode/node_modules/.bin/opencode "${NORMALIZED_ARGS[@]}"

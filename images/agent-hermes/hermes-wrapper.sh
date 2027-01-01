@@ -18,8 +18,9 @@ if [ -n "${OPENAI_BASE_URL:-}" ]; then
     fi
 fi
 
-if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x /opt/buddy/bin/buddy-runner ]; then
-    /opt/buddy/bin/buddy-runner bootstrap --harness hermes
+RUNNER_BIN="${BUDDY_RUNNER_BIN:-/opt/buddy/bin/buddy-runner}"
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x "$RUNNER_BIN" ]; then
+    "$RUNNER_BIN" bootstrap --harness hermes
 fi
 
 exec /usr/bin/tini -g -s -- /opt/hermes/venv/bin/hermes "$@"

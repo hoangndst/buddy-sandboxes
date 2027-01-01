@@ -187,11 +187,9 @@ jobs:
   acp-smoke:
     name: ACP Smoke (${{ matrix.agent }})
     runs-on: ubuntu-latest
-    # The agents run here without provider credentials. Whether session/new
-    # completes unauthenticated has not been confirmed for each agent, so a
-    # failure is reported but does not turn the workflow red. Remove this line
-    # for an agent once its unauthenticated handshake is confirmed.
-    continue-on-error: true
+    # hermes and opencode complete session/new unauthenticated; antigravity
+    # requires auth (-32000 Authentication required) in CI.
+    continue-on-error: ${{ matrix.agent == 'antigravity' }}
     strategy:
       fail-fast: false
       matrix:

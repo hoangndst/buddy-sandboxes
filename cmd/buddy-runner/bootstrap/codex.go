@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -33,17 +34,15 @@ func (Codex) Configure(_ context.Context, env Env) error {
 	}
 	lines := strings.Split(string(raw), "\n")
 	for i, line := range lines {
-		if env.OpenAIModel != "" && strings.HasPrefix(line, "model = ") {
-			lines[i] = `model = "` + escapeTOMLBasicString(env.OpenAIModel) + `"`
-		} else if env.OpenAIBaseURL != "" && strings.HasPrefix(line, "base_url = ") {
-			lines[i] = `base_url = "` + escapeTOMLBasicString(env.OpenAIBaseURL) + `"`
+		trimmed := strings.TrimSpace(line)
+		if env.OpenAIModel != "" && strings.HasPrefix(trimmed, "model = ") {
+			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			lines[i] = indent + "model = " + strconv.Quote(env.OpenAIModel)
+		} else if env.OpenAIBaseURL != "" && strings.HasPrefix(trimmed, "base_url = ") {
+			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			lines[i] = indent + "base_url = " + strconv.Quote(env.OpenAIBaseURL)
 		}
 	}
 	dst := filepath.Join(codexDir, "config.toml")
 	return writeFileAtomic(dst, []byte(strings.Join(lines, "\n")), 0o644)
-}
-
-func escapeTOMLBasicString(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	return r.Replace(s)
 }

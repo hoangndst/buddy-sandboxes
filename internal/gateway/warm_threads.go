@@ -31,6 +31,7 @@ const (
 	labelReclaimPolicy            = "sandboxes.buddy.io/reclaim-policy"
 	labelWorkspace                = "sandboxes.buddy.io/workspace"
 	managedByControllerValue      = "buddy-sandbox-controller"
+	threadSandboxPrefix           = "sbx-thr-"
 	sandboxRunningPollInterval    = 200 * time.Millisecond
 	warmThreadSweepWorkers        = 4
 	warmThreadCleanupTimeout      = 15 * time.Second
@@ -730,7 +731,7 @@ func (d *TaskDispatcher) sweepOrphanedThreadRetainPVCs(ctx context.Context, now 
 		// deterministic thread sandbox prefix (sbx-thr-) so existing sandboxes
 		// (including suspended ones) and regular non-thread Retain sandboxes never
 		// have their PVC deleted.
-		if strings.TrimSpace(pvc.Labels[labelThreadID]) == "" && !strings.HasPrefix(sbxName, "sbx-thr-") {
+		if strings.TrimSpace(pvc.Labels[labelThreadID]) == "" && !strings.HasPrefix(sbxName, threadSandboxPrefix) {
 			continue
 		}
 

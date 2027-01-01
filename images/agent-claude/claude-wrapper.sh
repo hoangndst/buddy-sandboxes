@@ -9,8 +9,9 @@ if [ "$#" -gt 0 ] && [ "$1" = "sleep" ]; then
     exec /usr/bin/tini -g -s -- "$@"
 fi
 
-if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x /opt/buddy/bin/buddy-runner ]; then
-    /opt/buddy/bin/buddy-runner bootstrap --harness claude
+RUNNER_BIN="${BUDDY_RUNNER_BIN:-/opt/buddy/bin/buddy-runner}"
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x "$RUNNER_BIN" ]; then
+    "$RUNNER_BIN" bootstrap --harness claude
 fi
 
 exec /usr/bin/tini -g -s -- /opt/claude/node_modules/.bin/claude "$@"
