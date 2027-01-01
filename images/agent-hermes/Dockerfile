@@ -22,8 +22,9 @@ RUN mkdir -p /opt/hermes \
     && PYTHONPATH=/opt/hermes /opt/hermes/venv/bin/python -c "import mcp; from mcp import ClientSession; from tools.mcp import connection as c; assert c._MCP_AVAILABLE, 'mcp SDK unavailable in hermes'" \
     && chown -R sandbox:sandbox /opt/hermes /home/sandbox
 
+COPY images/agent-hermes/config.yaml /etc/buddy/hermes/config.yaml
 COPY images/agent-hermes/hermes-wrapper.sh /usr/local/bin/hermes
-RUN chmod 0755 /usr/local/bin/hermes
+RUN chmod 0644 /etc/buddy/hermes/config.yaml && chmod 0755 /usr/local/bin/hermes
 
 USER sandbox
 WORKDIR /workspace
