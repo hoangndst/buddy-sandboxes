@@ -182,3 +182,49 @@ func TestImageManifestsValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestManifestApplyEnv(t *testing.T) {
+	m := &Manifest{
+		SchemaVersion: SchemaVersion,
+		Name:          "custom-acp",
+		Protocol:      ProtocolACP,
+		StaticEnv: map[string]string{
+			"HERMES_DISABLE_LAZY_INSTALLS": "1",
+			"EXISTING":                     "should-not-override",
+		},
+		EnvAlias: map[string]string{
+			"CUSTOM_BASE_URL": "OPENAI_BASE_URL",
+			"CUSTOM_API_KEY":  "OPENAI_API_KEY",
+		},
+	}
+	got := m.ApplyEnv([]string{
+		"EXISTING=keep",
+		"OPENAI_BASE_URL=http://proxy:8080/v1",
+		"OPENAI_API_KEY=secret",
+	})
+	envMap := map[string]string{}
+	for _, entry := range got {
+		k, v, ok := splitEnv(entry)
+		if ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["EXISTING"] != "keep" {
+		t.Fatalf("expected EXISTING=keep, got %q", envMap["EXISTING"])
+	}
+	if envMap["HERMES_DISABLE_LAZY_INSTALLS"] != "1" {
+		t.Fatalf("expected HERMES_DISABLE_LAZY_INSTALLS=1, got %q", envMap["HERMES_DISABLE_LAZY_INSTALLS"])
+	}
+	if envMap["CUSTOM_BASE_URL"] != "http://proxy:8080/v1" || envMap["CUSTOM_API_KEY"] != "secret" {
+		t.Fatalf("expected aliases populated, got %v", envMap)
+	}
+}
+
+func splitEnv(s string) (string, string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '=' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return "", "", false
+}

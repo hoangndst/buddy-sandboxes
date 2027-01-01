@@ -10,12 +10,27 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/contract"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/acp"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/claude"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/codex"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/shell"
 )
+
+// selectDriverFromManifest dispatches on manifest.Protocol so adding a new
+// ACP or PTY harness image requires zero Go edits in buddy-runner.
+func selectDriverFromManifest(m *contract.Manifest, fallbackHarnessID string) (drivers.Driver, string) {
+	if m != nil && strings.TrimSpace(m.Entrypoint) != "" {
+		switch m.Protocol {
+		case contract.ProtocolACP:
+			return acp.New(nil), strings.TrimSpace(m.Entrypoint)
+		case contract.ProtocolPTY:
+			return shell.New(nil), strings.TrimSpace(m.Entrypoint)
+		}
+	}
+	return selectDriverForHarness(fallbackHarnessID)
+}
 
 func selectDriverForHarness(harnessID string) (drivers.Driver, string) {
 	switch strings.ToLower(strings.TrimSpace(harnessID)) {

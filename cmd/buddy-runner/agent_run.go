@@ -173,17 +173,26 @@ func executeDriverRun(
 	workDir, responseFile string,
 	sigCh <-chan os.Signal,
 ) (int, string, string, bool, error) {
-	drv, bin := driverSelector(taskSpec.HarnessID)
+	manifest, _ := contract.LoadManifest(contract.DefaultManifestPath)
+	drv, bin := selectDriverFromManifest(manifest, taskSpec.HarnessID)
+	if manifest == nil {
+		drv, bin = driverSelector(taskSpec.HarnessID)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	sysPrompt := resolveRunSystemPrompt(taskSpec)
 	env := os.Environ()
+	if manifest != nil {
+		env = manifest.ApplyEnv(env)
+	}
 	if cfgFn := bootstrap.ForHarness(taskSpec.HarnessID); cfgFn != nil {
 		if err := cfgFn.Configure(ctx, bootstrap.EnvFromOS()); err != nil {
 			return 1, "", "", false, fmt.Errorf("bootstrap harness %s: %w", taskSpec.HarnessID, err)
 		}
-		env = append(env, bootstrap.ExtraEnv(taskSpec.HarnessID)...)
+		if manifest == nil {
+			env = append(env, bootstrap.ExtraEnv(taskSpec.HarnessID)...)
+		}
 		env = append(env, "BUDDY_HARNESS_BOOTSTRAPPED=1")
 	}
 

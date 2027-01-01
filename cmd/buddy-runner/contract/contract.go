@@ -43,12 +43,44 @@ type Capabilities struct {
 
 // Manifest describes a harness image.
 type Manifest struct {
-	SchemaVersion int          `json:"schemaVersion"`
-	Name          string       `json:"name"`
-	Protocol      string       `json:"protocol"`
-	ACPVersion    int          `json:"acpVersion,omitempty"`
-	Entrypoint    string       `json:"entrypoint,omitempty"`
-	Capabilities  Capabilities `json:"capabilities"`
+	SchemaVersion int               `json:"schemaVersion"`
+	Name          string            `json:"name"`
+	Protocol      string            `json:"protocol"`
+	ACPVersion    int               `json:"acpVersion,omitempty"`
+	Entrypoint    string            `json:"entrypoint,omitempty"`
+	Args          []string          `json:"args,omitempty"`
+	StaticEnv     map[string]string `json:"staticEnv,omitempty"`
+	EnvAlias      map[string]string `json:"envAlias,omitempty"`
+	Capabilities  Capabilities      `json:"capabilities"`
+}
+
+// ApplyEnv returns baseEnv with the manifest's StaticEnv and EnvAlias applied
+// when the destination key is not already set or empty.
+func (m *Manifest) ApplyEnv(baseEnv []string) []string {
+	if m == nil || (len(m.StaticEnv) == 0 && len(m.EnvAlias) == 0) {
+		return baseEnv
+	}
+	values := make(map[string]string, len(baseEnv))
+	for _, entry := range baseEnv {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			values[k] = v
+		}
+	}
+	out := make([]string, len(baseEnv))
+	copy(out, baseEnv)
+	for k, v := range m.StaticEnv {
+		if values[k] == "" {
+			out = append(out, k+"="+v)
+			values[k] = v
+		}
+	}
+	for dst, src := range m.EnvAlias {
+		if values[dst] == "" && values[src] != "" {
+			out = append(out, dst+"="+values[src])
+			values[dst] = values[src]
+		}
+	}
+	return out
 }
 
 // Validate checks the manifest for supported values.
