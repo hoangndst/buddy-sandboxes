@@ -5,8 +5,9 @@ if [ ! -f /home/sandbox/.bashrc ] && [ -d /etc/skel ]; then
     cp -rn /etc/skel/. /home/sandbox/ 2>/dev/null || true
 fi
 
-if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x /opt/buddy/bin/buddy-runner ]; then
-    /opt/buddy/bin/buddy-runner bootstrap --harness codex
+RUNNER_BIN="${BUDDY_RUNNER_BIN:-/opt/buddy/bin/buddy-runner}"
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x "$RUNNER_BIN" ]; then
+    "$RUNNER_BIN" bootstrap --harness codex
 fi
 
 if [ -n "${BUDDY_CODEX_SKIP_EXEC:-}" ]; then
