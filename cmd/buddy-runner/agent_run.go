@@ -181,6 +181,10 @@ func executeDriverRun(
 	if manifest == nil || manifest.Protocol == contract.ProtocolNative {
 		drv, bin = driverSelector(taskSpec.HarnessID)
 	}
+	if drv == nil {
+		return 1, "", "", false, fmt.Errorf("no driver available for harness %q (missing %s)",
+			taskSpec.HarnessID, contract.DefaultManifestPath)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -204,6 +208,7 @@ func executeDriverRun(
 
 	cfg := drivers.RunConfig{
 		Binary:       bin,
+		Args:         copyManifestArgs(manifest),
 		WorkDir:      workDir,
 		Env:          env,
 		Model:        strings.TrimSpace(taskSpec.Model),
@@ -735,4 +740,11 @@ func syncConfiguredSkills() error {
 		}
 	}
 	return nil
+}
+
+func copyManifestArgs(m *contract.Manifest) []string {
+	if m == nil || len(m.Args) == 0 {
+		return nil
+	}
+	return append([]string(nil), m.Args...)
 }

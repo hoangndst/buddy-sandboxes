@@ -66,13 +66,15 @@ func TestSelectDriverForHarness(t *testing.T) {
 		"claude":      "/usr/local/bin/claude",
 		"claude-code": "/usr/local/bin/claude",
 		"codex":       "/usr/local/bin/codex",
-		"shell":       "/bin/sh",
 	}
 	for id, wantBin := range cases {
 		d, bin := selectDriverForHarness(id)
 		if d == nil || bin != wantBin {
 			t.Fatalf("harness %q: want binary %q, got (%v, %q)", id, wantBin, d, bin)
 		}
+	}
+	if d, bin := selectDriverForHarness("unknown"); d != nil || bin != "" {
+		t.Fatalf("expected (nil, \"\") for unknown harness, got (%v, %q)", d, bin)
 	}
 }
 
@@ -194,7 +196,7 @@ func (k *killErrDriver) Close() error {
 	return os.ErrProcessDone
 }
 
-func TestExecuteDriverRunShellCompletesCleanly(t *testing.T) {
+func TestExecuteDriverRunRejectsUnknownHarnessWithoutManifest(t *testing.T) {
 	dir := t.TempDir()
 	promptFile := filepath.Join(dir, "prompt.txt")
 	responseFile := filepath.Join(dir, "response.md")
@@ -203,8 +205,8 @@ func TestExecuteDriverRunShellCompletesCleanly(t *testing.T) {
 	}
 	spec := &agents.TaskSpec{HarnessID: "shell", PromptFile: promptFile}
 	code, _, _, _, err := executeDriverRun(spec, dir, responseFile, make(chan os.Signal, 1))
-	if err != nil || code != 0 {
-		t.Fatalf("expected shell executeDriverRun exit 0, got code=%d err=%v", code, err)
+	if err == nil || code == 0 {
+		t.Fatalf("expected error for shell without manifest, got code=%d err=%v", code, err)
 	}
 }
 

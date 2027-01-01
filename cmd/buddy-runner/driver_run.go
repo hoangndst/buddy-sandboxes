@@ -15,25 +15,19 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/acp"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/claude"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/codex"
-	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/shell"
 )
 
 // selectDriverFromManifest dispatches on manifest.Protocol so adding a new
-// ACP or PTY harness image requires zero Go edits in buddy-runner.
+// ACP harness image requires zero Go edits in buddy-runner.
 func selectDriverFromManifest(m *contract.Manifest, fallbackHarnessID string) (drivers.Driver, string) {
-	if m != nil && strings.TrimSpace(m.Entrypoint) != "" {
-		switch m.Protocol {
-		case contract.ProtocolACP:
-			return acp.New(nil), strings.TrimSpace(m.Entrypoint)
-		case contract.ProtocolPTY:
-			return shell.New(nil), strings.TrimSpace(m.Entrypoint)
-		}
+	if m != nil && strings.TrimSpace(m.Entrypoint) != "" && m.Protocol == contract.ProtocolACP {
+		return acp.New(nil), strings.TrimSpace(m.Entrypoint)
 	}
 	return selectDriverForHarness(fallbackHarnessID)
 }
 
-// selectDriverForHarness handles only native drivers (claude, codex) and the
-// default shell driver. ACP and PTY harnesses dispatch via /etc/buddy/harness.json.
+// selectDriverForHarness handles only native drivers (claude, codex).
+// ACP harnesses dispatch via /etc/buddy/harness.json.
 func selectDriverForHarness(harnessID string) (drivers.Driver, string) {
 	switch strings.ToLower(strings.TrimSpace(harnessID)) {
 	case "claude", "claude-code":
@@ -41,7 +35,7 @@ func selectDriverForHarness(harnessID string) (drivers.Driver, string) {
 	case "codex":
 		return codex.New(nil), "/usr/local/bin/codex"
 	default:
-		return shell.New(nil), "/bin/sh"
+		return nil, ""
 	}
 }
 
