@@ -60,8 +60,10 @@ if os.environ.get("HERMES_CFG_PROVIDER"):
     model["provider"] = os.environ["HERMES_CFG_PROVIDER"]
 if os.environ.get("HERMES_CFG_BASE_URL"):
     model["base_url"] = os.environ["HERMES_CFG_BASE_URL"]
-if os.environ.get("HERMES_CFG_API_KEY"):
-    model["api_key"] = os.environ["HERMES_CFG_API_KEY"]
+# Do not persist rotating per-execution API keys in config.yaml; Hermes 1.1.2
+# refuses session/load when model.api_key changes on disk. CUSTOM_API_KEY is
+# exported above for the current process environment.
+model.pop("api_key", None)
 if os.environ.get("HERMES_CFG_MODEL"):
     model["default"] = os.environ["HERMES_CFG_MODEL"]
 approvals = data.setdefault("approvals", {})
@@ -80,6 +82,14 @@ if isinstance(disabled, list) and "connections" not in disabled:
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
 '
+    # Stop any detached gateway daemon from a prior turn so it picks up the
+    # rotated per-execution provider API key and base URL from config.yaml.
+    pkill -TERM -f "hermes_cli\.main.*gateway run" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "hermes_cli\.main.*gateway run" >/dev/null 2>&1 || break
+        sleep 0.2
+    done
+    pkill -KILL -f "hermes_cli\.main.*gateway run" 2>/dev/null || true
 fi
 
 exec /usr/bin/tini -g -s -- /opt/hermes/venv/bin/hermes "$@"
