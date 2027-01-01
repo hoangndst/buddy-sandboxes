@@ -145,3 +145,37 @@ func TestACPToolResultWithoutErrorStaysCompleted(t *testing.T) {
 		t.Fatalf("unexpected is_error: %+v", ev.Data)
 	}
 }
+
+func TestACPStartUsesManifestArgsWithoutDuplicate(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{name: "empty defaults to acp", in: nil, want: []string{"acp"}},
+		{name: "manifest acp not duplicated", in: []string{"acp"}, want: []string{"acp"}},
+		{name: "custom args pass through", in: []string{"serve", "--acp"}, want: []string{"serve", "--acp"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotArgs []string
+			starter := func(_ context.Context, _ string, args []string, _ string, _ []string) (drivers.Process, error) {
+				gotArgs = append([]string(nil), args...)
+				return nil, fmt.Errorf("stop after capture")
+			}
+			d := New(starter)
+			_ = d.Start(context.Background(), drivers.RunConfig{
+				Binary: "/usr/local/bin/buddy-harness",
+				Args:   tc.in,
+			})
+			if len(gotArgs) != len(tc.want) {
+				t.Fatalf("got args %v, want %v", gotArgs, tc.want)
+			}
+			for i := range tc.want {
+				if gotArgs[i] != tc.want[i] {
+					t.Fatalf("got args %v, want %v", gotArgs, tc.want)
+				}
+			}
+		})
+	}
+}

@@ -151,7 +151,10 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	if cfg.Binary == "" {
 		return fmt.Errorf("acp binary is required")
 	}
-	args := append([]string{"acp"}, cfg.Args...)
+	args := cfg.Args
+	if len(args) == 0 {
+		args = []string{"acp"}
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	proc, err := d.starter(runCtx, cfg.Binary, args, cfg.WorkDir, cfg.Env)
 	if err != nil {
