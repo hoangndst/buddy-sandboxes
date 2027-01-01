@@ -42,8 +42,6 @@ func selectDriverForHarness(harnessID string) (drivers.Driver, string) {
 		return acp.New(nil), "/usr/local/bin/opencode"
 	case "hermes":
 		return acp.New(nil), "/usr/local/bin/hermes"
-	case "antigravity", "agy":
-		return acp.New(nil), "/usr/local/bin/agy"
 	default:
 		return shell.New(nil), "/bin/sh"
 	}

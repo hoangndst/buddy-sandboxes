@@ -68,8 +68,6 @@ func TestSelectDriverForHarness(t *testing.T) {
 		"codex":       "/usr/local/bin/codex",
 		"opencode":    "/usr/local/bin/opencode",
 		"hermes":      "/usr/local/bin/hermes",
-		"antigravity": "/usr/local/bin/agy",
-		"agy":         "/usr/local/bin/agy",
 		"shell":       "/bin/sh",
 	}
 	for id, wantBin := range cases {

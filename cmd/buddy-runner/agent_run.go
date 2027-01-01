@@ -173,9 +173,12 @@ func executeDriverRun(
 	workDir, responseFile string,
 	sigCh <-chan os.Signal,
 ) (int, string, string, bool, error) {
-	manifest, _ := contract.LoadManifest(contract.DefaultManifestPath)
+	manifest, err := contract.LoadManifest(contract.DefaultManifestPath)
+	if err != nil {
+		return 1, "", "", false, fmt.Errorf("load harness manifest: %w", err)
+	}
 	drv, bin := selectDriverFromManifest(manifest, taskSpec.HarnessID)
-	if manifest == nil {
+	if manifest == nil || manifest.Protocol == contract.ProtocolNative {
 		drv, bin = driverSelector(taskSpec.HarnessID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
