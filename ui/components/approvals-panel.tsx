@@ -23,7 +23,8 @@ import {
   approvalTitle,
   canReissueApproval,
   grantList,
-  grantScopeLabel,
+  grantScopeLine,
+  grantTitle,
   isExpiredApproval,
   isPendingApproval,
   readApproval,
@@ -383,16 +384,16 @@ export function ApprovalsPanel({
     <ItemGroup className="gap-0" data-standing-grants="">
       {grants.map((grant, index) => {
         const when = formatRelativeTime(grant.createdAt);
-        const scope = grantScopeLabel(grant);
+        const scope = grantScopeLine(grant);
         return (
-          <div key={grant.id}>
+          <div key={grant.id} data-grant-row={grant.id}>
             {index > 0 ? <ItemSeparator className="my-0" /> : null}
             <Item size="sm" className="items-start rounded-none px-0">
               <ItemMedia>
-                <ConnectorIcon iconKey={grant.connectorSlug} size="sm" />
+                <ConnectorIcon iconKey={grant.connectorIconKey} iconUrl={grant.connectorIconUrl} size="sm" />
               </ItemMedia>
               <ItemContent className="min-w-0 gap-0.5">
-                <ItemTitle className="line-clamp-none w-full text-sm wrap-anywhere">{grant.toolName || "Tool"} on {grant.connectorSlug || "connector"}</ItemTitle>
+                <ItemTitle className="line-clamp-none w-full text-sm wrap-anywhere">{grantTitle(grant)}</ItemTitle>
                 <ItemDescription>{when ? `${scope}, ${when}` : scope}</ItemDescription>
               </ItemContent>
               {canRevoke ? (

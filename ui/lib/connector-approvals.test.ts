@@ -18,6 +18,8 @@ import {
   expiredApprovalsForThread,
   grantList,
   grantScopeLabel,
+  grantScopeLine,
+  grantTitle,
   matchApproval,
   readApproval,
   resolvedApprovals,
@@ -132,11 +134,30 @@ test("keeps chat and review lists on pending cards and reissues only expired his
 test("reads standing grants and drops revoked rows", () => {
   const grants = grantList({
     grants: [
-      { id: "grant_1", connector_slug: "gmail", tool_name: "send", scope_type: "connector_tool" },
+      {
+        id: "grant_1",
+        connector_slug: "gmail",
+        connector_display_name: "Gmail",
+        connector_icon_key: "google",
+        connector_icon_url: "https://example.com/gmail.svg",
+        tool_name: "send",
+        agent_name: "Buddy Hermes",
+        scope_type: "connector_tool",
+      },
       { id: "grant_2", connectorSlug: "gmail", toolName: "send", scopeType: "schedule", revokedAt: "2027-01-02T17:00:00Z" },
     ],
   });
   assert.deepEqual(grants.map((row) => row.id), ["grant_1"]);
+  assert.equal(grants[0]?.connectorDisplayName, "Gmail");
+  assert.equal(grants[0]?.connectorIconKey, "google");
+  assert.equal(grants[0]?.connectorIconUrl, "https://example.com/gmail.svg");
+  assert.equal(grants[0]?.agentName, "Buddy Hermes");
+  assert.equal(grantTitle(grants[0]!), "send on Gmail");
+  assert.equal(grantTitle({ id: "grant_5", toolName: "whoami", connectorSlug: "cloudflare" }), "whoami on cloudflare");
+  assert.equal(grantScopeLine(grants[0]!), "All agents");
+  assert.equal(grantScopeLine({ id: "grant_3", scopeType: "schedule", agentName: "Buddy Hermes" }), "Schedule");
+  assert.equal(grantScopeLine({ id: "grant_4", scopeType: "agent_tool", agentName: "Buddy Hermes" }), "Buddy Hermes");
+  assert.equal(grantScopeLine({ id: "grant_6", scopeType: "agent_tool" }), "This agent");
   assert.equal(grantScopeLabel(grants[0]!), "Connector tool");
   assert.equal(grantScopeLabel({ id: "grant_3", scopeType: "schedule" }), "Schedule");
   assert.equal(grantScopeLabel({ id: "grant_4", scopeType: "agent_tool" }), "Agent tool");

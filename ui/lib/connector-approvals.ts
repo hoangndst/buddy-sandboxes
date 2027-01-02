@@ -98,7 +98,11 @@ export type ConnectorGrant = {
   namespace?: string;
   connectorId?: string;
   connectorSlug?: string;
+  connectorDisplayName?: string;
+  connectorIconKey?: string;
+  connectorIconUrl?: string;
   toolName?: string;
+  agentName?: string;
   scopeType?: string;
   scopeId?: string;
   grantedBy?: string;
@@ -119,7 +123,11 @@ export function readGrant(value: unknown): ConnectorGrant | undefined {
     namespace: text(row.namespace),
     connectorId: text(row.connectorId) ?? text(row.connector_id),
     connectorSlug: text(row.connectorSlug) ?? text(row.connector_slug),
+    connectorDisplayName: text(row.connectorDisplayName) ?? text(row.connector_display_name),
+    connectorIconKey: text(row.connectorIconKey) ?? text(row.connector_icon_key),
+    connectorIconUrl: text(row.connectorIconUrl) ?? text(row.connector_icon_url),
     toolName: text(row.toolName) ?? text(row.tool_name),
+    agentName: text(row.agentName) ?? text(row.agent_name),
     scopeType: text(row.scopeType) ?? text(row.scope_type),
     scopeId: text(row.scopeId) ?? text(row.scope_id),
     grantedBy: text(row.grantedBy) ?? text(row.granted_by),
@@ -222,6 +230,19 @@ export function grantScopeLabel(grant: ConnectorGrant) {
   if (scope === "agent_tool") return "Agent tool";
   if (scope === "connector_tool") return "Connector tool";
   return grant.scopeType?.trim() || "Agent tool";
+}
+
+export function grantTitle(grant: ConnectorGrant) {
+  const tool = grant.toolName?.trim() || "Tool";
+  const connector = grant.connectorDisplayName?.trim() || grant.connectorSlug?.trim() || "connector";
+  return `${tool} on ${connector}`;
+}
+
+export function grantScopeLine(grant: ConnectorGrant) {
+  const scope = grant.scopeType?.trim().toLowerCase() ?? "";
+  if (scope === "connector_tool") return "All agents";
+  if (scope === "schedule") return "Schedule";
+  return grant.agentName?.trim() || "This agent";
 }
 
 export function approvalsForThread(approvals: ConnectorApproval[], threadId: string) {
