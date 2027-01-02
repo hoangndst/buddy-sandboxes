@@ -254,8 +254,9 @@ func TestRealMainFailureExitCode(t *testing.T) {
 }
 
 func TestRealMainRuntimeSpec(t *testing.T) {
+	t.Setenv(envFakeACP, modeOK)
 	spec := filepath.Join(t.TempDir(), "spec.json")
-	body := `{"env":{"` + envFakeACP + `":"` + modeOK + `"},"cwd":"` + t.TempDir() + `"}`
+	body := `{"schemaVersion":1,"workDir":"` + t.TempDir() + `","mcpServers":[]}`
 	if err := os.WriteFile(spec, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

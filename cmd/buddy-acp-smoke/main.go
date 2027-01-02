@@ -30,6 +30,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/contract"
 )
 
 const (
@@ -60,12 +62,6 @@ type config struct {
 	Env []string
 	// Cwd is the working directory sent in session/new and used by the child.
 	Cwd string
-}
-
-// runtimeSpec is the optional file passed with --runtime-spec.
-type runtimeSpec struct {
-	Env map[string]string `json:"env,omitempty"`
-	Cwd string            `json:"cwd,omitempty"`
 }
 
 // report is the JSON document printed on stdout.
@@ -104,15 +100,13 @@ func realMain(argv []string, stdout, stderr io.Writer) int {
 		Timeout: *timeout,
 	}
 	if *specPath != "" {
-		spec, err := loadRuntimeSpec(*specPath)
+		spec, err := contract.LoadRuntimeSpec(*specPath)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "runtime-spec: %v\n", err)
 			return 2
 		}
-		for k, v := range spec.Env {
-			cfg.Env = append(cfg.Env, k+"="+v)
-		}
-		cfg.Cwd = spec.Cwd
+		cfg.Env = append(cfg.Env, contract.EnvRuntimeSpec+"="+*specPath)
+		cfg.Cwd = spec.WorkDir
 	}
 
 	rep := run(context.Background(), cfg)
@@ -126,18 +120,6 @@ func realMain(argv []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func loadRuntimeSpec(path string) (runtimeSpec, error) {
-	var spec runtimeSpec
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return spec, err
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		return spec, fmt.Errorf("parse %s: %w", path, err)
-	}
-	return spec, nil
 }
 
 func randomToken() (string, error) {
