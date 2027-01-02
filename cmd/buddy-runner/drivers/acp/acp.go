@@ -93,11 +93,12 @@ type rpcResult struct {
 }
 
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
-// for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
+// for harnesses with native ACP support (opencode acp, hermes acp).
 type Driver struct {
 	starter            drivers.ProcessStarter
 	proc               drivers.Process
 	stdin              io.WriteCloser
+	skillsRoots        []string
 	events             chan drivers.Event
 	done               chan struct{}
 	doneOnce           sync.Once
@@ -145,6 +146,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("acp driver already started")
 	}
 	d.sessionID = cfg.SessionID
+	d.skillsRoots = resolveSkillsRoots(cfg.SkillsRoots)
 	d.started = true
 	d.mu.Unlock()
 
@@ -696,7 +698,7 @@ func (d *Driver) handleLine(line []byte) {
 			d.permOptions[reqID] = opts
 			d.mu.Unlock()
 		}
-		if isReadOnlySkillsPermission(params) {
+		if isReadOnlySkillsPermission(params, d.skillsRoots) {
 			d.mu.Lock()
 			d.rawIDs[reqID] = normalizeRPCID(msg["id"])
 			d.mu.Unlock()
@@ -714,20 +716,37 @@ func (d *Driver) handleLine(line []byte) {
 	}
 }
 
-var readOnlySkillsRoots = []string{
-	"/run/buddy/skills",
-	"/home/sandbox/.agents/skills",
-	"/home/sandbox/.claude/skills",
-	"/home/sandbox/.hermes/skills",
+func resolveSkillsRoots(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{"/run/buddy/skills"}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		if clean == "/" || clean == "." {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
 }
 
-func isUnderReadOnlySkills(raw string) bool {
+func isUnderReadOnlySkills(raw string, roots []string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return false
 	}
 	clean := filepath.Clean(trimmed)
-	for _, root := range readOnlySkillsRoots {
+	for _, root := range roots {
 		if clean == root || strings.HasPrefix(clean, root+"/") {
 			return true
 		}
@@ -735,7 +754,7 @@ func isUnderReadOnlySkills(raw string) bool {
 	return false
 }
 
-func isReadOnlySkillsPermission(params map[string]any) bool {
+func isReadOnlySkillsPermission(params map[string]any, roots []string) bool {
 	tc, ok := params["toolCall"].(map[string]any)
 	if !ok {
 		return false
@@ -750,7 +769,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 	checked := false
 	for _, k := range []string{"filepath", "filePath", "path", "parentDir"} {
 		if p, ok := rawInput[k].(string); ok && strings.TrimSpace(p) != "" {
-			if !isUnderReadOnlySkills(p) {
+			if !isUnderReadOnlySkills(p, roots) {
 				return false
 			}
 			checked = true
@@ -763,7 +782,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 				continue
 			}
 			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
-				if !isUnderReadOnlySkills(p) {
+				if !isUnderReadOnlySkills(p, roots) {
 					return false
 				}
 				checked = true

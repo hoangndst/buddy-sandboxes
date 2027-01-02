@@ -75,6 +75,7 @@ type RunConfig struct {
 	SessionID    string
 	Model        string
 	SystemPrompt string
+	SkillsRoots  []string
 }
 
 // InputResponse carries a user decision or elicitation answer back to the driver.

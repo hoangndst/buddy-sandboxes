@@ -206,6 +206,11 @@ func executeDriverRun(
 		}
 	}
 
+	skillsRoots := []string{"/run/buddy/skills"}
+	if dir := configuredSkillsDir(manifest); dir != "" {
+		skillsRoots = append(skillsRoots, dir)
+	}
+
 	cfg := drivers.RunConfig{
 		Binary:       bin,
 		Args:         copyManifestArgs(manifest),
@@ -214,6 +219,7 @@ func executeDriverRun(
 		Model:        strings.TrimSpace(taskSpec.Model),
 		SessionID:    strings.TrimSpace(taskSpec.HarnessSessionID),
 		SystemPrompt: sysPrompt,
+		SkillsRoots:  skillsRoots,
 	}
 	if err := drv.Start(ctx, cfg); err != nil {
 		return 1, "", "", false, err
@@ -730,14 +736,21 @@ func writeResultFile(path string, resultSpec agents.ResultSpec) {
 	}
 }
 
-func syncConfiguredSkills() error {
-	target := os.Getenv("BUDDY_SKILLS_TARGET_DIR")
-	if m, err := contract.LoadManifest(contract.DefaultManifestPath); err == nil && m != nil {
-		if dir := strings.TrimSpace(m.Capabilities.SkillsDir); dir != "" {
-			target = dir
+func configuredSkillsDir(manifest *contract.Manifest) string {
+	if manifest != nil {
+		if dir := strings.TrimSpace(manifest.Capabilities.SkillsDir); dir != "" {
+			return dir
 		}
 	}
-	if target != "" {
+	return strings.TrimSpace(os.Getenv("BUDDY_SKILLS_TARGET_DIR"))
+}
+
+func syncConfiguredSkills() error {
+	var manifest *contract.Manifest
+	if m, err := contract.LoadManifest(contract.DefaultManifestPath); err == nil {
+		manifest = m
+	}
+	if target := configuredSkillsDir(manifest); target != "" {
 		if !hasStagedSkillDirs("/run/buddy/skills") {
 			return nil
 		}
