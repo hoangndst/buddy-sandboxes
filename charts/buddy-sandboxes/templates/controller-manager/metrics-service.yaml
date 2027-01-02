@@ -1,0 +1,21 @@
+{{- if and .Values.controllerManager.enabled .Values.controllerManager.metrics.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    control-plane: controller-manager
+    app.kubernetes.io/name: buddy-sandboxes
+spec:
+  ports:
+    - name: https
+      port: {{ .Values.controllerManager.metrics.port }}
+      protocol: TCP
+      targetPort: {{ .Values.controllerManager.metrics.port }}
+  selector:
+    control-plane: controller-manager
+    app.kubernetes.io/name: buddy-sandboxes
+    app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}

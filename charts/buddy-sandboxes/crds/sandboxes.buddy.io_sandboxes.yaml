@@ -1,0 +1,950 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: sandboxes.sandboxes.buddy.io
+spec:
+  group: sandboxes.buddy.io
+  names:
+    kind: Sandbox
+    listKind: SandboxList
+    plural: sandboxes
+    singular: sandbox
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - description: The current phase of the sandbox
+      jsonPath: .status.phase
+      name: Phase
+      type: string
+    - description: The backing Pod name
+      jsonPath: .status.podName
+      name: Pod
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Sandbox is the Schema for the sandboxes API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SandboxSpec defines the desired state of Sandbox.
+            properties:
+              args:
+                description: Args is the arguments array for the entrypoint.
+                items:
+                  type: string
+                type: array
+              command:
+                description: Command is the entrypoint array.
+                items:
+                  type: string
+                type: array
+              env:
+                description: Env is the list of environment variables to set in the
+                  sandbox container.
+                items:
+                  description: EnvVar represents an environment variable present in
+                    a Container.
+                  properties:
+                    name:
+                      description: Name of the environment variable. Must be a C_IDENTIFIER.
+                      type: string
+                    value:
+                      description: |-
+                        Variable references $(VAR_NAME) are expanded
+                        using the previously defined environment variables in the container and
+                        any service environment variables. If a variable cannot be resolved,
+                        the reference in the input string will be unchanged. Double $$ are reduced
+                        to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                        "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                        Escaped references will never be expanded, regardless of whether the variable
+                        exists or not.
+                        Defaults to "".
+                      type: string
+                    valueFrom:
+                      description: Source for the environment variable's value. Cannot
+                        be used if value is not empty.
+                      properties:
+                        configMapKeyRef:
+                          description: Selects a key of a ConfigMap.
+                          properties:
+                            key:
+                              description: The key to select.
+                              type: string
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            optional:
+                              description: Specify whether the ConfigMap or its key
+                                must be defined
+                              type: boolean
+                          required:
+                          - key
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        fieldRef:
+                          description: |-
+                            Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                            spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                          properties:
+                            apiVersion:
+                              description: Version of the schema the FieldPath is
+                                written in terms of, defaults to "v1".
+                              type: string
+                            fieldPath:
+                              description: Path of the field to select in the specified
+                                API version.
+                              type: string
+                          required:
+                          - fieldPath
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        resourceFieldRef:
+                          description: |-
+                            Selects a resource of the container: only resources limits and requests
+                            (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                          properties:
+                            containerName:
+                              description: 'Container name: required for volumes,
+                                optional for env vars'
+                              type: string
+                            divisor:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: Specifies the output format of the exposed
+                                resources, defaults to "1"
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            resource:
+                              description: 'Required: resource to select'
+                              type: string
+                          required:
+                          - resource
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        secretKeyRef:
+                          description: Selects a key of a secret in the pod's namespace
+                          properties:
+                            key:
+                              description: The key of the secret to select from.  Must
+                                be a valid secret key.
+                              type: string
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            optional:
+                              description: Specify whether the Secret or its key must
+                                be defined
+                              type: boolean
+                          required:
+                          - key
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-validations:
+                - message: env contains a name reserved by the sandbox controller
+                  rule: self.all(e, !(e.name in ['BUDDY_SANDBOX_NAME', 'BUDDY_POD_NAME',
+                    'BUDDY_POD_NAMESPACE', 'BUDDY_POD_UID', 'BUDDY_CPU_REQUEST_MILLICORES',
+                    'BUDDY_CPU_LIMIT_MILLICORES', 'BUDDY_MEMORY_REQUEST_BYTES', 'BUDDY_MEMORY_LIMIT_BYTES',
+                    'BUDDY_INITIAL_MAX_DURATION_SECONDS', 'HTTP_PROXY', 'HTTPS_PROXY',
+                    'http_proxy', 'https_proxy', 'NO_PROXY', 'no_proxy']) && !e.name.startsWith('BUDDY_MCP_'))
+              envFrom:
+                description: EnvFrom is the list of sources to populate environment
+                  variables in the container.
+                items:
+                  description: EnvFromSource represents the source of a set of ConfigMaps
+                  properties:
+                    configMapRef:
+                      description: The ConfigMap to select from
+                      properties:
+                        name:
+                          default: ""
+                          description: |-
+                            Name of the referent.
+                            This field is effectively required, but due to backwards compatibility is
+                            allowed to be empty. Instances of this type with an empty value here are
+                            almost certainly wrong.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                        optional:
+                          description: Specify whether the ConfigMap must be defined
+                          type: boolean
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    prefix:
+                      description: An optional identifier to prepend to each key in
+                        the ConfigMap. Must be a C_IDENTIFIER.
+                      type: string
+                    secretRef:
+                      description: The Secret to select from
+                      properties:
+                        name:
+                          default: ""
+                          description: |-
+                            Name of the referent.
+                            This field is effectively required, but due to backwards compatibility is
+                            allowed to be empty. Instances of this type with an empty value here are
+                            almost certainly wrong.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                        optional:
+                          description: Specify whether the Secret must be defined
+                          type: boolean
+                      type: object
+                      x-kubernetes-map-type: atomic
+                  type: object
+                type: array
+              idleSuspendSeconds:
+                description: |-
+                  IdleSuspendSeconds requests automatic suspension after the sandbox has been idle
+                  with no active executions or terminal sessions for this many seconds.
+                  Setting 0 disables automatic idle suspension.
+                format: int32
+                maximum: 86400
+                minimum: 0
+                type: integer
+              image:
+                description: Image is the container image to run in the sandbox.
+                minLength: 1
+                type: string
+              maxDurationSeconds:
+                description: |-
+                  MaxDurationSeconds defines the execution deadline in seconds.
+                  Maps to pod.spec.activeDeadlineSeconds.
+                format: int64
+                maximum: 2147483647
+                minimum: 1
+                type: integer
+              mcpServers:
+                description: MCPServers defines optional MCP sidecar containers.
+                items:
+                  description: MCPServerSpec configures an MCP sidecar container.
+                  properties:
+                    args:
+                      description: Args provides arguments to the entrypoint.
+                      items:
+                        type: string
+                      type: array
+                    command:
+                      description: Command overrides the container entrypoint.
+                      items:
+                        type: string
+                      type: array
+                    env:
+                      description: Env specifies environment variables passed to the
+                        container.
+                      items:
+                        description: EnvVar represents an environment variable present
+                          in a Container.
+                        properties:
+                          name:
+                            description: Name of the environment variable. Must be
+                              a C_IDENTIFIER.
+                            type: string
+                          value:
+                            description: |-
+                              Variable references $(VAR_NAME) are expanded
+                              using the previously defined environment variables in the container and
+                              any service environment variables. If a variable cannot be resolved,
+                              the reference in the input string will be unchanged. Double $$ are reduced
+                              to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                              "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                              Escaped references will never be expanded, regardless of whether the variable
+                              exists or not.
+                              Defaults to "".
+                            type: string
+                          valueFrom:
+                            description: Source for the environment variable's value.
+                              Cannot be used if value is not empty.
+                            properties:
+                              configMapKeyRef:
+                                description: Selects a key of a ConfigMap.
+                                properties:
+                                  key:
+                                    description: The key to select.
+                                    type: string
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty. Instances of this type with an empty value here are
+                                      almost certainly wrong.
+                                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                    type: string
+                                  optional:
+                                    description: Specify whether the ConfigMap or
+                                      its key must be defined
+                                    type: boolean
+                                required:
+                                - key
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              fieldRef:
+                                description: |-
+                                  Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                                  spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                                properties:
+                                  apiVersion:
+                                    description: Version of the schema the FieldPath
+                                      is written in terms of, defaults to "v1".
+                                    type: string
+                                  fieldPath:
+                                    description: Path of the field to select in the
+                                      specified API version.
+                                    type: string
+                                required:
+                                - fieldPath
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              resourceFieldRef:
+                                description: |-
+                                  Selects a resource of the container: only resources limits and requests
+                                  (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                                properties:
+                                  containerName:
+                                    description: 'Container name: required for volumes,
+                                      optional for env vars'
+                                    type: string
+                                  divisor:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: Specifies the output format of the
+                                      exposed resources, defaults to "1"
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  resource:
+                                    description: 'Required: resource to select'
+                                    type: string
+                                required:
+                                - resource
+                                type: object
+                                x-kubernetes-map-type: atomic
+                              secretKeyRef:
+                                description: Selects a key of a secret in the pod's
+                                  namespace
+                                properties:
+                                  key:
+                                    description: The key of the secret to select from.  Must
+                                      be a valid secret key.
+                                    type: string
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty. Instances of this type with an empty value here are
+                                      almost certainly wrong.
+                                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                    type: string
+                                  optional:
+                                    description: Specify whether the Secret or its
+                                      key must be defined
+                                    type: boolean
+                                required:
+                                - key
+                                type: object
+                                x-kubernetes-map-type: atomic
+                            type: object
+                        required:
+                        - name
+                        type: object
+                      type: array
+                    image:
+                      description: Image is the container image to run.
+                      minLength: 1
+                      type: string
+                    mountWorkspace:
+                      default: false
+                      description: MountWorkspace mounts the workspace volume at /workspace.
+                      type: boolean
+                    mountWorkspaceReadOnly:
+                      default: false
+                      description: MountWorkspaceReadOnly mounts the workspace read-only.
+                      type: boolean
+                    name:
+                      description: Name is the sidecar container name. Max 55 characters.
+                      maxLength: 55
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    port:
+                      description: |-
+                        Port is the TCP port where the sidecar listens for HTTP/SSE connections.
+                        Must bind to 0.0.0.0 or the Pod IP for kubelet startup probes.
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    resources:
+                      description: Resources defines compute resource requests and
+                        limits.
+                      properties:
+                        claims:
+                          description: |-
+                            Claims lists the names of resources, defined in spec.resourceClaims,
+                            that are used by this container.
+
+                            This is an alpha field and requires enabling the
+                            DynamicResourceAllocation feature gate.
+
+                            This field is immutable. It can only be set for containers.
+                          items:
+                            description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                            properties:
+                              name:
+                                description: |-
+                                  Name must match the name of one entry in pod.spec.resourceClaims of
+                                  the Pod where this field is used. It makes that resource available
+                                  inside a container.
+                                type: string
+                              request:
+                                description: |-
+                                  Request is the name chosen for a request in the referenced claim.
+                                  If empty, everything from the claim is made available, otherwise
+                                  only the result of this request.
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                        limits:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: |-
+                            Limits describes the maximum amount of compute resources allowed.
+                            More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                          type: object
+                        requests:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: |-
+                            Requests describes the minimum amount of compute resources required.
+                            If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                            otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                            More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                          type: object
+                      type: object
+                  required:
+                  - image
+                  - name
+                  - port
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: mcpServers names must be unique
+                  rule: self.all(s, self.filter(o, o.name == s.name).size() == 1)
+                - message: mcpServers ports must be unique
+                  rule: self.all(s, self.filter(o, o.port == s.port).size() == 1)
+                - message: mcpServers name collides with reserved container names
+                  rule: self.all(s, !(s.name in ['agent', 'git-init']))
+              network:
+                default:
+                  allowDNS: true
+                  allowInternetWeb: true
+                  blockClusterInternal: true
+                  blockMetadataService: true
+                description: Network configures egress filtering rules for the sandbox.
+                properties:
+                  allowAPIBroker:
+                    description: AllowAPIBroker permits access to the in-cluster provider
+                      credential broker.
+                    type: boolean
+                  allowDNS:
+                    default: true
+                    description: |-
+                      AllowDNS permits outbound DNS traffic to CoreDNS.
+                      Defaults to true.
+                    type: boolean
+                  allowInternetWeb:
+                    default: true
+                    description: |-
+                      AllowInternetWeb permits outbound HTTP and HTTPS traffic to ports 80 and 443.
+                      Defaults to true to allow git and package downloads.
+                    type: boolean
+                  allowedDomains:
+                    description: |-
+                      AllowedDomains specifies declarative FQDNs and wildcard domains permitted for egress.
+                      When populated, direct open internet access is blocked and traffic is routed strictly
+                      through the buddy-egress-gateway.
+                    items:
+                      pattern: ^(\*\.)?([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                  blockClusterInternal:
+                    default: true
+                    description: |-
+                      BlockClusterInternal blocks egress to private RFC1918 subnets and cluster internal ranges.
+                      Defaults to true.
+                    type: boolean
+                  blockMetadataService:
+                    default: true
+                    description: |-
+                      BlockMetadataService blocks egress to cloud instance metadata at 169.254.169.254/32.
+                      Defaults to true.
+                    type: boolean
+                type: object
+              networkProfileRef:
+                description: |-
+                  NetworkProfileRef references an independent NetworkProfile custom resource.
+                  If set, takes precedence over inline Network.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              resources:
+                description: Resources describes compute resource requirements for
+                  the sandbox container.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This is an alpha field and requires enabling the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+              runtimeClassName:
+                description: RuntimeClassName specifies the container runtime class
+                  (e.g. gvisor, kata, runc).
+                type: string
+              shareProcessNamespace:
+                default: false
+                description: |-
+                  ShareProcessNamespace enables a shared process namespace within the Pod.
+                  Defaults to false to preserve image PID 1 behavior. Immutable after creation.
+                type: boolean
+              suspend:
+                default: false
+                description: Suspend requests cold suspension of a writable PVC-backed
+                  workspace.
+                type: boolean
+              suspensionStrategy:
+                allOf:
+                - enum:
+                  - Stop
+                  - Snapshot
+                - enum:
+                  - Stop
+                  - Snapshot
+                default: Stop
+                description: |-
+                  SuspensionStrategy defines how compute suspension is performed.
+                  Defaults to Stop (terminates the Pod and preserves PVC storage).
+                type: string
+              testOracle:
+                description: |-
+                  TestOracle lists workspace-relative file paths, directories, or glob patterns
+                  snapshotted read-only into /workspace/.buddy/pristine-tests before agent startup.
+                items:
+                  type: string
+                maxItems: 64
+                type: array
+              workingDir:
+                default: /workspace
+                description: WorkingDir is the container working directory. Defaults
+                  to /workspace.
+                type: string
+              workspace:
+                description: Workspace configures storage for the sandbox working
+                  tree.
+                properties:
+                  ephemeral:
+                    default: true
+                    description: |-
+                      Ephemeral indicates whether the workspace is backed by an emptyDir volume.
+                      Defaults to true for fast provisioning.
+                    type: boolean
+                  git:
+                    description: Git specifies repository seeding configuration cloned
+                      into the workspace via an init container.
+                    properties:
+                      depth:
+                        description: Depth is the shallow clone depth (e.g. 1). Omit
+                          or 0 for full clone.
+                        format: int32
+                        type: integer
+                      revision:
+                        description: Revision is the branch, tag, or commit hash to
+                          check out (defaults to HEAD).
+                        type: string
+                      secretRef:
+                        description: SecretRef references a same-namespace, repository-bound
+                          HTTPS credential Secret with host, path, username, and token
+                          data keys.
+                        properties:
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      subpath:
+                        description: Subpath is the destination subfolder relative
+                          to mountPath.
+                        type: string
+                      url:
+                        description: URL is the HTTP(S) or SSH git repository URL.
+                        maxLength: 2048
+                        type: string
+                    required:
+                    - url
+                    type: object
+                    x-kubernetes-validations:
+                    - message: credentialed Git repositories require a canonical HTTPS
+                        URL without userinfo, query, fragment, encoded path, or port
+                      rule: '!has(self.secretRef) || (self.url.matches(''^https://[a-z0-9.-]+/[^?#%]+$'')
+                        && !self.url.endsWith(''/''))'
+                    - message: credentialed Git repositories must use a DNS hostname,
+                        not an IP address
+                      rule: '!has(self.secretRef) || !self.url.matches(''^https://[0-9.]+/.*$'')'
+                    - message: Git repository URLs must not contain HTTP(S) userinfo
+                      rule: '!self.url.matches(''(?i)^https?://[^/]*@.*$'')'
+                  mountPath:
+                    default: /workspace
+                    description: |-
+                      MountPath is the path where the workspace directory is mounted inside the container.
+                      Defaults to /workspace.
+                    type: string
+                  persistentVolumeClaim:
+                    description: PersistentVolumeClaim specifies an existing PVC to
+                      mount into the workspace.
+                    properties:
+                      claimName:
+                        description: ClaimName is the name of the PersistentVolumeClaim
+                          in the same namespace.
+                        type: string
+                      readOnly:
+                        description: ReadOnly specifies whether to mount the volume
+                          as read-only.
+                        type: boolean
+                    required:
+                    - claimName
+                    type: object
+                  reclaimPolicy:
+                    allOf:
+                    - enum:
+                      - Retain
+                      - Delete
+                    - enum:
+                      - Retain
+                      - Delete
+                    default: Retain
+                    description: |-
+                      ReclaimPolicy defines whether dynamically created persistent storage is preserved (Retain)
+                      or removed via cascading deletion (Delete) when the Sandbox custom resource is deleted.
+                      Defaults to Retain to prevent accidental data loss.
+                    type: string
+                  size:
+                    description: Size is the requested volume size when using persistent
+                      storage (e.g. 10Gi).
+                    pattern: ^[0-9]+(\.[0-9]+)?(E|P|T|G|M|k|Ei|Pi|Ti|Gi|Mi|Ki)?$
+                    type: string
+                  storageClassName:
+                    description: StorageClassName specifies the storage class to use
+                      when persistent storage is requested.
+                    type: string
+                type: object
+              workspaceRef:
+                description: |-
+                  WorkspaceRef references an independent Workspace custom resource.
+                  If set, takes precedence over inline Workspace.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+            required:
+            - image
+            type: object
+            x-kubernetes-validations:
+            - message: shareProcessNamespace is immutable after Sandbox creation
+              rule: (!has(oldSelf.shareProcessNamespace) || oldSelf.shareProcessNamespace
+                == false) == (!has(self.shareProcessNamespace) || self.shareProcessNamespace
+                == false)
+            - message: maxDurationSeconds may only be set or reduced, not removed
+                or increased
+              rule: '!has(oldSelf.maxDurationSeconds) || (has(self.maxDurationSeconds)
+                && self.maxDurationSeconds <= oldSelf.maxDurationSeconds)'
+            - message: mcpServers is immutable after creation
+              rule: (!has(oldSelf.mcpServers) && !has(self.mcpServers)) || (has(oldSelf.mcpServers)
+                && has(self.mcpServers) && oldSelf.mcpServers == self.mcpServers)
+            - message: network is immutable after creation
+              rule: (!has(oldSelf.network) && !has(self.network)) || (has(oldSelf.network)
+                && has(self.network) && oldSelf.network == self.network)
+            - message: workspace is immutable after creation
+              rule: (!has(oldSelf.workspace) && !has(self.workspace)) || (has(self.workspaceRef)
+                && (!has(self.workspace) || (!has(self.workspace.size) && !has(self.workspace.persistentVolumeClaim)
+                && !has(self.workspace.git)))) || (has(oldSelf.workspace) && has(self.workspace)
+                && oldSelf.workspace == self.workspace)
+            - message: workspaceRef is immutable after Sandbox creation
+              rule: (!has(oldSelf.workspaceRef) && !has(self.workspaceRef)) || (has(oldSelf.workspaceRef)
+                && has(self.workspaceRef) && oldSelf.workspaceRef == self.workspaceRef)
+            - message: networkProfileRef is immutable after Sandbox creation
+              rule: (!has(oldSelf.networkProfileRef) && !has(self.networkProfileRef))
+                || (has(oldSelf.networkProfileRef) && has(self.networkProfileRef)
+                && oldSelf.networkProfileRef == self.networkProfileRef)
+            - message: cannot specify both workspaceRef and inline workspace storage/git
+                configuration
+              rule: '!(has(self.workspaceRef) && has(self.workspace) && (has(self.workspace.size)
+                || has(self.workspace.persistentVolumeClaim) || has(self.workspace.git)))'
+            - message: cannot specify both networkProfileRef and inline network allowedDomains
+              rule: '!(has(self.networkProfileRef) && has(self.network) && (has(self.network.allowedDomains)
+                && size(self.network.allowedDomains) > 0))'
+            - message: suspension requires a writable PVC-backed workspace or workspaceRef
+              rule: '!has(self.suspend) || !self.suspend || has(self.workspaceRef)
+                || (has(self.workspace) && ((has(self.workspace.persistentVolumeClaim)
+                && (!has(self.workspace.persistentVolumeClaim.readOnly) || !self.workspace.persistentVolumeClaim.readOnly))
+                || (has(self.workspace.ephemeral) && !self.workspace.ephemeral &&
+                has(self.workspace.size) && size(self.workspace.size) > 0)))'
+            - message: allowedDomains cannot be configured when allowInternetWeb is
+                false
+              rule: '!has(self.network) || (has(self.network.allowInternetWeb) &&
+                !self.network.allowInternetWeb ? !has(self.network.allowedDomains)
+                || size(self.network.allowedDomains) == 0 : true)'
+          status:
+            description: SandboxStatus defines the observed state of Sandbox.
+            properties:
+              completionTime:
+                description: CompletionTime represents time when the sandbox completed
+                  execution.
+                format: date-time
+                type: string
+              conditions:
+                description: Conditions represent the latest observations of the sandbox
+                  state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              exitCode:
+                description: ExitCode is the exit status code of the primary container
+                  when finished.
+                format: int32
+                type: integer
+              firstPodStartTime:
+                description: FirstPodStartTime is the write-once start time used for
+                  the Sandbox execution deadline.
+                format: date-time
+                type: string
+              networkPolicyName:
+                description: NetworkPolicyName is the name of the synthesized NetworkPolicy.
+                type: string
+              phase:
+                description: Phase is the current execution phase of the sandbox.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                type: string
+              podName:
+                description: PodName is the name of the underlying Pod executing the
+                  sandbox.
+                type: string
+              podUID:
+                description: PodUID identifies the current execution Pod generation.
+                type: string
+              pvcName:
+                description: PVCName is the name of the PersistentVolumeClaim if persistent
+                  storage is used.
+                type: string
+              startTime:
+                description: StartTime represents time when the sandbox was acknowledged
+                  and started by the controller.
+                format: date-time
+                type: string
+              suspensionPhase:
+                default: None
+                description: SuspensionPhase reports the observed suspend/resume lifecycle.
+                enum:
+                - None
+                - Suspending
+                - Suspended
+                - Resuming
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

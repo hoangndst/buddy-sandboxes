@@ -1,0 +1,22 @@
+buddy-sandboxes has been installed into namespace {{ .Release.Namespace }}.
+
+1. Check control-plane pods:
+   kubectl get pods -n {{ .Release.Namespace }}
+
+2. Enable a tenant namespace for sandboxes (after creating it):
+   kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "buddy-sandboxes.apiName" . }} -- \
+     /buddy-api namespace enable --namespace <tenant-namespace>
+
+3. Access the API locally:
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "buddy-sandboxes.apiName" . }} {{ .Values.api.service.port }}:{{ .Values.api.service.port }}
+
+{{- if and .Values.api.enabled .Values.networkPolicies.enabled (empty .Values.api.networkPolicy.apiServerCIDRs) }}
+
+WARNING: networkPolicies.enabled is true but api.networkPolicy.apiServerCIDRs is empty.
+Configure api.networkPolicy.apiServerCIDRs with your cluster API server endpoint CIDRs
+so buddy-api can reach the Kubernetes API on port {{ .Values.api.networkPolicy.apiServerPort }}.
+{{- end }}
+
+Note: Helm does not automatically upgrade CRDs under crds/. When upgrading to a
+release that changes CRD schemas, apply the release's crds.yaml explicitly:
+   kubectl apply --server-side -f crds.yaml

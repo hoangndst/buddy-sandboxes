@@ -1,0 +1,107 @@
+{{- if .Values.api.enabled -}}
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-api
+---
+{{- end }}
+{{- if .Values.api.rbac.createSandboxAccessClusterRole }}
+# Fixed name expected by `buddy-api namespace enable` RoleBindings.
+# Set api.rbac.createSandboxAccessClusterRole=false for additional releases in the same cluster.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: buddy-api-sandbox-access
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["sandboxes"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["sandboxleases"]
+    verbs: ["create", "get", "list", "patch"]
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["sandboxpools"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete", "get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["delete", "get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/portforward"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    resourceNames: ["buddy-tenant-capacity"]
+    verbs: ["get"]
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-sandbox-idle-sweeper
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-sandbox-idle-sweeper
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "buddy-sandboxes.apiName" . }}-sandbox-idle-sweeper
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "buddy-sandboxes.apiName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-tokenreview
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-tokenreview
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "buddy-sandboxes.apiName" . }}-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "buddy-sandboxes.apiName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

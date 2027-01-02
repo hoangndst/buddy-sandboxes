@@ -1,0 +1,106 @@
+{{- if .Values.controllerManager.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    control-plane: controller-manager
+    app.kubernetes.io/name: buddy-sandboxes
+spec:
+  replicas: {{ .Values.controllerManager.replicas }}
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: buddy-sandboxes
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+      labels:
+        control-plane: controller-manager
+        app.kubernetes.io/name: buddy-sandboxes
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ include "buddy-sandboxes.controllerManagerName" . }}
+      terminationGracePeriodSeconds: 10
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ include "buddy-sandboxes.image" (dict "image" .Values.controllerManager.image "global" .Values.global "appVersion" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.controllerManager.image.pullPolicy }}
+          command:
+            - /manager
+          args:
+            - --health-probe-bind-address=:8081
+            {{- if .Values.controllerManager.leaderElect }}
+            - --leader-elect
+            {{- end }}
+            {{- if .Values.controllerManager.metrics.enabled }}
+            - --metrics-bind-address=:{{ .Values.controllerManager.metrics.port }}
+            {{- if not .Values.controllerManager.metrics.secure }}
+            - --metrics-secure=false
+            {{- end }}
+            {{- end }}
+          env:
+            - name: BUDDY_SYSTEM_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: BUDDY_EGRESS_GATEWAY_ADDR
+              value: {{ include "buddy-sandboxes.egressGatewayAddr" . | quote }}
+            - name: BUDDY_API_INTERNAL_URL
+              value: {{ include "buddy-sandboxes.apiInternalURL" . | quote }}
+            - name: EGRESS_GATEWAY_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buddy-sandboxes.egressHmacSecret" . }}
+                  key: {{ .Values.secrets.egressHmac.hmacSecretKey }}
+            - name: BUDDY_GIT_INIT_IMAGE
+              value: {{ .Values.controllerManager.gitInitImage | quote }}
+            - name: BUDDY_TOOLS_INIT_IMAGE
+              value: {{ default (include "buddy-sandboxes.image" (dict "image" .Values.controllerManager.image "global" .Values.global "appVersion" .Chart.AppVersion)) .Values.controllerManager.toolsInitImage | quote }}
+            {{- with .Values.controllerManager.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.controllerManager.resources | nindent 12 }}
+      {{- with .Values.controllerManager.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controllerManager.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controllerManager.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

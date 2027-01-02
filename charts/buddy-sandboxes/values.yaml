@@ -1,0 +1,184 @@
+global:
+  # Optional global registry prefix applied to component images.
+  imageRegistry: ""
+  imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+networkPolicies:
+  enabled: true
+
+serviceAccount:
+  create: true
+
+controllerManager:
+  enabled: true
+  replicas: 1
+  leaderElect: true
+  metrics:
+    enabled: true
+    port: 8443
+    secure: true
+  image:
+    repository: ghcr.io/hoangndst/buddy-sandboxes-controller
+    tag: ""
+    pullPolicy: IfNotPresent
+  gitInitImage: alpine/git:latest
+  # Defaults to controllerManager.image when empty.
+  toolsInitImage: ""
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+egressGateway:
+  enabled: true
+  replicas: 2
+  image:
+    repository: ghcr.io/hoangndst/buddy-sandboxes-controller
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+connectorGateway:
+  enabled: true
+  replicas: 2
+  rateLimitRps: 20
+  image:
+    repository: ghcr.io/hoangndst/buddy-connector-gateway
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+api:
+  enabled: true
+  replicas: 1
+  image:
+    repository: ghcr.io/hoangndst/buddy-api
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+    platformMCPPort: 8082
+  platformMCP:
+    enabled: true
+  wsAllowedOrigins: ""
+  goMemLimit: 384MiB
+  providerLimits:
+    maxRPM: 600
+    maxInFlight: 32
+    maxTokens: 10000000
+  requirePinnedDigests: true
+  pluginCacheSizeLimit: 256Mi
+  githubOAuth:
+    enabled: false
+    existingSecret: ""
+    clientIDKey: client-id
+    clientSecretKey: client-secret
+    apiCallbackURL: ""
+    uiCallbackURL: ""
+  tenantPolicy:
+    version: v1
+    template: '{"resourceQuota":{"pods":"20","requests.cpu":"8","requests.memory":"16Gi","limits.cpu":"16","limits.memory":"32Gi","persistentvolumeclaims":"5","requests.storage":"50Gi"},"defaultRequests":{"cpu":"100m","memory":"256Mi"},"defaultLimits":{"cpu":"2","memory":"2Gi"}}'
+  migrate:
+    enabled: true
+    backoffLimit: 3
+    ttlSecondsAfterFinished: 300
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 250m
+        memory: 256Mi
+  networkPolicy:
+    # Required when networkPolicies.enabled=true so buddy-api can reach the Kubernetes API server.
+    apiServerCIDRs: []
+    apiServerPort: 6443
+  rbac:
+    # Set false when installing a second release into a cluster that already has buddy-api-sandbox-access.
+    createSandboxAccessClusterRole: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+database:
+  # Always required: Secret containing the Postgres connection string key (url).
+  existingSecret: ""
+  existingSecretUrlKey: url
+  postgres:
+    enabled: false
+    image:
+      repository: postgres
+      tag: 16.6-alpine
+      pullPolicy: IfNotPresent
+    database: buddy
+    username: buddy
+    existingSecret: ""
+    existingSecretPasswordKey: password
+    storageSize: 5Gi
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+secrets:
+  egressHmac:
+    existingSecret: ""
+    hmacSecretKey: hmac-secret
+    previousSecretsKey: previous-hmac-secrets
+  encryptionKeys:
+    existingSecret: ""
+    keysJsonKey: keys.json
+    activeVersion: "1"
+
+prepull:
+  enabled: true
+  namespace: buddy-prepull
+  createNamespace: true
+  pauseImage: registry.k8s.io/pause:3.10

@@ -1,0 +1,90 @@
+{{- if .Values.egressGateway.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "buddy-sandboxes.egressGatewayName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-egress-gateway
+spec:
+  replicas: {{ .Values.egressGateway.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buddy-egress-gateway
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buddy-egress-gateway
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/part-of: buddy-sandboxes
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: {{ include "buddy-sandboxes.image" (dict "image" .Values.egressGateway.image "global" .Values.global "appVersion" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.egressGateway.image.pullPolicy }}
+          command:
+            - /buddy-egress-gateway
+          args:
+            - --addr=:{{ .Values.egressGateway.service.port }}
+          env:
+            - name: EGRESS_GATEWAY_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buddy-sandboxes.egressHmacSecret" . }}
+                  key: {{ .Values.secrets.egressHmac.hmacSecretKey }}
+            - name: EGRESS_GATEWAY_HMAC_PREVIOUS_SECRETS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buddy-sandboxes.egressHmacSecret" . }}
+                  key: {{ .Values.secrets.egressHmac.previousSecretsKey }}
+                  optional: true
+          ports:
+            - containerPort: {{ .Values.egressGateway.service.port }}
+              name: http-proxy
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          livenessProbe:
+            tcpSocket:
+              port: http-proxy
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: http-proxy
+            initialDelaySeconds: 1
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.egressGateway.resources | nindent 12 }}
+      {{- with .Values.egressGateway.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.egressGateway.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.egressGateway.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

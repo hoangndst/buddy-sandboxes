@@ -1,0 +1,97 @@
+{{- if .Values.controllerManager.enabled -}}
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    control-plane: controller-manager
+    app.kubernetes.io/name: buddy-sandboxes
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "get"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["networkprofiles", "sandboxes", "sandboxleases", "sandboxpools", "workspaces"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["networkprofiles/finalizers", "sandboxes/finalizers", "sandboxleases/finalizers", "sandboxpools/finalizers", "workspaces/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["sandboxes.buddy.io"]
+    resources: ["networkprofiles/status", "sandboxes/status", "sandboxleases/status", "sandboxpools/status", "workspaces/status"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "buddy-sandboxes.controllerManagerName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

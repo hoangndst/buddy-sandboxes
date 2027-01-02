@@ -1,0 +1,11 @@
+{{- if and .Values.connectorGateway.enabled .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "buddy-sandboxes.connectorGatewayName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-connector-gateway
+automountServiceAccountToken: false
+{{- end }}

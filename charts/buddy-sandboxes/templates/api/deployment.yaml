@@ -1,0 +1,182 @@
+{{- if .Values.api.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: buddy-api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buddy-api
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buddy-api
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/part-of: buddy-sandboxes
+    spec:
+      serviceAccountName: {{ include "buddy-sandboxes.apiName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buddy-api
+          image: {{ include "buddy-sandboxes.image" (dict "image" .Values.api.image "global" .Values.global "appVersion" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.service.port }}
+              protocol: TCP
+            {{- if .Values.api.platformMCP.enabled }}
+            - name: platform-mcp
+              containerPort: {{ .Values.api.service.platformMCPPort }}
+              protocol: TCP
+            {{- end }}
+          env:
+            - name: BUDDY_SYSTEM_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: BUDDY_API_SERVICE_ACCOUNT
+              value: {{ include "buddy-sandboxes.apiName" . | quote }}
+            - name: BUDDY_EGRESS_GATEWAY_ADDR
+              value: {{ include "buddy-sandboxes.egressGatewayAddr" . | quote }}
+            - name: BUDDY_API_INTERNAL_URL
+              value: {{ include "buddy-sandboxes.apiInternalURL" . | quote }}
+            - name: CONNECTOR_GATEWAY_URL
+              value: {{ include "buddy-sandboxes.connectorGatewayURL" . | quote }}
+            {{- if .Values.api.platformMCP.enabled }}
+            - name: PLATFORM_MCP_ADDR
+              value: {{ printf ":%v" .Values.api.service.platformMCPPort | quote }}
+            - name: PLATFORM_MCP_URL
+              value: {{ include "buddy-sandboxes.platformMCPURL" . | quote }}
+            {{- end }}
+            - name: BUDDY_IMAGE_PREPULL_ENABLED
+              value: {{ .Values.prepull.enabled | quote }}
+            - name: BUDDY_PREPULL_NAMESPACE
+              value: {{ .Values.prepull.namespace | quote }}
+            - name: BUDDY_PREPULL_PAUSE_IMAGE
+              value: {{ .Values.prepull.pauseImage | quote }}
+            - name: BUDDY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buddy-sandboxes.databaseSecret" . }}
+                  key: {{ .Values.database.existingSecretUrlKey }}
+            - name: BUDDY_CREDENTIAL_ENCRYPTION_KEYS_FILE
+              value: /var/run/buddy/encryption/keys.json
+            - name: BUDDY_CREDENTIAL_ENCRYPTION_ACTIVE_VERSION
+              value: {{ .Values.secrets.encryptionKeys.activeVersion | quote }}
+            - name: GOMEMLIMIT
+              value: {{ .Values.api.goMemLimit | quote }}
+            - name: EGRESS_GATEWAY_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "buddy-sandboxes.egressHmacSecret" . }}
+                  key: {{ .Values.secrets.egressHmac.hmacSecretKey }}
+            - name: BUDDY_PROVIDER_MAX_RPM
+              value: {{ .Values.api.providerLimits.maxRPM | quote }}
+            - name: BUDDY_PROVIDER_MAX_IN_FLIGHT
+              value: {{ .Values.api.providerLimits.maxInFlight | quote }}
+            - name: BUDDY_PROVIDER_MAX_TOKENS
+              value: {{ .Values.api.providerLimits.maxTokens | quote }}
+            {{- if .Values.api.wsAllowedOrigins }}
+            - name: BUDDY_WS_ALLOWED_ORIGINS
+              value: {{ .Values.api.wsAllowedOrigins | quote }}
+            {{- end }}
+            - name: BUDDY_GITHUB_SIGNIN_ENABLED
+              value: {{ .Values.api.githubOAuth.enabled | quote }}
+            {{- if .Values.api.githubOAuth.enabled }}
+            - name: BUDDY_GITHUB_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "api.githubOAuth.existingSecret is required when api.githubOAuth.enabled is true" .Values.api.githubOAuth.existingSecret }}
+                  key: {{ .Values.api.githubOAuth.clientIDKey }}
+            - name: BUDDY_GITHUB_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.githubOAuth.existingSecret }}
+                  key: {{ .Values.api.githubOAuth.clientSecretKey }}
+            - name: BUDDY_GITHUB_API_CALLBACK_URL
+              value: {{ .Values.api.githubOAuth.apiCallbackURL | quote }}
+            - name: BUDDY_GITHUB_UI_CALLBACK_URL
+              value: {{ .Values.api.githubOAuth.uiCallbackURL | quote }}
+            {{- end }}
+            - name: BUDDY_TENANT_POLICY_VERSION
+              value: {{ .Values.api.tenantPolicy.version | quote }}
+            - name: BUDDY_TENANT_POLICY_TEMPLATE
+              value: {{ .Values.api.tenantPolicy.template | quote }}
+            - name: BUDDY_REQUIRE_PINNED_DIGESTS
+              value: {{ .Values.api.requirePinnedDigests | quote }}
+            - name: BUDDY_PLUGIN_CACHE_DIR
+              value: /var/cache/buddy-plugins
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: provider-encryption-keys
+              mountPath: /var/run/buddy/encryption
+              readOnly: true
+            - name: plugin-cache
+              mountPath: /var/cache/buddy-plugins
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+      volumes:
+        - name: provider-encryption-keys
+          secret:
+            secretName: {{ include "buddy-sandboxes.encryptionKeysSecret" . }}
+            items:
+              - key: {{ .Values.secrets.encryptionKeys.keysJsonKey }}
+                path: keys.json
+        - name: plugin-cache
+          emptyDir:
+            sizeLimit: {{ .Values.api.pluginCacheSizeLimit }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

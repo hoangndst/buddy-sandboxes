@@ -1,0 +1,9 @@
+{{- if and .Values.prepull.enabled .Values.prepull.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.prepull.namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+{{- end }}

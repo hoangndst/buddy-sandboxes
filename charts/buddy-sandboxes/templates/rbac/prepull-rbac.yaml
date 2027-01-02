@@ -1,0 +1,29 @@
+{{- if and .Values.api.enabled .Values.prepull.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-prepull-daemonset
+  namespace: {{ .Values.prepull.namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "buddy-sandboxes.apiName" . }}-prepull-daemonset
+  namespace: {{ .Values.prepull.namespace }}
+  labels:
+    {{- include "buddy-sandboxes.commonLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "buddy-sandboxes.apiName" . }}-prepull-daemonset
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "buddy-sandboxes.apiName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

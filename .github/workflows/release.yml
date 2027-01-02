@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  images:
+    name: Build & Push Images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: buddy-sandboxes-controller
+            dockerfile: Dockerfile
+          - name: buddy-api
+            dockerfile: images/buddy-api/Dockerfile
+          - name: buddy-connector-gateway
+            dockerfile: images/buddy-connector-gateway/Dockerfile
+          - name: buddy-git-init
+            dockerfile: images/git-init/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract version and lowercase owner
+        id: ver
+        run: |
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push multi-arch image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.ver.outputs.owner }}/${{ matrix.name }}:${{ steps.ver.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign image digest
+        run: |
+          cosign sign --yes "ghcr.io/${{ steps.ver.outputs.owner }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
+
+      - name: Attest image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ steps.ver.outputs.owner }}/${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  chart:
+    name: Package & Push Helm Chart
+    runs-on: ubuntu-latest
+    needs: images
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: "v3.17.1"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Extract version and lowercase owner
+        id: ver
+        run: |
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Check CRD sync
+        run: diff -ru config/crd/bases charts/buddy-sandboxes/crds
+
+      - name: Lint chart
+        run: |
+          helm lint --strict charts/buddy-sandboxes \
+            --set secrets.egressHmac.existingSecret=buddy-egress-hmac \
+            --set secrets.encryptionKeys.existingSecret=buddy-encryption-keys \
+            --set database.existingSecret=buddy-database
+
+      - name: Package chart reproducibly
+        run: |
+          mkdir -p dist
+          SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct) helm package charts/buddy-sandboxes \
+            --version "${{ steps.ver.outputs.version }}" \
+            --app-version "${{ steps.ver.outputs.version }}" \
+            --destination dist
+          awk 'FNR==1 && NR!=1 {print "---"} {print}' config/crd/bases/*.yaml > dist/crds.yaml
+
+      - name: Log in to GHCR OCI registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push OCI chart
+        id: push
+        run: |
+          OUT=$(helm push "dist/buddy-sandboxes-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.ver.outputs.owner }}/charts" 2>&1) || { echo "$OUT"; exit 1; }
+          echo "$OUT"
+          DIGEST=$(echo "$OUT" | awk '/^Digest:/ {print $2}')
+          test -n "$DIGEST"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Sign OCI chart
+        run: |
+          cosign sign --yes "ghcr.io/${{ steps.ver.outputs.owner }}/charts/buddy-sandboxes@${{ steps.push.outputs.digest }}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/buddy-sandboxes-${{ steps.ver.outputs.version }}.tgz" \
+            "dist/crds.yaml" \
+            --generate-notes
