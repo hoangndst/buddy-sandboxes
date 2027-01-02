@@ -436,20 +436,15 @@ export function toolIncluded(rules: ToolRule[], name: string) {
 }
 
 export function applyDiscoverDefaults(saved: ToolRule[], discovered: { name: string; suggestedEffect?: string }[]): ToolRule[] {
-  let next = saved.map((rule) => ({ ...rule }));
-  for (const tool of discovered) {
-    if (saved.some((rule) => matchTool(rule.name, tool.name))) continue;
-    const suggested = suggestedToolEffect(tool.suggestedEffect);
-    if (suggested) next = setToolEffect(next, tool.name, suggested);
-  }
-  return next;
+  void discovered;
+  return saved.map((rule) => ({ ...rule }));
 }
 
 export function includeTools(rules: ToolRule[], tools: { name: string; suggestedEffect?: string }[]): ToolRule[] {
   let next = rules;
   for (const tool of tools) {
     if (toolIncluded(next, tool.name)) continue;
-    next = setToolEffect(next, tool.name, suggestedToolEffect(tool.suggestedEffect) ?? "allow");
+    next = setToolEffect(next, tool.name, "allow");
   }
   return next;
 }

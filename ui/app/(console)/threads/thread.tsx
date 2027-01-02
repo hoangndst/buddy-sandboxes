@@ -151,7 +151,7 @@ export function Transcript({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
-  const pendingApprovals = usePendingApprovalCount(initialThread.namespace);
+  const pendingApprovals = usePendingApprovalCount(initialThread.namespace, initialThread.agentId);
   const isDesktop = useSyncExternalStore(
     subscribeDesktopMedia,
     getDesktopSnapshot,

@@ -12,8 +12,8 @@ import {
 import { ApprovalsPanel } from "@/components/approvals-panel";
 import { Buddy } from "@/components/buddy";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import { HarnessIcon, hasHarnessLogo } from "@/app/(console)/agents/harness-icon";
 import { ThreadState, type Thread } from "@/app/(console)/threads/thread-state";
 import { gatewayClientFetch } from "@/lib/gateway-client";
@@ -89,7 +89,7 @@ export function ThreadSidePanel({
           <ThreadSchedules agentId={agentId} threadId={threadId} />
         </TabsContent>
         <TabsContent value="approvals" className="min-h-0 flex-1 overflow-y-auto">
-          <ApprovalsPanel namespace={namespace} canRevoke={canRevoke} stacked onChanged={onChanged} />
+          <ApprovalsPanel namespace={namespace} agentId={agentId} canRevoke={canRevoke} stacked onChanged={onChanged} />
         </TabsContent>
         <TabsContent value="identity" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
           {identity}
@@ -131,20 +131,14 @@ function ThreadSchedules({ agentId, threadId }: { agentId?: string; threadId: st
 
   return (
     <div
-      className="flex flex-col gap-1 px-3 py-2"
+      className={cn("flex flex-col gap-1 px-3 py-2", empty && "items-center text-center")}
       data-thread-schedules=""
       data-schedules-empty={empty ? "" : undefined}
     >
-      <h3 className="text-sm font-medium">{heading}</h3>
+      {empty ? null : <h3 className="text-sm font-medium">{heading}</h3>}
       {error ? <p className="text-xs text-muted-foreground wrap-anywhere">{error}</p> : null}
       {visibleSchedules === null ? <p className="text-xs text-muted-foreground">Loading schedules</p> : null}
-      {empty ? (
-        <Empty className="w-full flex-none items-start justify-start border-0 p-0 text-left">
-          <EmptyHeader className="max-w-none items-start">
-            <EmptyTitle>No scheduled tasks</EmptyTitle>
-          </EmptyHeader>
-        </Empty>
-      ) : null}
+      {empty ? <p className="text-sm text-muted-foreground">No scheduled tasks</p> : null}
       {visibleSchedules?.map((schedule) => (
         <Link
           key={schedule.id}
@@ -165,7 +159,7 @@ function ThreadSchedules({ agentId, threadId }: { agentId?: string; threadId: st
         </Link>
       ))}
       {agentId ? (
-        <Button variant="link" size="sm" className="h-auto justify-start px-1" nativeButton={false} render={<Link href="/schedules" />}>
+        <Button variant="link" size="sm" className={cn("h-auto px-1", empty ? "justify-center" : "justify-start")} nativeButton={false} render={<Link href="/schedules" />}>
           See all scheduled tasks
         </Button>
       ) : null}

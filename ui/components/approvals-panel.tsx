@@ -44,13 +44,21 @@ function approvalPath(namespace: string, query: string) {
   return `namespaces/${encodeURIComponent(namespace)}/connector-approvals?${query}`;
 }
 
-export function usePendingApprovalCount(namespace?: string) {
+function withAgent(query: URLSearchParams, agentId?: string) {
+  const id = agentId?.trim() ?? "";
+  if (id) query.set("agentId", id);
+  return query;
+}
+
+export function usePendingApprovalCount(namespace?: string, agentId?: string) {
   const space = namespace?.trim() ?? "";
+  const agent = agentId?.trim() ?? "";
   const [count, setCount] = useState(0);
 
   async function load(signal?: AbortSignal) {
     if (!space) return;
-    const body = await apiGet<unknown>(approvalPath(space, `status=pending&limit=${pageSize}`), signal);
+    const query = withAgent(new URLSearchParams({ status: "pending", limit: String(pageSize) }), agent);
+    const body = await apiGet<unknown>(approvalPath(space, query.toString()), signal);
     setCount(approvalList(body).filter((approval) => isPendingApproval(approval) && !isExpiredApproval(approval)).length);
   }
 
@@ -66,7 +74,7 @@ export function usePendingApprovalCount(namespace?: string) {
     };
     // load closes over space.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [space]);
+  }, [space, agent]);
 
   useVisiblePoll(() => load().catch(() => undefined), space ? pollMs : null);
 
@@ -87,7 +95,7 @@ export function usePendingApprovalCount(namespace?: string) {
     };
     // load closes over space.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [space]);
+  }, [space, agent]);
 
   return count;
 }
@@ -107,6 +115,7 @@ export function ApprovalsBadge({ count }: { count: number }) {
 
 export function ApprovalsPanel({
   namespace,
+  agentId,
   canRevoke,
   onClose,
   onChanged,
@@ -114,6 +123,7 @@ export function ApprovalsPanel({
   stacked = false,
 }: {
   namespace?: string;
+  agentId?: string;
   canRevoke: boolean;
   onClose?: () => void;
   onChanged?: () => void;
@@ -121,6 +131,7 @@ export function ApprovalsPanel({
   stacked?: boolean;
 }) {
   const space = namespace?.trim() ?? "";
+  const agent = agentId?.trim() ?? "";
   const [tab, setTab] = useState("needs");
   const [pending, setPending] = useState<ConnectorApproval[]>([]);
   const [pendingCursor, setPendingCursor] = useState("");
@@ -135,7 +146,7 @@ export function ApprovalsPanel({
 
   async function loadPending(signal?: AbortSignal, cursor = "") {
     if (!space) return;
-    const query = new URLSearchParams({ status: "pending", limit: String(pageSize) });
+    const query = withAgent(new URLSearchParams({ status: "pending", limit: String(pageSize) }), agent);
     if (cursor) query.set("cursor", cursor);
     const body = await apiGet<unknown>(approvalPath(space, query.toString()), signal);
     const listed = approvalList(body);
@@ -149,7 +160,7 @@ export function ApprovalsPanel({
 
   async function loadHistory(signal?: AbortSignal, cursor = "") {
     if (!space) return;
-    const query = new URLSearchParams({ limit: String(pageSize) });
+    const query = withAgent(new URLSearchParams({ limit: String(pageSize) }), agent);
     if (cursor) query.set("cursor", cursor);
     const body = await apiGet<unknown>(approvalPath(space, query.toString()), signal);
     const rows = resolvedApprovals(approvalList(body));
@@ -160,7 +171,8 @@ export function ApprovalsPanel({
 
   async function loadGrants(signal?: AbortSignal) {
     if (!space) return;
-    const body = await apiGet<unknown>(`namespaces/${encodeURIComponent(space)}/connector-grants?includeRevoked=false&limit=50`, signal);
+    const query = withAgent(new URLSearchParams({ includeRevoked: "false", limit: "50" }), agent);
+    const body = await apiGet<unknown>(`namespaces/${encodeURIComponent(space)}/connector-grants?${query}`, signal);
     setGrants(grantList(body));
   }
 
@@ -185,7 +197,7 @@ export function ApprovalsPanel({
     };
     // refresh closes over space and the open tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [space, tab, stacked]);
+  }, [space, agent, tab, stacked]);
 
   useVisiblePoll(() => refresh().catch((cause) => setError(errorMessage(cause))), space ? pollMs : null);
 
@@ -206,7 +218,7 @@ export function ApprovalsPanel({
     };
     // refresh closes over space and the open tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [space, tab, historyOpen, stacked]);
+  }, [space, agent, tab, historyOpen, stacked]);
 
   useEffect(() => {
     if (!pending.length) return;

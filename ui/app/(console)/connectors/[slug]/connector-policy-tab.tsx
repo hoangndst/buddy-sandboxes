@@ -26,7 +26,6 @@ import {
   ruleError,
   setToolEffect,
   setToolsEffect,
-  suggestedToolEffect,
   toolEffect,
   toolIncluded,
   toolNameError,
@@ -223,7 +222,7 @@ export function ConnectorPolicyTab({
                           <Collapsible className="flex min-w-0 flex-col gap-2">
                             <div className="flex min-w-0 flex-wrap items-start gap-2">
                               <Field orientation="horizontal" className="min-w-0 flex-1">
-                                <Checkbox id={id} checked={toolIncluded(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolEffect(current, tool.name, checked === true ? suggestedToolEffect(tool.suggestedEffect) ?? "allow" : "deny"))} />
+                                <Checkbox id={id} checked={toolIncluded(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolEffect(current, tool.name, checked === true ? "allow" : "deny"))} />
                                 <FieldContent className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <FieldLabel htmlFor={id} className="font-mono"><IdentifierWrap value={tool.name} /></FieldLabel>

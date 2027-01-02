@@ -71,7 +71,8 @@ test("reads snake case approval fields and always-allow scope", () => {
   assert.equal(approval?.threadId, "thr_1");
   assert.equal(approval?.threadTitle, "Muse");
   assert.equal(alwaysAllowScope(approval!), "schedule");
-  assert.equal(alwaysAllowScope({ id: "appr_2" }), "connector_tool");
+  assert.equal(alwaysAllowScope({ id: "appr_2" }), "agent_tool");
+  assert.equal(readApproval({ id: "appr_3", agent_id: "agent_1" })?.agentId, "agent_1");
   assert.deepEqual(approvalArgumentRows(approval?.argumentsPreview), [{ label: "to", value: "a@example.com" }]);
   assert.deepEqual(approvalArgumentRows({}), []);
   assert.equal(approvalArgumentRows({ _truncated: true, bytes: 9000 }), undefined);
@@ -138,6 +139,7 @@ test("reads standing grants and drops revoked rows", () => {
   assert.deepEqual(grants.map((row) => row.id), ["grant_1"]);
   assert.equal(grantScopeLabel(grants[0]!), "Connector tool");
   assert.equal(grantScopeLabel({ id: "grant_3", scopeType: "schedule" }), "Schedule");
+  assert.equal(grantScopeLabel({ id: "grant_4", scopeType: "agent_tool" }), "Agent tool");
 });
 
 test("formats expiry without hiding the card early", () => {

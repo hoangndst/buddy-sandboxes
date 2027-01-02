@@ -12,6 +12,7 @@ export type ConnectorApproval = {
   toolName?: string;
   threadId?: string;
   threadTitle?: string;
+  agentId?: string;
   agentName?: string;
   argumentsDigest?: string;
   argumentsPreview?: unknown;
@@ -30,7 +31,7 @@ export type ConnectorApproval = {
 };
 
 export type ApprovalDecision = "allow_once" | "always_allow" | "deny";
-export type GrantScope = "connector_tool" | "schedule";
+export type GrantScope = "agent_tool" | "connector_tool" | "schedule";
 
 function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
@@ -59,6 +60,7 @@ export function readApproval(value: unknown): ConnectorApproval | undefined {
     toolName: text(row.toolName) ?? text(row.tool_name),
     threadId: text(row.threadId) ?? text(row.thread_id),
     threadTitle: text(row.threadTitle) ?? text(row.thread_title),
+    agentId: text(row.agentId) ?? text(row.agent_id),
     agentName: text(row.agentName) ?? text(row.agent_name),
     argumentsDigest: text(row.argumentsDigest) ?? text(row.arguments_digest),
     argumentsPreview: row.argumentsPreview ?? row.arguments_preview,
@@ -217,8 +219,9 @@ export function expiredApprovalsForExecution(approvals: ConnectorApproval[], exe
 export function grantScopeLabel(grant: ConnectorGrant) {
   const scope = grant.scopeType?.trim().toLowerCase() ?? "";
   if (scope === "schedule") return "Schedule";
+  if (scope === "agent_tool") return "Agent tool";
   if (scope === "connector_tool") return "Connector tool";
-  return grant.scopeType?.trim() || "Connector tool";
+  return grant.scopeType?.trim() || "Agent tool";
 }
 
 export function approvalsForThread(approvals: ConnectorApproval[], threadId: string) {
@@ -253,7 +256,7 @@ export function matchApproval(approvals: ConnectorApproval[], executionId: strin
 }
 
 export function alwaysAllowScope(approval: ConnectorApproval): GrantScope {
-  return approval.scheduleId ? "schedule" : "connector_tool";
+  return approval.scheduleId ? "schedule" : "agent_tool";
 }
 
 export function truncatedArguments(preview: unknown) {

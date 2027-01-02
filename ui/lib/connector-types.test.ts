@@ -11,7 +11,7 @@ test("tool policy is default deny and deny wins", () => {
   assert.equal(policySummary("mcp", { allowedTools: [{ name: "write", effect: "ask" }] }), "1 ask rule");
 });
 
-test("discover defaults use a suggestion only when the tool has no saved rule", () => {
+test("discover keeps saved rules and leaves suggestions as badges only", () => {
   const saved = [{ name: "notion-search", effect: "allow" }];
   const discovered = [
     { name: "notion-search", suggestedEffect: "ask" },
@@ -21,10 +21,10 @@ test("discover defaults use a suggestion only when the tool has no saved rule", 
   ];
   const next = applyDiscoverDefaults(saved, discovered);
   assert.equal(toolEffect(next, "notion-search"), "allow");
-  assert.equal(toolEffect(next, "notion-create-pages"), "ask");
-  assert.equal(toolEffect(next, "notion-fetch"), "allow");
+  assert.equal(toolEffect(next, "notion-create-pages"), "deny");
+  assert.equal(toolEffect(next, "notion-fetch"), "deny");
   assert.equal(toolEffect(next, "notion-unknown"), "deny");
-  assert.equal(toolIncluded(next, "notion-create-pages"), true);
+  assert.equal(toolIncluded(next, "notion-create-pages"), false);
   assert.equal(toolEffect(applyDiscoverDefaults([{ name: "*", effect: "deny" }], discovered), "notion-create-pages"), "deny");
   assert.deepEqual(followToolSuggestions(next, ["notion-search", "notion-unknown"], discovered).find((rule) => rule.name === "notion-search"), { name: "notion-search", effect: "ask" });
   assert.equal(toolEffect(followToolSuggestions(next, ["notion-unknown"], discovered), "notion-unknown"), "deny");
