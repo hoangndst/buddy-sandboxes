@@ -436,9 +436,17 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			llmSpan.End()
 			metricModel := reqInfo.model
 			if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
+				slog.Warn("upstream llm request failed",
+					"provider", "openai",
+					"model", reqInfo.model,
+					"status_code", upstreamStatusCode,
+					"namespace", session.key.namespace,
+					"sandbox", session.key.sandbox,
+					"duration_ms", llmDur.Milliseconds(),
+				)
 				metricModel = "invalid"
 			}
-			telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), llmDur)
+			telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), upstreamStatusCode, llmDur)
 			telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
 		}()
 	}

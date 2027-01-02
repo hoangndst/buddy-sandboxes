@@ -81,9 +81,9 @@ func NewMetrics() *Metrics {
 		}, []string{"endpoint"}),
 		GenAIOperationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "gen_ai_client_operation_duration_seconds",
-			Help:    "GenAI upstream request duration in seconds by provider, model, and stream mode.",
+			Help:    "GenAI upstream request duration in seconds by provider, model, stream mode, and status code.",
 			Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120},
-		}, []string{"provider", "model", "stream"}),
+		}, []string{"provider", "model", "stream", "status_code"}),
 		GenAITokenUsage: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gen_ai_client_token_usage_total",
 			Help: "Total GenAI tokens consumed by provider, model, and token type (input, output, cache_read).",
@@ -217,13 +217,17 @@ func RecordSandboxAcquire(mode string, d time.Duration) {
 }
 
 // RecordGenAIOperation observes GenAI upstream request duration.
-func RecordGenAIOperation(provider, model string, stream bool, d time.Duration) {
+func RecordGenAIOperation(provider, model string, stream bool, statusCode int, d time.Duration) {
 	if m := defaultMetrics.Load(); m != nil {
 		streamLabel := "false"
 		if stream {
 			streamLabel = "true"
 		}
-		m.GenAIOperationDuration.WithLabelValues(provider, model, streamLabel).Observe(d.Seconds())
+		codeLabel := "err"
+		if statusCode > 0 {
+			codeLabel = strconv.Itoa(statusCode)
+		}
+		m.GenAIOperationDuration.WithLabelValues(provider, model, streamLabel, codeLabel).Observe(d.Seconds())
 	}
 }
 
