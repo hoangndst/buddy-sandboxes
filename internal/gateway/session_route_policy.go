@@ -167,10 +167,11 @@ func sessionNamespaceRouteAllowed(method, path string) bool {
 	if len(parts) == 4 && parts[3] != "" {
 		return method == http.MethodPatch || method == http.MethodDelete
 	}
+	const routeConnectorApprovals = "connector-approvals"
 	// /api/v1/namespaces/{namespace}/members, /invitations, /audit, /connector-approvals, or /connector-grants
 	if len(parts) == 5 && parts[3] != "" {
 		switch parts[4] {
-		case "members", "audit", "connector-approvals", "connector-grants":
+		case "members", "audit", routeConnectorApprovals, "connector-grants":
 			return method == http.MethodGet
 		case "invitations":
 			return method == http.MethodGet || method == http.MethodPost
@@ -184,12 +185,12 @@ func sessionNamespaceRouteAllowed(method, path string) bool {
 			return method == http.MethodPatch || method == http.MethodDelete
 		case "invitations", "connector-grants":
 			return method == http.MethodDelete
-		case "connector-approvals":
+		case routeConnectorApprovals:
 			return parts[5] == "stream" && method == http.MethodGet
 		}
 	}
 	// /api/v1/namespaces/{namespace}/connector-approvals/{id}/decision or /reissue
-	if len(parts) == 7 && parts[3] != "" && parts[4] == "connector-approvals" && parts[5] != "" {
+	if len(parts) == 7 && parts[3] != "" && parts[4] == routeConnectorApprovals && parts[5] != "" {
 		switch parts[6] {
 		case "decision", "reissue":
 			return method == http.MethodPost

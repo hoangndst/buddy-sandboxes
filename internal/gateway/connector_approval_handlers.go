@@ -473,10 +473,10 @@ func (s *Server) StreamConnectorApprovalsHandler(w http.ResponseWriter, r *http.
 		defer unsub()
 	}
 
-	flushOutbox := func() bool {
+	flushOutbox := func() {
 		events, err := approvalStore.ListApprovalEventsAfter(r.Context(), ns, cursor, 100)
 		if err != nil {
-			return false
+			return
 		}
 		for _, ev := range events {
 			payload, mErr := json.Marshal(ev)
@@ -484,14 +484,13 @@ func (s *Server) StreamConnectorApprovalsHandler(w http.ResponseWriter, r *http.
 				continue
 			}
 			if _, wErr := fmt.Fprintf(w, "id: %d\nevent: approval\ndata: %s\n\n", ev.ID, payload); wErr != nil {
-				return false
+				return
 			}
 			cursor = ev.ID
 		}
 		if len(events) > 0 {
 			flusher.Flush()
 		}
-		return true
 	}
 
 	// Replay any events missed before subscribing.

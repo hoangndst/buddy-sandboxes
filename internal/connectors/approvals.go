@@ -43,52 +43,52 @@ var ErrApprovalInProgress = errors.New("approval or input request already in pro
 
 // ToolApproval represents a connector_tool_approvals row.
 type ToolApproval struct {
-	ID               string          `json:"id"`
-	RequestID        string          `json:"requestId"`
-	Namespace        string          `json:"namespace"`
-	ExecutionID      string          `json:"executionId"`
-	TaskID           string          `json:"taskId"`
-	ConnectorID      string          `json:"connectorId"`
-	ConnectorSlug    string          `json:"connectorSlug"`
-	ToolName         string          `json:"toolName"`
-	ArgumentsDigest  string          `json:"argumentsDigest"`
-	ArgumentsPreview json.RawMessage `json:"argumentsPreview"`
-	ArgumentsJSON    json.RawMessage `json:"-"`
-	Status           string          `json:"status"`
-	Decision         string          `json:"decision,omitempty"`
-	DecisionBy       string          `json:"decisionBy,omitempty"`
-	DecisionReason   string          `json:"decisionReason,omitempty"`
-	AttentionMode    string          `json:"attentionMode"`
-	ScheduleID       string          `json:"scheduleId,omitempty"`
-	ThreadID         string          `json:"threadId,omitempty"`
-	HarnessSessionID string          `json:"-"`
-	ReissuedFromID   string          `json:"reissuedFromId,omitempty"`
-	ExecutionState   string          `json:"executionState"`
-	WaitActive       bool            `json:"waitActive"`
-	ConnectorDisplayName string      `json:"connectorDisplayName,omitempty"`
-	ConnectorIconKey     string      `json:"connectorIconKey,omitempty"`
-	ConnectorIconURL     string      `json:"connectorIconUrl,omitempty"`
-	ThreadTitle          string      `json:"threadTitle,omitempty"`
-	AgentID              string      `json:"agentId,omitempty"`
-	AgentName            string      `json:"agentName,omitempty"`
-	ExpiresAt        time.Time       `json:"expiresAt"`
-	CreatedAt        time.Time       `json:"createdAt"`
-	ResolvedAt       *time.Time      `json:"resolvedAt,omitempty"`
+	ID                   string          `json:"id"`
+	RequestID            string          `json:"requestId"`
+	Namespace            string          `json:"namespace"`
+	ExecutionID          string          `json:"executionId"`
+	TaskID               string          `json:"taskId"`
+	ConnectorID          string          `json:"connectorId"`
+	ConnectorSlug        string          `json:"connectorSlug"`
+	ToolName             string          `json:"toolName"`
+	ArgumentsDigest      string          `json:"argumentsDigest"`
+	ArgumentsPreview     json.RawMessage `json:"argumentsPreview"`
+	ArgumentsJSON        json.RawMessage `json:"-"`
+	Status               string          `json:"status"`
+	Decision             string          `json:"decision,omitempty"`
+	DecisionBy           string          `json:"decisionBy,omitempty"`
+	DecisionReason       string          `json:"decisionReason,omitempty"`
+	AttentionMode        string          `json:"attentionMode"`
+	ScheduleID           string          `json:"scheduleId,omitempty"`
+	ThreadID             string          `json:"threadId,omitempty"`
+	HarnessSessionID     string          `json:"-"`
+	ReissuedFromID       string          `json:"reissuedFromId,omitempty"`
+	ExecutionState       string          `json:"executionState"`
+	WaitActive           bool            `json:"waitActive"`
+	ConnectorDisplayName string          `json:"connectorDisplayName,omitempty"`
+	ConnectorIconKey     string          `json:"connectorIconKey,omitempty"`
+	ConnectorIconURL     string          `json:"connectorIconUrl,omitempty"`
+	ThreadTitle          string          `json:"threadTitle,omitempty"`
+	AgentID              string          `json:"agentId,omitempty"`
+	AgentName            string          `json:"agentName,omitempty"`
+	ExpiresAt            time.Time       `json:"expiresAt"`
+	CreatedAt            time.Time       `json:"createdAt"`
+	ResolvedAt           *time.Time      `json:"resolvedAt,omitempty"`
 }
 
 // ToolGrant represents a durable standing grant created via always_allow.
 type ToolGrant struct {
-	ID               string     `json:"id"`
-	Namespace        string     `json:"namespace"`
-	ConnectorID      string     `json:"connectorId"`
-	ConnectorSlug    string     `json:"connectorSlug"`
-	ToolName         string     `json:"toolName"`
-	ScopeType        string     `json:"scopeType"`
-	ScopeID          string     `json:"scopeId,omitempty"`
-	GrantedBy        string     `json:"grantedBy"`
-	SourceApprovalID string     `json:"sourceApprovalId,omitempty"`
-	CreatedAt        time.Time  `json:"createdAt"`
-	ExpiresAt        *time.Time `json:"expiresAt,omitempty"`
+	ID                   string     `json:"id"`
+	Namespace            string     `json:"namespace"`
+	ConnectorID          string     `json:"connectorId"`
+	ConnectorSlug        string     `json:"connectorSlug"`
+	ToolName             string     `json:"toolName"`
+	ScopeType            string     `json:"scopeType"`
+	ScopeID              string     `json:"scopeId,omitempty"`
+	GrantedBy            string     `json:"grantedBy"`
+	SourceApprovalID     string     `json:"sourceApprovalId,omitempty"`
+	CreatedAt            time.Time  `json:"createdAt"`
+	ExpiresAt            *time.Time `json:"expiresAt,omitempty"`
 	RevokedAt            *time.Time `json:"revokedAt,omitempty"`
 	RevokedBy            string     `json:"revokedBy,omitempty"`
 	ConnectorDisplayName string     `json:"connectorDisplayName,omitempty"`
@@ -1402,7 +1402,7 @@ func (n *ApprovalNotifier) listenOnce(ctx context.Context, listenURL string) err
 //     - Approved within 50s -> re-verify & forward immediately inline.
 //     - Denied / superseded -> fail closed immediately.
 //     - Still pending at 50s -> detach waiter (wait_active=false) WITHOUT expiring the card!
-//       Return a clear JSON-RPC error telling the caller the card stays pending until expiresAt.
+//     Return a clear JSON-RPC error telling the caller the card stays pending until expiresAt.
 func (b *Broker) awaitToolApproval(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1438,10 +1438,7 @@ func (b *Broker) awaitToolApproval(
 		auditGrant.StatusCode = http.StatusOK
 		auditGrant.Reason = "standing_grant"
 		auditGrant.LatencyMS = int(time.Since(start).Milliseconds())
-		if !b.recordAuditFailClosed(r.Context(), w, auditGrant) {
-			return false
-		}
-		return true
+		return b.recordAuditFailClosed(r.Context(), w, auditGrant)
 	}
 
 	waitTimeout := DefaultApprovalWaitTimeout
@@ -1584,38 +1581,50 @@ func (b *Broker) awaitToolApproval(
 		return false
 
 	default: // inline wait window elapsed: keep approval card pending until cardExpiry!
-		if detacher, ok := b.approvals.(ApprovalWaitDetacher); ok {
-			_ = detacher.MarkApprovalWaitDetached(cleanupCtx, appr.ID)
-		}
-		event.Decision = DecisionAsk
-		event.StatusCode = http.StatusOK
-		event.Reason = "pending_async"
-		event.LatencyMS = int(time.Since(start).Milliseconds())
-		if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
-			return false
-		}
-		// Return a normal structured MCP tool result (not a JSON-RPC error) so every harness
-		// passes the exact status to the LLM instead of showing a generic gateway failure.
-		msg := "Action paused for user approval. Stop calling this tool for this attempt. Do not retry, delegate, or work around it. Tell the user in one short sentence what action is waiting for their approval; omit internal approval IDs and timestamps unless asked."
-		textJSON, _ := json.Marshal(map[string]any{
-			"status":     "approval_pending",
-			"approvalId": appr.ID,
-			"expiresAt":  cardExpiry.UTC().Format(time.RFC3339),
-			"message":    msg,
-		})
-		resPayload, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      parsed.ID,
-			"result": map[string]any{
-				"content": []map[string]any{
-					{"type": "text", "text": string(textJSON)},
-				},
-				"isError": false,
-			},
-		})
-		writeJSONRPCPayload(w, resPayload)
+		return b.handleDetachedApprovalPending(cleanupCtx, w, appr.ID, parsed.ID, cardExpiry, event, start)
+	}
+}
+
+func (b *Broker) handleDetachedApprovalPending(
+	cleanupCtx context.Context,
+	w http.ResponseWriter,
+	approvalID string,
+	rpcID any,
+	cardExpiry time.Time,
+	event *AuditEvent,
+	start time.Time,
+) bool {
+	if detacher, ok := b.approvals.(ApprovalWaitDetacher); ok {
+		_ = detacher.MarkApprovalWaitDetached(cleanupCtx, approvalID)
+	}
+	event.Decision = DecisionAsk
+	event.StatusCode = http.StatusOK
+	event.Reason = "pending_async"
+	event.LatencyMS = int(time.Since(start).Milliseconds())
+	if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
 		return false
 	}
+	// Return a normal structured MCP tool result (not a JSON-RPC error) so every harness
+	// passes the exact status to the LLM instead of showing a generic gateway failure.
+	msg := "Action paused for user approval. Stop calling this tool for this attempt. Do not retry, delegate, or work around it. Tell the user in one short sentence what action is waiting for their approval; omit internal approval IDs and timestamps unless asked."
+	textJSON, _ := json.Marshal(map[string]any{
+		"status":     "approval_pending",
+		"approvalId": approvalID,
+		"expiresAt":  cardExpiry.UTC().Format(time.RFC3339),
+		"message":    msg,
+	})
+	resPayload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rpcID,
+		"result": map[string]any{
+			"content": []map[string]any{
+				{"type": "text", "text": string(textJSON)},
+			},
+			"isError": false,
+		},
+	})
+	writeJSONRPCPayload(w, resPayload)
+	return false
 }
 
 func (b *Broker) waitForApprovalDecision(ctx context.Context, namespace, approvalID string, deadline time.Time) string {
