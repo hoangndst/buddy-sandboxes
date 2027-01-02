@@ -443,7 +443,7 @@ export function SandboxLogs({
                         </Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap font-mono text-xs">{event.reason}</TableCell>
-                      <TableCell className="hidden min-w-0 break-words whitespace-normal @min-[34rem]:table-cell">
+                      <TableCell className="hidden min-w-0 truncate @min-[34rem]:table-cell" title={event.message}>
                         <EventMessage value={event.message} />
                       </TableCell>
                       <TableCell className="w-px text-right font-mono text-xs">

@@ -41,7 +41,7 @@ export function ExportAgent({
           Export YAML
         </DialogTrigger>
       )}
-      <DialogContent className="max-h-[calc(100dvh-2rem)] min-w-0 overflow-hidden sm:max-w-2xl">
+      <DialogContent className="flex max-h-[calc(100dvh-1.5rem)] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Export {agent.name}</DialogTitle>
           <DialogDescription>
@@ -52,8 +52,8 @@ export function ExportAgent({
           aria-label="Agent YAML"
           readOnly
           value={yaml}
-          wrap="off"
-          className="h-[min(55dvh,28rem)] min-h-0 resize-none overflow-auto field-sizing-fixed font-mono"
+          wrap="soft"
+          className="h-[min(55dvh,28rem)] min-h-0 min-w-0 max-w-full resize-none overflow-auto whitespace-pre-wrap break-words field-sizing-fixed font-mono"
         />
         <DialogFooter>
           <Button

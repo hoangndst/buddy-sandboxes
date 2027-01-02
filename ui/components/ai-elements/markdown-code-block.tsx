@@ -46,9 +46,9 @@ function MarkdownCodeBlock({
           <CodeBlockCopyButton value={code} disabled={incomplete} />
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent>
+      <CodeBlockContent wrap className="max-w-full wrap-anywhere">
         {lines.map((line, index) => (
-          <CodeBlockLine key={index}>{line}</CodeBlockLine>
+          <CodeBlockLine key={index} className="wrap-anywhere whitespace-pre-wrap">{line}</CodeBlockLine>
         ))}
       </CodeBlockContent>
     </CodeBlock>

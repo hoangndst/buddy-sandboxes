@@ -341,9 +341,22 @@
     &:where(math[display="block"]) {
       margin-block-start: var(--typeset-flow);
       margin-block-end: 0;
+      max-width: 100%;
       overflow-x: auto;
       overflow-y: hidden;
       padding-block: 0.25em;
+    }
+    &:where(.katex-display) {
+      max-width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+    &:where(.katex) {
+      display: inline-block;
+      max-width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      vertical-align: bottom;
     }
 
     /* Media. */
@@ -387,10 +400,16 @@
     }
 
     /* Horizontal scroll for any wide block. Wrap it and the wrapper owns the
-       flow margin. Tables shrink to fit, so widen the table to make it scroll
-       instead of compress. */
+       flow margin. Tables fit the column and wrap cell text; scroll remains
+       available if a table still exceeds the wrapper. */
     &:where(.typeset-scroll) {
+      max-width: 100%;
+      min-width: 0;
       overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in oklab, currentColor 32%, transparent) transparent;
+      container-type: inline-size;
       margin-block-start: var(--typeset-flow);
     }
     &:where(.typeset-scroll > *) {
@@ -502,5 +521,74 @@
       )
     ) {
     margin-block-start: 0;
+  }
+}
+
+/* Unlayered so these beat Streamdown utility classes on chat tables.
+   Wide columns fit every header and wrap cell text. Narrow columns keep
+   readable cells and scroll sideways inside the wrapper. */
+.typeset .typeset-scroll {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: color-mix(in oklab, currentColor 40%, transparent) transparent;
+}
+.typeset .typeset-scroll::-webkit-scrollbar {
+  height: 8px;
+}
+.typeset .typeset-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, currentColor 40%, transparent);
+  border-radius: 999px;
+}
+.typeset .typeset-scroll table {
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  table-layout: auto;
+}
+.typeset .typeset-scroll :is(th, td) {
+  min-width: 6.5rem;
+  max-width: 14rem;
+  padding: 0.45em 0.65em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  vertical-align: top;
+}
+.typeset .typeset-scroll thead th {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.typeset .typeset-scroll :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+.typeset .typeset-scroll[data-overflow="x"] {
+  overflow-x: scroll;
+  scrollbar-width: auto;
+  box-shadow: inset -18px 0 14px -12px color-mix(in oklab, currentColor 36%, transparent);
+}
+.typeset .typeset-scroll[data-overflow="x"]::-webkit-scrollbar {
+  height: 10px;
+}
+.typeset .typeset-scroll[data-overflow="x"]::-webkit-scrollbar-track {
+  background: color-mix(in oklab, currentColor 8%, transparent);
+  border-radius: 999px;
+}
+@container (min-width: 32rem) {
+  .typeset .typeset-scroll table {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .typeset .typeset-scroll :is(th, td) {
+    min-width: 0;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 }

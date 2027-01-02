@@ -105,9 +105,9 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
           <Separator />
           <dl className="flex flex-col gap-3 text-xs">
             {rows.map(([label, value]) => (
-              <div key={label} className="flex items-start justify-between gap-3">
-                <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                <dd className="min-w-0 break-words text-right">{value}</dd>
+              <div key={label} className="meta-row">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="min-w-0">{value}</dd>
               </div>
             ))}
           </dl>
@@ -124,7 +124,7 @@ function CatalogDetailDialog({ item: listed, connected, canManage, onClose }: { 
                 {skills.map((skill) => (
                   <li key={skill.name} className="flex min-w-0 flex-col gap-1 px-3 py-2">
                     <span className="break-words font-mono">{skill.name}</span>
-                    {skill.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={skill.description}>{skill.description}</span>}
+                    {skill.description && <span className="whitespace-normal wrap-anywhere text-muted-foreground" title={skill.description}>{skill.description}</span>}
                   </li>
                 ))}
               </ul>
@@ -387,7 +387,7 @@ export function ConnectorsConsole({ canManageNamespace, platformAdmin }: { canMa
                             </DropdownMenu>
                           )}
                         </div>
-                        {item.description && <p className="line-clamp-2 wrap-anywhere text-muted-foreground" title={item.description}>{item.description}</p>}
+                        {item.description && <p className="whitespace-normal wrap-anywhere text-muted-foreground" title={item.description}>{item.description}</p>}
                         {connected.length > 0 && <Badge variant="success" className="@[19rem]/card:hidden">{connected.length} connected</Badge>}
                       </CardHeader>
                       <CardFooter className="flex-wrap justify-between gap-2 py-0">

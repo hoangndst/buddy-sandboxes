@@ -10,6 +10,9 @@ import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
 import { gatewayGet } from "@/lib/gateway";
+import { canManageNamespace } from "@/lib/console-access";
+import { getConsoleIdentity } from "@/lib/console-identity";
+import { applyTaskKeys, threadTaskKeysPath } from "@/lib/replay-prompt";
 import { Transcript, type ThreadData } from "../thread";
 import { ThreadBreadcrumbTitle } from "../rename-thread";
 export const instant = false;
@@ -21,10 +24,26 @@ export default async function ThreadPage({
 }) {
   await connection();
   const { id } = await params;
-  const data = await gatewayGet<ThreadData>(
+  const threadRequest = gatewayGet<ThreadData>(
     "threads/" + encodeURIComponent(id),
   );
+  const tasksRequest = (async () => {
+    const tasks: { id?: string; idempotencyKey?: string }[] = [];
+    for (let offset = 0; offset < 500; offset += 100) {
+      const page = await gatewayGet<{ tasks?: { id?: string; idempotencyKey?: string }[] | null }>(
+        threadTaskKeysPath(id, offset),
+      );
+      const rows = page?.tasks ?? [];
+      tasks.push(...rows);
+      if (rows.length < 100) break;
+    }
+    return tasks;
+  })().catch(() => [] as { id?: string; idempotencyKey?: string }[]);
+  const [data, tasks] = await Promise.all([threadRequest, tasksRequest]);
   if (!data) redirect("/login");
+  data.turns = applyTaskKeys(data.turns ?? [], tasks);
+  const identity = await getConsoleIdentity();
+  const canRevokeGrants = canManageNamespace(identity);
   let agentHarnessId: string | undefined;
   if (data.thread.agentId) {
     try {
@@ -77,7 +96,7 @@ export default async function ThreadPage({
         </Breadcrumb>
       }
     >
-      <Transcript key={id} {...data} agentHarnessId={agentHarnessId} />
+      <Transcript key={id} {...data} agentHarnessId={agentHarnessId} canRevokeGrants={canRevokeGrants} />
     </ConsoleLayout>
   );
 }

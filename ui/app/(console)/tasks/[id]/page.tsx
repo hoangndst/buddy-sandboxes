@@ -140,7 +140,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             <CardHeader className="border-b">
               <CardTitle>Prompt</CardTitle>
             </CardHeader>
-            <CardContent><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
+            <CardContent className="min-w-0 overflow-x-auto"><MarkdownContent content={task.prompt || "No prompt provided."}/></CardContent>
           </Card>
         </section>
 
@@ -173,7 +173,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             const execTokens = (execution.usedInputTokens ?? 0) + (execution.usedOutputTokens ?? 0) + (execution.usedCachedTokens ?? 0);
             const execUsedCost = execution.usedCostCents ?? 0;
             const execCost = execUsedCost === 0 ? (execTokens > 0 ? "Not tracked" : "-") : `$${(execUsedCost / 100).toFixed(4)}`;
-            return <TableRow key={execution.id}><TableCell className="min-w-0"><Link prefetch={false} className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>Attempt {execution.attemptNumber}</Link><span className="block truncate font-mono text-xs text-muted-foreground" title={execution.id}>{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="hidden font-mono text-xs text-muted-foreground lg:table-cell"><span className="block" title={`${execTokens.toLocaleString()} tok, ${execCost}, ${execution.usedTurns ?? 0} turns`}>{execTokens.toLocaleString()} tok</span><span className="block wrap-anywhere text-muted-foreground">{execCost}, {execution.usedTurns ?? 0} turns</span></TableCell><TableCell className="hidden min-w-0 truncate font-mono text-xs text-muted-foreground 2xl:table-cell"><CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-"/></TableCell><TableCell className="hidden min-w-0 truncate xl:table-cell">{execution.sandboxName ? <Link prefetch={false} className="block truncate hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`} title={execution.sandboxName}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="hidden whitespace-nowrap text-muted-foreground 2xl:table-cell">{date(execution.createdAt)}</TableCell></TableRow>;
+            return <TableRow key={execution.id}><TableCell className="min-w-0"><Link prefetch={false} className="font-medium hover:underline" href={`/executions/${encodeURIComponent(execution.id)}`}>Attempt {execution.attemptNumber}</Link><span className="block truncate font-mono text-xs text-muted-foreground" title={execution.id}>{execution.id}</span></TableCell><TableCell><StatusBadge status={execution.status}/></TableCell><TableCell className="hidden font-mono text-xs text-muted-foreground lg:table-cell"><span className="block" title={`${execTokens.toLocaleString()} tok, ${execCost}, ${execution.usedTurns ?? 0} turns`}>{execTokens.toLocaleString()} tok</span><span className="block truncate text-muted-foreground">{execCost}, {execution.usedTurns ?? 0} turns</span></TableCell><TableCell className="hidden min-w-0 font-mono text-xs text-muted-foreground 2xl:table-cell"><CredentialName binding={execution} id={execution.resolvedCredentialId} fallback="-" truncate/></TableCell><TableCell className="hidden min-w-0 xl:table-cell">{execution.sandboxName ? <Link prefetch={false} className="block truncate hover:underline" href={`/sandboxes/${encodeURIComponent(execution.sandboxName)}`} title={execution.sandboxName}>{execution.sandboxName}</Link> : "-"}</TableCell><TableCell className="hidden whitespace-nowrap text-muted-foreground 2xl:table-cell">{date(execution.createdAt)}</TableCell></TableRow>;
           })}</TableBody></Table></div> : <Empty className="border-y border-x-(length:--frame-edge) py-8"><EmptyHeader><EmptyMedia variant="icon"><ListChecks aria-hidden="true" /></EmptyMedia><EmptyTitle>No execution attempts</EmptyTitle><EmptyDescription>This task has not started yet.</EmptyDescription></EmptyHeader></Empty>}
         </section>
       </div>
@@ -197,9 +197,9 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                 ["Submitted", date(task.createdAt)],
                 ["Updated", date(task.updatedAt)],
               ].map(([label, value]) => (
-                <div key={String(label)} className="flex items-start justify-between gap-3">
-                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere text-right">{label === "Agent" && task.agentId ? <Link prefetch={false} className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</dd>
+                <div key={String(label)} className="meta-row">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0">{label === "Agent" && task.agentId ? <Link prefetch={false} className="hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`}>{value}</Link> : value}</dd>
                 </div>
               ))}
             </dl>

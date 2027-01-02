@@ -105,7 +105,7 @@ export function AgentSkills({ agentId, canManage, connectorSlugs }: { agentId: s
                     </TableCell>
                     <TableCell className="min-w-0 whitespace-normal">
                       <Link prefetch={false} className="block truncate font-mono font-medium hover:underline" href={`/skills/${encodeURIComponent(skill.name)}`} title={skill.name}>{skill.name}</Link>
-                      {skill.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={skill.description}>{skill.description}</span>}
+                      {skill.description && <span className="block truncate text-muted-foreground" title={skill.description}>{skill.description}</span>}
                       {badge && <span className="mt-1 block @md:hidden">{badge}</span>}
                     </TableCell>
                     <TableCell className="hidden @md:table-cell">{badge ?? <span className="text-muted-foreground">-</span>}</TableCell>

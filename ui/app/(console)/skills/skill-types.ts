@@ -67,6 +67,11 @@ export function skillPath(name: string) {
   return `/run/buddy/skills/${name.trim() || "<name>"}/SKILL.md`;
 }
 
+export function skillMarkdownBody(content: string) {
+  const match = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(content);
+  return match ? content.slice(match[0].length) : content;
+}
+
 export function skillStats(content: string) {
   const bytes = new TextEncoder().encode(content).length;
   const lines = content ? content.split("\n").length : 0;

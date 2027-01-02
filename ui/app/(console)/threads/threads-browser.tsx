@@ -325,7 +325,7 @@ export function ThreadsBrowser({
               </Button>
             </div>
           </div>
-          <nav aria-label="Threads by agent" className="no-scrollbar flex gap-1 overflow-x-auto p-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-x-hidden md:overflow-y-auto">
+          <nav aria-label="Threads by agent" className="no-scrollbar flex min-w-0 max-w-full gap-1 overflow-x-auto overscroll-x-contain p-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-x-hidden md:overflow-y-auto">
             {agents.map((item) => {
               const active = item.id === agentId;
               const count = countFor(item);
@@ -336,10 +336,10 @@ export function ThreadsBrowser({
                   aria-current={active ? "true" : undefined}
                   aria-label={collapsed ? item.name : undefined}
                   onClick={() => { if (!active) show({ agentId: item.id }); }}
-                  className={cn("h-9 justify-start gap-2 px-2.5 text-left text-sm font-normal text-foreground md:h-8 rail:justify-center rail:px-0", active && "bg-accent")}
+                  className={cn("h-8 min-h-8 w-auto max-w-64 shrink-0 justify-start gap-2 overflow-hidden px-2.5 py-1 text-left text-sm font-normal text-foreground md:w-full md:max-w-full rail:w-full rail:justify-center rail:px-0", active && "bg-accent")}
                 >
                   <span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={item.harnessId} /></span>
-                  <span className="max-w-40 min-w-0 flex-1 truncate md:max-w-none rail:hidden">{item.name}</span>
+                  <span className="min-w-0 flex-1 truncate rail:hidden" title={item.name}>{item.name}</span>
                   {count > 0 && (
                     <span title={`${count} active ${count === 1 ? "thread" : "threads"}`} className="text-xs text-muted-foreground tabular-nums rail:hidden">
                       {count}
@@ -351,7 +351,7 @@ export function ThreadsBrowser({
               // Always wrapped, so hydration doesn't replace the buttons.
               return (
                 <Tooltip key={item.id} disabled={!collapsed}>
-                  <TooltipTrigger render={button} />
+                  <TooltipTrigger render={button} className="w-auto shrink-0 md:w-full md:min-w-0 md:max-w-full rail:w-full" />
                   <TooltipContent side="right">{item.name}</TooltipContent>
                 </Tooltip>
               );
@@ -366,11 +366,11 @@ export function ThreadsBrowser({
             <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:basis-56">
               {agent && <span className="flex size-5 shrink-0 items-center justify-center *:max-h-5 *:max-w-5"><HarnessIcon id={agent.harnessId} /></span>}
               <div className="min-w-0">
-                <h1 className="truncate text-sm leading-tight font-semibold" title={agent?.name}>{agent?.name ?? "Threads"}</h1>
+                <h1 className="whitespace-normal wrap-anywhere text-sm leading-tight font-semibold" title={agent?.name}>{agent?.name ?? "Threads"}</h1>
                 {agent && (
                   <p className="flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">
                     <span className="shrink-0">{harnessNames[agent.harnessId] || agent.harnessId}</span>
-                    {agent.modelName && <span className="truncate font-mono text-muted-foreground/80" title={agent.modelName}>{agent.modelName}</span>}
+                    {agent.modelName && <span className="min-w-0 break-all font-mono text-muted-foreground/80" title={agent.modelName}>{agent.modelName}</span>}
                   </p>
                 )}
               </div>
@@ -434,8 +434,8 @@ export function ThreadsBrowser({
                       className="gap-x-4 gap-y-2 rounded-none border-0 py-3 pr-12 pl-4 focus-visible:ring-inset sm:flex-nowrap [a]:hover:bg-muted/60"
                     >
                       <ItemContent className="min-w-0 basis-full gap-0.5 sm:basis-0">
-                        <ItemTitle className="line-clamp-2 block max-w-full text-sm leading-snug wrap-anywhere sm:line-clamp-1" title={title}>{title}</ItemTitle>
-                        <ItemDescription className="line-clamp-1 font-mono leading-4 break-all" title={thread.workspaceName || thread.id}>{thread.workspaceName || thread.id}</ItemDescription>
+                        <ItemTitle className="block max-w-full truncate text-sm leading-snug" title={title}>{title}</ItemTitle>
+                        <ItemDescription className="truncate font-mono leading-4" title={thread.workspaceName || thread.id}>{thread.workspaceName || thread.id}</ItemDescription>
                       </ItemContent>
                       <ItemActions className="w-full shrink-0 justify-between gap-2.5 sm:w-auto sm:justify-end">
                         <ThreadState thread={thread} quiet />

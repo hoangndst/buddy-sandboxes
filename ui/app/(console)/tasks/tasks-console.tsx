@@ -90,7 +90,7 @@ async function fetchTasks(
 const activeStatuses = new Set(["pending", "running", "queued", "waiting_for_input", "verifying"]);
 
 const taskColumnVisibility: Record<string, string> = {
-  task: "w-full min-w-0 whitespace-normal",
+  task: "w-full min-w-0",
   status: "w-32 whitespace-nowrap",
   action: "w-14",
   namespace: "hidden w-36 lg:table-cell xl:w-44",
@@ -221,7 +221,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         header: "Task",
         cell: ({ row: { original: task } }) => (
           <div className="min-w-0">
-            <Link prefetch={false} className="line-clamp-2 font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
+            <Link prefetch={false} className="block truncate font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
             <span className="block truncate font-mono text-xs text-muted-foreground" title={task.id}>{task.id}</span>
           </div>
         ),
@@ -253,7 +253,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       {
         id: "credential",
         header: "Credential",
-        cell: ({ row: { original: task } }) => <div><CredentialName binding={task} id={task.credentialId} fallback="-"/></div>,
+        cell: ({ row: { original: task } }) => <div className="min-w-0"><CredentialName binding={task} id={task.credentialId} fallback="-" truncate/></div>,
       },
       {
         id: "usage",

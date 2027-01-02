@@ -74,7 +74,7 @@ const auditColumnVisibility: Record<string, string> = {
   occurredAt: "w-24 whitespace-nowrap sm:w-36 lg:w-44",
   actor: "hidden w-40 lg:table-cell",
   action: "w-full min-w-0",
-  resource: "hidden w-52 xl:table-cell",
+  resource: "hidden min-w-0 xl:table-cell xl:w-56",
   outcome: "w-24 whitespace-nowrap sm:w-28",
 };
 
@@ -111,15 +111,23 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
       </div>
     ),
   },
-  { accessorKey: "action", header: "Action", cell: ({ row }) => <code className="block truncate" title={row.original.action}>{row.original.action}</code> },
+  { accessorKey: "action", header: "Action", cell: ({ row }) => {
+    const action = row.original.action;
+    const resource = [row.original.resourceType, row.original.resourceId].filter(Boolean).join("/");
+    return (
+      <div className="min-w-0">
+        <code className="block truncate" title={action}>{action}</code>
+        {resource ? <code className="mt-0.5 block truncate text-muted-foreground xl:hidden" title={resource}>{resource}</code> : null}
+      </div>
+    );
+  } },
   {
     id: "resource",
     header: "Resource",
-    cell: ({ row: { original: item } }) => (
-      <code className="block truncate" title={[item.resourceType, item.resourceId].filter(Boolean).join("/")}>
-        {[item.resourceType, item.resourceId].filter(Boolean).join("/")}
-      </code>
-    ),
+    cell: ({ row: { original: item } }) => {
+      const resource = [item.resourceType, item.resourceId].filter(Boolean).join("/");
+      return <code className="block truncate" title={resource}>{resource}</code>;
+    },
   },
   {
     accessorKey: "outcome",

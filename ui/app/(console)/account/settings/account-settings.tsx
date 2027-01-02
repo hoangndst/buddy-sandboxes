@@ -76,10 +76,10 @@ export function AccountSettings({ identity }: { identity: UserIdentity }) {
           <Separator />
           <dl className="flex flex-col gap-3 text-sm">
             {accountId && (
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                 <dt className="shrink-0 text-muted-foreground">Account ID</dt>
                 <dd className="flex min-w-0 items-center gap-2">
-                  <code className="min-w-0 wrap-anywhere text-xs" title={accountId}>{accountId}</code>
+                  <code className="min-w-0 break-all text-xs" title={accountId}>{accountId}</code>
                   <CopyButton value={accountId} label="Account ID" />
                 </dd>
               </div>

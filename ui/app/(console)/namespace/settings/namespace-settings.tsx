@@ -392,10 +392,12 @@ export function NamespaceSettings({
           ) : (
             <p className="text-sm font-medium wrap-anywhere">{savedName || namespace}</p>
           )}
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="text-sm text-muted-foreground">Namespace ID</span>
-            <code className="min-w-0 wrap-anywhere text-xs">{namespace}</code>
-            <CopyButton value={namespace} label="Namespace ID" />
+          <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+            <span className="shrink-0 text-sm text-muted-foreground">Namespace ID</span>
+            <div className="flex min-w-0 items-center gap-2">
+              <code className="min-w-0 break-all text-xs">{namespace}</code>
+              <CopyButton value={namespace} label="Namespace ID" />
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -516,7 +518,7 @@ export function NamespaceSettings({
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-full min-w-0">Member</TableHead>
-                  <TableHead className="w-24 sm:w-32">Role</TableHead>
+                  <TableHead className="w-32">Role</TableHead>
                   <TableHead className="hidden w-24 md:table-cell">Joined</TableHead>
                   {showActions && (
                     <TableHead className="w-11">
@@ -530,10 +532,10 @@ export function NamespaceSettings({
                   const self = member.userId === userId;
                   return (
                     <TableRow key={member.userId}>
-                      <TableCell className="min-w-0 whitespace-normal">
-                        <span className="block break-words font-medium" title={member.displayName || member.email}>{member.displayName || member.email}{self ? " (you)" : ""}</span>
+                      <TableCell className="min-w-0">
+                        <span className="block truncate font-medium" title={member.displayName || member.email}>{member.displayName || member.email}{self ? " (you)" : ""}</span>
                         {member.displayName && (
-                          <span className="block min-w-0 text-muted-foreground" title={member.email}>{member.email.includes("@") ? <>{member.email.slice(0, member.email.lastIndexOf("@"))}<wbr />@{member.email.slice(member.email.lastIndexOf("@") + 1)}</> : member.email}</span>
+                          <span className="block min-w-0 truncate text-muted-foreground" title={member.email}>{member.email}</span>
                         )}
                       </TableCell>
                       <TableCell>
@@ -548,7 +550,7 @@ export function NamespaceSettings({
                               }
                             }}
                           >
-                            <SelectTrigger size="sm" aria-label={`Role for ${member.email}`}>
+                            <SelectTrigger size="sm" className="w-full" aria-label={`Role for ${member.email}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -632,8 +634,8 @@ export function NamespaceSettings({
                 <TableBody>
                   {pendingInvitations.map((item) => (
                     <TableRow key={item.id}>
-                      <TableCell className="min-w-0 w-full whitespace-normal">
-                        <span className="block min-w-0" title={item.invitedEmail}>{item.invitedEmail.includes("@") ? <>{item.invitedEmail.slice(0, item.invitedEmail.lastIndexOf("@"))}<wbr />@{item.invitedEmail.slice(item.invitedEmail.lastIndexOf("@") + 1)}</> : item.invitedEmail}</span>
+                      <TableCell className="min-w-0 w-full">
+                        <span className="block min-w-0 truncate" title={item.invitedEmail}>{item.invitedEmail}</span>
                         <span className="block text-muted-foreground" title={new Date(item.expiresAt).toLocaleString()}>
                           Expires {formatRelativeTime(item.expiresAt) || new Date(item.expiresAt).toLocaleString()}
                         </span>

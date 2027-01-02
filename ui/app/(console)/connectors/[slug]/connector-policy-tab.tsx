@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwiseIcon, CaretDownIcon, CodeIcon, MagnifyingGlassIcon, TrashIcon } from "@phosphor-icons/react";
-import { AddToolRule, EffectBadge, RuleList, RulesEditor, SelectAllTools, ToolRuleList } from "@/components/connector-policy";
+import { AddToolRule, EffectBadge, RuleList, RulesEditor, SelectAllTools, ToolRuleList, toolEffectOptions } from "@/components/connector-policy";
+import { OptionSelect } from "@/components/connector-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,16 +13,21 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { IdentifierWrap } from "@/components/slash-wrap";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { apiSend, errorMessage } from "@/lib/api-client";
 import {
+  applyDiscoverDefaults,
+  followToolSuggestions,
+  includeTools,
   policyOf,
   policyTooLarge,
   ruleError,
-  setToolAllowed,
-  setToolsAllowed,
-  toolAllowed,
+  setToolEffect,
+  setToolsEffect,
+  toolEffect,
+  toolIncluded,
   toolNameError,
   type Connector,
   type ConnectorCatalogItem,
@@ -75,7 +81,9 @@ export function ConnectorPolicyTab({
     try {
       const body = await apiSend<{ tools: DiscoveredTool[] | null }>(`${path}/discover-tools`, "POST");
       if (discovered) setPrevious(Object.fromEntries(discovered.map((tool) => [tool.name, tool.schemaDigest])));
-      setDiscovered(body?.tools ?? []);
+      const next = body?.tools ?? [];
+      setDiscovered(next);
+      setTools(applyDiscoverDefaults(saved.allowedTools, next));
     } catch (cause) {
       toast.add({ title: "Could not discover tools", description: errorMessage(cause), type: "error" });
     } finally {
@@ -116,7 +124,9 @@ export function ConnectorPolicyTab({
   const needle = query.trim().toLowerCase();
   const visible = (discovered ?? []).filter((tool) => !needle || `${tool.name} ${tool.description ?? ""}`.toLowerCase().includes(needle));
   const selectable = visible.map((tool) => tool.name).filter((name) => !toolNameError(name) && !name.includes("*"));
-  const allowedCount = (discovered ?? []).filter((tool) => toolAllowed(tools, tool.name)).length;
+  const allowCount = (discovered ?? []).filter((tool) => toolEffect(tools, tool.name) === "allow").length;
+  const askCount = (discovered ?? []).filter((tool) => toolEffect(tools, tool.name) === "ask").length;
+  const selectedNames = (discovered ?? []).map((tool) => tool.name).filter((name) => toolIncluded(tools, name));
 
   const hasSuggestions = canManage && (mcp ? suggestedTools.length > 0 : suggestedRules.length > 0);
 
@@ -159,6 +169,7 @@ export function ConnectorPolicyTab({
           </Collapsible>
         )}
 
+        {mcp && <FieldDescription>Deny wins over ask, and ask wins over allow. Tools with no matching rule stay denied. Ask tools stay listed for the agent and wait for approval.</FieldDescription>}
         {!mcp ? (
           <RulesEditor rules={rules} onChange={setRules} disabled={saving} readOnly={!canManage} git={connector.kind === "git"} empty />
         ) : !canManage ? (
@@ -185,35 +196,46 @@ export function ConnectorPolicyTab({
                 </InputGroup>
                 <div className="min-w-0 rounded-lg border [overflow:var(--panel-overflow)]">
                   <SelectAllTools
-                    selected={selectable.filter((name) => toolAllowed(tools, name)).length}
+                    selected={selectable.filter((name) => toolIncluded(tools, name)).length}
                     total={selectable.length}
                     filtered={Boolean(needle)}
                     disabled={saving}
-                    onChange={(checked) => setTools((current) => setToolsAllowed(current, selectable, checked))}
+                    onChange={(checked) => setTools((current) => checked ? includeTools(current, visible) : setToolsEffect(current, selectable, "deny"))}
                   >
-                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{allowedCount}/{discovered.length} allowed</span>
+                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{allowCount} allow, {askCount} ask</span>
                   </SelectAllTools>
+                  <div className="flex flex-wrap gap-2 border-b px-3 py-2">
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => followToolSuggestions(current, selectedNames, discovered ?? []))}>Follow suggestions</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => setToolsEffect(current, selectedNames, "allow"))}>Allow all</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => setToolsEffect(current, selectedNames, "ask"))}>Ask all</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => setToolsEffect(current, selectedNames, "deny"))}>Deny all</Button>
+                  </div>
                   <ul className="flex max-h-[32rem] flex-col divide-y overflow-y-auto">
                     {visible.map((tool) => {
                       const id = `tool-${tool.name}`;
                       const changed = Boolean(previous[tool.name] && previous[tool.name] !== tool.schemaDigest);
                       const labels = hints(tool);
+                      const effect = toolEffect(tools, tool.name);
+                      const suggested = tool.suggestedEffect === "allow" || tool.suggestedEffect === "ask" ? tool.suggestedEffect : "";
                       return (
                         <li key={tool.name} className="min-w-0 px-3 py-2.5">
                           <Collapsible className="flex min-w-0 flex-col gap-2">
-                            <div className="flex min-w-0 items-start gap-2">
+                            <div className="flex min-w-0 flex-wrap items-start gap-2">
                               <Field orientation="horizontal" className="min-w-0 flex-1">
-                                <Checkbox id={id} checked={toolAllowed(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolAllowed(current, tool.name, checked === true))} />
+                                <Checkbox id={id} checked={toolIncluded(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolEffect(current, tool.name, checked === true ? "allow" : "deny"))} />
                                 <FieldContent className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <FieldLabel htmlFor={id} className="wrap-anywhere font-mono">{tool.name}</FieldLabel>
+                                    <FieldLabel htmlFor={id} className="font-mono"><IdentifierWrap value={tool.name} /></FieldLabel>
                                     {suggestedNames.has(tool.name) && <Badge variant="secondary">Suggested</Badge>}
+                                    {suggested && <Badge variant={suggested === "ask" ? "warning" : "success"}>{suggested === "ask" ? "Suggests ask" : "Suggests allow"}</Badge>}
+                                    {effect === "ask" && <Badge variant="warning">Ask</Badge>}
                                     {changed && <Badge variant="warning">Schema changed</Badge>}
                                   </div>
                                   {tool.description && <FieldDescription className="line-clamp-2 wrap-anywhere">{tool.description}</FieldDescription>}
                                   {labels.length > 0 && <span className="text-muted-foreground" title="Server-reported hints">{labels.join(", ")}</span>}
                                 </FieldContent>
                               </Field>
+                              <OptionSelect className="w-24 shrink-0" label={`Effect for ${tool.name}`} value={effect} options={toolEffectOptions} disabled={saving} onChange={(next) => setTools((current) => setToolEffect(current, tool.name, next === "ask" || next === "deny" ? next : "allow"))} />
                               <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" className="-my-1 -mr-1 shrink-0" aria-label={`Schema for ${tool.name}`} title="Schema" />}>
                                 <CodeIcon aria-hidden="true" />
                               </CollapsibleTrigger>
@@ -238,7 +260,7 @@ export function ConnectorPolicyTab({
                   {otherRules.map((rule, index) => (
                     <li key={`${rule.name}-${index}`} className="flex items-center gap-2 px-3 py-1.5">
                       <EffectBadge effect={rule.effect} />
-                      <span className="min-w-0 flex-1 wrap-anywhere font-mono">{rule.name}</span>
+                      <span className="min-w-0 flex-1 font-mono"><IdentifierWrap value={rule.name} /></span>
                       <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${rule.name}`} disabled={saving} onClick={() => setTools((current) => current.filter((item) => item !== rule))}>
                         <TrashIcon aria-hidden="true" />
                       </Button>

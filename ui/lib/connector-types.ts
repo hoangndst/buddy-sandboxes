@@ -3,7 +3,7 @@ export type CatalogKind = "http" | "mcp";
 export type ConnectorAuthType = "none" | "bearer" | "header" | "query" | "basic" | "path_token" | "oauth2";
 export type CredentialAuthType = "bearer" | "header" | "query" | "basic" | "path_token" | "oauth2";
 export type OAuthStatus = "pending" | "connected" | "expired" | "disconnected";
-export type RuleEffect = "allow" | "deny";
+export type RuleEffect = "allow" | "ask" | "deny";
 export type BindingTargetType = "agent" | "task" | "sandbox" | "thread";
 export type AuditDecision = "allow" | "deny" | "error";
 
@@ -215,6 +215,7 @@ export type DiscoveredTool = {
   description?: string;
   inputSchema?: Record<string, unknown>;
   schemaDigest: string;
+  suggestedEffect?: string;
   annotations?: {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;
@@ -389,20 +390,29 @@ export function matchTool(pattern: string, name: string) {
   return pattern === name;
 }
 
-export function toolAllowed(rules: ToolRule[], name: string) {
-  let allowed = false;
+export function toolEffect(rules: ToolRule[], name: string): "allow" | "ask" | "deny" {
+  let effect: "allow" | "ask" | "deny" = "deny";
   for (const rule of rules) {
     if (!matchTool(rule.name, name)) continue;
-    if (rule.effect === "deny") return false;
-    if (rule.effect === "allow") allowed = true;
+    if (rule.effect === "deny") return "deny";
+    if (rule.effect === "ask") effect = "ask";
+    else if (rule.effect === "allow" && effect !== "ask") effect = "allow";
   }
-  return allowed;
+  return effect;
+}
+
+export function toolAllowed(rules: ToolRule[], name: string) {
+  return toolEffect(rules, name) === "allow";
+}
+
+export function setToolEffect(rules: ToolRule[], name: string, effect: "allow" | "ask" | "deny"): ToolRule[] {
+  const rest = rules.filter((rule) => rule.name !== name);
+  if (toolEffect(rest, name) === effect) return rest;
+  return [...rest, { name, effect }];
 }
 
 export function setToolAllowed(rules: ToolRule[], name: string, allow: boolean): ToolRule[] {
-  const rest = rules.filter((rule) => rule.name !== name);
-  if (allow) return toolAllowed(rest, name) ? rest : [...rest, { name, effect: "allow" }];
-  return toolAllowed(rest, name) ? [...rest, { name, effect: "deny" }] : rest;
+  return setToolEffect(rules, name, allow ? "allow" : "deny");
 }
 
 export function setToolsAllowed(rules: ToolRule[], names: string[], allow: boolean): ToolRule[] {
@@ -410,9 +420,49 @@ export function setToolsAllowed(rules: ToolRule[], names: string[], allow: boole
   const rest = rules.filter((rule) => !targets.has(rule.name));
   const added: ToolRule[] = [];
   for (const name of targets) {
-    if (toolAllowed(rest, name) !== allow) added.push({ name, effect: allow ? "allow" : "deny" });
+    const effect = allow ? "allow" : "deny";
+    if (toolEffect(rest, name) !== effect) added.push({ name, effect });
   }
   return [...rest, ...added];
+}
+
+export function suggestedToolEffect(value?: string): "allow" | "ask" | undefined {
+  return value === "allow" || value === "ask" ? value : undefined;
+}
+
+export function toolIncluded(rules: ToolRule[], name: string) {
+  const effect = toolEffect(rules, name);
+  return effect === "allow" || effect === "ask";
+}
+
+export function applyDiscoverDefaults(saved: ToolRule[], discovered: { name: string; suggestedEffect?: string }[]): ToolRule[] {
+  void discovered;
+  return saved.map((rule) => ({ ...rule }));
+}
+
+export function includeTools(rules: ToolRule[], tools: { name: string; suggestedEffect?: string }[]): ToolRule[] {
+  let next = rules;
+  for (const tool of tools) {
+    if (toolIncluded(next, tool.name)) continue;
+    next = setToolEffect(next, tool.name, "allow");
+  }
+  return next;
+}
+
+export function followToolSuggestions(rules: ToolRule[], names: string[], discovered: { name: string; suggestedEffect?: string }[]): ToolRule[] {
+  const suggestions = new Map(discovered.map((tool) => [tool.name, suggestedToolEffect(tool.suggestedEffect)]));
+  let next = rules;
+  for (const name of names) {
+    const suggested = suggestions.get(name);
+    if (suggested) next = setToolEffect(next, name, suggested);
+  }
+  return next;
+}
+
+export function setToolsEffect(rules: ToolRule[], names: string[], effect: "allow" | "ask" | "deny"): ToolRule[] {
+  let next = rules;
+  for (const name of names) next = setToolEffect(next, name, effect);
+  return next;
 }
 
 export const connectorMaxBodyBytes = 256 * 1024;
@@ -435,8 +485,12 @@ export function allowCount(kind: string, policy: { rules?: ConnectorRule[] | nul
 
 export function policySummary(kind: string, policy: { rules?: ConnectorRule[] | null; allowedTools?: ToolRule[] | null }) {
   const count = allowCount(kind, policy);
-  if (count === 0) return "Deny all";
-  return `${count} allow ${count === 1 ? "rule" : "rules"}`;
+  const asks = kind === "mcp" ? (policy.allowedTools ?? []).filter((rule) => rule.effect === "ask").length : 0;
+  if (count === 0 && asks === 0) return "Deny all";
+  const parts = [];
+  if (count > 0) parts.push(`${count} allow ${count === 1 ? "rule" : "rules"}`);
+  if (asks > 0) parts.push(`${asks} ask ${asks === 1 ? "rule" : "rules"}`);
+  return parts.join(", ");
 }
 
 export function bindingPolicyBody(kind: string, policy: ConnectorPolicy) {
@@ -457,7 +511,7 @@ export function gitReadOnlyRules(repo: string): ConnectorRule[] {
 }
 
 export function oauthScopes(scope?: string) {
-  return [...new Set((scope ?? "").split(/\s+/).filter(Boolean))];
+  return [...new Set((scope ?? "").split(/[\s,]+/).filter(Boolean))];
 }
 
 export type CatalogOAuthDefaults = {

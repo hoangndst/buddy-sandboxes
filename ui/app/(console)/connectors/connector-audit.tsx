@@ -138,15 +138,15 @@ export function ConnectorAudit({ connectors = [], fixedSlug, active = true }: { 
                   const metaHidden = hasRun ? "@4xl:hidden" : fixedSlug ? "@lg:hidden" : "@xl:hidden";
                   return (
                     <TableRow key={event.id}>
-                      <TableCell className="min-w-0 whitespace-normal">
+                      <TableCell className="min-w-0">
                         <span className="block truncate font-mono" title={`${event.method} ${event.path}`}><span className="text-muted-foreground">{event.method}</span> {event.path}</span>
                         {event.reason && <span className="block truncate font-mono text-muted-foreground" title={event.reason}>{event.reason}</span>}
                         <span className={`flex min-w-0 flex-wrap items-center gap-x-3 text-muted-foreground ${metaHidden}`}>
-                          {!fixedSlug && <Link className="max-w-full truncate font-mono hover:underline @xl:hidden" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>}
+                          {!fixedSlug && <Link className="max-w-full truncate font-mono hover:underline @xl:hidden" href={connectorHref(event.connectorSlug)} title={event.connectorSlug}>{event.connectorSlug}</Link>}
                           <span className="shrink-0 font-mono tabular-nums @lg:hidden">{event.statusCode}</span>
                           <RelativeTime className="shrink-0 whitespace-nowrap @lg:hidden" value={event.createdAt} />
                           {hasRun && (
-                            <span className="flex w-full min-w-0 gap-3 @xl:w-auto">
+                            <span className="flex w-full min-w-0 flex-col gap-0.5 @xl:w-auto">
                               {event.taskId && <Link prefetch={false} className="min-w-0 truncate font-mono hover:underline" title={event.taskId} href={`/tasks/${encodeURIComponent(event.taskId)}`}>{event.taskId}</Link>}
                               {event.executionId && <Link prefetch={false} className="min-w-0 truncate font-mono hover:underline" title={event.executionId} href={`/executions/${encodeURIComponent(event.executionId)}`}>{event.executionId}</Link>}
                             </span>
@@ -154,11 +154,11 @@ export function ConnectorAudit({ connectors = [], fixedSlug, active = true }: { 
                         </span>
                       </TableCell>
                       {!fixedSlug && (
-                        <TableCell className="hidden truncate font-mono @xl:table-cell" title={event.connectorSlug}>
+                        <TableCell className="hidden min-w-0 truncate font-mono @xl:table-cell" title={event.connectorSlug}>
                           <Link className="hover:underline" href={connectorHref(event.connectorSlug)}>{event.connectorSlug}</Link>
                         </TableCell>
                       )}
-                      <TableCell className="hidden font-mono text-xs text-muted-foreground @4xl:table-cell">
+                      <TableCell className="hidden min-w-0 font-mono text-xs text-muted-foreground @4xl:table-cell">
                         {event.taskId && <Link prefetch={false} className="block truncate hover:underline" href={`/tasks/${encodeURIComponent(event.taskId)}`} title={event.taskId}>{event.taskId}</Link>}
                         {event.executionId && <Link prefetch={false} className="block truncate hover:underline" href={`/executions/${encodeURIComponent(event.executionId)}`} title={event.executionId}>{event.executionId}</Link>}
                         {!event.taskId && !event.executionId && "-"}

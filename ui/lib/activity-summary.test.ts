@@ -142,6 +142,10 @@ test("names the step in progress", () => {
   const done: Frame = { seq: 2, type: "tool_call", data: { name: "read", status: "completed" } };
   const thought: Frame = { seq: 3, type: "reasoning", data: { text: "plan" } };
   assert.equal(currentActivityLabel([running, done]), "search");
+  assert.equal(
+    currentActivityLabel([{ seq: 4, type: "tool_call", data: { name: "buddy_platform.search_tools", status: "running" } }]),
+    "buddy-platform / search_tools",
+  );
   assert.equal(currentActivityLabel([done]), undefined);
   assert.equal(currentActivityLabel([done, thought]), "Thinking");
   assert.equal(currentActivityLabel([]), undefined);

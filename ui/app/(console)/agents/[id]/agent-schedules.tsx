@@ -92,10 +92,11 @@ export function AgentSchedules({ agentId }: { agentId: string }) {
               <TableBody>
                 {rows.map((schedule) => (
                   <TableRow key={schedule.id}>
-                    <TableCell className="min-w-0 whitespace-normal">
+                    <TableCell className="min-w-0">
                       <Link prefetch={false}
-                        className="block wrap-anywhere font-medium hover:underline"
+                        className="block truncate font-medium hover:underline"
                         href={`/schedules/${encodeURIComponent(schedule.id)}`}
+                        title={schedule.name}
                       >
                         {schedule.name}
                       </Link>

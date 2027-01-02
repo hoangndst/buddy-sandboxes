@@ -47,6 +47,8 @@ const states: Record<string, [string, StatusKind]> = {
   testtamperingdetected: ["Tampering detected", "error"],
   deny: ["Denied", "error"],
   denied: ["Denied", "error"],
+  expired: ["Expired", "paused"],
+  superseded: ["Superseded", "neutral"],
   outputerror: ["Error", "error"],
   outputdenied: ["Denied", "error"],
   suspended: ["Sleeping", "paused"],

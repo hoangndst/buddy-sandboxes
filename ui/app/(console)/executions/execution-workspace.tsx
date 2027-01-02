@@ -112,11 +112,11 @@ export function ExecutionWorkspace({
 
 function ExecutionDetailTable({ details }: { details: Detail[] }) {
   return (
-    <dl className="flex flex-col gap-3 text-sm">
+    <dl className="flex min-w-0 flex-col gap-3 text-sm">
       {details.map(({ label, value, wide }) => (
-        <div key={label} className={cn("flex gap-3", wide ? "flex-col" : "items-start justify-between")}>
-          <dt className="shrink-0 text-muted-foreground">{label}</dt>
-          <dd className={cn("min-w-0 wrap-anywhere", !wide && "text-right")}>{value}</dd>
+        <div key={label} className={cn("min-w-0", wide ? "grid grid-cols-1 gap-1" : "meta-row")}>
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 wrap-anywhere">{value}</dd>
         </div>
       ))}
     </dl>

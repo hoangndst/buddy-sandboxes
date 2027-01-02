@@ -286,7 +286,7 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                     const fullPrompt = run.prompt.trim();
                     return (
                       <TableRow key={run.id}>
-                        <TableCell className="min-w-0 whitespace-normal">
+                        <TableCell className="min-w-0">
                           <Link prefetch={false}
                             className="block min-w-0 truncate font-medium hover:underline"
                             href={`/tasks/${encodeURIComponent(run.id)}`}
@@ -312,10 +312,10 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                         <TableCell>
                           <StatusBadge status={run.status} />
                         </TableCell>
-                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground md:table-cell lg:w-56">
+                        <TableCell className="hidden w-40 truncate text-muted-foreground md:table-cell lg:w-56" title={started || undefined}>
                           {started || "-"}
                         </TableCell>
-                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground lg:table-cell xl:w-56">
+                        <TableCell className="hidden w-40 truncate text-muted-foreground lg:table-cell xl:w-56" title={completed || undefined}>
                           {completed || "-"}
                         </TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground xl:table-cell">

@@ -2,7 +2,9 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FolderOpenIcon, PencilSimpleIcon } from "@phosphor-icons/react";
+import { FolderOpenIcon, InfoIcon, PencilSimpleIcon } from "@phosphor-icons/react";
+import { ApprovalsBadge, usePendingApprovalCount } from "@/components/approvals-panel";
+import { ThreadSidePanel } from "@/components/thread-side-panel";
 import { ThreadChat } from "@/components/thread-chat";
 import { ThreadComputePill } from "@/components/thread-compute-pill";
 import { Buddy } from "@/components/buddy";
@@ -24,7 +26,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Separator } from "@/components/ui/separator";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -33,6 +34,7 @@ import {
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
+import { applyTaskKeys, threadTaskKeysPath } from "@/lib/replay-prompt";
 import { isActiveStatus } from "@/lib/status";
 import { RenameThreadDialog, useThreadRenames } from "./rename-thread";
 import { ThreadState, type Thread } from "./thread-state";
@@ -59,6 +61,7 @@ type Turn = {
   executionStatus?: string;
   status: string;
   prompt: string;
+  idempotencyKey?: string;
   response?: string;
   completedAt?: string;
 };
@@ -74,6 +77,22 @@ async function request(path: string, method: string, body?: object) {
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 }
+async function withTaskKeys(threadId: string, turns: Turn[]) {
+  try {
+    const tasks: { id?: string; idempotencyKey?: string }[] = [];
+    for (let offset = 0; offset < 500; offset += 100) {
+      const response = await gatewayClientFetch(`/api/gateway/${threadTaskKeysPath(threadId, offset)}`, { cache: "no-store" });
+      if (!response.ok) return turns;
+      const body = (await response.json()) as { tasks?: { id?: string; idempotencyKey?: string }[] | null };
+      const rows = body.tasks ?? [];
+      tasks.push(...rows);
+      if (rows.length < 100) break;
+    }
+    return applyTaskKeys(turns, tasks);
+  } catch {
+    return turns;
+  }
+}
 const reloadRetries = [500, 1_500];
 const unloadedTitles = { sent: "Message sent, but it could not be loaded", changed: "Could not load the latest thread state" };
 type Change = keyof typeof unloadedTitles;
@@ -81,7 +100,8 @@ export function Transcript({
   thread: initialThread,
   turns: initialTurns,
   agentHarnessId,
-}: ThreadData & { agentHarnessId?: string }) {
+  canRevokeGrants = false,
+}: ThreadData & { agentHarnessId?: string; canRevokeGrants?: boolean }) {
   const router = useRouter();
   const [polled, setPolled] = useState<{ source: Thread; data: ThreadData }>();
   const { thread: loaded, turns } = polled?.source === initialThread ? polled.data : { thread: initialThread, turns: initialTurns };
@@ -103,8 +123,9 @@ export function Transcript({
       }
       if (!response.ok) return false;
       const data = (await response.json()) as ThreadData;
+      const turns = await withTaskKeys(threadId, data.turns ?? []);
       if (ticket === latest.current) {
-        setPolled({ source: initialThread, data: { thread: data.thread, turns: data.turns ?? [] } });
+        setPolled({ source: initialThread, data: { thread: data.thread, turns } });
         setUnloaded(undefined);
       }
       return true;
@@ -128,7 +149,9 @@ export function Transcript({
     null,
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
+  const pendingApprovals = usePendingApprovalCount(initialThread.namespace, initialThread.agentId);
   const isDesktop = useSyncExternalStore(
     subscribeDesktopMedia,
     getDesktopSnapshot,
@@ -154,6 +177,9 @@ export function Transcript({
   const chat = (
     <ThreadChat
       threadId={thread.id}
+      namespace={thread.namespace}
+      warmState={thread.warmState}
+      warmSandboxName={thread.warmSandboxName}
       agentName={thread.agentName}
       archived={thread.status === "archived"}
       turns={turns}
@@ -161,18 +187,39 @@ export function Transcript({
       unloaded={unloaded}
       notice={unloaded && <LoadError title={unloadedTitles[unloaded]} message="Retrying in the background." onRetry={() => void refresh()} />}
       headerActions={
-        <Button
-          type="button"
-          variant={filesOpen ? "secondary" : "outline"}
-          size="sm"
-          className="shrink-0"
-          aria-label="Workspace files"
-          aria-pressed={filesOpen}
-          onClick={() => setFilesOpen((open) => !open)}
-        >
-          <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
-          <span className="hidden sm:inline">Files</span>
-        </Button>
+        <>
+          <Button
+            type="button"
+            variant={filesOpen ? "secondary" : "outline"}
+            size="sm"
+            className="shrink-0"
+            aria-label="Workspace files"
+            aria-pressed={filesOpen}
+            onClick={() => {
+              setFilesOpen((open) => !open);
+              setPanelOpen(false);
+            }}
+          >
+            <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
+            <span className="hidden sm:inline">Files</span>
+          </Button>
+          <Button
+            type="button"
+            variant={panelOpen ? "secondary" : "outline"}
+            size="sm"
+            className="shrink-0"
+            aria-label={pendingApprovals > 0 ? `Details, ${pendingApprovals} waiting` : "Details"}
+            aria-pressed={panelOpen}
+            onClick={() => {
+              setPanelOpen((open) => !open);
+              setFilesOpen(false);
+            }}
+          >
+            <InfoIcon data-icon="inline-start" aria-hidden="true" />
+            <span className="hidden sm:inline">Details</span>
+            <ApprovalsBadge count={pendingApprovals} />
+          </Button>
+        </>
       }
       header={
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -184,12 +231,9 @@ export function Transcript({
             <Buddy mood={running ? "working" : "idle"} crop="head" className="size-7" />
           )}
           <div className="flex min-w-0 max-w-full items-center gap-1 max-sm:flex-1 max-sm:basis-0">
-            <h1 className="min-w-0 truncate text-sm font-semibold sm:wrap-anywhere sm:whitespace-normal" title={title}>
+            <h1 className="min-w-0 whitespace-normal wrap-anywhere text-sm font-semibold" title={title}>
               {title}
             </h1>
-            <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Rename thread" title="Rename thread" onClick={() => setRenaming(true)}>
-              <PencilSimpleIcon aria-hidden="true" />
-            </Button>
           </div>
           <ThreadComputePill
             warmState={thread.warmState}
@@ -198,17 +242,27 @@ export function Transcript({
           />
         </div>
       }
-      details={
-        <div className="flex min-w-0 flex-col gap-4">
-          <dl className="flex flex-col gap-3 text-sm">
-            <div className="flex items-start justify-between gap-3">
-              <dt className="shrink-0 text-muted-foreground">Status</dt>
-              <dd>
+    />
+  );
+  const identity = (
+        <div className="flex min-w-0 flex-col gap-3">
+          <dl className="flex flex-col gap-1.5 text-sm">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3">
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="flex min-w-0 justify-end">
                 <ThreadState thread={thread} quiet />
               </dd>
             </div>
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3">
+              <dt className="text-muted-foreground">Title</dt>
+              <dd className="flex min-w-0 items-center justify-end gap-0.5">
+                <span className="min-w-0 wrap-anywhere text-right">{title}</span>
+                <Button type="button" variant="ghost" size="icon-sm" className="size-8 shrink-0 text-foreground" aria-label="Rename thread" title="Rename thread" onClick={() => setRenaming(true)}>
+                  <PencilSimpleIcon aria-hidden="true" />
+                </Button>
+              </dd>
+            </div>
             {([
-              ["Title", title],
               ["Agent", thread.agentName],
               ["Workspace", thread.workspaceName],
               ["Namespace", thread.namespace],
@@ -222,9 +276,9 @@ export function Transcript({
               .map(([label, value]) => (
                 <div
                   key={label}
-                  className="flex items-start justify-between gap-3"
+                  className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3"
                 >
-                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dt className="text-muted-foreground">{label}</dt>
                   <dd className="min-w-0 wrap-anywhere text-right">{value}</dd>
                 </div>
               ))}
@@ -232,6 +286,7 @@ export function Transcript({
           {thread.agentId && (
             <Button
               variant="outline"
+              className="w-full max-sm:h-11"
               nativeButton={false}
               render={
                 <Link href={"/agents/" + encodeURIComponent(thread.agentId)} />
@@ -240,10 +295,10 @@ export function Transcript({
               View agent
             </Button>
           )}
-          <Separator />
           <div className="flex flex-col gap-2">
             <Button
               variant="outline"
+              className="w-full max-sm:h-11"
               disabled={busyAction !== null}
               onClick={async () => {
                 setBusyAction("archive");
@@ -279,7 +334,7 @@ export function Transcript({
             <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
               <AlertDialogTrigger
                 render={
-                  <Button variant="destructive" disabled={busyAction !== null} />
+                  <Button variant="destructive" className="w-full max-sm:h-11" disabled={busyAction !== null} />
                 }
               >
                 Delete thread
@@ -288,8 +343,8 @@ export function Transcript({
                 <AlertDialogHeader>
                   <AlertDialogTitle>Delete thread?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    This permanently removes “{title}” and its conversation
-                    history.
+                    This permanently removes “{title}”, its conversation
+                    history, and its workspace files.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -327,16 +382,28 @@ export function Transcript({
             </AlertDialog>
           </div>
         </div>
-      }
-    />
   );
 
   return (
     <>
       <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0 flex-1">
         <ResizablePanel id="thread-chat" minSize="35%">
-          <div className={filesOpen && isDesktop ? "h-full min-h-0 min-w-0 py-4 pr-4 pl-6" : "h-full min-h-0 min-w-0 px-4 py-4 lg:px-6"}>
-            {chat}
+          <div className={panelOpen && !isDesktop ? "h-full min-h-0 min-w-0 overflow-x-hidden" : (panelOpen || filesOpen) && isDesktop ? "h-full min-h-0 min-w-0 overflow-x-hidden py-4 pr-4 pl-6" : "h-full min-h-0 min-w-0 overflow-x-hidden px-4 py-4 lg:px-6"}>
+            {panelOpen && !isDesktop ? (
+              <ThreadSidePanel
+                thread={thread}
+                agentId={thread.agentId}
+                agentName={thread.agentName}
+                agentHarnessId={agentHarnessId}
+                threadId={thread.id}
+                namespace={thread.namespace}
+                canRevoke={canRevokeGrants}
+                pendingCount={pendingApprovals}
+                identity={identity}
+                onClose={() => setPanelOpen(false)}
+                onChanged={() => void reload()}
+              />
+            ) : chat}
           </div>
         </ResizablePanel>
         {filesOpen && isDesktop && (
@@ -344,13 +411,35 @@ export function Transcript({
             <ResizableHandle />
             <ResizablePanel id="workspace-explorer" defaultSize="42%" minSize="22%">
               <div className="h-full min-h-0 py-4 pr-4 lg:pr-6">
-              <WorkspaceExplorer
-                key={`${thread.id}:${sandboxName}`}
-                sandboxName={sandboxName}
-                warmState={thread.warmState}
-                workspaceLabel={workspaceLabel}
-                onClose={() => setFilesOpen(false)}
-              />
+                <WorkspaceExplorer
+                  key={`${thread.id}:${sandboxName}`}
+                  sandboxName={sandboxName}
+                  warmState={thread.warmState}
+                  workspaceLabel={workspaceLabel}
+                  onClose={() => setFilesOpen(false)}
+                />
+              </div>
+            </ResizablePanel>
+          </>
+        )}
+        {panelOpen && isDesktop && !filesOpen && (
+          <>
+            <ResizableHandle />
+            <ResizablePanel id="thread-side-panel" defaultSize="36%" minSize="26%">
+              <div className="h-full min-h-0">
+                <ThreadSidePanel
+                  thread={thread}
+                  agentId={thread.agentId}
+                  agentName={thread.agentName}
+                  agentHarnessId={agentHarnessId}
+                  threadId={thread.id}
+                  namespace={thread.namespace}
+                  canRevoke={canRevokeGrants}
+                  pendingCount={pendingApprovals}
+                  identity={identity}
+                  onClose={() => setPanelOpen(false)}
+                  onChanged={() => void reload()}
+                />
               </div>
             </ResizablePanel>
           </>

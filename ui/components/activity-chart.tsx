@@ -68,9 +68,9 @@ export function ActivityChart({ data, unavailable = false }: { data?: ActivityPo
               <div className="min-h-56 flex-1" />
             ) : (
               <ChartContainer config={config} className="aspect-auto min-h-56 w-full flex-1" role="group" aria-label={`${active.short} per hour, last 24 hours`}>
-                <BarChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} barCategoryGap="18%">
+                <BarChart data={data} margin={{ top: 4, right: 12, bottom: 0, left: 4 }} barCategoryGap="18%">
                   <CartesianGrid vertical={false} />
-                  <XAxis dataKey="timestamp" tickLine={false} axisLine={false} tickMargin={8} minTickGap={36} tickFormatter={hourLabel} />
+                  <XAxis dataKey="timestamp" tickLine={false} axisLine={false} tickMargin={8} minTickGap={28} padding={{ left: 12, right: 12 }} tickFormatter={hourLabel} />
                   <YAxis width={44} tickLine={false} axisLine={false} tickCount={4} allowDecimals={false} tickFormatter={(value) => formatCompactNumber(Number(value))} />
                   <ChartTooltip
                     content={

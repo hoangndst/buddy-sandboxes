@@ -189,7 +189,7 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                   : <span className="block truncate font-mono" title={detail}>{detail}</span>;
                 return (
                   <TableRow key={item.id}>
-                    <TableCell className="min-w-0 whitespace-normal">
+                    <TableCell className="min-w-0">
                       <span className="block truncate" title={item.name}>{item.name}</span>
                       {(hasDetail || expiresAt) && (
                         <span className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground ${hasDetail ? "@[44rem]:hidden" : "@xl:hidden"}`}>

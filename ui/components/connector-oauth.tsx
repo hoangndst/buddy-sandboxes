@@ -70,7 +70,7 @@ export function OAuthScopes({ scope, align = "end" }: { scope?: string; align?: 
   const [query, setQuery] = useState("");
   const scopes = oauthScopes(scope);
   if (scopes.length === 0) return null;
-  if (scopes.length === 1) return <span className="block truncate font-mono" title={scopes[0]}>{scopes[0]}</span>;
+  if (scopes.length === 1) return <span className="block whitespace-normal break-all font-mono" title={scopes[0]}>{scopes[0]}</span>;
   const needle = query.trim().toLowerCase();
   const visible = needle ? scopes.filter((item) => item.toLowerCase().includes(needle)) : scopes;
   return (

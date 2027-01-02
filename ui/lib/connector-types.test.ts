@@ -1,11 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bulkImportPin, catalogOAuthDefaultsPatch, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { applyDiscoverDefaults, bulkImportPin, catalogOAuthDefaultsPatch, followToolSuggestions, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolEffect, toolIncluded, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
   assert.equal(toolAllowed(denyAllTools, "list"), false);
   assert.equal(toolAllowed([{ name: "list_*", effect: "allow" }, { name: "list_users", effect: "deny" }], "list_users"), false);
+  assert.equal(toolEffect([{ name: "list_*", effect: "allow" }, { name: "list_users", effect: "ask" }], "list_users"), "ask");
+  assert.equal(toolAllowed([{ name: "write", effect: "ask" }], "write"), false);
+  assert.equal(policySummary("mcp", { allowedTools: [{ name: "write", effect: "ask" }] }), "1 ask rule");
+});
+
+test("discover keeps saved rules and leaves suggestions as badges only", () => {
+  const saved = [{ name: "notion-search", effect: "allow" }];
+  const discovered = [
+    { name: "notion-search", suggestedEffect: "ask" },
+    { name: "notion-create-pages", suggestedEffect: "ask" },
+    { name: "notion-fetch", suggestedEffect: "allow" },
+    { name: "notion-unknown" },
+  ];
+  const next = applyDiscoverDefaults(saved, discovered);
+  assert.equal(toolEffect(next, "notion-search"), "allow");
+  assert.equal(toolEffect(next, "notion-create-pages"), "deny");
+  assert.equal(toolEffect(next, "notion-fetch"), "deny");
+  assert.equal(toolEffect(next, "notion-unknown"), "deny");
+  assert.equal(toolIncluded(next, "notion-create-pages"), false);
+  assert.equal(toolEffect(applyDiscoverDefaults([{ name: "*", effect: "deny" }], discovered), "notion-create-pages"), "deny");
+  assert.deepEqual(followToolSuggestions(next, ["notion-search", "notion-unknown"], discovered).find((rule) => rule.name === "notion-search"), { name: "notion-search", effect: "ask" });
+  assert.equal(toolEffect(followToolSuggestions(next, ["notion-unknown"], discovered), "notion-unknown"), "deny");
 });
 
 test("toggling a tool keeps wildcard rules intact", () => {
@@ -68,6 +90,7 @@ test("bulk tool selection only changes the given tools", () => {
 
 test("splits OAuth scopes", () => {
   assert.deepEqual(oauthScopes(" read  write\nread "), ["read", "write"]);
+  assert.deepEqual(oauthScopes("channels:read, chat:write, channels:read"), ["channels:read", "chat:write"]);
   assert.deepEqual(oauthScopes(undefined), []);
 });
 

@@ -128,8 +128,8 @@ export function Overview({ initial, namespace }: { initial: OverviewData | null;
                   <TableBody>
                     {sandboxes.slice(0, 8).map((sandbox) => (
                       <TableRow key={sandbox.name}>
-                        <TableCell className="min-w-0 whitespace-normal">
-                          <Link prefetch={false} className="block wrap-anywhere font-medium hover:text-primary hover:underline" href={`/sandboxes/${encodeURIComponent(sandbox.name)}`} title={sandbox.name}>{sandbox.name}</Link>
+                        <TableCell className="min-w-0">
+                          <Link prefetch={false} className="block truncate font-medium hover:text-primary hover:underline" href={`/sandboxes/${encodeURIComponent(sandbox.name)}`} title={sandbox.name}>{sandbox.name}</Link>
                         </TableCell>
                         <TableCell className="hidden truncate text-muted-foreground lg:table-cell" title={sandbox.image || undefined}>{sandbox.image ? shortSandboxImage(sandbox.image) : "-"}</TableCell>
                         <TableCell className="whitespace-nowrap"><StatusBadge status={sandboxDisplayStatus(sandbox)} /></TableCell>

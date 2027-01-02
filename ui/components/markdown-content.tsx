@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { TypesetScroll } from "@/components/typeset-scroll";
 import { normalizeMath } from "@/lib/latex";
 import { createMathPlugin } from "@streamdown/math";
 import "katex/dist/katex.min.css";
@@ -45,7 +46,7 @@ export function MarkdownContent({
   return (
     <div
       className={cn(
-        "typeset typeset-markdown w-full min-w-0 max-w-prose wrap-anywhere",
+        "typeset typeset-markdown w-full min-w-0 max-w-prose wrap-break-word",
         className,
       )}
     >
@@ -58,9 +59,9 @@ export function MarkdownContent({
         }
         components={{
           table: ({ children }) => (
-            <div className="typeset-scroll">
+            <TypesetScroll>
               <table>{children}</table>
-            </div>
+            </TypesetScroll>
           ),
           ...(onOpenRelativeLink
             ? {

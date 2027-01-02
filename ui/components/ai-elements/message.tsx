@@ -17,6 +17,7 @@ import {
   MessageContent as RowContent,
 } from "@/components/ui/message";
 import { MarkdownCode } from "@/components/ai-elements/markdown-code-block";
+import { TypesetScroll } from "@/components/typeset-scroll";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { normalizeMath } from "@/lib/latex";
 import { cn } from "@/lib/utils";
@@ -68,9 +69,9 @@ const fadeIn: AnimateOptions = { animation: "fadeIn", duration: 200, stagger: 0 
 const streamdownComponents: Components = {
   code: MarkdownCode,
   table: ({ children }) => (
-    <div className="typeset-scroll">
+    <TypesetScroll>
       <table>{children}</table>
-    </div>
+    </TypesetScroll>
   ),
   a: ({ href, children, ...linkProps }) => {
     delete linkProps.node;
@@ -103,7 +104,7 @@ export const MessageResponse = memo(
         remend={remend}
         components={streamdownComponents}
         className={cn(
-          "typeset typeset-markdown size-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          "typeset typeset-markdown w-full max-w-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className,
         )}
         {...props}

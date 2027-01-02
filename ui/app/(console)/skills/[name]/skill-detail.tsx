@@ -18,7 +18,7 @@ import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { shortSha } from "@/lib/connector-types";
 import { copySkillYaml, skillRequest } from "../skill-client";
-import { formatBytes, skillPath, skillStats, type Skill } from "../skill-types";
+import { formatBytes, skillMarkdownBody, skillPath, skillStats, type Skill } from "../skill-types";
 
 export function SkillHeaderActions({ skill }: { skill: Skill }) {
   const href = `/skills/${encodeURIComponent(skill.name)}`;
@@ -67,7 +67,7 @@ export function SkillContentView({ skill }: { skill: Skill }) {
             </EmptyHeader>
           </Empty>
         ) : mode === "rendered" ? (
-          <MarkdownContent content={content} />
+          <MarkdownContent content={skillMarkdownBody(content)} />
         ) : (
           <pre className="overflow-x-auto whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed">{content}</pre>
         )}
@@ -153,9 +153,9 @@ export function SkillDetailsCard({ skill }: { skill: Skill }) {
         </div>
         <dl className="flex flex-col gap-3 text-xs">
           {rows.map(([label, value, title]) => (
-            <div key={label} className="flex items-center justify-between gap-3">
-              <dt className="shrink-0 text-muted-foreground">{label}</dt>
-              <dd className="min-w-0 truncate font-mono tabular-nums" title={title}>{value}</dd>
+            <div key={label} className="meta-row">
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="min-w-0 font-mono tabular-nums" title={title}>{value}</dd>
             </div>
           ))}
         </dl>

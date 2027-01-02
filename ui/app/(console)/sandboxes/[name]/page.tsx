@@ -317,7 +317,7 @@ export default async function SandboxPage({
                         <Badge variant={event.type === "Warning" ? "warning" : "muted"}>{event.type}</Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap" title={event.reason}>{event.reason}</TableCell>
-                      <TableCell className="hidden min-w-0 whitespace-normal break-words text-muted-foreground @min-[34rem]:table-cell" title={event.message}>
+                      <TableCell className="hidden min-w-0 truncate text-muted-foreground @min-[34rem]:table-cell" title={event.message}>
                         <EventMessage value={event.message} />
                       </TableCell>
                       <TableCell className="w-px text-right font-mono">{event.count}</TableCell>
@@ -448,7 +448,7 @@ export default async function SandboxPage({
             {labelEntries.length ? (
               <div className="flex flex-wrap gap-2">
                 {labelEntries.map(([key, value]) => (
-                  <Badge key={key} variant="outline" className="h-auto max-w-full py-1 font-mono rounded-md whitespace-normal break-words">
+                  <Badge key={key} variant="outline" className="h-auto max-w-full min-w-0 shrink py-1 font-mono rounded-md whitespace-normal break-all overflow-visible">
                     {wrapLong(key)}={wrapLong(value)}
                   </Badge>
                 ))}

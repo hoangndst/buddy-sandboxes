@@ -1,5 +1,6 @@
 import type { Frame } from "./execution-events.ts";
 import { statusPresentation } from "./status.ts";
+import { toolDisplayName } from "./tool-label.ts";
 
 export function formatActivityDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "";
@@ -165,6 +166,9 @@ export function runningActivityIndex<T>(groups: ActivityRunGroup<T>[], frameOf: 
 export function currentActivityLabel(frames: Frame[]) {
   const latest = [...frames].reverse();
   const active = latest.find(isActiveTool);
-  if (active) return (active.data.name || active.data.command || "").trim() || undefined;
+  if (active) {
+    const raw = (active.data.name || active.data.command || "").trim();
+    return raw ? toolDisplayName(raw).label || raw : undefined;
+  }
   return latest[0]?.type === "reasoning" && !latest[0].data.done ? "Thinking" : undefined;
 }

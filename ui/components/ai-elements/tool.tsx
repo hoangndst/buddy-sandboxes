@@ -72,6 +72,7 @@ export function Tool({
 }
 export type ToolHeaderProps = {
   title?: string;
+  rawTitle?: string;
   type: ToolUIPart["type"];
   state: ToolUIPart["state"] | "cancelled";
   className?: string;
@@ -83,7 +84,7 @@ const inlineStatusTone: Record<string, string> = {
   running: "text-muted-foreground",
   neutral: "text-muted-foreground",
 };
-export function ToolHeader({ title, type, state, className }: ToolHeaderProps) {
+export function ToolHeader({ title, rawTitle, type, state, className }: ToolHeaderProps) {
   const { collapsible } = useContext(ToolContext);
   const presentation = statusPresentation(state);
   const fullTitle = title ?? type.split("-").slice(1).join("-");
@@ -92,7 +93,7 @@ export function ToolHeader({ title, type, state, className }: ToolHeaderProps) {
       <TraceIcon className="shrink-0">
         <WrenchIcon />
       </TraceIcon>
-      <TraceTitle className="min-w-0 flex-1 truncate" title={fullTitle}>
+      <TraceTitle className="min-w-0 flex-1 truncate" title={rawTitle || fullTitle}>
         {compactToolTitle(fullTitle)}
       </TraceTitle>
       <span
