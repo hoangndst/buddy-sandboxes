@@ -104,7 +104,7 @@ export const MessageResponse = memo(
         remend={remend}
         components={streamdownComponents}
         className={cn(
-          "typeset typeset-markdown size-full max-w-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          "typeset typeset-markdown w-full max-w-full min-w-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className,
         )}
         {...props}

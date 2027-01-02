@@ -10,6 +10,8 @@ import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { ConsoleLayout } from "@/app/console-layout";
 import { gatewayGet } from "@/lib/gateway";
+import { canManageNamespace } from "@/lib/console-access";
+import { getConsoleIdentity } from "@/lib/console-identity";
 import { Transcript, type ThreadData } from "../thread";
 import { ThreadBreadcrumbTitle } from "../rename-thread";
 export const instant = false;
@@ -25,6 +27,8 @@ export default async function ThreadPage({
     "threads/" + encodeURIComponent(id),
   );
   if (!data) redirect("/login");
+  const identity = await getConsoleIdentity();
+  const canRevokeGrants = canManageNamespace(identity);
   let agentHarnessId: string | undefined;
   if (data.thread.agentId) {
     try {
@@ -77,7 +81,7 @@ export default async function ThreadPage({
         </Breadcrumb>
       }
     >
-      <Transcript key={id} {...data} agentHarnessId={agentHarnessId} />
+      <Transcript key={id} {...data} agentHarnessId={agentHarnessId} canRevokeGrants={canRevokeGrants} />
     </ConsoleLayout>
   );
 }

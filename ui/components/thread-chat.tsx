@@ -6,7 +6,6 @@ import {
   ArrowUpIcon,
   CheckIcon,
   CopyIcon,
-  InfoIcon,
   StopIcon,
 } from "@phosphor-icons/react";
 import {
@@ -21,7 +20,9 @@ import {
 import { Buddy } from "@/components/buddy";
 import { StatusBadge } from "@/components/status-badge";
 import { readGatewayError } from "@/lib/gateway-error";
+import { resumeSleepingThread, shouldResumeSleepingThread } from "@/lib/thread-resume";
 import { ExecutionActivity } from "@/app/(console)/executions/execution-activity";
+import { ConnectorApprovalCard } from "@/components/connector-approval-card";
 import { traceStatus, isActiveStatus, statusPresentation } from "@/lib/status";
 import { MarkdownContent } from "@/components/markdown-content";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -55,13 +56,6 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import {
@@ -71,7 +65,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-const chatColumn = "mx-auto w-full max-w-3xl px-1 sm:px-0 lg:max-w-4xl";
+const chatColumn = "mx-auto w-full min-w-0 max-w-3xl px-1 sm:px-0 lg:max-w-4xl";
 
 export type ThreadTurn = {
   taskId: string;
@@ -145,6 +139,8 @@ function CopyMessageAction({ text }: { text: string }) {
 
 function ThreadComposer({
   threadId,
+  warmState,
+  warmSandboxName,
   draft,
   onDraftChange,
   disabled,
@@ -152,6 +148,8 @@ function ThreadComposer({
   onRefresh,
 }: {
   threadId: string;
+  warmState?: string;
+  warmSandboxName?: string;
   draft: string;
   onDraftChange: (value: string) => void;
   disabled?: boolean;
@@ -162,6 +160,54 @@ function ThreadComposer({
   const wasPending = useRef(false);
   const [stopping, setStopping] = useState(false);
   const submission = useRef<{ payload: string; key: string } | null>(null);
+  const wakeTimer = useRef<number>(undefined);
+  const wakeInFlight = useRef<Promise<void> | null>(null);
+  const wakeDone = useRef(false);
+  const typed = useRef(false);
+  const [wakeError, setWakeError] = useState("");
+  const sleeping = shouldResumeSleepingThread(warmState, warmSandboxName);
+
+  async function wakeNow() {
+    if (!sleeping || wakeDone.current) return;
+    if (wakeInFlight.current) {
+      await wakeInFlight.current;
+      return;
+    }
+    const name = warmSandboxName?.trim() ?? "";
+    const request = resumeSleepingThread(name)
+      .then(async () => {
+        wakeDone.current = true;
+        setWakeError("");
+        await onRefresh().catch(() => undefined);
+      })
+      .catch((cause) => {
+        wakeDone.current = false;
+        setWakeError(cause instanceof Error ? cause.message : "Could not wake sandbox");
+        throw cause;
+      })
+      .finally(() => {
+        wakeInFlight.current = null;
+      });
+    wakeInFlight.current = request;
+    await request;
+  }
+
+  function scheduleWake() {
+    if (!sleeping || wakeDone.current) return;
+    window.clearTimeout(wakeTimer.current);
+    wakeTimer.current = window.setTimeout(() => {
+      void wakeNow().catch(() => undefined);
+    }, 400);
+  }
+
+  useEffect(() => {
+    if (shouldResumeSleepingThread(warmState, warmSandboxName)) return;
+    wakeDone.current = false;
+    window.clearTimeout(wakeTimer.current);
+  }, [warmState, warmSandboxName]);
+
+  useEffect(() => () => window.clearTimeout(wakeTimer.current), []);
+
   const [state, action, pending] = useActionState(
     async (
       _previous: { error: string } | null,
@@ -177,6 +223,8 @@ function ThreadComposer({
           : crypto.randomUUID();
       submission.current = { payload, key };
       try {
+        window.clearTimeout(wakeTimer.current);
+        if (sleeping) await wakeNow();
         const response = await fetch("/api/gateway/tasks", {
           method: "POST",
           headers: {
@@ -230,12 +278,22 @@ function ThreadComposer({
           rows={1}
           maxLength={20000}
           value={draft}
-          onChange={(event) => onDraftChange(event.target.value)}
+          onChange={(event) => {
+            typed.current = true;
+            onDraftChange(event.target.value);
+            scheduleWake();
+          }}
+          onFocus={() => scheduleWake()}
+          onBlur={() => {
+            if (!typed.current) window.clearTimeout(wakeTimer.current);
+          }}
           placeholder="Next message"
           disabled={pending}
           aria-label="Next message"
           className="min-h-14 px-4 pt-3.5 pb-2 md:text-sm"
           onKeyDown={(event) => {
+            typed.current = true;
+            scheduleWake();
             if (
               event.key === "Enter" &&
               !event.shiftKey &&
@@ -247,9 +305,9 @@ function ThreadComposer({
           }}
         />
         <PromptInputActions align="block-end" className="p-2">
-          {state?.error ? (
+          {state?.error || wakeError ? (
             <Alert variant="destructive" className="mr-auto max-w-sm">
-              <AlertDescription>{state.error}</AlertDescription>
+              <AlertDescription>{state?.error || wakeError}</AlertDescription>
             </Alert>
           ) : null}
           {busyTaskId ? (
@@ -314,10 +372,12 @@ function turnTraceStatus(status: string) {
 
 export function ThreadChat({
   threadId,
+  namespace,
+  warmState,
+  warmSandboxName,
   agentName,
   archived,
   turns,
-  details,
   header,
   headerActions,
   notice,
@@ -325,10 +385,12 @@ export function ThreadChat({
   onRefresh,
 }: {
   threadId: string;
+  namespace?: string;
+  warmState?: string;
+  warmSandboxName?: string;
   agentName?: string | null;
   archived: boolean;
   turns: ThreadTurn[];
-  details: ReactNode;
   header: ReactNode;
   headerActions?: ReactNode;
   notice?: ReactNode;
@@ -350,28 +412,6 @@ export function ThreadChat({
           <div className="min-w-0 flex-1">{header}</div>
           <div className="flex shrink-0 items-center gap-2">
             {headerActions}
-            <Sheet>
-              <SheetTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0"
-                    aria-label="Thread details"
-                  />
-                }
-              >
-                <InfoIcon data-icon="inline-start" aria-hidden="true" />
-                <span className="hidden sm:inline">Details</span>
-              </SheetTrigger>
-              <SheetContent className="w-[min(24rem,calc(100vw-1rem))] max-w-none overflow-y-auto p-0 sm:max-w-none">
-                <SheetHeader className="border-b">
-                  <SheetTitle>Thread details</SheetTitle>
-                </SheetHeader>
-                <div className="p-4">{details}</div>
-              </SheetContent>
-            </Sheet>
           </div>
         </div>
 
@@ -407,11 +447,11 @@ export function ThreadChat({
               )}
             </Empty>
           ) : (
-            <MessageScroller className="h-full min-h-0">
-              <MessageScrollerViewport className="h-full">
+            <MessageScroller className="h-full min-h-0 min-w-0">
+              <MessageScrollerViewport className="h-full min-w-0 overflow-x-hidden">
                 <MessageScrollerContent
                   aria-busy={Boolean(busyTurn)}
-                  className={cn(chatColumn, "gap-5 py-3 [&_.typeset-markdown]:[--typeset-leading:1.65] [&_.typeset-markdown]:[--typeset-size:0.8125rem]")}
+                  className={cn(chatColumn, "min-w-0 max-w-full gap-5 py-3 [&_.typeset-markdown]:[--typeset-leading:1.65] [&_.typeset-markdown]:[--typeset-size:0.8125rem]")}
                 >
                   {turns.map((turn, index) => (
                     <MessageScrollerItem
@@ -507,12 +547,22 @@ export function ThreadChat({
                   ))}
                 </MessageScrollerContent>
               </MessageScrollerViewport>
-              <MessageScrollerButton />
+              <div className="flex min-h-8 shrink-0 justify-center bg-background py-1 has-[[data-active=false]]:hidden">
+                <MessageScrollerButton className="!static !inset-auto !bottom-auto !left-auto !translate-x-0 data-[direction=end]:!bottom-auto data-[active=false]:hidden data-[active=false]:!translate-y-0" />
+              </div>
             </MessageScroller>
           )}
         </div>
 
         {notice && <div className={cn(chatColumn, "shrink-0 pt-3")}>{notice}</div>}
+
+        <div className={cn(chatColumn, "shrink-0 pt-3")}>
+          <ConnectorApprovalCard
+            namespace={namespace}
+            threadId={threadId}
+            onResolved={() => void onRefresh()}
+          />
+        </div>
 
         {archived ? null : (
           <div
@@ -523,6 +573,8 @@ export function ThreadChat({
           >
             <ThreadComposer
               threadId={threadId}
+              warmState={warmState}
+              warmSandboxName={warmSandboxName}
               draft={draft}
               disabled={Boolean(busyTurn) || unloaded === "sent"}
               busyTaskId={busyTurn?.taskId}

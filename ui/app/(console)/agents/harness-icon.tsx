@@ -15,23 +15,28 @@ const logos: Record<string, string> = {
 
 const colorIcons = new Set(["claude", "claude-code", "antigravity", "agy"]);
 
-export function HarnessIcon({ id }: { id: string }) {
+export function hasHarnessLogo(id?: string) {
+  return Boolean(id && logos[id.toLowerCase()]);
+}
+
+export function HarnessIcon({ id, className, size = 18 }: { id: string; className?: string; size?: number }) {
   const key = id.toLowerCase();
   const src = logos[key];
+  const markClass = className ?? "size-[18px]";
   return src ? (
     <Image
       src={src}
       alt=""
-      width={18}
-      height={18}
+      width={size}
+      height={size}
       unoptimized
       className={
         colorIcons.has(key)
-          ? "size-[18px] shrink-0 object-contain"
-          : "size-[18px] shrink-0 object-contain dark:invert"
+          ? `${markClass} shrink-0 object-contain`
+          : `${markClass} shrink-0 object-contain dark:invert`
       }
     />
   ) : (
-    <Cube aria-hidden="true" />
+    <Cube aria-hidden="true" className={className} />
   );
 }
