@@ -20,7 +20,6 @@ import { gatewayClientFetch } from "@/lib/gateway-client";
 import { readGatewayError } from "@/lib/gateway-error";
 import { describeCron, type Schedule } from "@/lib/schedule";
 import { formatRelativeTime } from "@/lib/relative-time";
-import { cn } from "@/lib/utils";
 
 const panelTabs = [
   { value: "activity", label: "Activity", icon: ListBulletsIcon },
@@ -132,10 +131,7 @@ function ThreadSchedules({ agentId, threadId }: { agentId?: string; threadId: st
 
   return (
     <div
-      className={cn(
-        "flex flex-col gap-1 px-3 py-2",
-        empty && "items-center text-center",
-      )}
+      className="flex flex-col gap-1 px-3 py-2"
       data-thread-schedules=""
       data-schedules-empty={empty ? "" : undefined}
     >
@@ -143,8 +139,8 @@ function ThreadSchedules({ agentId, threadId }: { agentId?: string; threadId: st
       {error ? <p className="text-xs text-muted-foreground wrap-anywhere">{error}</p> : null}
       {visibleSchedules === null ? <p className="text-xs text-muted-foreground">Loading schedules</p> : null}
       {empty ? (
-        <Empty className="w-full flex-none border-0 p-0">
-          <EmptyHeader>
+        <Empty className="w-full flex-none items-start justify-start border-0 p-0 text-left">
+          <EmptyHeader className="max-w-none items-start">
             <EmptyTitle>No scheduled tasks</EmptyTitle>
           </EmptyHeader>
         </Empty>
@@ -169,7 +165,7 @@ function ThreadSchedules({ agentId, threadId }: { agentId?: string; threadId: st
         </Link>
       ))}
       {agentId ? (
-        <Button variant="link" size="sm" className={cn("h-auto px-1", empty ? "justify-center" : "justify-start")} nativeButton={false} render={<Link href="/schedules" />}>
+        <Button variant="link" size="sm" className="h-auto justify-start px-1" nativeButton={false} render={<Link href="/schedules" />}>
           See all scheduled tasks
         </Button>
       ) : null}

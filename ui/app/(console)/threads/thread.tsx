@@ -34,6 +34,7 @@ import {
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "@/components/ui/toast";
 import { readGatewayError } from "@/lib/gateway-error";
+import { applyTaskKeys, threadTaskKeysPath } from "@/lib/replay-prompt";
 import { isActiveStatus } from "@/lib/status";
 import { RenameThreadDialog, useThreadRenames } from "./rename-thread";
 import { ThreadState, type Thread } from "./thread-state";
@@ -60,6 +61,7 @@ type Turn = {
   executionStatus?: string;
   status: string;
   prompt: string;
+  idempotencyKey?: string;
   response?: string;
   completedAt?: string;
 };
@@ -74,6 +76,22 @@ async function request(path: string, method: string, body?: object) {
   if (res.status === 204) return null;
   const text = await res.text();
   return text ? JSON.parse(text) : null;
+}
+async function withTaskKeys(threadId: string, turns: Turn[]) {
+  try {
+    const tasks: { id?: string; idempotencyKey?: string }[] = [];
+    for (let offset = 0; offset < 500; offset += 100) {
+      const response = await gatewayClientFetch(`/api/gateway/${threadTaskKeysPath(threadId, offset)}`, { cache: "no-store" });
+      if (!response.ok) return turns;
+      const body = (await response.json()) as { tasks?: { id?: string; idempotencyKey?: string }[] | null };
+      const rows = body.tasks ?? [];
+      tasks.push(...rows);
+      if (rows.length < 100) break;
+    }
+    return applyTaskKeys(turns, tasks);
+  } catch {
+    return turns;
+  }
 }
 const reloadRetries = [500, 1_500];
 const unloadedTitles = { sent: "Message sent, but it could not be loaded", changed: "Could not load the latest thread state" };
@@ -105,8 +123,9 @@ export function Transcript({
       }
       if (!response.ok) return false;
       const data = (await response.json()) as ThreadData;
+      const turns = await withTaskKeys(threadId, data.turns ?? []);
       if (ticket === latest.current) {
-        setPolled({ source: initialThread, data: { thread: data.thread, turns: data.turns ?? [] } });
+        setPolled({ source: initialThread, data: { thread: data.thread, turns } });
         setUnloaded(undefined);
       }
       return true;

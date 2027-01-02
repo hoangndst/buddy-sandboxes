@@ -21,6 +21,7 @@ import { Buddy } from "@/components/buddy";
 import { StatusBadge } from "@/components/status-badge";
 import { readGatewayError } from "@/lib/gateway-error";
 import { resumeSleepingThread, shouldResumeSleepingThread } from "@/lib/thread-resume";
+import { isReplayPrompt } from "@/lib/replay-prompt";
 import { ExecutionActivity } from "@/app/(console)/executions/execution-activity";
 import { ConnectorApprovalCard } from "@/components/connector-approval-card";
 import { traceStatus, isActiveStatus, statusPresentation } from "@/lib/status";
@@ -70,6 +71,7 @@ const chatColumn = "mx-auto w-full min-w-0 max-w-3xl px-1 sm:px-0 lg:max-w-4xl";
 export type ThreadTurn = {
   taskId: string;
   prompt: string;
+  idempotencyKey?: string | null;
   response?: string | null;
   status: string;
   executionStatus?: string | null;
@@ -460,21 +462,23 @@ export function ThreadChat({
                       scrollAnchor={index === turns.length - 1}
                       className="flex flex-col gap-3"
                     >
-                      <Message align="end">
-                        <MessageContent className="max-w-[min(100%,36rem)] gap-2">
-                          <Bubble align="end" variant="muted">
-                            <BubbleContent className="px-3 text-sm">
-                              <MarkdownContent
-                                content={turn.prompt}
-                                className="max-w-none text-sm leading-relaxed"
-                              />
-                            </BubbleContent>
-                          </Bubble>
-                          <MessageFooter className="opacity-100 sm:opacity-0 sm:transition-opacity sm:group-focus-within/message:opacity-100 sm:group-hover/message:opacity-100">
-                            <CopyMessageAction text={turn.prompt} />
-                          </MessageFooter>
-                        </MessageContent>
-                      </Message>
+                      {isReplayPrompt(turn) ? null : (
+                        <Message align="end">
+                          <MessageContent className="max-w-[min(100%,36rem)] gap-2">
+                            <Bubble align="end" variant="muted">
+                              <BubbleContent className="px-3 text-sm">
+                                <MarkdownContent
+                                  content={turn.prompt}
+                                  className="max-w-none text-sm leading-relaxed"
+                                />
+                              </BubbleContent>
+                            </Bubble>
+                            <MessageFooter className="opacity-100 sm:opacity-0 sm:transition-opacity sm:group-focus-within/message:opacity-100 sm:group-hover/message:opacity-100">
+                              <CopyMessageAction text={turn.prompt} />
+                            </MessageFooter>
+                          </MessageContent>
+                        </Message>
+                      )}
 
                       <Message>
                         <MessageContent className="gap-3">
