@@ -532,10 +532,10 @@ export function NamespaceSettings({
                   const self = member.userId === userId;
                   return (
                     <TableRow key={member.userId}>
-                      <TableCell className="min-w-0 whitespace-normal">
-                        <span className="block break-words font-medium" title={member.displayName || member.email}>{member.displayName || member.email}{self ? " (you)" : ""}</span>
+                      <TableCell className="min-w-0">
+                        <span className="block truncate font-medium" title={member.displayName || member.email}>{member.displayName || member.email}{self ? " (you)" : ""}</span>
                         {member.displayName && (
-                          <span className="block min-w-0 text-muted-foreground" title={member.email}>{member.email.includes("@") ? <>{member.email.slice(0, member.email.lastIndexOf("@"))}<wbr />@{member.email.slice(member.email.lastIndexOf("@") + 1)}</> : member.email}</span>
+                          <span className="block min-w-0 truncate text-muted-foreground" title={member.email}>{member.email}</span>
                         )}
                       </TableCell>
                       <TableCell>
@@ -634,8 +634,8 @@ export function NamespaceSettings({
                 <TableBody>
                   {pendingInvitations.map((item) => (
                     <TableRow key={item.id}>
-                      <TableCell className="min-w-0 w-full whitespace-normal">
-                        <span className="block min-w-0" title={item.invitedEmail}>{item.invitedEmail.includes("@") ? <>{item.invitedEmail.slice(0, item.invitedEmail.lastIndexOf("@"))}<wbr />@{item.invitedEmail.slice(item.invitedEmail.lastIndexOf("@") + 1)}</> : item.invitedEmail}</span>
+                      <TableCell className="min-w-0 w-full">
+                        <span className="block min-w-0 truncate" title={item.invitedEmail}>{item.invitedEmail}</span>
                         <span className="block text-muted-foreground" title={new Date(item.expiresAt).toLocaleString()}>
                           Expires {formatRelativeTime(item.expiresAt) || new Date(item.expiresAt).toLocaleString()}
                         </span>

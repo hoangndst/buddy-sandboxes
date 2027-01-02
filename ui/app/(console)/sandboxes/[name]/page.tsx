@@ -317,7 +317,7 @@ export default async function SandboxPage({
                         <Badge variant={event.type === "Warning" ? "warning" : "muted"}>{event.type}</Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap" title={event.reason}>{event.reason}</TableCell>
-                      <TableCell className="hidden min-w-0 whitespace-normal break-words text-muted-foreground @min-[34rem]:table-cell" title={event.message}>
+                      <TableCell className="hidden min-w-0 truncate text-muted-foreground @min-[34rem]:table-cell" title={event.message}>
                         <EventMessage value={event.message} />
                       </TableCell>
                       <TableCell className="w-px text-right font-mono">{event.count}</TableCell>

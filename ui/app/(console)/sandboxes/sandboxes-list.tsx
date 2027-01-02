@@ -325,9 +325,9 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                     const isSleeping = sandboxIsSleeping(item);
                     return (
                       <TableRow key={item.name}>
-                        <TableCell className="min-w-0 whitespace-normal">
+                        <TableCell className="min-w-0">
                           <Link prefetch={false}
-                            className="block wrap-anywhere font-mono font-medium hover:text-primary hover:underline"
+                            className="block truncate font-mono font-medium hover:text-primary hover:underline"
                             href={`/sandboxes/${encoded}`}
                             title={item.name}
                           >
@@ -413,7 +413,7 @@ export function SandboxesList({ items }: { items: SandboxListItem[] }) {
                   <CardHeader>
                     <CardTitle className="min-w-0">
                       <Link prefetch={false}
-                        className="block wrap-anywhere font-mono hover:text-primary hover:underline"
+                        className="block truncate font-mono hover:text-primary hover:underline"
                         href={`/sandboxes/${encoded}`}
                         title={item.name}
                       >

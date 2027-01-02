@@ -202,9 +202,9 @@ export function SkillsConsole() {
                     const { lines } = skillStats(skill.content ?? "");
                     return (
                       <TableRow key={skill.id}>
-                        <TableCell className="min-w-0 whitespace-normal">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                            <Link prefetch={false} className="block min-w-0 wrap-anywhere font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
+                        <TableCell className="min-w-0">
+                          <div className="flex min-w-0 items-center gap-x-2">
+                            <Link prefetch={false} className="block min-w-0 truncate font-mono font-medium hover:underline" href={href} title={skill.name}>{skill.name}</Link>
                             {(skill.defaultForNamespace || skill.connectorSlug || skill.sourceType === "git_pointer") && (
                               <span className="flex min-w-0 max-w-full flex-wrap gap-1">
                                 {skill.defaultForNamespace && <Badge variant="secondary" className="max-w-full"><span className="truncate">Namespace default</span></Badge>}
@@ -214,7 +214,7 @@ export function SkillsConsole() {
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="hidden max-w-96 whitespace-normal wrap-anywhere text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
+                        <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
                         <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
                         <TableCell>

@@ -18,14 +18,17 @@ import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { apiSend, errorMessage } from "@/lib/api-client";
 import {
+  applyDiscoverDefaults,
+  followToolSuggestions,
+  includeTools,
   policyOf,
   policyTooLarge,
   ruleError,
-  setToolAllowed,
   setToolEffect,
-  setToolsAllowed,
-  toolAllowed,
+  setToolsEffect,
+  suggestedToolEffect,
   toolEffect,
+  toolIncluded,
   toolNameError,
   type Connector,
   type ConnectorCatalogItem,
@@ -79,7 +82,9 @@ export function ConnectorPolicyTab({
     try {
       const body = await apiSend<{ tools: DiscoveredTool[] | null }>(`${path}/discover-tools`, "POST");
       if (discovered) setPrevious(Object.fromEntries(discovered.map((tool) => [tool.name, tool.schemaDigest])));
-      setDiscovered(body?.tools ?? []);
+      const next = body?.tools ?? [];
+      setDiscovered(next);
+      setTools(applyDiscoverDefaults(saved.allowedTools, next));
     } catch (cause) {
       toast.add({ title: "Could not discover tools", description: errorMessage(cause), type: "error" });
     } finally {
@@ -120,7 +125,9 @@ export function ConnectorPolicyTab({
   const needle = query.trim().toLowerCase();
   const visible = (discovered ?? []).filter((tool) => !needle || `${tool.name} ${tool.description ?? ""}`.toLowerCase().includes(needle));
   const selectable = visible.map((tool) => tool.name).filter((name) => !toolNameError(name) && !name.includes("*"));
-  const allowedCount = (discovered ?? []).filter((tool) => toolAllowed(tools, tool.name)).length;
+  const allowCount = (discovered ?? []).filter((tool) => toolEffect(tools, tool.name) === "allow").length;
+  const askCount = (discovered ?? []).filter((tool) => toolEffect(tools, tool.name) === "ask").length;
+  const selectedNames = (discovered ?? []).map((tool) => tool.name).filter((name) => toolIncluded(tools, name));
 
   const hasSuggestions = canManage && (mcp ? suggestedTools.length > 0 : suggestedRules.length > 0);
 
@@ -190,14 +197,20 @@ export function ConnectorPolicyTab({
                 </InputGroup>
                 <div className="min-w-0 rounded-lg border [overflow:var(--panel-overflow)]">
                   <SelectAllTools
-                    selected={selectable.filter((name) => toolAllowed(tools, name)).length}
+                    selected={selectable.filter((name) => toolIncluded(tools, name)).length}
                     total={selectable.length}
                     filtered={Boolean(needle)}
                     disabled={saving}
-                    onChange={(checked) => setTools((current) => setToolsAllowed(current, selectable, checked))}
+                    onChange={(checked) => setTools((current) => checked ? includeTools(current, visible) : setToolsEffect(current, selectable, "deny"))}
                   >
-                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{allowedCount}/{discovered.length} allowed</span>
+                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{allowCount} allow, {askCount} ask</span>
                   </SelectAllTools>
+                  <div className="flex flex-wrap gap-2 border-b px-3 py-2">
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => followToolSuggestions(current, selectedNames, discovered ?? []))}>Follow suggestions</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => setToolsEffect(current, selectedNames, "allow"))}>Allow all</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => setToolsEffect(current, selectedNames, "ask"))}>Ask all</Button>
+                    <Button type="button" variant="outline" size="sm" disabled={saving || selectedNames.length === 0} onClick={() => setTools((current) => setToolsEffect(current, selectedNames, "deny"))}>Deny all</Button>
+                  </div>
                   <ul className="flex max-h-[32rem] flex-col divide-y overflow-y-auto">
                     {visible.map((tool) => {
                       const id = `tool-${tool.name}`;
@@ -210,7 +223,7 @@ export function ConnectorPolicyTab({
                           <Collapsible className="flex min-w-0 flex-col gap-2">
                             <div className="flex min-w-0 flex-wrap items-start gap-2">
                               <Field orientation="horizontal" className="min-w-0 flex-1">
-                                <Checkbox id={id} checked={toolAllowed(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolAllowed(current, tool.name, checked === true))} />
+                                <Checkbox id={id} checked={toolIncluded(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolEffect(current, tool.name, checked === true ? suggestedToolEffect(tool.suggestedEffect) ?? "allow" : "deny"))} />
                                 <FieldContent className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <FieldLabel htmlFor={id} className="font-mono"><IdentifierWrap value={tool.name} /></FieldLabel>

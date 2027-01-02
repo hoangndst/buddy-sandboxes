@@ -284,8 +284,8 @@ export function SchedulesConsole() {
                     const editHref = `/schedules/${encodeURIComponent(schedule.id)}/edit`;
                     return (
                       <TableRow key={schedule.id}>
-                        <TableCell className="min-w-0 whitespace-normal">
-                          <Link prefetch={false} className="block wrap-anywhere font-medium hover:underline" href={href} title={schedule.name}>
+                        <TableCell className="min-w-0">
+                          <Link prefetch={false} className="block truncate font-medium hover:underline" href={href} title={schedule.name}>
                             {schedule.name}
                           </Link>
                           <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={schedule.id}>

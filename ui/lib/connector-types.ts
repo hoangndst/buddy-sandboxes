@@ -426,6 +426,50 @@ export function setToolsAllowed(rules: ToolRule[], names: string[], allow: boole
   return [...rest, ...added];
 }
 
+export function suggestedToolEffect(value?: string): "allow" | "ask" | undefined {
+  return value === "allow" || value === "ask" ? value : undefined;
+}
+
+export function toolIncluded(rules: ToolRule[], name: string) {
+  const effect = toolEffect(rules, name);
+  return effect === "allow" || effect === "ask";
+}
+
+export function applyDiscoverDefaults(saved: ToolRule[], discovered: { name: string; suggestedEffect?: string }[]): ToolRule[] {
+  let next = saved.map((rule) => ({ ...rule }));
+  for (const tool of discovered) {
+    if (saved.some((rule) => matchTool(rule.name, tool.name))) continue;
+    const suggested = suggestedToolEffect(tool.suggestedEffect);
+    if (suggested) next = setToolEffect(next, tool.name, suggested);
+  }
+  return next;
+}
+
+export function includeTools(rules: ToolRule[], tools: { name: string; suggestedEffect?: string }[]): ToolRule[] {
+  let next = rules;
+  for (const tool of tools) {
+    if (toolIncluded(next, tool.name)) continue;
+    next = setToolEffect(next, tool.name, suggestedToolEffect(tool.suggestedEffect) ?? "allow");
+  }
+  return next;
+}
+
+export function followToolSuggestions(rules: ToolRule[], names: string[], discovered: { name: string; suggestedEffect?: string }[]): ToolRule[] {
+  const suggestions = new Map(discovered.map((tool) => [tool.name, suggestedToolEffect(tool.suggestedEffect)]));
+  let next = rules;
+  for (const name of names) {
+    const suggested = suggestions.get(name);
+    if (suggested) next = setToolEffect(next, name, suggested);
+  }
+  return next;
+}
+
+export function setToolsEffect(rules: ToolRule[], names: string[], effect: "allow" | "ask" | "deny"): ToolRule[] {
+  let next = rules;
+  for (const name of names) next = setToolEffect(next, name, effect);
+  return next;
+}
+
 export const connectorMaxBodyBytes = 256 * 1024;
 
 export function policyTooLarge(body: object) {

@@ -434,8 +434,8 @@ export function ThreadsBrowser({
                       className="gap-x-4 gap-y-2 rounded-none border-0 py-3 pr-12 pl-4 focus-visible:ring-inset sm:flex-nowrap [a]:hover:bg-muted/60"
                     >
                       <ItemContent className="min-w-0 basis-full gap-0.5 sm:basis-0">
-                        <ItemTitle className="line-clamp-2 block max-w-full text-sm leading-snug wrap-anywhere sm:line-clamp-1" title={title}>{title}</ItemTitle>
-                        <ItemDescription className="line-clamp-1 font-mono leading-4 break-all" title={thread.workspaceName || thread.id}>{thread.workspaceName || thread.id}</ItemDescription>
+                        <ItemTitle className="block max-w-full truncate text-sm leading-snug" title={title}>{title}</ItemTitle>
+                        <ItemDescription className="truncate font-mono leading-4" title={thread.workspaceName || thread.id}>{thread.workspaceName || thread.id}</ItemDescription>
                       </ItemContent>
                       <ItemActions className="w-full shrink-0 justify-between gap-2.5 sm:w-auto sm:justify-end">
                         <ThreadState thread={thread} quiet />

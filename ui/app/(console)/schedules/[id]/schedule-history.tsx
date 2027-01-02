@@ -286,15 +286,15 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                     const fullPrompt = run.prompt.trim();
                     return (
                       <TableRow key={run.id}>
-                        <TableCell className="min-w-0 whitespace-normal">
+                        <TableCell className="min-w-0">
                           <Link prefetch={false}
-                            className="block min-w-0 whitespace-normal break-words font-medium hover:underline"
+                            className="block min-w-0 truncate font-medium hover:underline"
                             href={`/tasks/${encodeURIComponent(run.id)}`}
                             title={fullPrompt || run.id}
                           >
                             {summary}
                           </Link>
-                          <span className="mt-0.5 block break-all font-mono text-xs text-muted-foreground" title={run.id}>
+                          <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={run.id}>
                             {run.id}
                           </span>
                           <span className="mt-0.5 block text-xs text-muted-foreground md:hidden">
@@ -312,10 +312,10 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                         <TableCell>
                           <StatusBadge status={run.status} />
                         </TableCell>
-                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground md:table-cell lg:w-56">
+                        <TableCell className="hidden w-40 truncate text-muted-foreground md:table-cell lg:w-56" title={started || undefined}>
                           {started || "-"}
                         </TableCell>
-                        <TableCell className="hidden w-40 whitespace-normal text-muted-foreground lg:table-cell xl:w-56">
+                        <TableCell className="hidden w-40 truncate text-muted-foreground lg:table-cell xl:w-56" title={completed || undefined}>
                           {completed || "-"}
                         </TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground xl:table-cell">

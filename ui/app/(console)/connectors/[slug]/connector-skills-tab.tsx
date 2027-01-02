@@ -130,7 +130,7 @@ export function ConnectorSkillsTab({ connector, template, skills, error, onRetry
                           {row.href
                             ? <Link className="block truncate font-mono font-medium hover:underline" href={row.href} title={row.name}>{row.name}</Link>
                             : <span className="block truncate font-mono font-medium" title={row.name}>{row.name}</span>}
-                          {row.description && <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={row.description}>{row.description}</span>}
+                          {row.description && <span className="block truncate text-muted-foreground" title={row.description}>{row.description}</span>}
                           <span className="mt-1 block @md:hidden">{badges}</span>
                         </TableCell>
                         <TableCell className="hidden @md:table-cell">{badges}</TableCell>

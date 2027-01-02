@@ -73,8 +73,8 @@ const outcomeLabels: Record<string, string> = {
 const auditColumnVisibility: Record<string, string> = {
   occurredAt: "w-24 whitespace-nowrap sm:w-36 lg:w-44",
   actor: "hidden w-40 lg:table-cell",
-  action: "w-full min-w-0 whitespace-normal",
-  resource: "hidden min-w-0 whitespace-normal xl:table-cell xl:w-56",
+  action: "w-full min-w-0",
+  resource: "hidden min-w-0 xl:table-cell xl:w-56",
   outcome: "w-24 whitespace-nowrap sm:w-28",
 };
 
@@ -113,20 +113,11 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
   },
   { accessorKey: "action", header: "Action", cell: ({ row }) => {
     const action = row.original.action;
-    const parts = action.split(".");
     const resource = [row.original.resourceType, row.original.resourceId].filter(Boolean).join("/");
     return (
       <div className="min-w-0">
-        <code className="block whitespace-normal" title={action}>
-          {parts.map((part, index) => (
-            <Fragment key={`${part}-${index}`}>
-              {index > 0 ? "." : null}
-              {part}
-              {index < parts.length - 1 ? <wbr /> : null}
-            </Fragment>
-          ))}
-        </code>
-        {resource ? <code className="mt-0.5 block break-all text-muted-foreground xl:hidden" title={resource}>{resource}</code> : null}
+        <code className="block truncate" title={action}>{action}</code>
+        {resource ? <code className="mt-0.5 block truncate text-muted-foreground xl:hidden" title={resource}>{resource}</code> : null}
       </div>
     );
   } },
@@ -135,18 +126,7 @@ const columns: ColumnDef<NamespaceAuditEvent>[] = [
     header: "Resource",
     cell: ({ row: { original: item } }) => {
       const resource = [item.resourceType, item.resourceId].filter(Boolean).join("/");
-      const parts = resource.split("/");
-      return (
-        <code className="block whitespace-normal break-all" title={resource}>
-          {parts.map((part, index) => (
-            <Fragment key={`${part}-${index}`}>
-              {index > 0 ? "/" : null}
-              {part}
-              {index < parts.length - 1 ? <wbr /> : null}
-            </Fragment>
-          ))}
-        </code>
-      );
+      return <code className="block truncate" title={resource}>{resource}</code>;
     },
   },
   {

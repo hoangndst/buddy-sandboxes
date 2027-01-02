@@ -269,7 +269,7 @@ export function TokensConsole({ externalIdentities, githubLinked, githubError }:
                   {token.current && <Badge variant="secondary">Current</Badge>}
                   {token.clientLabel && <span className="truncate text-sm text-foreground">{token.clientLabel}</span>}
                 </div>
-                <span className="wrap-anywhere font-mono text-xs text-muted-foreground" title={token.id}>{token.id}</span>
+                <span className="block truncate font-mono text-xs text-muted-foreground" title={token.id}>{token.id}</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <span title={new Date(token.createdAt).toLocaleString()}>Created {formatRelativeTime(token.createdAt)}</span>
                   <span title={token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : undefined}>Last used {token.lastUsedAt ? formatRelativeTime(token.lastUsedAt) : "Never"}</span>

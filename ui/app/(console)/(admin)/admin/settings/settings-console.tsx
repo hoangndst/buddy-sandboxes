@@ -375,14 +375,13 @@ export function AdminSettingsConsole({ viewer }: { viewer?: { id: string; name: 
       header: "Name",
       cell: ({ row }) => {
         const email = row.original.email;
-        const at = email.lastIndexOf("@");
         return (
           <span className="block min-w-0">
             <span className="block truncate" title={row.original.displayName || undefined}>
               {row.original.displayName || "-"}
             </span>
-            <span className="mt-0.5 block min-w-0 wrap-anywhere text-muted-foreground lg:hidden" title={email}>
-              {at > 0 ? <>{email.slice(0, at)}<wbr />@{email.slice(at + 1)}</> : email}
+            <span className="mt-0.5 block min-w-0 truncate text-muted-foreground lg:hidden" title={email}>
+              {email}
             </span>
             <span className="mt-0.5 block text-muted-foreground sm:hidden">
               {accountRoles[row.original.role] ?? row.original.role}
