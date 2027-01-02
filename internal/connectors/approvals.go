@@ -1425,14 +1425,7 @@ func (b *Broker) awaitToolApproval(
 	}
 
 	// 1. Check durable standing grants ("always_allow", including per-agent scopes).
-	var granted bool
-	var gErr error
-	if taskChecker, ok := b.approvals.(TaskStandingGrantChecker); ok {
-		granted, gErr = taskChecker.HasActiveToolGrantForTask(r.Context(), capRow.Namespace, conn.ID, parsed.ToolName, capRow.TaskID, "")
-	} else if checker, ok := b.approvals.(StandingGrantChecker); ok {
-		granted, gErr = checker.HasActiveToolGrant(r.Context(), capRow.Namespace, conn.ID, parsed.ToolName, "")
-	}
-	if gErr == nil && granted {
+	if granted := b.hasActiveStandingGrant(r.Context(), capRow.Namespace, conn.ID, parsed.ToolName, capRow.TaskID); granted {
 		auditGrant := *event
 		auditGrant.Decision = DecisionAllow
 		auditGrant.StatusCode = http.StatusOK
@@ -1581,8 +1574,21 @@ func (b *Broker) awaitToolApproval(
 		return false
 
 	default: // inline wait window elapsed: keep approval card pending until cardExpiry!
-		return b.handleDetachedApprovalPending(cleanupCtx, w, appr.ID, parsed.ID, cardExpiry, event, start)
+		b.handleDetachedApprovalPending(cleanupCtx, w, appr.ID, parsed.ID, cardExpiry, event, start)
+		return false
 	}
+}
+
+func (b *Broker) hasActiveStandingGrant(ctx context.Context, namespace, connectorID, toolName, taskID string) bool {
+	if taskChecker, ok := b.approvals.(TaskStandingGrantChecker); ok {
+		granted, err := taskChecker.HasActiveToolGrantForTask(ctx, namespace, connectorID, toolName, taskID, "")
+		return err == nil && granted
+	}
+	if checker, ok := b.approvals.(StandingGrantChecker); ok {
+		granted, err := checker.HasActiveToolGrant(ctx, namespace, connectorID, toolName, "")
+		return err == nil && granted
+	}
+	return false
 }
 
 func (b *Broker) handleDetachedApprovalPending(
@@ -1593,7 +1599,7 @@ func (b *Broker) handleDetachedApprovalPending(
 	cardExpiry time.Time,
 	event *AuditEvent,
 	start time.Time,
-) bool {
+) {
 	if detacher, ok := b.approvals.(ApprovalWaitDetacher); ok {
 		_ = detacher.MarkApprovalWaitDetached(cleanupCtx, approvalID)
 	}
@@ -1602,7 +1608,7 @@ func (b *Broker) handleDetachedApprovalPending(
 	event.Reason = "pending_async"
 	event.LatencyMS = int(time.Since(start).Milliseconds())
 	if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
-		return false
+		return
 	}
 	// Return a normal structured MCP tool result (not a JSON-RPC error) so every harness
 	// passes the exact status to the LLM instead of showing a generic gateway failure.
@@ -1624,7 +1630,6 @@ func (b *Broker) handleDetachedApprovalPending(
 		},
 	})
 	writeJSONRPCPayload(w, resPayload)
-	return false
 }
 
 func (b *Broker) waitForApprovalDecision(ctx context.Context, namespace, approvalID string, deadline time.Time) string {

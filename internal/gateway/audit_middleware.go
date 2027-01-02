@@ -172,7 +172,7 @@ func NamespaceAuditMiddleware(recorder namespaceAuditRecorder, next http.Handler
 		}
 
 		principal, _ := PrincipalFromContext(ctx)
-		actorType := "user"
+		actorType := string(identity.RoleUser)
 		if principal.TokenKind == identity.TokenKindCLI {
 			actorType = "cli"
 		} else if principal.ID == "" {
