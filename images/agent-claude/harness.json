@@ -3,6 +3,10 @@
   "name": "claude",
   "protocol": "native",
   "entrypoint": "/usr/local/bin/buddy-harness",
+  "staticEnv": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    "CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND": "1"
+  },
   "capabilities": {
     "mcp": true,
     "skillsDir": "/home/sandbox/.claude/skills"

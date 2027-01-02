@@ -1,5 +1,5 @@
 # Static platform defaults for Hermes inside Buddy sandboxes.
-# Dynamic provider and model values are merged at runtime by hermes-wrapper.sh.
+# Dynamic provider and model values are merged at runtime by buddy-runner bootstrap.
 # Connector auth and policy are managed outside the sandbox via buddy-platform MCP.
 approvals:
   mode: smart
@@ -10,4 +10,12 @@ tools:
   tool_search:
     enabled: "off"
   connectors:
+    enabled: false
+# Keep subagents joined inside the turn so they finish before per-execution
+# credentials are revoked, and disable post-turn self-review calls that fire
+# after the execution ends.
+delegation:
+  gateway_mode: inline
+auxiliary:
+  background_review:
     enabled: false

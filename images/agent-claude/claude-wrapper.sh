@@ -9,6 +9,12 @@ if [ "$#" -gt 0 ] && [ "$1" = "sleep" ]; then
     exec /usr/bin/tini -g -s -- "$@"
 fi
 
+# Interactive PTY runs do not go through buddy-runner's manifest.ApplyEnv.
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ]; then
+    export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-1}"
+    export CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND="${CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND:-1}"
+fi
+
 RUNNER_BIN="${BUDDY_RUNNER_BIN:-/opt/buddy/bin/buddy-runner}"
 if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x "$RUNNER_BIN" ]; then
     "$RUNNER_BIN" bootstrap --harness claude
