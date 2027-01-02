@@ -728,11 +728,8 @@ func runVerificationGate(
 func writeResultFile(path string, resultSpec agents.ResultSpec) {
 	resultData, err := json.MarshalIndent(resultSpec, "", "  ")
 	if err == nil {
-		_ = os.MkdirAll(filepath.Dir(path), 0700)
-		tmpPath := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
-		if writeErr := os.WriteFile(tmpPath, resultData, 0600); writeErr == nil {
-			_ = os.Rename(tmpPath, path)
-		}
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		_ = writeFileAtomic(path, resultData, 0o600)
 	}
 }
 

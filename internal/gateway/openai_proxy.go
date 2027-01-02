@@ -422,32 +422,17 @@ func (p *openAIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 		upstreamReq = upstreamReq.WithContext(llmCtx)
 		defer func() {
-			llmDur := time.Since(llmStart)
-			if finalUsage.Known {
-				llmSpan.SetAttributes(
-					attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
-					attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
-					attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
-				)
-				telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "input", finalUsage.InputTokens)
-				telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "output", finalUsage.OutputTokens)
-				telemetry.RecordGenAITokenUsage("openai", reqInfo.model, "cache_read", finalUsage.CacheReadTokens)
-			}
-			llmSpan.End()
-			metricModel := reqInfo.model
-			if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
-				slog.Warn("upstream llm request failed",
-					"provider", "openai",
-					"model", reqInfo.model,
-					"status_code", upstreamStatusCode,
-					"namespace", session.key.namespace,
-					"sandbox", session.key.sandbox,
-					"duration_ms", llmDur.Milliseconds(),
-				)
-				metricModel = "invalid"
-			}
-			telemetry.RecordGenAIOperation("openai", metricModel, strings.Contains(accept, providerEventStream), upstreamStatusCode, llmDur)
-			telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
+			recordGenAIResult(
+				"openai",
+				reqInfo.model,
+				strings.Contains(accept, providerEventStream),
+				upstreamStatusCode,
+				time.Since(llmStart),
+				finalUsage,
+				session.key.namespace,
+				session.key.sandbox,
+				llmSpan,
+			)
 		}()
 	}
 	response, err := p.client.Do(upstreamReq)

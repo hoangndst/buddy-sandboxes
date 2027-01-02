@@ -21,7 +21,6 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/egressgateway"
 	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -244,32 +243,17 @@ func (p *anthropicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstream = upstream.WithContext(context.WithValue(llmCtx, egressProxyTokenContextKey{}, proxyToken))
 	response, err := p.client.Do(upstream)
 	defer func() {
-		llmDur := time.Since(llmStart)
-		if finalUsage.Known {
-			llmSpan.SetAttributes(
-				attribute.Int64("gen_ai.usage.input_tokens", finalUsage.InputTokens),
-				attribute.Int64("gen_ai.usage.output_tokens", finalUsage.OutputTokens),
-				attribute.Int64("gen_ai.usage.cache_read_input_tokens", finalUsage.CacheReadTokens),
-			)
-			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "input", finalUsage.InputTokens)
-			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "output", finalUsage.OutputTokens)
-			telemetry.RecordGenAITokenUsage("anthropic", input.Model, "cache_read", finalUsage.CacheReadTokens)
-		}
-		llmSpan.End()
-		metricModel := input.Model
-		if upstreamStatusCode < 200 || upstreamStatusCode >= 300 || metricModel == "" {
-			slog.Warn("upstream llm request failed",
-				"provider", "anthropic",
-				"model", input.Model,
-				"status_code", upstreamStatusCode,
-				"namespace", session.key.namespace,
-				"sandbox", session.key.sandbox,
-				"duration_ms", llmDur.Milliseconds(),
-			)
-			metricModel = "invalid"
-		}
-		telemetry.RecordGenAIOperation("anthropic", metricModel, strings.Contains(r.Header.Get("Accept"), providerEventStream), upstreamStatusCode, llmDur)
-		telemetry.RecordSandboxLLMDuration(session.key.namespace, session.key.sandbox, llmDur)
+		recordGenAIResult(
+			"anthropic",
+			input.Model,
+			strings.Contains(r.Header.Get("Accept"), providerEventStream),
+			upstreamStatusCode,
+			time.Since(llmStart),
+			finalUsage,
+			session.key.namespace,
+			session.key.sandbox,
+			llmSpan,
+		)
 	}()
 	if err != nil {
 		http.Error(w, "Provider request failed", http.StatusBadGateway)

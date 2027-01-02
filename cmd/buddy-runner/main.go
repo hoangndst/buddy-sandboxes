@@ -1127,12 +1127,7 @@ func writeExitRecord(path string, rec exitRecord) {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err == nil {
-		if err := os.Rename(tmp, path); err != nil {
-			_ = os.Remove(tmp)
-		}
-	}
+	_ = writeFileAtomic(path, data, 0o600)
 }
 
 func runStop(args []string) error {
