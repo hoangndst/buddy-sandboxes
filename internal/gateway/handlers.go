@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -112,6 +113,11 @@ type UserNamespacesReader interface {
 	ListUserNamespaces(ctx context.Context, userID string) ([]identity.NamespaceSummary, error)
 }
 
+type threadWarmStateSync interface {
+	GetThread(ctx context.Context, id string) (*store.Thread, error)
+	SyncThreadSuspensionState(ctx context.Context, threadID string, suspend bool, idleTTL time.Duration) error
+}
+
 type Handlers struct {
 	client              client.Client
 	kubeClient          kubernetes.Interface
@@ -125,6 +131,16 @@ type Handlers struct {
 	customHarnesses     CustomHarnessConfig
 	externalIdentities  ExternalIdentityReader
 	userNamespaces      UserNamespacesReader
+	threadWarmSync      threadWarmStateSync
+	threadIdleTTL       time.Duration
+}
+
+func (h *Handlers) SetThreadWarmStateSync(syncer threadWarmStateSync, idleTTL time.Duration) {
+	h.threadWarmSync = syncer
+	if idleTTL <= 0 {
+		idleTTL = 5 * time.Minute
+	}
+	h.threadIdleTTL = idleTTL
 }
 
 func (h *Handlers) SetExternalIdentityReader(reader ExternalIdentityReader) {
@@ -918,6 +934,19 @@ func (h *Handlers) SetSandboxSuspensionHandler(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Suspension requires a writable PVC-backed workspace", http.StatusConflict)
 		return
 	}
+	threadID := resolveSandboxThreadID(&sbx)
+	if threadID != "" && h.threadWarmSync != nil {
+		if th, err := h.threadWarmSync.GetThread(r.Context(), threadID); err == nil && th != nil {
+			switch th.WarmState {
+			case store.ThreadWarmStateWaking, store.ThreadWarmStateRunningTurn, store.ThreadWarmStateSuspending:
+				http.Error(w, "Thread sandbox has an active or transitioning turn; retry once idle", http.StatusConflict)
+				return
+			}
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("failed to check thread warm state before sandbox suspension change",
+				"namespace", ns, "sandbox", id, "thread_id", threadID, "error", err)
+		}
+	}
 	if sbx.Spec.Suspend != suspend {
 		sbx.Spec.Suspend = suspend
 		if err := h.client.Update(r.Context(), &sbx); err != nil {
@@ -927,6 +956,12 @@ func (h *Handlers) SetSandboxSuspensionHandler(w http.ResponseWriter, r *http.Re
 			}
 			http.Error(w, fmt.Sprintf("Failed to update sandbox: %v", err), http.StatusInternalServerError)
 			return
+		}
+	}
+	if threadID != "" && h.threadWarmSync != nil {
+		if err := h.threadWarmSync.SyncThreadSuspensionState(r.Context(), threadID, suspend, h.threadIdleTTL); err != nil {
+			slog.Warn("failed to sync thread warm_state after sandbox suspension change",
+				"namespace", ns, "sandbox", id, "thread_id", threadID, "suspend", suspend, "error", err)
 		}
 	}
 	if suspend {
@@ -939,6 +974,19 @@ func (h *Handlers) SetSandboxSuspensionHandler(w http.ResponseWriter, r *http.Re
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+func resolveSandboxThreadID(sbx *sandboxesv1alpha1.Sandbox) string {
+	if sbx == nil {
+		return ""
+	}
+	if tid := strings.TrimSpace(sbx.Labels[labelThreadID]); tid != "" {
+		return tid
+	}
+	if strings.HasPrefix(sbx.Name, threadSandboxPrefix) {
+		return strings.TrimPrefix(sbx.Name, "sbx-")
+	}
+	return ""
+}
+
 func (h *Handlers) revokeProviderCapabilities(ctx context.Context, namespace, name, creationID string) {
 	if h.brokerCapabilities != nil && creationID != "" {
 		_ = h.brokerCapabilities.RevokeSandbox(ctx, namespace, name, creationID)
@@ -946,6 +994,9 @@ func (h *Handlers) revokeProviderCapabilities(ctx context.Context, namespace, na
 }
 
 func gatewayWorkspaceSupportsSuspension(sbx *sandboxesv1alpha1.Sandbox) bool {
+	if sbx.Spec.WorkspaceRef != nil {
+		return true
+	}
 	workspace := sbx.Spec.Workspace
 	if pvc := workspace.PersistentVolumeClaim; pvc != nil && pvc.ClaimName != "" {
 		return !pvc.ReadOnly

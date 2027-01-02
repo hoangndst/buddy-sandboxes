@@ -167,23 +167,32 @@ func sessionNamespaceRouteAllowed(method, path string) bool {
 	if len(parts) == 4 && parts[3] != "" {
 		return method == http.MethodPatch || method == http.MethodDelete
 	}
-	// /api/v1/namespaces/{namespace}/members, /invitations, or /audit
+	// /api/v1/namespaces/{namespace}/members, /invitations, /audit, /connector-approvals, or /connector-grants
 	if len(parts) == 5 && parts[3] != "" {
 		switch parts[4] {
-		case "members", "audit":
+		case "members", "audit", "connector-approvals", "connector-grants":
 			return method == http.MethodGet
 		case "invitations":
 			return method == http.MethodGet || method == http.MethodPost
 		}
 		return false
 	}
-	// /api/v1/namespaces/{namespace}/members/{userId} or /invitations/{id}
+	// /api/v1/namespaces/{namespace}/members/{userId}, /invitations/{id}, /connector-grants/{id}, or /connector-approvals/stream
 	if len(parts) == 6 && parts[3] != "" && parts[5] != "" {
 		switch parts[4] {
 		case "members":
 			return method == http.MethodPatch || method == http.MethodDelete
-		case "invitations":
+		case "invitations", "connector-grants":
 			return method == http.MethodDelete
+		case "connector-approvals":
+			return parts[5] == "stream" && method == http.MethodGet
+		}
+	}
+	// /api/v1/namespaces/{namespace}/connector-approvals/{id}/decision or /reissue
+	if len(parts) == 7 && parts[3] != "" && parts[4] == "connector-approvals" && parts[5] != "" {
+		switch parts[6] {
+		case "decision", "reissue":
+			return method == http.MethodPost
 		}
 	}
 	return false

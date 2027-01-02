@@ -258,6 +258,27 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/cli_1"); w.Code != http.StatusNoContent {
 		t.Fatalf("session revoking CLI token status = %d, want 204", w.Code)
 	}
+	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/namespaces/buddy-alice/connector-approvals"); w.Code != http.StatusNoContent {
+		t.Fatalf("session list connector approvals status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodPost, "/api/v1/namespaces/buddy-alice/connector-approvals/appr_1/decision"); w.Code != http.StatusNoContent {
+		t.Fatalf("session decide connector approval status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/namespaces/buddy-alice/connector-approvals/appr_1/decision"); w.Code != http.StatusForbidden {
+		t.Fatalf("session delete connector approval decision status = %d, want 403", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodPost, "/api/v1/namespaces/buddy-alice/connector-approvals/appr_1/reissue"); w.Code != http.StatusNoContent {
+		t.Fatalf("session reissue connector approval status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/namespaces/buddy-alice/connector-grants"); w.Code != http.StatusNoContent {
+		t.Fatalf("session list connector grants status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/namespaces/buddy-alice/connector-grants/grant_1"); w.Code != http.StatusNoContent {
+		t.Fatalf("session revoke connector grant status = %d, want 204", w.Code)
+	}
+	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/namespaces/buddy-alice/connector-approvals/stream"); w.Code != http.StatusNoContent {
+		t.Fatalf("session stream connector approvals status = %d, want 204", w.Code)
+	}
 	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/sess_1"); w.Code != http.StatusNoContent {
 		t.Fatalf("session revoking session token status = %d, want 204", w.Code)
 	}
@@ -270,11 +291,11 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa"); w.Code != http.StatusForbidden {
 		t.Fatalf("non-admin session provisioning status = %d, want 403", w.Code)
 	}
-	if called != 12 {
-		t.Fatalf("downstream calls = %d, want 12", called)
+	if called != 18 {
+		t.Fatalf("downstream calls = %d, want 18", called)
 	}
-	if len(store.audits) != 3 {
-		t.Fatalf("denial audit events = %d, want 3", len(store.audits))
+	if len(store.audits) != 4 {
+		t.Fatalf("denial audit events = %d, want 4", len(store.audits))
 	}
 	for _, event := range store.audits {
 		if event.action != "auth.session.route_denied" || event.succeeded || event.actorID != "user" {

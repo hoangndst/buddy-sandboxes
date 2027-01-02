@@ -129,6 +129,8 @@ type Server struct {
 	harnessHandlers     *HarnessHandlers
 	connectorStore      ConnectorStore
 	connectorHandlers   *ConnectorHandlers
+	approvalNotifier    *connectors.ApprovalNotifier
+	approvalListenURL   string
 	catalogHandlers     *CatalogHandlers
 	taskDispatcher      *TaskDispatcher
 	imagePrePuller      *ImagePrePuller
@@ -360,9 +362,11 @@ func NewServer(cfg Config) *Server {
 		if s.taskDispatcher.inputs == nil {
 			s.taskDispatcher.inputs = &execInputRouter{}
 		}
-		if s.taskDispatcher.inputNotifier == nil {
-			if ls, ok := s.taskStore.(interface{ ListenURL() string }); ok {
-				if listenURL := ls.ListenURL(); listenURL != "" {
+		if ls, ok := s.taskStore.(interface{ ListenURL() string }); ok {
+			if listenURL := ls.ListenURL(); listenURL != "" {
+				s.approvalNotifier = connectors.NewApprovalNotifier(nil)
+				s.approvalListenURL = listenURL
+				if s.taskDispatcher.inputNotifier == nil {
 					s.taskDispatcher.SetInputNotifier(store.NewInputNotifier(store.InputNotifierConfig{
 						DSN:         listenURL,
 						OnNotify:    s.taskDispatcher.HandleInputNotification,
@@ -452,6 +456,9 @@ func NewServer(cfg Config) *Server {
 	}
 	if agentReader != nil || harnessReader != nil || cfg.CustomHarnesses.Enabled {
 		s.handlers.SetAgentServices(agentReader, harnessReader, cfg.CustomHarnesses)
+	}
+	if tws, ok := s.taskStore.(threadWarmStateSync); ok {
+		s.handlers.SetThreadWarmStateSync(tws, 5*time.Minute)
 	}
 	if hl, ok := harnessReader.(HarnessLister); ok && cfg.ImagePrePull.Enabled && s.client != nil {
 		s.imagePrePuller = NewImagePrePuller(s.client, hl, cfg.ImagePrePull)
@@ -901,6 +908,12 @@ func NewServer(cfg Config) *Server {
 				singleNS.Post("/invitations", s.namespaceHandlers.CreateInvitation)
 				singleNS.Delete("/invitations/{invitationId}", s.namespaceHandlers.RevokeInvitation)
 				singleNS.Get("/audit", s.namespaceHandlers.ListAuditEvents)
+				singleNS.Get("/connector-approvals", s.ListConnectorApprovalsHandler)
+				singleNS.Get("/connector-approvals/stream", s.StreamConnectorApprovalsHandler)
+				singleNS.Post("/connector-approvals/{id}/decision", s.DecideConnectorApprovalHandler)
+				singleNS.Post("/connector-approvals/{id}/reissue", s.ReissueConnectorApprovalHandler)
+				singleNS.Get("/connector-grants", s.ListConnectorGrantsHandler)
+				singleNS.Delete("/connector-grants/{id}", s.RevokeConnectorGrantHandler)
 			})
 		})
 		sub.Post("/invitations/accept", s.namespaceHandlers.AcceptInvitation)
@@ -1188,6 +1201,29 @@ func (s *Server) Start() error {
 		}
 		if s.imagePrePuller != nil {
 			go s.imagePrePuller.Run(ctx)
+		}
+		if s.approvalNotifier != nil && s.approvalListenURL != "" {
+			go s.approvalNotifier.RunListenLoop(ctx, s.approvalListenURL)
+		}
+		if as := s.approvalStore(); as != nil {
+			go func() {
+				ticker := time.NewTicker(30 * time.Second)
+				defer ticker.Stop()
+				for {
+					if n, err := as.ExpireStaleToolApprovals(ctx); err != nil {
+						if ctx.Err() == nil {
+							slog.Warn("failed to expire stale connector tool approvals", "error", err)
+						}
+					} else if n > 0 {
+						slog.Info("expired stale connector tool approvals", "count", n)
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+					}
+				}
+			}()
 		}
 	}
 	if platformMCPLn != nil {

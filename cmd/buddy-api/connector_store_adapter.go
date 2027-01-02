@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/gateway"
@@ -296,6 +298,70 @@ func (a *connectorStoreAdapter) ListConnectorAuditEvents(ctx context.Context, na
 		})
 	}
 	return out, page.NextCursor, nil
+}
+
+func (a *connectorStoreAdapter) ListToolApprovalsPageForAgent(ctx context.Context, namespace, status, agentID, userID string, includeAll bool, cursor string, limit int) ([]connectors.ToolApproval, string, error) {
+	return a.store.ListToolApprovalsPageForAgent(ctx, namespace, status, agentID, userID, includeAll, cursor, limit)
+}
+
+func (a *connectorStoreAdapter) ListToolApprovalsPage(ctx context.Context, namespace, status, userID string, includeAll bool, cursor string, limit int) ([]connectors.ToolApproval, string, error) {
+	return a.store.ListToolApprovalsPage(ctx, namespace, status, userID, includeAll, cursor, limit)
+}
+
+func (a *connectorStoreAdapter) ListToolApprovals(ctx context.Context, namespace, status, userID string, includeAll bool, limit int) ([]connectors.ToolApproval, error) {
+	return a.store.ListToolApprovals(ctx, namespace, status, userID, includeAll, limit)
+}
+
+func (a *connectorStoreAdapter) GetToolApproval(ctx context.Context, namespace, id string) (connectors.ToolApproval, error) {
+	return a.store.GetToolApproval(ctx, namespace, id)
+}
+
+func (a *connectorStoreAdapter) GetToolApprovalTaskOwner(ctx context.Context, namespace, id string) (string, error) {
+	return a.store.GetToolApprovalTaskOwner(ctx, namespace, id)
+}
+
+func (a *connectorStoreAdapter) ResolveToolApproval(ctx context.Context, namespace, id, newStatus, decisionBy, decisionReason string) (connectors.ToolApproval, error) {
+	return a.store.ResolveToolApproval(ctx, namespace, id, newStatus, decisionBy, decisionReason)
+}
+
+func (a *connectorStoreAdapter) ResolveToolApprovalWithGrant(ctx context.Context, namespace, id, decision, grantScope, decisionBy, decisionReason string) (connectors.ToolApproval, *connectors.ToolGrant, error) {
+	return a.store.ResolveToolApprovalWithGrant(ctx, namespace, id, decision, grantScope, decisionBy, decisionReason)
+}
+
+func (a *connectorStoreAdapter) ReissueExpiredToolApproval(ctx context.Context, namespace, id string, newExpiresAt time.Time) (connectors.ToolApproval, error) {
+	return a.store.ReissueExpiredToolApproval(ctx, namespace, id, newExpiresAt)
+}
+
+func (a *connectorStoreAdapter) ListToolGrantsForAgent(ctx context.Context, namespace, agentID string, includeRevoked bool, limit int) ([]connectors.ToolGrant, error) {
+	return a.store.ListToolGrantsForAgent(ctx, namespace, agentID, includeRevoked, limit)
+}
+
+func (a *connectorStoreAdapter) ListToolGrants(ctx context.Context, namespace string, includeRevoked bool, limit int) ([]connectors.ToolGrant, error) {
+	return a.store.ListToolGrants(ctx, namespace, includeRevoked, limit)
+}
+
+func (a *connectorStoreAdapter) RevokeToolGrant(ctx context.Context, namespace, id, revokedBy string) error {
+	return a.store.RevokeToolGrant(ctx, namespace, id, revokedBy)
+}
+
+func (a *connectorStoreAdapter) ListApprovalEventsAfter(ctx context.Context, namespace string, afterID int64, limit int) ([]connectors.ApprovalOutboxEvent, error) {
+	return a.store.ListApprovalEventsAfter(ctx, namespace, afterID, limit)
+}
+
+func (a *connectorStoreAdapter) LatestApprovalEventID(ctx context.Context, namespace string) (int64, error) {
+	return a.store.LatestApprovalEventID(ctx, namespace)
+}
+
+func (a *connectorStoreAdapter) ExpireStaleToolApprovals(ctx context.Context) (int, error) {
+	return a.store.ExpireStaleToolApprovals(ctx)
+}
+
+func (a *connectorStoreAdapter) ClaimApprovalExecution(ctx context.Context, namespace, id string) (connectors.ToolApproval, error) {
+	return a.store.ClaimApprovalExecution(ctx, namespace, id)
+}
+
+func (a *connectorStoreAdapter) FinishApprovalExecution(ctx context.Context, id, state string, summary json.RawMessage) error {
+	return a.store.FinishApprovalExecution(ctx, id, state, summary)
 }
 
 func toGatewayCredentialRecord(c *connectors.Credential) *gateway.ConnectorCredentialRecord {

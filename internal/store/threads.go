@@ -359,6 +359,35 @@ func (p *Postgres) CompleteThreadSuspend(ctx context.Context, threadID string, s
 	return err
 }
 
+// SyncThreadSuspensionState aligns a thread's warm_state and idle_expires_at with manual
+// sandbox suspend/resume requests without overwriting active turn states.
+func (p *Postgres) SyncThreadSuspensionState(ctx context.Context, threadID string, suspend bool, idleTTL time.Duration) error {
+	if suspend {
+		_, err := p.Pool.Exec(ctx, `
+			UPDATE threads
+			SET warm_state = 'sleeping',
+			    idle_expires_at = NULL,
+			    updated_at = NOW()
+			WHERE id = $1
+			  AND warm_state NOT IN ('waking', 'running_turn', 'suspending')
+		`, threadID)
+		return err
+	}
+	if idleTTL <= 0 {
+		idleTTL = 5 * time.Minute
+	}
+	interval := fmt.Sprintf("%d milliseconds", idleTTL.Milliseconds())
+	_, err := p.Pool.Exec(ctx, `
+		UPDATE threads
+		SET warm_state = 'idle_warm',
+		    idle_expires_at = NOW() + $2::interval,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND warm_state NOT IN ('waking', 'running_turn', 'suspending')
+	`, threadID, interval)
+	return err
+}
+
 // RecoverStuckSuspendingThreads atomically claims threads stuck in suspending longer than staleAfter.
 func (p *Postgres) RecoverStuckSuspendingThreads(ctx context.Context, staleAfter time.Duration) ([]Thread, error) {
 	ms := fmt.Sprintf("%d milliseconds", staleAfter.Milliseconds())

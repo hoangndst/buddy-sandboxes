@@ -411,9 +411,17 @@ func (p *Postgres) UpdateSchedule(ctx context.Context, namespace, id string, pat
 
 // DeleteSchedule deletes a schedule by ID within a namespace.
 func (p *Postgres) DeleteSchedule(ctx context.Context, namespace, id string) error {
-	tag, err := p.Pool.Exec(ctx,
+	ns := strings.TrimSpace(namespace)
+	schedID := strings.TrimSpace(id)
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete schedule: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx,
 		`DELETE FROM agent_schedules WHERE namespace = $1 AND id = $2`,
-		strings.TrimSpace(namespace), strings.TrimSpace(id),
+		ns, schedID,
 	)
 	if err != nil {
 		return fmt.Errorf("delete schedule: %w", err)
@@ -421,7 +429,21 @@ func (p *Postgres) DeleteSchedule(ctx context.Context, namespace, id string) err
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `
+		UPDATE connector_tool_grants
+		SET revoked_at = NOW(), revoked_by = 'schedule_deleted'
+		WHERE namespace = $1 AND scope_type = 'schedule' AND scope_id = $2 AND revoked_at IS NULL
+	`, ns, schedID); err != nil {
+		return fmt.Errorf("revoke schedule grants: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE connector_tool_approvals
+		SET status = 'superseded', decision_reason = 'schedule_deleted', wait_active = false, resolved_at = NOW()
+		WHERE namespace = $1 AND schedule_id = $2 AND status = 'pending'
+	`, ns, schedID); err != nil {
+		return fmt.Errorf("supersede schedule approvals: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 // ClaimDuePreWakeSchedules atomically claims schedules whose pre_wake_at <= now and marks pre_woken_for_run_at = next_run_at.

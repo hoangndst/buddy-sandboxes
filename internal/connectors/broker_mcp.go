@@ -246,7 +246,7 @@ func (b *Broker) handleMCPPost(
 	if !ok {
 		return
 	}
-	filterToolsList, ok := b.authorizeMCPMethod(w, r, conn, binding, parsed, event, start)
+	filterToolsList, ok := b.authorizeMCPMethod(w, r, capRow, conn, binding, parsed, event, start)
 	if !ok {
 		return
 	}
@@ -351,6 +351,7 @@ func (b *Broker) readAndParseMCPPost(w http.ResponseWriter, r *http.Request, eve
 func (b *Broker) authorizeMCPMethod(
 	w http.ResponseWriter,
 	r *http.Request,
+	capRow Capability,
 	conn Connector,
 	binding Binding,
 	parsed parsedMCPRequest,
@@ -373,7 +374,13 @@ func (b *Broker) authorizeMCPMethod(
 	if parsed.Method == mcpMethodToolsCall {
 		event.Method = "MCP " + mcpMethodToolsCall
 		event.Path = "/tools/" + sanitizeAuditPathSegment(parsed.ToolName)
-		if !EvaluateToolPolicy(conn.AllowedTools, binding.AllowedTools, parsed.ToolName) {
+		decision := EvaluateToolPolicyDecision(conn.AllowedTools, binding.AllowedTools, parsed.ToolName)
+		switch decision {
+		case EffectAllow:
+			return false, true
+		case EffectAsk:
+			return false, b.awaitToolApproval(w, r, capRow, conn, parsed, event, start)
+		default:
 			event.Decision = DecisionDeny
 			event.StatusCode = http.StatusOK
 			event.Reason = "tool_denied"
@@ -384,7 +391,6 @@ func (b *Broker) authorizeMCPMethod(
 			writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorToolDenied, "tool access denied"))
 			return false, false
 		}
-		return false, true
 	}
 
 	event.Method = "MCP " + parsed.Method
