@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/bootstrap"
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/contract"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
 )
@@ -171,19 +173,53 @@ func executeDriverRun(
 	workDir, responseFile string,
 	sigCh <-chan os.Signal,
 ) (int, string, string, bool, error) {
-	drv, bin := driverSelector(taskSpec.HarnessID)
+	manifest, err := contract.LoadManifest(contract.DefaultManifestPath)
+	if err != nil {
+		return 1, "", "", false, fmt.Errorf("load harness manifest: %w", err)
+	}
+	drv, bin := selectDriverFromManifest(manifest, taskSpec.HarnessID)
+	if manifest == nil || manifest.Protocol == contract.ProtocolNative {
+		drv, bin = driverSelector(taskSpec.HarnessID)
+	}
+	if drv == nil {
+		return 1, "", "", false, fmt.Errorf("no driver available for harness %q (missing %s)",
+			taskSpec.HarnessID, contract.DefaultManifestPath)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	sysPrompt := resolveRunSystemPrompt(taskSpec)
+	env := os.Environ()
+	if manifest != nil {
+		env = manifest.ApplyEnv(env)
+	}
+	if cfgFn := bootstrap.ForHarness(taskSpec.HarnessID); cfgFn != nil {
+		if err := cfgFn.Configure(ctx, bootstrap.EnvFromOS()); err != nil {
+			return 1, "", "", false, fmt.Errorf("bootstrap harness %s: %w", taskSpec.HarnessID, err)
+		}
+		env = append(env, "BUDDY_HARNESS_BOOTSTRAPPED=1")
+	}
+
+	if spec := buildRuntimeSpec(taskSpec, workDir, env); spec != nil {
+		if writeRuntimeSpecBestEffort(filepath.Dir(contract.DefaultRuntimeSpecPath), contract.DefaultRuntimeSpecPath, spec) {
+			env = append(env, contract.EnvRuntimeSpec+"="+contract.DefaultRuntimeSpecPath)
+		}
+	}
+
+	skillsRoots := []string{"/run/buddy/skills"}
+	if dir := configuredSkillsDir(manifest); dir != "" {
+		skillsRoots = append(skillsRoots, dir)
+	}
 
 	cfg := drivers.RunConfig{
 		Binary:       bin,
+		Args:         copyManifestArgs(manifest),
 		WorkDir:      workDir,
-		Env:          os.Environ(),
+		Env:          env,
 		Model:        strings.TrimSpace(taskSpec.Model),
 		SessionID:    strings.TrimSpace(taskSpec.HarnessSessionID),
 		SystemPrompt: sysPrompt,
+		SkillsRoots:  skillsRoots,
 	}
 	if err := drv.Start(ctx, cfg); err != nil {
 		return 1, "", "", false, err
@@ -197,7 +233,8 @@ func executeDriverRun(
 		case <-ctx.Done():
 		}
 	}()
-	go runControlLoop(ctx, os.Stdin, drv)
+	var outMu sync.Mutex
+	go runControlLoop(ctx, os.Stdin, drv, os.Stdout, &outMu)
 
 	promptPath := strings.TrimSpace(taskSpec.PromptFile)
 	if promptPath == "" {
@@ -220,7 +257,7 @@ func executeDriverRun(
 		return 1, "", drv.SessionID(), false, err
 	}
 
-	lastText, completed, turnErr := writeDriverEvents(ctx, os.Stdout, drv)
+	lastText, completed, turnErr := writeDriverEvents(ctx, os.Stdout, &outMu, drv)
 	closeErr := drv.Close()
 	if completed && isExpectedPostCompleteCloseErr(closeErr) {
 		closeErr = nil
@@ -237,6 +274,64 @@ func executeDriverRun(
 		return 1, lastText, sessionID, resumeUsed, closeErr
 	}
 	return 0, lastText, sessionID, resumeUsed, nil
+}
+
+// buildRuntimeSpec assembles the per-run harness contract. Secrets are
+// referenced by env var name only.
+func buildRuntimeSpec(taskSpec *agents.TaskSpec, workDir string, env []string) *contract.RuntimeSpec {
+	spec := &contract.RuntimeSpec{
+		ExecutionID:      strings.TrimSpace(taskSpec.ExecutionID),
+		WorkDir:          workDir,
+		ApprovalMode:     strings.TrimSpace(os.Getenv("BUDDY_APPROVAL_MODE")),
+		InstructionsPath: strings.TrimSpace(os.Getenv("BUDDY_SYSTEM_PROMPT_FILE")),
+		SkillsDir:        strings.TrimSpace(taskSpec.SkillsDir),
+		Session:          contract.SessionSpec{ResumeID: strings.TrimSpace(taskSpec.HarnessSessionID)},
+		Model: contract.ModelSpec{
+			Provider: strings.TrimSpace(taskSpec.Provider),
+			ID:       strings.TrimSpace(taskSpec.Model),
+		},
+		MCPServers: []contract.MCPServer{},
+	}
+	envLookup := func(key string) string {
+		val := ""
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok && k == key {
+				val = strings.TrimSpace(v) // last entry wins, as in exec
+			}
+		}
+		return val
+	}
+	switch {
+	case envLookup("OPENAI_BASE_URL") != "":
+		spec.Model.BaseURL = envLookup("OPENAI_BASE_URL")
+		spec.Model.APIKeyEnv = "OPENAI_API_KEY"
+	case envLookup("ANTHROPIC_BASE_URL") != "":
+		spec.Model.BaseURL = envLookup("ANTHROPIC_BASE_URL")
+		spec.Model.APIKeyEnv = "ANTHROPIC_API_KEY"
+	}
+	for _, srv := range drivers.BoundMCPServersFromEnv(env) {
+		spec.MCPServers = append(spec.MCPServers, contract.MCPServer{
+			Name:       srv.Name,
+			URL:        srv.URL,
+			HeaderName: srv.HeaderName,
+			HeaderEnv:  srv.HeaderEnv,
+		})
+	}
+	return spec
+}
+
+// writeRuntimeSpecBestEffort writes the spec only when dir exists and is
+// writable. It reports whether the file was written.
+func writeRuntimeSpecBestEffort(dir, path string, spec *contract.RuntimeSpec) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	if err := contract.WriteRuntimeSpecAtomic(path, spec); err != nil {
+		fmt.Fprintf(os.Stderr, "buddy-runner: runtime spec not written: %v\n", err)
+		return false
+	}
+	return true
 }
 
 func isExpectedPostCompleteCloseErr(err error) bool {
@@ -633,16 +728,26 @@ func runVerificationGate(
 func writeResultFile(path string, resultSpec agents.ResultSpec) {
 	resultData, err := json.MarshalIndent(resultSpec, "", "  ")
 	if err == nil {
-		_ = os.MkdirAll(filepath.Dir(path), 0700)
-		tmpPath := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
-		if writeErr := os.WriteFile(tmpPath, resultData, 0600); writeErr == nil {
-			_ = os.Rename(tmpPath, path)
-		}
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		_ = writeFileAtomic(path, resultData, 0o600)
 	}
 }
 
+func configuredSkillsDir(manifest *contract.Manifest) string {
+	if manifest != nil {
+		if dir := strings.TrimSpace(manifest.Capabilities.SkillsDir); dir != "" {
+			return dir
+		}
+	}
+	return strings.TrimSpace(os.Getenv("BUDDY_SKILLS_TARGET_DIR"))
+}
+
 func syncConfiguredSkills() error {
-	if target := os.Getenv("BUDDY_SKILLS_TARGET_DIR"); target != "" {
+	var manifest *contract.Manifest
+	if m, err := contract.LoadManifest(contract.DefaultManifestPath); err == nil {
+		manifest = m
+	}
+	if target := configuredSkillsDir(manifest); target != "" {
 		if !hasStagedSkillDirs("/run/buddy/skills") {
 			return nil
 		}
@@ -651,4 +756,11 @@ func syncConfiguredSkills() error {
 		}
 	}
 	return nil
+}
+
+func copyManifestArgs(m *contract.Manifest) []string {
+	if m == nil || len(m.Args) == 0 {
+		return nil
+	}
+	return append([]string(nil), m.Args...)
 }

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "name": "hermes",
+  "protocol": "acp",
+  "acpVersion": 1,
+  "entrypoint": "/usr/local/bin/buddy-harness",
+  "args": ["acp"],
+  "staticEnv": {
+    "HERMES_DISABLE_LAZY_INSTALLS": "1"
+  },
+  "envAlias": {
+    "CUSTOM_BASE_URL": "OPENAI_BASE_URL",
+    "CUSTOM_API_KEY": "OPENAI_API_KEY"
+  },
+  "capabilities": {
+    "mcp": true,
+    "skillsDir": "/home/sandbox/.hermes/skills"
+  }
+}

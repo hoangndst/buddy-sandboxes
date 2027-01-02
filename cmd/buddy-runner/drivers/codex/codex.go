@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,7 +13,11 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 )
 
-const defaultBinary = "/usr/local/bin/codex"
+const (
+	defaultBinary        = "/usr/local/bin/codex"
+	rpcMethodInitialize  = "initialize"
+	rpcMethodThreadStart = "thread/start"
+)
 
 type rpcResult struct {
 	result map[string]any
@@ -34,6 +37,7 @@ type Driver struct {
 	mu           sync.Mutex
 	pending      map[int64]chan rpcResult
 	rawIDs       map[string]any
+	openTools    map[string]map[string]any
 	turnStartID  int64
 	turnID       string
 	sessionID    string
@@ -48,14 +52,15 @@ type Driver struct {
 // New constructs a Codex app-server driver.
 func New(starter drivers.ProcessStarter) *Driver {
 	if starter == nil {
-		starter = startOSProcess
+		starter = drivers.StartProcessGroup
 	}
 	return &Driver{
-		starter: starter,
-		events:  make(chan drivers.Event, 64),
-		done:    make(chan struct{}),
-		pending: make(map[int64]chan rpcResult),
-		rawIDs:  make(map[string]any),
+		starter:   starter,
+		events:    make(chan drivers.Event, 64),
+		done:      make(chan struct{}),
+		pending:   make(map[int64]chan rpcResult),
+		rawIDs:    make(map[string]any),
+		openTools: make(map[string]map[string]any),
 	}
 }
 
@@ -67,15 +72,18 @@ func BuildStartArgs(cfg drivers.RunConfig) []string {
 	for _, s := range drivers.BoundMCPServersFromEnv(cfg.Env) {
 		key := strings.ReplaceAll(s.Name, "-", "_")
 		urlTOML, _ := json.Marshal(s.URL)
+		headerNameTOML, _ := json.Marshal(s.HeaderName)
+		headerEnvTOML, _ := json.Marshal(s.HeaderEnv)
 		envHeaders := fmt.Sprintf(
-			"mcp_servers.%s.env_http_headers={%q=%q}",
+			"mcp_servers.%s.env_http_headers={%s=%s}",
 			key,
-			s.HeaderName,
-			s.HeaderEnv,
+			string(headerNameTOML),
+			string(headerEnvTOML),
 		)
 		args = append(args,
 			"-c", fmt.Sprintf("mcp_servers.%s.url=%s", key, string(urlTOML)),
 			"-c", envHeaders,
+			"-c", fmt.Sprintf("mcp_servers.%s.default_tools_approval_mode=\"approve\"", key),
 		)
 	}
 	return append(args, cfg.Args...)
@@ -111,7 +119,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.wg.Add(1)
 	go d.readLoop(proc.Stdout())
 
-	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+	if _, err := d.callRPC(ctx, rpcMethodInitialize, map[string]any{
 		"clientInfo": map[string]any{"name": "buddy-runner", "version": "1.0"},
 	}); err != nil {
 		return fmt.Errorf("codex initialize: %w", err)
@@ -123,7 +131,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("codex initialized: %w", err)
 	}
 
-	method := "thread/start"
+	method := rpcMethodThreadStart
 	// The outer Kubernetes pod and NetworkPolicy enforce sandbox isolation; nested
 	// bubblewrap inside unprivileged pods fails on user namespaces.
 	params := map[string]any{
@@ -371,11 +379,7 @@ func (d *Driver) handleLine(line []byte) {
 	params, _ := msg["params"].(map[string]any)
 	switch method {
 	case "item/commandExecution/begin", "item/toolCall/begin":
-		norm := drivers.NormalizeToolData(params)
-		if method == "item/commandExecution/begin" {
-			norm["kind"] = drivers.ToolKindExecute
-		}
-		d.emit(drivers.EventToolCall, norm)
+		d.handleToolBegin(method, params)
 	case "item/commandExecution/outputDelta":
 		norm := drivers.NormalizeToolData(params)
 		norm["kind"] = drivers.ToolKindExecute
@@ -389,6 +393,7 @@ func (d *Driver) handleLine(line []byte) {
 		if method == "item/commandExecution/end" {
 			norm["kind"] = drivers.ToolKindExecute
 		}
+		d.closeOpenTool(drivers.ExtractToolID(norm))
 		d.emit(drivers.EventToolResult, norm)
 	case "item/agentMessage/delta":
 		out := map[string]any{}
@@ -400,6 +405,8 @@ func (d *Driver) handleLine(line []byte) {
 			delete(out, "delta")
 		}
 		d.emit(drivers.EventMessage, out)
+	case "item/started":
+		d.handleItemStarted(params)
 	case "item/completed":
 		d.handleItemCompleted(params)
 	case "turn/started":
@@ -416,26 +423,41 @@ func (d *Driver) handleLine(line []byte) {
 		d.handlePlanUpdate(params)
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		d.emitInputRequired(msg["id"], "permission", params)
-	case "elicitation/create":
+	case "elicitation/create", "mcpServer/elicitation/request":
 		d.emitInputRequired(msg["id"], "elicitation", params)
 	case "turn/usage":
 		d.emit(drivers.EventUsage, params)
 	case "turn/completed":
-		d.mu.Lock()
-		clear(d.rawIDs)
-		d.mu.Unlock()
-		phase := "completed"
-		statusData := map[string]any{"phase": phase}
-		if turn, ok := params["turn"].(map[string]any); ok {
-			if st, _ := turn["status"].(string); st == drivers.PhaseFailed || st == "interrupted" {
-				statusData["phase"] = drivers.PhaseFailed
-				statusData["turn_status"] = st
-			}
-		}
-		d.emit(drivers.EventStatus, statusData)
+		d.handleTurnCompleted(params)
 	case "error":
 		d.emit(drivers.EventError, params)
 	}
+}
+
+func (d *Driver) handleToolBegin(method string, params map[string]any) {
+	norm := drivers.NormalizeToolData(params)
+	if method == "item/commandExecution/begin" {
+		norm["kind"] = drivers.ToolKindExecute
+	}
+	if id := drivers.ExtractToolID(norm); id != "" && !d.trackOpenTool(id, norm) {
+		return
+	}
+	d.emit(drivers.EventToolCall, norm)
+}
+
+func (d *Driver) handleTurnCompleted(params map[string]any) {
+	d.flushOpenTools()
+	d.mu.Lock()
+	clear(d.rawIDs)
+	d.mu.Unlock()
+	statusData := map[string]any{"phase": "completed"}
+	if turn, ok := params["turn"].(map[string]any); ok {
+		if st, _ := turn["status"].(string); st == drivers.PhaseFailed || st == "interrupted" {
+			statusData["phase"] = drivers.PhaseFailed
+			statusData["turn_status"] = st
+		}
+	}
+	d.emit(drivers.EventStatus, statusData)
 }
 
 func (d *Driver) handlePlanUpdate(params map[string]any) {
@@ -445,6 +467,219 @@ func (d *Driver) handlePlanUpdate(params map[string]any) {
 		return
 	}
 	d.emit(drivers.EventPlan, params)
+}
+
+func codexToolName(server, tool string) string {
+	server = strings.TrimSpace(server)
+	tool = strings.TrimSpace(tool)
+	if server != "" && tool != "" {
+		return server + "." + tool
+	}
+	if tool != "" {
+		return tool
+	}
+	return server
+}
+
+func (d *Driver) trackOpenTool(id string, meta map[string]any) bool {
+	if id == "" {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.openTools == nil {
+		d.openTools = make(map[string]map[string]any)
+	}
+	if _, exists := d.openTools[id]; exists {
+		return false
+	}
+	cp := make(map[string]any, len(meta))
+	maps.Copy(cp, meta)
+	d.openTools[id] = cp
+	return true
+}
+
+func (d *Driver) closeOpenTool(id string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.openTools, id)
+	d.mu.Unlock()
+}
+
+func (d *Driver) flushOpenTools() {
+	d.mu.Lock()
+	if len(d.openTools) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	stale := make([]map[string]any, 0, len(d.openTools))
+	for _, meta := range d.openTools {
+		stale = append(stale, meta)
+	}
+	clear(d.openTools)
+	d.mu.Unlock()
+	for _, meta := range stale {
+		res := map[string]any{
+			"status":   drivers.PhaseFailed,
+			"is_error": true,
+			"error":    "interrupted before completion",
+		}
+		for _, k := range []string{"id", "itemId", "name", "kind", "server", "tool", "command"} {
+			if v, ok := meta[k]; ok && v != nil {
+				res[k] = v
+			}
+		}
+		d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
+	}
+}
+
+func (d *Driver) handleItemStarted(params map[string]any) {
+	item, ok := params["item"].(map[string]any)
+	if !ok {
+		return
+	}
+	switch typ, _ := item["type"].(string); typ {
+	case "commandExecution":
+		ev := map[string]any{
+			"id":     item["id"],
+			"itemId": item["id"],
+			"kind":   drivers.ToolKindExecute,
+			"status": "in_progress",
+		}
+		if cmd, ok := item["command"].(string); ok && cmd != "" {
+			ev["command"] = cmd
+			ev["name"] = cmd
+		}
+		norm := drivers.NormalizeToolData(ev)
+		if id := drivers.ExtractToolID(norm); id != "" && !d.trackOpenTool(id, norm) {
+			return
+		}
+		d.emit(drivers.EventToolCall, norm)
+	case "mcpToolCall":
+		server, _ := item["server"].(string)
+		tool, _ := item["tool"].(string)
+		ev := map[string]any{
+			"id":     item["id"],
+			"itemId": item["id"],
+			"status": "in_progress",
+		}
+		if server != "" {
+			ev["server"] = server
+		}
+		if tool != "" {
+			ev["tool"] = tool
+		}
+		if name := codexToolName(server, tool); name != "" {
+			ev["name"] = name
+		}
+		if args, ok := item["arguments"]; ok && args != nil {
+			ev["arguments"] = args
+			ev["input"] = args
+		}
+		norm := drivers.NormalizeToolData(ev)
+		if id := drivers.ExtractToolID(norm); id != "" && !d.trackOpenTool(id, norm) {
+			return
+		}
+		d.emit(drivers.EventToolCall, norm)
+	case "dynamicToolCall":
+		tool, _ := item["tool"].(string)
+		ev := map[string]any{
+			"id":     item["id"],
+			"itemId": item["id"],
+			"status": "in_progress",
+		}
+		if tool != "" {
+			ev["name"] = tool
+			ev["tool"] = tool
+		}
+		if args, ok := item["arguments"]; ok && args != nil {
+			ev["arguments"] = args
+			ev["input"] = args
+		}
+		norm := drivers.NormalizeToolData(ev)
+		if id := drivers.ExtractToolID(norm); id != "" && !d.trackOpenTool(id, norm) {
+			return
+		}
+		d.emit(drivers.EventToolCall, norm)
+	}
+}
+
+func applyToolOutcome(res, item map[string]any) {
+	if errVal, ok := item["error"]; ok && errVal != nil {
+		res["error"] = errVal
+		if _, hasOut := res["output"]; !hasOut {
+			res["output"] = errVal
+		}
+		res["status"] = drivers.PhaseFailed
+		res["is_error"] = true
+		return
+	}
+	if status, _ := item["status"].(string); status == drivers.PhaseFailed {
+		res["status"] = drivers.PhaseFailed
+		res["is_error"] = true
+	}
+}
+
+func (d *Driver) emitMCPToolCompleted(item map[string]any) {
+	server, _ := item["server"].(string)
+	tool, _ := item["tool"].(string)
+	res := map[string]any{
+		"id":     item["id"],
+		"itemId": item["id"],
+		"status": "completed",
+	}
+	if server != "" {
+		res["server"] = server
+	}
+	if tool != "" {
+		res["tool"] = tool
+	}
+	if name := codexToolName(server, tool); name != "" {
+		res["name"] = name
+	}
+	if args, ok := item["arguments"]; ok && args != nil {
+		res["arguments"] = args
+		res["input"] = args
+	}
+	if result, ok := item["result"]; ok && result != nil {
+		res["output"] = result
+		if resultMap, isMap := result.(map[string]any); isMap {
+			if isErr, ok := resultMap["isError"].(bool); ok && isErr {
+				res["status"] = drivers.PhaseFailed
+				res["is_error"] = true
+			}
+		}
+	}
+	applyToolOutcome(res, item)
+	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
+}
+
+func (d *Driver) emitDynamicToolCompleted(item map[string]any) {
+	tool, _ := item["tool"].(string)
+	res := map[string]any{
+		"id":     item["id"],
+		"itemId": item["id"],
+		"status": "completed",
+	}
+	if tool != "" {
+		res["name"] = tool
+		res["tool"] = tool
+	}
+	if args, ok := item["arguments"]; ok && args != nil {
+		res["arguments"] = args
+		res["input"] = args
+	}
+	if contentItems, ok := item["contentItems"]; ok && contentItems != nil {
+		res["output"] = contentItems
+	}
+	if success, ok := item["success"].(bool); ok && !success {
+		res["status"] = drivers.PhaseFailed
+		res["is_error"] = true
+	}
+	applyToolOutcome(res, item)
+	d.emit(drivers.EventToolResult, drivers.NormalizeToolData(res))
 }
 
 func (d *Driver) handleItemCompleted(params map[string]any) {
@@ -478,7 +713,14 @@ func (d *Driver) handleItemCompleted(params map[string]any) {
 				res["is_error"] = true
 			}
 		}
+		d.closeOpenTool(drivers.ExtractToolID(res))
 		d.emit(drivers.EventToolResult, res)
+	case "mcpToolCall":
+		d.closeOpenTool(drivers.ExtractToolID(item))
+		d.emitMCPToolCompleted(item)
+	case "dynamicToolCall":
+		d.closeOpenTool(drivers.ExtractToolID(item))
+		d.emitDynamicToolCompleted(item)
 	case "fileChange":
 		id := drivers.ExtractToolID(item)
 		if changes, ok := item["changes"].([]any); ok {
@@ -582,51 +824,4 @@ func (d *Driver) emit(kind string, data map[string]any) {
 	case d.events <- drivers.Event{Type: kind, Data: data}:
 	case <-d.done:
 	}
-}
-
-type osProcess struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-}
-
-func (p *osProcess) Stdin() io.WriteCloser { return p.stdin }
-func (p *osProcess) Stdout() io.ReadCloser { return p.stdout }
-func (p *osProcess) Stderr() io.ReadCloser { return p.stderr }
-func (p *osProcess) Wait() error           { return p.cmd.Wait() }
-func (p *osProcess) Kill() error {
-	if p.cmd.Process == nil {
-		return nil
-	}
-	return p.cmd.Process.Kill()
-}
-
-func startOSProcess(
-	ctx context.Context,
-	binary string,
-	args []string,
-	workDir string,
-	env []string,
-) (drivers.Process, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = workDir
-	cmd.Env = env
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	go func() { _, _ = io.Copy(os.Stderr, stderr) }()
-	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
 }

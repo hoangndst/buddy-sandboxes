@@ -55,10 +55,17 @@ func TestClaudeDriverWiresPlatformMCPWithoutLeakingTokenInArgv(t *testing.T) {
 	if configPath == "" {
 		t.Fatalf("expected --mcp-config flag, got args: %v", gotArgs)
 	}
+	hasStrict := false
 	for _, arg := range gotArgs {
+		if arg == "--strict-mcp-config" {
+			hasStrict = true
+		}
 		if strings.Contains(arg, secretToken) {
 			t.Fatalf("raw token leaked in argv: %v", gotArgs)
 		}
+	}
+	if !hasStrict {
+		t.Fatalf("expected --strict-mcp-config flag with --mcp-config, got args: %v", gotArgs)
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {

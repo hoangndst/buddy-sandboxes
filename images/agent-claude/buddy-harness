@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stable harness entrypoint. Delegates to the claude wrapper.
+exec /usr/local/bin/claude "$@"

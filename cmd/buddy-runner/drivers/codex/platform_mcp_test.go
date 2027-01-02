@@ -19,8 +19,12 @@ func TestCodexBuildStartArgsWiresPlatformMCPViaEnvWithoutLeakingToken(t *testing
 	if !strings.Contains(joined, "mcp_servers.buddy_platform.url=") {
 		t.Fatalf("expected buddy_platform url override, got: %v", args)
 	}
-	if !strings.Contains(joined, "BUDDY_PLATFORM_MCP_TOKEN") {
-		t.Fatalf("expected env var name in env_http_headers, got: %v", args)
+	wantHeaders := `mcp_servers.buddy_platform.env_http_headers={"X-Buddy-Platform-MCP-Token"="BUDDY_PLATFORM_MCP_TOKEN"}`
+	if !strings.Contains(joined, wantHeaders) {
+		t.Fatalf("expected env_http_headers with JSON-quoted TOML strings, got: %v", args)
+	}
+	if !strings.Contains(joined, `mcp_servers.buddy_platform.default_tools_approval_mode="approve"`) {
+		t.Fatalf("expected default_tools_approval_mode=\"approve\", got: %v", args)
 	}
 	if strings.Contains(joined, secretToken) {
 		t.Fatalf("raw token leaked in codex argv: %v", args)

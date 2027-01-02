@@ -11,6 +11,13 @@ RUN mkdir -p /opt/claude \
 COPY images/agent-claude/claude-wrapper.sh /usr/local/bin/claude
 RUN chmod 0755 /usr/local/bin/claude
 
+# harness.json uses protocol "native" until upstream ships a stable ACP server.
+COPY images/agent-claude/harness.json /etc/buddy/harness.json
+COPY images/agent-claude/buddy-harness /usr/local/bin/buddy-harness
+RUN mkdir -p /etc/buddy \
+    && chmod 0644 /etc/buddy/harness.json \
+    && chmod 0755 /usr/local/bin/buddy-harness
+
 USER sandbox
 WORKDIR /workspace
 

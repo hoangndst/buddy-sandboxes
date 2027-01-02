@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,6 +27,35 @@ type rpcError struct {
 
 func (e *rpcError) Error() string {
 	return fmt.Sprintf("rpc error (%d): %s", e.code, e.message)
+}
+
+// supportsSessionLoad reports whether the agent may be asked to session/load.
+// Only an explicit agentCapabilities.loadSession=false disables it; when the
+// capability is absent the load is attempted and falls back to session/new on error.
+func supportsSessionLoad(initRes map[string]any) bool {
+	caps, ok := initRes["agentCapabilities"].(map[string]any)
+	if !ok {
+		return true
+	}
+	v, ok := caps["loadSession"].(bool)
+	return !ok || v
+}
+
+// toolResultIsError reports whether a tool_call_update carries an MCP-style
+// result with isError=true, either at the top level or nested in the
+// result/rawOutput/output payload.
+func toolResultIsError(update map[string]any) bool {
+	if v, _ := update["isError"].(bool); v {
+		return true
+	}
+	for _, key := range []string{"result", "rawOutput", "output"} {
+		if m, ok := update[key].(map[string]any); ok {
+			if v, _ := m["isError"].(bool); v {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isSessionLoadFallbackErr(err error) bool {
@@ -66,11 +93,12 @@ type rpcResult struct {
 }
 
 // Driver speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio
-// for harnesses with native ACP support (opencode acp, hermes acp, agy acp).
+// for harnesses with native ACP support (opencode acp, hermes acp).
 type Driver struct {
 	starter            drivers.ProcessStarter
 	proc               drivers.Process
 	stdin              io.WriteCloser
+	skillsRoots        []string
 	events             chan drivers.Event
 	done               chan struct{}
 	doneOnce           sync.Once
@@ -97,7 +125,7 @@ type Driver struct {
 // New constructs an ACP stdio driver.
 func New(starter drivers.ProcessStarter) *Driver {
 	if starter == nil {
-		starter = startOSProcess
+		starter = drivers.StartProcessGroup
 	}
 	return &Driver{
 		starter:            starter,
@@ -118,13 +146,17 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		return fmt.Errorf("acp driver already started")
 	}
 	d.sessionID = cfg.SessionID
+	d.skillsRoots = resolveSkillsRoots(cfg.SkillsRoots)
 	d.started = true
 	d.mu.Unlock()
 
 	if cfg.Binary == "" {
 		return fmt.Errorf("acp binary is required")
 	}
-	args := append([]string{"acp"}, cfg.Args...)
+	args := cfg.Args
+	if len(args) == 0 {
+		args = []string{"acp"}
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	proc, err := d.starter(runCtx, cfg.Binary, args, cfg.WorkDir, cfg.Env)
 	if err != nil {
@@ -140,11 +172,12 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 	d.wg.Add(1)
 	go d.readLoop(proc.Stdout())
 
-	if _, err := d.callRPC(ctx, "initialize", map[string]any{
+	initRes, err := d.callRPC(ctx, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
 		"clientInfo":         map[string]any{"name": "buddy-runner", "version": "1.0"},
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("acp initialize: %w", err)
 	}
 
@@ -155,8 +188,21 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 		"mcpServers": mcpServers,
 	}
 	if cfg.SessionID != "" {
-		method = methodSessionLoad
-		params["sessionId"] = cfg.SessionID
+		if supportsSessionLoad(initRes) {
+			method = methodSessionLoad
+			params["sessionId"] = cfg.SessionID
+		} else {
+			// The agent explicitly does not support loading sessions: start fresh
+			// and tell the caller that prior conversation context is not restored.
+			d.mu.Lock()
+			d.sessionID = ""
+			d.mu.Unlock()
+			d.emit(drivers.EventWarning, map[string]any{
+				"code":       "resume_unsupported",
+				"message":    "agent does not support session/load; starting a new session",
+				"session_id": cfg.SessionID,
+			})
+		}
 	}
 	res, err := d.callRPC(ctx, method, params)
 	if err != nil && method == methodSessionLoad && isSessionLoadFallbackErr(err) {
@@ -652,7 +698,7 @@ func (d *Driver) handleLine(line []byte) {
 			d.permOptions[reqID] = opts
 			d.mu.Unlock()
 		}
-		if isReadOnlySkillsPermission(params) {
+		if isReadOnlySkillsPermission(params, d.skillsRoots) {
 			d.mu.Lock()
 			d.rawIDs[reqID] = normalizeRPCID(msg["id"])
 			d.mu.Unlock()
@@ -670,20 +716,37 @@ func (d *Driver) handleLine(line []byte) {
 	}
 }
 
-var readOnlySkillsRoots = []string{
-	"/run/buddy/skills",
-	"/home/sandbox/.agents/skills",
-	"/home/sandbox/.claude/skills",
-	"/home/sandbox/.hermes/skills",
+func resolveSkillsRoots(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{"/run/buddy/skills"}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		if clean == "/" || clean == "." {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
 }
 
-func isUnderReadOnlySkills(raw string) bool {
+func isUnderReadOnlySkills(raw string, roots []string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return false
 	}
 	clean := filepath.Clean(trimmed)
-	for _, root := range readOnlySkillsRoots {
+	for _, root := range roots {
 		if clean == root || strings.HasPrefix(clean, root+"/") {
 			return true
 		}
@@ -691,7 +754,7 @@ func isUnderReadOnlySkills(raw string) bool {
 	return false
 }
 
-func isReadOnlySkillsPermission(params map[string]any) bool {
+func isReadOnlySkillsPermission(params map[string]any, roots []string) bool {
 	tc, ok := params["toolCall"].(map[string]any)
 	if !ok {
 		return false
@@ -706,7 +769,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 	checked := false
 	for _, k := range []string{"filepath", "filePath", "path", "parentDir"} {
 		if p, ok := rawInput[k].(string); ok && strings.TrimSpace(p) != "" {
-			if !isUnderReadOnlySkills(p) {
+			if !isUnderReadOnlySkills(p, roots) {
 				return false
 			}
 			checked = true
@@ -719,7 +782,7 @@ func isReadOnlySkillsPermission(params map[string]any) bool {
 				continue
 			}
 			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
-				if !isUnderReadOnlySkills(p) {
+				if !isUnderReadOnlySkills(p, roots) {
 					return false
 				}
 				checked = true
@@ -875,6 +938,12 @@ func (d *Driver) emitNormalizedTool(eventType string, update map[string]any, isD
 	}
 	id := drivers.ExtractToolID(update)
 	norm := drivers.NormalizeToolData(update)
+	if toolResultIsError(update) {
+		norm["is_error"] = true
+		if st, _ := norm["status"].(string); st == "" || strings.EqualFold(st, statusCompleted) {
+			norm["status"] = drivers.PhaseFailed
+		}
+	}
 	if isDelta {
 		norm["delta"] = true
 	}
@@ -942,6 +1011,9 @@ func isTerminalToolFailure(update map[string]any) bool {
 	if isErr, _ := update["is_error"].(bool); isErr {
 		return true
 	}
+	if toolResultIsError(update) {
+		return true
+	}
 	if errVal, hasErr := update["error"]; hasErr && errVal != nil {
 		return true
 	}
@@ -998,51 +1070,4 @@ func (d *Driver) emit(kind string, data map[string]any) {
 	case d.events <- drivers.Event{Type: kind, Data: data}:
 	case <-d.done:
 	}
-}
-
-type osProcess struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-}
-
-func (p *osProcess) Stdin() io.WriteCloser { return p.stdin }
-func (p *osProcess) Stdout() io.ReadCloser { return p.stdout }
-func (p *osProcess) Stderr() io.ReadCloser { return p.stderr }
-func (p *osProcess) Wait() error           { return p.cmd.Wait() }
-func (p *osProcess) Kill() error {
-	if p.cmd.Process == nil {
-		return nil
-	}
-	return p.cmd.Process.Kill()
-}
-
-func startOSProcess(
-	ctx context.Context,
-	binary string,
-	args []string,
-	workDir string,
-	env []string,
-) (drivers.Process, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = workDir
-	cmd.Env = env
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	go func() { _, _ = io.Copy(os.Stderr, stderr) }()
-	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
 }

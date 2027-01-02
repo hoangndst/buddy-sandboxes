@@ -48,6 +48,11 @@ func (b *cappedBuffer) String() string {
 
 func dispatchUtilityCommand(cmd string, args []string) error {
 	switch cmd {
+	case "bootstrap":
+		if err := runBootstrap(args); err != nil {
+			return fmt.Errorf("bootstrap error: %w", err)
+		}
+		return nil
 	case "finish-snapshot":
 		if err := runFinishSnapshot(args, os.Stdout); err != nil {
 			return fmt.Errorf("finish snapshot error: %w", err)

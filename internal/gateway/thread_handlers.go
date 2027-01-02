@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -382,13 +384,18 @@ func (h *TaskHandlers) DeleteThreadHandler(w http.ResponseWriter, r *http.Reques
 		if cleanNS == "" {
 			cleanNS = th.Namespace
 		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), warmThreadCleanupTimeout)
+		defer cancel()
 		if warmSandbox != "" {
-			_ = h.dispatcher.client.Delete(r.Context(), &sandboxesv1alpha1.Sandbox{
+			if delErr := h.dispatcher.client.Delete(cleanupCtx, &sandboxesv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: cleanNS,
 					Name:      warmSandbox,
 				},
-			})
+			}); delErr != nil && !k8serrors.IsNotFound(delErr) {
+				slog.Warn("failed to delete thread sandbox",
+					"thread_id", th.ID, "namespace", cleanNS, "sandbox", warmSandbox, "error", delErr)
+			}
 		}
 		sandboxNames := []string{fmt.Sprintf("sbx-%s", cleanResourceID(th.ID))}
 		if warmSandbox != "" && warmSandbox != sandboxNames[0] {
@@ -396,14 +403,21 @@ func (h *TaskHandlers) DeleteThreadHandler(w http.ResponseWriter, r *http.Reques
 		}
 		for _, sbxName := range sandboxNames {
 			var pvcList corev1.PersistentVolumeClaimList
-			if err := h.dispatcher.client.List(
-				r.Context(),
+			if listErr := h.dispatcher.client.List(
+				cleanupCtx,
 				&pvcList,
 				client.InNamespace(cleanNS),
 				client.MatchingLabels{"sandboxes.buddy.io/sandbox": sbxName},
-			); err == nil {
-				for i := range pvcList.Items {
-					_ = h.dispatcher.client.Delete(r.Context(), &pvcList.Items[i])
+			); listErr != nil {
+				slog.Warn("failed to list thread pvcs for deletion",
+					"thread_id", th.ID, "namespace", cleanNS, "sandbox", sbxName, "error", listErr)
+				continue
+			}
+			for i := range pvcList.Items {
+				pvc := &pvcList.Items[i]
+				if delErr := h.dispatcher.client.Delete(cleanupCtx, pvc); delErr != nil && !k8serrors.IsNotFound(delErr) {
+					slog.Warn("failed to delete thread pvc",
+						"thread_id", th.ID, "namespace", cleanNS, "pvc", pvc.Name, "error", delErr)
 				}
 			}
 		}

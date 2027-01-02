@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 1. Seed home directory dotfiles if masked by emptyDir mount
 if [ ! -f /home/sandbox/.bashrc ] && [ -d /etc/skel ]; then
     cp -rn /etc/skel/. /home/sandbox/ 2>/dev/null || true
 fi
 
-# 2. Chain execution under Tini for process group forwarding and reaping
 if [ "$#" -gt 0 ] && [ "$1" = "sleep" ]; then
     exec /usr/bin/tini -g -s -- "$@"
 fi
 
-# 3. Ensure Claude Code skips interactive first-run onboarding
-CLAUDE_STATE_FILE="${HOME}/.claude.json"
-if [ -f "$CLAUDE_STATE_FILE" ]; then
-    jq '.hasCompletedOnboarding = true' "$CLAUDE_STATE_FILE" > "${CLAUDE_STATE_FILE}.tmp" && mv "${CLAUDE_STATE_FILE}.tmp" "$CLAUDE_STATE_FILE"
-else
-    printf '{"hasCompletedOnboarding":true}\n' > "$CLAUDE_STATE_FILE"
+# Mirror of harness.json staticEnv for interactive PTY runs, which do not go
+# through buddy-runner's manifest.ApplyEnv. Keep in sync (enforced by test).
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ]; then
+    export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-1}"
+    export CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND="${CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND:-1}"
+fi
+
+RUNNER_BIN="${BUDDY_RUNNER_BIN:-/opt/buddy/bin/buddy-runner}"
+if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ] && [ -x "$RUNNER_BIN" ]; then
+    "$RUNNER_BIN" bootstrap --harness claude
 fi
 
 exec /usr/bin/tini -g -s -- /opt/claude/node_modules/.bin/claude "$@"

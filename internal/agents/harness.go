@@ -9,22 +9,19 @@ import (
 )
 
 const (
-	HarnessCodex       = "codex"
-	HarnessClaude      = "claude"
-	HarnessClaudeCode  = "claude-code"
-	HarnessOpenCode    = "opencode"
-	HarnessHermes      = "hermes"
-	HarnessAntigravity = "antigravity"
-	HarnessAgy         = "agy"
-	HarnessShell       = "shell"
-	HarnessCustom      = "custom"
+	HarnessCodex      = "codex"
+	HarnessClaude     = "claude"
+	HarnessClaudeCode = "claude-code"
+	HarnessOpenCode   = "opencode"
+	HarnessHermes     = "hermes"
+	HarnessShell      = "shell"
+	HarnessCustom     = "custom"
 
-	DefaultAgentImageBase        = "buddy-sandboxes-base:local"
-	DefaultAgentImageCodex       = "buddy-sandboxes-codex:local"
-	DefaultAgentImageClaude      = "buddy-sandboxes-claude-code:local"
-	DefaultAgentImageOpenCode    = "buddy-sandboxes-opencode:local"
-	DefaultAgentImageHermes      = "buddy-sandboxes-hermes:local"
-	DefaultAgentImageAntigravity = "buddy-sandboxes-antigravity:local"
+	DefaultAgentImageBase     = "buddy-sandboxes-base:local"
+	DefaultAgentImageCodex    = "buddy-sandboxes-codex:local"
+	DefaultAgentImageClaude   = "buddy-sandboxes-claude-code:local"
+	DefaultAgentImageOpenCode = "buddy-sandboxes-opencode:local"
+	DefaultAgentImageHermes   = "buddy-sandboxes-hermes:local"
 )
 
 // HarnessSpec describes harness image and execution metadata.
@@ -105,20 +102,6 @@ var builtinHarnesses = []builtinHarnessEntry{
 	},
 	{
 		spec: HarnessSpec{
-			ID:                HarnessAntigravity,
-			Image:             DefaultAgentImageAntigravity,
-			Entrypoint:        DefaultEntrypoint,
-			Provider:          "",
-			RequiresWorkspace: true,
-			Builtin:           true,
-			SpecVersion:       SpecVersion,
-		},
-		aliases:          []string{HarnessAgy},
-		imageEnvVar:      "BUDDY_AGENT_IMAGE_ANTIGRAVITY",
-		flexibleProvider: true,
-	},
-	{
-		spec: HarnessSpec{
 			ID:                HarnessShell,
 			Image:             DefaultAgentImageBase,
 			Entrypoint:        DefaultEntrypoint,
@@ -167,7 +150,7 @@ func CanonicalHarnessID(harnessType string) string {
 // IsSupportedAgentHarness reports whether harnessType is one of the curated interactive agent harnesses.
 func IsSupportedAgentHarness(harnessType string) bool {
 	switch CanonicalHarnessID(harnessType) {
-	case HarnessCodex, HarnessClaudeCode, HarnessOpenCode, HarnessHermes, HarnessAntigravity:
+	case HarnessCodex, HarnessClaudeCode, HarnessOpenCode, HarnessHermes:
 		return true
 	default:
 		return false
@@ -175,12 +158,11 @@ func IsSupportedAgentHarness(harnessType string) bool {
 }
 
 var builtinHarnessDisplayNames = map[string]string{
-	HarnessCodex:       "Codex",
-	HarnessClaudeCode:  "Claude Code",
-	HarnessOpenCode:    "OpenCode",
-	HarnessHermes:      "Hermes",
-	HarnessAntigravity: "Antigravity",
-	HarnessShell:       "Shell",
+	HarnessCodex:      "Codex",
+	HarnessClaudeCode: "Claude Code",
+	HarnessOpenCode:   "OpenCode",
+	HarnessHermes:     "Hermes",
+	HarnessShell:      "Shell",
 }
 
 // HarnessDisplayName returns storedName when non-empty, otherwise a canonical display name for known built-ins, falling back to id.

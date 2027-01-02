@@ -622,7 +622,13 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if !isReadOnlySkillsPermission(skillsRead) {
+	roots := resolveSkillsRoots([]string{
+		"/run/buddy/skills",
+		"/home/sandbox/.agents/skills",
+		"/home/sandbox/.claude/skills",
+		"/home/sandbox/.hermes/skills",
+	})
+	if !isReadOnlySkillsPermission(skillsRead, roots) {
 		t.Fatalf("expected /run/buddy/skills read to be auto-allowed")
 	}
 
@@ -637,9 +643,24 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 				"rawInput": map[string]any{"filepath": homeRoot},
 			},
 		}
-		if !isReadOnlySkillsPermission(homeRead) {
+		if !isReadOnlySkillsPermission(homeRead, roots) {
 			t.Fatalf("expected %s read to be auto-allowed", homeRoot)
 		}
+	}
+
+	// Default roots only allow /run/buddy/skills (no legacy 4-path fallback).
+	defaultRoots := resolveSkillsRoots(nil)
+	if !isReadOnlySkillsPermission(skillsRead, defaultRoots) {
+		t.Fatalf("expected /run/buddy/skills read to be auto-allowed under default roots")
+	}
+	unconfiguredHome := map[string]any{
+		"toolCall": map[string]any{
+			"kind":     "read",
+			"rawInput": map[string]any{"filepath": "/home/sandbox/.hermes/skills/ai-sdk/SKILL.md"},
+		},
+	}
+	if isReadOnlySkillsPermission(unconfiguredHome, defaultRoots) {
+		t.Fatalf("expected unconfigured harness skills path to require approval under default roots")
 	}
 
 	mixedPath := map[string]any{
@@ -650,7 +671,7 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if isReadOnlySkillsPermission(mixedPath) {
+	if isReadOnlySkillsPermission(mixedPath, roots) {
 		t.Fatalf("expected non-skills read to require approval")
 	}
 
@@ -662,7 +683,7 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if isReadOnlySkillsPermission(skillsEdit) {
+	if isReadOnlySkillsPermission(skillsEdit, roots) {
 		t.Fatalf("expected edit kind to require approval even under skills path")
 	}
 
@@ -674,7 +695,7 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if isReadOnlySkillsPermission(traversal) {
+	if isReadOnlySkillsPermission(traversal, roots) {
 		t.Fatalf("expected path traversal out of skills dir to require approval")
 	}
 
@@ -686,7 +707,7 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if isReadOnlySkillsPermission(prefixTrick) {
+	if isReadOnlySkillsPermission(prefixTrick, roots) {
 		t.Fatalf("expected sibling prefix path to require approval")
 	}
 
@@ -698,7 +719,7 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if isReadOnlySkillsPermission(otherKind) {
+	if isReadOnlySkillsPermission(otherKind, roots) {
 		t.Fatalf("expected kind=other to require approval")
 	}
 
@@ -709,8 +730,23 @@ func TestIsReadOnlySkillsPermission(t *testing.T) {
 			},
 		},
 	}
-	if isReadOnlySkillsPermission(emptyKind) {
+	if isReadOnlySkillsPermission(emptyKind, roots) {
 		t.Fatalf("expected empty kind to require approval")
+	}
+}
+
+func TestResolveSkillsRootsSanitizes(t *testing.T) {
+	got := resolveSkillsRoots([]string{
+		"",
+		"   ",
+		"relative/skills",
+		"/",
+		"/run/buddy/skills/../skills",
+		"/custom/skills/",
+		"/custom/skills",
+	})
+	if len(got) != 2 || got[0] != "/run/buddy/skills" || got[1] != "/custom/skills" {
+		t.Fatalf("unexpected sanitized roots: %v", got)
 	}
 }
 

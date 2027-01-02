@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/creack/pty"
 	"golang.org/x/term"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/bootstrap"
 	apiv1 "github.com/hoangndst/buddy-sandboxes/pkg/api/v1"
 )
 
@@ -66,7 +68,7 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "sync-skills", "unpack-skills", "finish-snapshot", "control-token", "serve":
+	case "sync-skills", "unpack-skills", "finish-snapshot", "control-token", "serve", "bootstrap":
 		if err := dispatchUtilityCommand(os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -1125,12 +1127,7 @@ func writeExitRecord(path string, rec exitRecord) {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err == nil {
-		if err := os.Rename(tmp, path); err != nil {
-			_ = os.Remove(tmp)
-		}
-	}
+	_ = writeFileAtomic(path, data, 0o600)
 }
 
 func runStop(args []string) error {
@@ -1208,4 +1205,17 @@ func terminateProcessGroup(groupID int, signal func(int, syscall.Signal) error) 
 		return fmt.Errorf("kill session process group: %w", err)
 	}
 	return nil
+}
+
+func runBootstrap(args []string) error {
+	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	harness := fs.String("harness", "", "harness id (codex, claude, opencode, hermes)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg := bootstrap.ForHarness(*harness)
+	if cfg == nil {
+		return fmt.Errorf("unknown or unsupported harness %q", *harness)
+	}
+	return cfg.Configure(context.Background(), bootstrap.EnvFromOS())
 }

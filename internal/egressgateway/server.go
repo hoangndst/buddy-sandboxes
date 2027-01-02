@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/telemetry"
@@ -27,6 +28,9 @@ type Server struct {
 
 	mu          sync.Mutex
 	activeConns map[string]int
+
+	transportOnce sync.Once
+	transport     *http.Transport
 }
 
 // NewServer initializes a new forward proxy server.
@@ -38,6 +42,32 @@ func NewServer(hmacSecret []byte, previousHMACSecrets ...[]byte) *Server {
 		MaxConcurrentPerSandbox: 64,
 		activeConns:             make(map[string]int),
 	}
+}
+
+func (s *Server) httpTransport() *http.Transport {
+	s.transportOnce.Do(func() {
+		idleTimeout := s.IdleTimeout
+		if idleTimeout <= 0 {
+			idleTimeout = 120 * time.Second
+		}
+		s.transport = &http.Transport{
+			MaxIdleConns:          256,
+			MaxIdleConnsPerHost:   32,
+			IdleConnTimeout:       90 * time.Second,
+			ResponseHeaderTimeout: idleTimeout,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if s.DialContext != nil {
+					return s.DialContext(ctx, network, addr)
+				}
+				h, p, errSplit := net.SplitHostPort(addr)
+				if errSplit != nil {
+					return nil, errSplit
+				}
+				return DialPinnedIP(ctx, h, p, s.Resolver)
+			},
+		}
+	})
+	return s.transport
 }
 
 func (s *Server) authenticate(req *http.Request) (*Claims, error) {
@@ -230,30 +260,47 @@ func (s *Server) handleHTTP(w http.ResponseWriter, req *http.Request, claims *Cl
 		idleTimeout = 120 * time.Second
 	}
 
-	transport := &http.Transport{
-		DisableKeepAlives:     true,
-		ResponseHeaderTimeout: idleTimeout,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			var conn net.Conn
-			var err error
-			if s.DialContext != nil {
-				conn, err = s.DialContext(ctx, network, addr)
-			} else {
-				h, p, errSplit := net.SplitHostPort(addr)
-				if errSplit != nil {
-					return nil, errSplit
-				}
-				conn, err = DialPinnedIP(ctx, h, p, s.Resolver)
-			}
-			if err != nil {
-				return nil, err
-			}
-			_ = conn.SetDeadline(time.Now().Add(idleTimeout))
-			return &idleConn{Conn: conn, idleTimeout: idleTimeout}, nil
-		},
-	}
+	reqCtx, cancelReq := context.WithCancel(req.Context())
+	defer cancelReq()
 
-	resp, err := transport.RoundTrip(req)
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+	var idleTimedOut atomic.Bool
+	var timerMu sync.Mutex
+	var idleTimer *time.Timer
+	stopped := false
+	var scheduleIdleCheck func(time.Duration)
+	scheduleIdleCheck = func(wait time.Duration) {
+		timerMu.Lock()
+		defer timerMu.Unlock()
+		if stopped {
+			return
+		}
+		if idleTimer != nil {
+			idleTimer.Stop()
+		}
+		idleTimer = time.AfterFunc(wait, func() {
+			elapsed := time.Since(time.Unix(0, lastActivity.Load()))
+			if elapsed >= idleTimeout {
+				idleTimedOut.Store(true)
+				cancelReq()
+				return
+			}
+			scheduleIdleCheck(idleTimeout - elapsed)
+		})
+	}
+	scheduleIdleCheck(idleTimeout)
+	defer func() {
+		timerMu.Lock()
+		stopped = true
+		if idleTimer != nil {
+			idleTimer.Stop()
+		}
+		timerMu.Unlock()
+	}()
+
+	req = req.WithContext(reqCtx)
+	resp, err := s.httpTransport().RoundTrip(req)
 	if err != nil {
 		var netErr net.Error
 		if (errors.As(err, &netErr) && netErr.Timeout()) || errors.Is(err, context.DeadlineExceeded) {
@@ -276,9 +323,22 @@ func (s *Server) handleHTTP(w http.ResponseWriter, req *http.Request, claims *Cl
 		f.Flush()
 		dst = &flushWriter{w: w, f: f}
 	}
-	if _, copyErr := io.Copy(dst, resp.Body); copyErr != nil && !errors.Is(copyErr, io.EOF) && !errors.Is(copyErr, context.Canceled) {
+	if _, copyErr := io.Copy(dst, &activityReader{r: resp.Body, lastActivity: &lastActivity}); copyErr != nil && !errors.Is(copyErr, io.EOF) && (idleTimedOut.Load() || !errors.Is(copyErr, context.Canceled)) {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+type activityReader struct {
+	r            io.Reader
+	lastActivity *atomic.Int64
+}
+
+func (ar *activityReader) Read(p []byte) (int, error) {
+	n, err := ar.r.Read(p)
+	if n > 0 {
+		ar.lastActivity.Store(time.Now().UnixNano())
+	}
+	return n, err
 }
 
 type flushWriter struct {
@@ -294,45 +354,45 @@ func (fw *flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-type idleConn struct {
-	net.Conn
-	idleTimeout time.Duration
-}
-
-func (c *idleConn) Read(b []byte) (n int, err error) {
-	if c.idleTimeout > 0 {
-		_ = c.Conn.SetDeadline(time.Now().Add(c.idleTimeout))
-	}
-	n, err = c.Conn.Read(b)
-	if n > 0 && c.idleTimeout > 0 {
-		_ = c.Conn.SetDeadline(time.Now().Add(c.idleTimeout))
-	}
-	return n, err
-}
-
-func (c *idleConn) Write(b []byte) (n int, err error) {
-	if c.idleTimeout > 0 {
-		_ = c.Conn.SetDeadline(time.Now().Add(c.idleTimeout))
-	}
-	n, err = c.Conn.Write(b)
-	if n > 0 && c.idleTimeout > 0 {
-		_ = c.Conn.SetDeadline(time.Now().Add(c.idleTimeout))
-	}
-	return n, err
-}
-
 func pipeConnections(c1, c2 net.Conn, idleTimeout time.Duration) {
 	if idleTimeout <= 0 {
 		idleTimeout = 120 * time.Second
 	}
 
-	refresh := func() {
-		deadline := time.Now().Add(idleTimeout)
-		_ = c1.SetDeadline(deadline)
-		_ = c2.SetDeadline(deadline)
+	now := time.Now()
+	initialDeadline := now.Add(idleTimeout)
+	_ = c1.SetDeadline(initialDeadline)
+	_ = c2.SetDeadline(initialDeadline)
+
+	var lastActivity atomic.Int64
+	lastActivity.Store(now.UnixNano())
+
+	refreshInterval := 30 * time.Second
+	if half := idleTimeout / 2; half < refreshInterval {
+		refreshInterval = half
+	}
+	if refreshInterval <= 0 {
+		refreshInterval = time.Millisecond
 	}
 
-	refresh()
+	stopTicker := make(chan struct{})
+	var tickerWG sync.WaitGroup
+	tickerWG.Add(1)
+	go func() {
+		defer tickerWG.Done()
+		ticker := time.NewTicker(refreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopTicker:
+				return
+			case <-ticker.C:
+				deadline := time.Unix(0, lastActivity.Load()).Add(idleTimeout)
+				_ = c1.SetDeadline(deadline)
+				_ = c2.SetDeadline(deadline)
+			}
+		}
+	}()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -343,11 +403,11 @@ func pipeConnections(c1, c2 net.Conn, idleTimeout time.Duration) {
 		for {
 			n, rerr := src.Read(buf)
 			if n > 0 {
-				refresh()
+				lastActivity.Store(time.Now().UnixNano())
 				if _, werr := dst.Write(buf[:n]); werr != nil {
 					break
 				}
-				refresh()
+				lastActivity.Store(time.Now().UnixNano())
 			}
 			if rerr != nil {
 				break
@@ -361,4 +421,6 @@ func pipeConnections(c1, c2 net.Conn, idleTimeout time.Duration) {
 	go copyHalf(c2, c1)
 
 	wg.Wait()
+	close(stopTicker)
+	tickerWG.Wait()
 }

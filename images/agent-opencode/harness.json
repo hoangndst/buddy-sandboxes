@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "opencode",
+  "protocol": "acp",
+  "acpVersion": 1,
+  "entrypoint": "/usr/local/bin/buddy-harness",
+  "args": ["acp"],
+  "capabilities": {
+    "mcp": true,
+    "skillsDir": "/home/sandbox/.agents/skills"
+  }
+}

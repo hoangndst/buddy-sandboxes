@@ -73,11 +73,16 @@ func writeFileSafe(targetPath string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("create parent directory: %w", err)
 	}
 
-	tmpPath := fmt.Sprintf("%s.tmp.%d", cleanTarget, os.Getpid())
+	return writeFileAtomic(cleanTarget, data, perm)
+}
+
+// writeFileAtomic writes data to a sibling temp file and renames it into place.
+func writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
+	tmpPath := fmt.Sprintf("%s.tmp.%d", targetPath, os.Getpid())
 	if err := os.WriteFile(tmpPath, data, perm); err != nil {
 		return fmt.Errorf("write temp file: %w", err)
 	}
-	if err := os.Rename(tmpPath, cleanTarget); err != nil {
+	if err := os.Rename(tmpPath, targetPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("rename to target: %w", err)
 	}

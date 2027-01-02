@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,7 +54,7 @@ type Driver struct {
 // New constructs a Claude driver. If starter is nil, os/exec is used.
 func New(starter drivers.ProcessStarter) *Driver {
 	if starter == nil {
-		starter = startOSProcess
+		starter = drivers.StartProcessGroup
 	}
 	return &Driver{
 		starter:            starter,
@@ -108,7 +108,7 @@ func (d *Driver) Start(ctx context.Context, cfg drivers.RunConfig) error {
 			return fmt.Errorf("write claude mcp config: %w", err)
 		}
 		mcpConfigPath = p
-		args = append(args, "--mcp-config", mcpConfigPath)
+		args = append(args, "--mcp-config", mcpConfigPath, "--strict-mcp-config")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	proc, err := d.starter(runCtx, bin, args, cfg.WorkDir, cfg.Env)
@@ -471,6 +471,10 @@ func (d *Driver) handleAssistant(msg map[string]any) {
 				"name":  name,
 				"input": block["input"],
 			})
+			if server, tool, ok := splitMCPToolName(name); ok {
+				payload["server"] = server
+				payload["tool"] = tool
+			}
 			if payload["kind"] == drivers.ToolKindSubagent {
 				id := drivers.ExtractToolID(payload)
 				task := ""
@@ -526,49 +530,14 @@ func (d *Driver) emit(kind string, data map[string]any) {
 	}
 }
 
-type osProcess struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-}
-
-func (p *osProcess) Stdin() io.WriteCloser { return p.stdin }
-func (p *osProcess) Stdout() io.ReadCloser { return p.stdout }
-func (p *osProcess) Stderr() io.ReadCloser { return p.stderr }
-func (p *osProcess) Wait() error           { return p.cmd.Wait() }
-func (p *osProcess) Kill() error {
-	if p.cmd.Process == nil {
-		return nil
+func splitMCPToolName(name string) (server, tool string, ok bool) {
+	rest, hasPrefix := strings.CutPrefix(name, "mcp__")
+	if !hasPrefix {
+		return "", "", false
 	}
-	return p.cmd.Process.Kill()
-}
-
-func startOSProcess(
-	ctx context.Context,
-	binary string,
-	args []string,
-	workDir string,
-	env []string,
-) (drivers.Process, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = workDir
-	cmd.Env = env
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
+	server, tool, ok = strings.Cut(rest, "__")
+	if !ok || server == "" || tool == "" {
+		return "", "", false
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	go func() { _, _ = io.Copy(os.Stderr, stderr) }()
-	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+	return server, tool, true
 }

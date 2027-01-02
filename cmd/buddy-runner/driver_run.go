@@ -8,32 +8,63 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
+	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/contract"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/acp"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/claude"
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/codex"
-	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers/shell"
 )
 
+// selectDriverFromManifest dispatches on manifest.Protocol so adding a new
+// ACP harness image requires zero Go edits in buddy-runner.
+func selectDriverFromManifest(m *contract.Manifest, fallbackHarnessID string) (drivers.Driver, string) {
+	if m != nil && strings.TrimSpace(m.Entrypoint) != "" && m.Protocol == contract.ProtocolACP {
+		return acp.New(nil), strings.TrimSpace(m.Entrypoint)
+	}
+	return selectDriverForHarness(fallbackHarnessID)
+}
+
+// selectDriverForHarness handles only native drivers (claude, codex).
+// ACP harnesses dispatch via /etc/buddy/harness.json.
 func selectDriverForHarness(harnessID string) (drivers.Driver, string) {
 	switch strings.ToLower(strings.TrimSpace(harnessID)) {
 	case "claude", "claude-code":
 		return claude.New(nil), "/usr/local/bin/claude"
 	case "codex":
 		return codex.New(nil), "/usr/local/bin/codex"
-	case "opencode":
-		return acp.New(nil), "/usr/local/bin/opencode"
-	case "hermes":
-		return acp.New(nil), "/usr/local/bin/hermes"
-	case "antigravity", "agy":
-		return acp.New(nil), "/usr/local/bin/agy"
 	default:
-		return shell.New(nil), "/bin/sh"
+		return nil, ""
 	}
 }
 
-func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
+func emitEvent(out io.Writer, outMu *sync.Mutex, ev drivers.Event) {
+	if out == nil {
+		return
+	}
+	if outMu != nil {
+		outMu.Lock()
+		defer outMu.Unlock()
+	}
+	if err := json.NewEncoder(out).Encode(ev); err != nil {
+		fmt.Fprintf(os.Stderr, "encode event: %v\n", err)
+	}
+}
+
+func reportControlError(out io.Writer, outMu *sync.Mutex, action string, err error) {
+	if err == nil {
+		return
+	}
+	msg := fmt.Sprintf("%s failed: %v", action, err)
+	fmt.Fprintf(os.Stderr, "control loop: %s\n", msg)
+	emitEvent(out, outMu, drivers.Event{
+		Type: drivers.EventError,
+		Data: map[string]any{"message": msg, "action": action},
+	})
+}
+
+func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver, out io.Writer, outMu *sync.Mutex) {
 	if r == nil {
 		return
 	}
@@ -43,24 +74,27 @@ func runControlLoop(ctx context.Context, r io.Reader, d drivers.Driver) {
 		}
 		frame, err := drivers.ParseControlFrame(line)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "invalid control frame: %v\n", err)
+			reportControlError(out, outMu, "parse_control_frame", err)
 			return
 		}
 		switch frame.Type {
 		case drivers.ControlInputResponse:
-			_ = d.RespondInput(ctx, drivers.InputResponse{
+			err = d.RespondInput(ctx, drivers.InputResponse{
 				RequestID: frame.RequestID,
 				Decision:  frame.Decision,
 				OptionID:  frame.OptionID,
 				Answers:   frame.Answers,
 				Message:   frame.Message,
 			})
+			reportControlError(out, outMu, drivers.ControlInputResponse, err)
 		case drivers.ControlSteer:
 			if strings.TrimSpace(frame.Message) != "" {
-				_ = d.SendPrompt(ctx, frame.Message)
+				err = d.SendPrompt(ctx, frame.Message)
+				reportControlError(out, outMu, drivers.ControlSteer, err)
 			}
 		case drivers.ControlCancel:
-			_ = d.Cancel(ctx)
+			err = d.Cancel(ctx)
+			reportControlError(out, outMu, drivers.ControlCancel, err)
 		}
 	})
 }
@@ -81,8 +115,12 @@ func extractEventMessageText(data map[string]any) (text string, isFinal, isBlock
 	return "", false, false
 }
 
-func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) (string, bool, error) {
-	enc := json.NewEncoder(out)
+func writeDriverEvents(
+	ctx context.Context,
+	out io.Writer,
+	outMu *sync.Mutex,
+	d drivers.Driver,
+) (string, bool, error) {
 	var finalText string
 	var chunks strings.Builder
 	var lastErr string
@@ -117,9 +155,7 @@ func writeDriverEvents(ctx context.Context, out io.Writer, d drivers.Driver) (st
 					}
 				}
 			}
-			if err := enc.Encode(ev); err != nil {
-				fmt.Fprintf(os.Stderr, "encode event: %v\n", err)
-			}
+			emitEvent(out, outMu, ev)
 			if ev.Type == drivers.EventStatus {
 				phase, _ := ev.Data["phase"].(string)
 				switch phase {

@@ -8,6 +8,16 @@ import (
 	"testing"
 )
 
+func buildTestRunner(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "buddy-runner")
+	cmd := exec.Command("go", "build", "-o", bin, "../../cmd/buddy-runner")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to build buddy-runner: %v\n%s", err, string(out))
+	}
+	return bin
+}
+
 func TestCodexWrapperModelReplacement(t *testing.T) {
 	wrapperPath, err := filepath.Abs("../../images/agent-codex/codex-wrapper.sh")
 	if err != nil {
@@ -16,6 +26,7 @@ func TestCodexWrapperModelReplacement(t *testing.T) {
 	if _, err := os.Stat(wrapperPath); err != nil {
 		t.Fatalf("wrapper script not found at %s: %v", wrapperPath, err)
 	}
+	runnerBin := buildTestRunner(t)
 
 	testModels := []struct {
 		name     string
@@ -65,6 +76,7 @@ func TestCodexWrapperModelReplacement(t *testing.T) {
 				"BUDDY_PROVIDER_MODE=broker",
 				"BUDDY_CODEX_CONFIG_PATH="+configSrc,
 				"BUDDY_CODEX_SKIP_EXEC=1",
+				"BUDDY_RUNNER_BIN="+runnerBin,
 				"OPENAI_MODEL="+tc.model,
 			)
 
@@ -92,6 +104,7 @@ func TestCodexWrapperUnsetOpenAIModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to resolve wrapper path: %v", err)
 	}
+	runnerBin := buildTestRunner(t)
 
 	tmpDir := t.TempDir()
 	configSrc := filepath.Join(tmpDir, "template-config.toml")
@@ -107,6 +120,7 @@ func TestCodexWrapperUnsetOpenAIModel(t *testing.T) {
 		"BUDDY_PROVIDER_MODE=broker",
 		"BUDDY_CODEX_CONFIG_PATH="+configSrc,
 		"BUDDY_CODEX_SKIP_EXEC=1",
+		"BUDDY_RUNNER_BIN="+runnerBin,
 		"OPENAI_MODEL=",
 	)
 
