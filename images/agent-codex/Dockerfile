@@ -12,6 +12,7 @@ COPY images/agent-codex/config.toml /etc/buddy/codex/config.toml
 COPY images/agent-codex/codex-wrapper.sh /usr/local/bin/codex
 RUN chmod 0755 /usr/local/bin/codex /etc/buddy/codex/config.toml
 
+# harness.json uses protocol "native" until upstream ships a stable ACP server.
 COPY images/agent-codex/harness.json /etc/buddy/harness.json
 COPY images/agent-codex/buddy-harness /usr/local/bin/buddy-harness
 RUN mkdir -p /etc/buddy \

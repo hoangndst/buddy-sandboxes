@@ -10,7 +10,8 @@ if [ "$#" -gt 0 ] && [ "$1" = "sleep" ]; then
     exec /usr/bin/tini -g -s -- "$@"
 fi
 
-# Interactive PTY runs do not go through buddy-runner's manifest.ApplyEnv.
+# Mirror of harness.json staticEnv/envAlias for interactive PTY runs, which do not
+# go through buddy-runner's manifest.ApplyEnv. Keep in sync (enforced by test).
 if [ "${BUDDY_HARNESS_BOOTSTRAPPED:-}" != "1" ]; then
     export HERMES_DISABLE_LAZY_INSTALLS="${HERMES_DISABLE_LAZY_INSTALLS:-1}"
     if [ -n "${OPENAI_BASE_URL:-}" ]; then

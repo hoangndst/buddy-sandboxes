@@ -228,3 +228,51 @@ func splitEnv(s string) (string, string, bool) {
 	}
 	return "", "", false
 }
+
+// TestWrapperStaticEnvParity ensures each wrapper mirrors its manifest staticEnv
+// and envAlias entries for interactive PTY runs that bypass manifest.ApplyEnv.
+func TestWrapperStaticEnvParity(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "images", "agent-*", "harness.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Skip("no image manifests found")
+	}
+	for _, path := range paths {
+		dir := filepath.Dir(path)
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			m, err := LoadManifest(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.StaticEnv) == 0 && len(m.EnvAlias) == 0 {
+				return
+			}
+			wrappers, err := filepath.Glob(filepath.Join(dir, "*-wrapper.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(wrappers) != 1 {
+				t.Fatalf("expected 1 wrapper script in %s, got %v", dir, wrappers)
+			}
+			raw, err := os.ReadFile(wrappers[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := string(raw)
+			for key, val := range m.StaticEnv {
+				want := key + `="${` + key + `:-` + val + `}"`
+				if !strings.Contains(script, want) {
+					t.Errorf("%s missing staticEnv mirror %s", filepath.Base(wrappers[0]), want)
+				}
+			}
+			for dst, src := range m.EnvAlias {
+				want := dst + `="${` + dst + `:-$` + src + `}"`
+				if !strings.Contains(script, want) {
+					t.Errorf("%s missing envAlias mirror %s", filepath.Base(wrappers[0]), want)
+				}
+			}
+		})
+	}
+}
