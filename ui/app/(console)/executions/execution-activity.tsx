@@ -47,6 +47,8 @@ import {
   ApprovalCard,
   inputDecisionLabel,
 } from "@/components/ai-elements/approval-card";
+import { ConnectorApprovalCard } from "@/components/connector-approval-card";
+import { connectorRequestId } from "@/lib/connector-approvals";
 import { Plan } from "@/components/ai-elements/plan";
 import { StatusBadge } from "@/components/status-badge";
 import { createHistoryCache, createLimiter } from "@/lib/event-history";
@@ -971,16 +973,25 @@ export function ExecutionActivity({
           );
         });
       })()}
-      {!isFinished && pendingInputs.length > 0 && (
+      {!isFinished && (pendingInputs.length > 0 || isWaitingPhase(latestPhase) || isWaitingPhase(initialStatus)) && (
         <div className="grid min-w-0 max-w-full gap-2">
-          {latestPhase === "waiting_for_input_detached" && (
+          {latestPhase === "waiting_for_input_detached" && pendingInputs.some(([, frame]) => !connectorRequestId(normalizeRequestID(frame.data.request_id ?? frame.data.requestId))) && (
             <Alert>
               <AlertTitle>
                 Sandbox is parked while waiting for your response. Choose an option below to resume.
               </AlertTitle>
             </Alert>
           )}
-          {pendingInputs.map(([key, frame]) => (
+          <ConnectorApprovalCard
+            executionId={id}
+            requestIds={pendingInputs.flatMap(([, frame]) => {
+              const requestId = normalizeRequestID(frame.data.request_id ?? frame.data.requestId);
+              return requestId ? [requestId] : [];
+            })}
+            waiting={isWaitingPhase(latestPhase) || isWaitingPhase(initialStatus) || pendingInputs.some(([, frame]) => Boolean(connectorRequestId(normalizeRequestID(frame.data.request_id ?? frame.data.requestId))))}
+            onResolved={() => onResolved("approval")}
+          />
+          {pendingInputs.filter(([, frame]) => !connectorRequestId(normalizeRequestID(frame.data.request_id ?? frame.data.requestId))).map(([key, frame]) => (
             <ApprovalCard
               key={`pending-${key}`}
               executionId={id}

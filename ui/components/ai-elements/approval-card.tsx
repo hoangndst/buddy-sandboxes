@@ -59,7 +59,7 @@ export function ApprovalCard({
     : [];
   const fields = elicitationFields(request);
   async function submit(decision?: string, optionId?: string, label?: string) {
-    if (submitting.current || resolved || result || !requestId) return;
+    if (submitting.current || resolved || result || !requestId || requestId.startsWith("capr_")) return;
     let payloadAnswers: Record<string, unknown> | undefined;
     if (!decision && !optionId) {
       const coerced = coerceElicitationAnswers(fields, answers);

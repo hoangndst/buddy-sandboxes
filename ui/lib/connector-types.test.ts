@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bulkImportPin, catalogOAuthDefaultsPatch, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolNameError, upstreamError } from "./connector-types.ts";
+import { bulkImportPin, catalogOAuthDefaultsPatch, oauthStartBody, oauthScopes, policyTooLarge, setToolsAllowed, iconError, oauthReasonMessage, defaultCredentialName, uniqueName, bindingPolicyBody, denyAllRules, denyAllTools, gitReadOnlyRules, policySummary, setToolAllowed, toolAllowed, toolEffect, toolNameError, upstreamError } from "./connector-types.ts";
 
 test("tool policy is default deny and deny wins", () => {
   assert.equal(toolAllowed([], "list"), false);
   assert.equal(toolAllowed(denyAllTools, "list"), false);
   assert.equal(toolAllowed([{ name: "list_*", effect: "allow" }, { name: "list_users", effect: "deny" }], "list_users"), false);
+  assert.equal(toolEffect([{ name: "list_*", effect: "allow" }, { name: "list_users", effect: "ask" }], "list_users"), "ask");
+  assert.equal(toolAllowed([{ name: "write", effect: "ask" }], "write"), false);
+  assert.equal(policySummary("mcp", { allowedTools: [{ name: "write", effect: "ask" }] }), "1 ask rule");
 });
 
 test("toggling a tool keeps wildcard rules intact", () => {

@@ -146,17 +146,19 @@ export function BindingDialog({
   const policy = connector ? policyOf(connector) : { rules: [], allowedTools: [] };
   const kind = connector?.kind ?? "http";
   const entries = kind === "mcp"
-    ? policy.allowedTools.map((rule) => ({ label: rule.name, effect: rule.effect }))
+    ? policy.allowedTools.map((rule) => ({ label: rule.effect === "ask" ? `${rule.name} · ask` : rule.name, effect: rule.effect }))
     : policy.rules.map((rule) => ({ label: `${rule.methods.join(", ")} ${rule.pathPattern}`, effect: rule.effect }));
-  const hasAllow = allowCount(kind, policy) > 0;
+  const usable = (effect: string) => effect === "allow" || effect === "ask";
+  const hasAllow = kind === "mcp" ? policy.allowedTools.some((rule) => usable(rule.effect)) : allowCount(kind, policy) > 0;
   const chosen = mode === "copy" ? policy : narrowed(kind, policy, picked);
-  const allowed = entries.flatMap((entry, index) => entry.effect === "allow" ? [{ ...entry, index }] : []);
+  const chosenUsable = kind === "mcp" ? chosen.allowedTools.some((rule) => usable(rule.effect)) : allowCount(kind, chosen) > 0;
+  const allowed = entries.flatMap((entry, index) => usable(entry.effect) ? [{ ...entry, index }] : []);
   const needle = query.trim().toLowerCase();
   const visible = allowed.filter((entry) => !needle || entry.label.toLowerCase().includes(needle));
   const visibleIndexes = visible.map((entry) => entry.index);
   const body = connector ? { connectorSlug: connector.slug, targetType: type, targetId, ...bindingPolicyBody(kind, chosen) } : undefined;
   const tooLarge = Boolean(body && policyTooLarge(body));
-  const ready = Boolean(connector && targetId && hasAllow && allowCount(kind, chosen) > 0 && !tooLarge);
+  const ready = Boolean(connector && targetId && hasAllow && chosenUsable && !tooLarge);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -224,7 +226,7 @@ export function BindingDialog({
             {connector && !hasAllow && (
               <Alert variant="warning">
                 <AlertDescription>
-                  Save an allow rule in this connector&apos;s policy first.
+                  Save an allow or ask rule in this connector&apos;s policy first.
                 </AlertDescription>
               </Alert>
             )}

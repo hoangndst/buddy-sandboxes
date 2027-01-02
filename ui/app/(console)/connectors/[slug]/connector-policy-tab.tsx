@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowsClockwiseIcon, CaretDownIcon, CodeIcon, MagnifyingGlassIcon, TrashIcon } from "@phosphor-icons/react";
-import { AddToolRule, EffectBadge, RuleList, RulesEditor, SelectAllTools, ToolRuleList } from "@/components/connector-policy";
+import { AddToolRule, EffectBadge, RuleList, RulesEditor, SelectAllTools, ToolRuleList, toolEffectOptions } from "@/components/connector-policy";
+import { OptionSelect } from "@/components/connector-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,8 +22,10 @@ import {
   policyTooLarge,
   ruleError,
   setToolAllowed,
+  setToolEffect,
   setToolsAllowed,
   toolAllowed,
+  toolEffect,
   toolNameError,
   type Connector,
   type ConnectorCatalogItem,
@@ -160,6 +163,7 @@ export function ConnectorPolicyTab({
           </Collapsible>
         )}
 
+        {mcp && <FieldDescription>Deny wins over ask, and ask wins over allow. Tools with no matching rule stay denied. Ask tools stay listed for the agent and wait for approval.</FieldDescription>}
         {!mcp ? (
           <RulesEditor rules={rules} onChange={setRules} disabled={saving} readOnly={!canManage} git={connector.kind === "git"} empty />
         ) : !canManage ? (
@@ -199,22 +203,27 @@ export function ConnectorPolicyTab({
                       const id = `tool-${tool.name}`;
                       const changed = Boolean(previous[tool.name] && previous[tool.name] !== tool.schemaDigest);
                       const labels = hints(tool);
+                      const effect = toolEffect(tools, tool.name);
+                      const suggested = tool.suggestedEffect === "allow" || tool.suggestedEffect === "ask" ? tool.suggestedEffect : "";
                       return (
                         <li key={tool.name} className="min-w-0 px-3 py-2.5">
                           <Collapsible className="flex min-w-0 flex-col gap-2">
-                            <div className="flex min-w-0 items-start gap-2">
+                            <div className="flex min-w-0 flex-wrap items-start gap-2">
                               <Field orientation="horizontal" className="min-w-0 flex-1">
                                 <Checkbox id={id} checked={toolAllowed(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolAllowed(current, tool.name, checked === true))} />
                                 <FieldContent className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <FieldLabel htmlFor={id} className="font-mono"><IdentifierWrap value={tool.name} /></FieldLabel>
                                     {suggestedNames.has(tool.name) && <Badge variant="secondary">Suggested</Badge>}
+                                    {suggested && <Badge variant={suggested === "ask" ? "warning" : "success"}>{suggested === "ask" ? "Suggests ask" : "Suggests allow"}</Badge>}
+                                    {effect === "ask" && <Badge variant="warning">Ask</Badge>}
                                     {changed && <Badge variant="warning">Schema changed</Badge>}
                                   </div>
                                   {tool.description && <FieldDescription className="line-clamp-2 wrap-anywhere">{tool.description}</FieldDescription>}
                                   {labels.length > 0 && <span className="text-muted-foreground" title="Server-reported hints">{labels.join(", ")}</span>}
                                 </FieldContent>
                               </Field>
+                              <OptionSelect className="w-24 shrink-0" label={`Effect for ${tool.name}`} value={effect} options={toolEffectOptions} disabled={saving} onChange={(next) => setTools((current) => setToolEffect(current, tool.name, next === "ask" || next === "deny" ? next : "allow"))} />
                               <CollapsibleTrigger render={<Button type="button" variant="ghost" size="icon-sm" className="-my-1 -mr-1 shrink-0" aria-label={`Schema for ${tool.name}`} title="Schema" />}>
                                 <CodeIcon aria-hidden="true" />
                               </CollapsibleTrigger>

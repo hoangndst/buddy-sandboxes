@@ -14,9 +14,12 @@ import { IdentifierWrap } from "@/components/slash-wrap";
 import { gitReadOnlyRules, httpMethods, ruleError, toolNameError, type ConnectorRule, type ToolRule } from "@/lib/connector-types";
 
 const effectOptions = [{ value: "allow", label: "Allow" }, { value: "deny", label: "Deny" }];
+export const toolEffectOptions = [{ value: "allow", label: "Allow" }, { value: "ask", label: "Ask" }, { value: "deny", label: "Deny" }];
 
 export function EffectBadge({ effect }: { effect: string }) {
-  return <Badge className="w-12" variant={effect === "allow" ? "success" : "destructive"}>{effect === "allow" ? "Allow" : "Deny"}</Badge>;
+  const ask = effect === "ask";
+  const allow = effect === "allow";
+  return <Badge className="w-12" variant={allow ? "success" : ask ? "warning" : "destructive"}>{allow ? "Allow" : ask ? "Ask" : "Deny"}</Badge>;
 }
 
 export function SelectAllTools({ selected, total, filtered, disabled, onChange, children }: {
@@ -182,7 +185,7 @@ export function ToolRulesEditor({ rules, onChange, disabled }: { rules: ToolRule
           <div key={index} className="flex flex-col gap-1">
             <div className="flex min-w-0 gap-2">
               <Input aria-label={`Tool rule ${index + 1} name`} aria-invalid={error ? true : undefined} className="min-w-0 flex-1 font-mono" value={rule.name} disabled={disabled} placeholder="list_projects" onChange={(event) => update(index, { name: event.target.value })} />
-              <OptionSelect className="w-24 shrink-0" label={`Tool rule ${index + 1} effect`} value={rule.effect} options={effectOptions} disabled={disabled} onChange={(effect) => update(index, { effect })} />
+              <OptionSelect className="w-24 shrink-0" label={`Tool rule ${index + 1} effect`} value={rule.effect} options={toolEffectOptions} disabled={disabled} onChange={(effect) => update(index, { effect })} />
               <Button type="button" variant="ghost" size="icon" aria-label={`Remove tool rule ${index + 1}`} disabled={disabled} onClick={() => onChange(rules.filter((_, i) => i !== index))}>
                 <TrashIcon aria-hidden="true" />
               </Button>
@@ -224,7 +227,7 @@ export function AddToolRule({ onAdd, disabled }: { onAdd: (rule: ToolRule) => vo
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(); } }}
         />
-        <OptionSelect className="min-w-0 flex-1 @sm:w-24 @sm:flex-none" label="New tool rule effect" value={effect} options={effectOptions} disabled={disabled} onChange={setEffect} />
+        <OptionSelect className="min-w-0 flex-1 @sm:w-24 @sm:flex-none" label="New tool rule effect" value={effect} options={toolEffectOptions} disabled={disabled} onChange={setEffect} />
         <Button type="button" variant="outline" disabled={disabled || !value || Boolean(error)} onClick={add}>Add</Button>
       </div>
       {error && <FieldError>{error}</FieldError>}
