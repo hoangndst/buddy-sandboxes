@@ -364,6 +364,10 @@ func (a *connectorStoreAdapter) FinishApprovalExecution(ctx context.Context, id,
 	return a.store.FinishApprovalExecution(ctx, id, state, summary)
 }
 
+func (a *connectorStoreAdapter) WriteAuditEvent(ctx context.Context, event connectors.AuditEvent) error {
+	return a.store.WriteAuditEvent(ctx, event)
+}
+
 func toGatewayCredentialRecord(c *connectors.Credential) *gateway.ConnectorCredentialRecord {
 	if c == nil {
 		return nil

@@ -156,6 +156,10 @@ func (s *Server) DecideConnectorApprovalHandler(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusBadRequest, "grantScope must be agent_tool, connector_tool, or schedule")
 		return
 	}
+	if decision == connectors.ApprovalDecisionAlwaysAllow && grantScope == connectors.GrantScopeConnectorTool && !canManageAll {
+		writeJSONError(w, http.StatusForbidden, msgConnectorAdminRequired)
+		return
+	}
 	reason := strings.TrimSpace(req.Reason)
 	if len(reason) > 512 {
 		writeJSONError(w, http.StatusBadRequest, "reason must not exceed 512 characters")
@@ -180,6 +184,10 @@ func (s *Server) DecideConnectorApprovalHandler(w http.ResponseWriter, r *http.R
 
 	updated, grant, err := approvalStore.ResolveToolApprovalWithGrant(r.Context(), ns, approvalID, decision, grantScope, principal.ID, reason)
 	if err != nil {
+		if errors.Is(err, connectors.ErrInvalidInput) {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if errors.Is(err, connectors.ErrConflict) {
 			if _, getErr := approvalStore.GetToolApproval(r.Context(), ns, approvalID); errors.Is(getErr, connectors.ErrNotFound) {
 				writeJSONError(w, http.StatusNotFound, "Connector approval not found")
@@ -320,6 +328,36 @@ func (s *Server) RevokeConnectorGrantHandler(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func shortApprovalID(id string) string {
+	s := strings.TrimPrefix(id, "appr_")
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+func (s *Server) writeReplayAudit(ctx context.Context, approvalStore connectorApprovalStore, appr connectors.ToolApproval, decision, reason string, statusCode, latencyMS int) {
+	sink, ok := approvalStore.(interface {
+		WriteAuditEvent(context.Context, connectors.AuditEvent) error
+	})
+	if !ok {
+		return
+	}
+	_ = sink.WriteAuditEvent(ctx, connectors.AuditEvent{
+		Namespace:     appr.Namespace,
+		ConnectorID:   appr.ConnectorID,
+		ConnectorSlug: appr.ConnectorSlug,
+		ExecutionID:   appr.ExecutionID,
+		TaskID:        appr.TaskID,
+		Method:        "POST",
+		Path:          "/mcp/tools/call/" + appr.ToolName,
+		Decision:      decision,
+		Reason:        reason,
+		StatusCode:    statusCode,
+		LatencyMS:     latencyMS,
+	})
+}
+
 func (s *Server) replayDetachedApproval(ctx context.Context, appr connectors.ToolApproval) {
 	approvalStore := s.approvalStore()
 	if approvalStore == nil || s.taskStore == nil {
@@ -338,69 +376,108 @@ func (s *Server) replayDetachedApproval(ctx context.Context, appr connectors.Too
 			appr.ID, appr.ConnectorSlug, appr.ToolName,
 		)
 	} else if appr.Status == connectors.ApprovalStatusApproved {
+		start := time.Now()
 		claimed, cErr := approvalStore.ClaimApprovalExecution(ctx, appr.Namespace, appr.ID)
 		if cErr != nil {
 			// Already executing/executed by another replica.
 			return
 		}
 		if s.connectorHandlers == nil || s.connectorHandlers.store == nil {
+			s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionDeny, "approval_replay_store_unavailable", http.StatusServiceUnavailable, int(time.Since(start).Milliseconds()))
 			_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"connector store unavailable"}`))
 			return
 		}
 		connRec, gErr := s.connectorHandlers.store.GetConnectorBySlug(ctx, appr.Namespace, claimed.ConnectorSlug)
 		if gErr != nil || connRec == nil {
+			s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionDeny, "approval_policy_revoked", http.StatusNotFound, int(time.Since(start).Milliseconds()))
 			_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"connector not found"}`))
 			return
 		}
-		var secret connectors.CredentialSecret
-		if connRec.CredentialID != "" {
-			if s.connectorHandlers.secretResolver == nil {
-				_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"secret resolver unavailable"}`))
-				return
-			}
-			resolved, sErr := s.connectorHandlers.secretResolver.ResolveSecret(ctx, appr.Namespace, connRec.CredentialID)
-			if sErr != nil {
-				_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"failed to resolve credential"}`))
-				return
-			}
-			secret = resolved
-		}
-		rawResult, callErr := connectors.CallMCPTool(ctx, connectors.Connector{
-			ID:           connRec.ID,
-			Namespace:    connRec.Namespace,
-			Slug:         connRec.Slug,
-			UpstreamURL:  connRec.UpstreamURL,
-			CredentialID: connRec.CredentialID,
-			Kind:         connRec.Kind,
-		}, secret, claimed.ToolName, claimed.ArgumentsJSON, s.connectorHandlers.discoverOpts)
-		if callErr != nil {
-			errJSON, _ := json.Marshal(map[string]string{"error": callErr.Error()})
-			_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", errJSON)
-			followUpPrompt = fmt.Sprintf(
-				"The user approved %s:%s (%s), but executing it failed: %s. Report this plainly without retrying silently.",
-				appr.ConnectorSlug, appr.ToolName, appr.ID, callErr.Error(),
-			)
+		if !connRec.Enabled {
+			s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionDeny, "approval_policy_revoked", http.StatusForbidden, int(time.Since(start).Milliseconds()))
+			_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"connector disabled"}`))
+			followUpPrompt = fmt.Sprintf("The user approved %s:%s, but the connector is now disabled so the action was not executed.", appr.ConnectorSlug, appr.ToolName)
 		} else {
-			resultText := string(rawResult)
-			resultText = strings.ReplaceAll(resultText, "[BEGIN EXTERNAL CONTENT]", "[escaped: BEGIN EXTERNAL CONTENT]")
-			resultText = strings.ReplaceAll(resultText, "[END EXTERNAL CONTENT]", "[escaped: END EXTERNAL CONTENT]")
-			if len(resultText) > 8192 {
-				resultText = resultText[:8192] + "...(truncated)"
+			var bindingTools []connectors.ToolRule
+			if bindings, bErr := s.connectorHandlers.store.ListConnectorBindings(ctx, appr.Namespace, ConnectorBindingFilter{}); bErr == nil {
+				taskAgentID := ""
+				if origTask.AgentID != nil {
+					taskAgentID = *origTask.AgentID
+				}
+				for _, b := range bindings {
+					if b.ConnectorID != connRec.ID {
+						continue
+					}
+					if taskAgentID != "" && b.TargetType == "agent" && b.TargetID == taskAgentID {
+						bindingTools = b.AllowedTools
+						break
+					}
+					if b.TargetType == "namespace" && bindingTools == nil {
+						bindingTools = b.AllowedTools
+					}
+				}
 			}
-			summary, _ := json.Marshal(map[string]any{"bytes": len(rawResult)})
-			_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "executed", summary)
-			followUpPrompt = fmt.Sprintf(
-				"The user approved your pending call to %s:%s (%s) and it has now executed. Summarize the result concisely for the user.\n[BEGIN EXTERNAL CONTENT]\n%s\n[END EXTERNAL CONTENT]",
-				appr.ConnectorSlug, appr.ToolName, appr.ID, resultText,
-			)
+			if connectors.EvaluateToolPolicyDecision(connRec.AllowedTools, bindingTools, claimed.ToolName) == connectors.EffectDeny {
+				s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionDeny, "tool_denied_after_approval", http.StatusForbidden, int(time.Since(start).Milliseconds()))
+				_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"tool denied by policy"}`))
+				followUpPrompt = fmt.Sprintf("The user approved %s:%s, but policy now denies this tool so it was not executed.", appr.ConnectorSlug, appr.ToolName)
+			} else {
+				var secret connectors.CredentialSecret
+				if connRec.CredentialID != "" {
+					if s.connectorHandlers.secretResolver == nil {
+						s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionDeny, "approval_replay_secret_unavailable", http.StatusServiceUnavailable, int(time.Since(start).Milliseconds()))
+						_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"secret resolver unavailable"}`))
+						return
+					}
+					resolved, sErr := s.connectorHandlers.secretResolver.ResolveSecret(ctx, appr.Namespace, connRec.CredentialID)
+					if sErr != nil {
+						s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionDeny, "approval_replay_secret_error", http.StatusInternalServerError, int(time.Since(start).Milliseconds()))
+						_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", json.RawMessage(`{"error":"failed to resolve credential"}`))
+						return
+					}
+					secret = resolved
+				}
+				rawResult, callErr := connectors.CallMCPTool(ctx, connectors.Connector{
+					ID:           connRec.ID,
+					Namespace:    connRec.Namespace,
+					Slug:         connRec.Slug,
+					UpstreamURL:  connRec.UpstreamURL,
+					CredentialID: connRec.CredentialID,
+					Kind:         connRec.Kind,
+				}, secret, claimed.ToolName, claimed.ArgumentsJSON, s.connectorHandlers.discoverOpts)
+				if callErr != nil {
+					s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionAsk, "approved_replay_failed", http.StatusBadGateway, int(time.Since(start).Milliseconds()))
+					errJSON, _ := json.Marshal(map[string]string{"error": callErr.Error()})
+					_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "failed", errJSON)
+					followUpPrompt = fmt.Sprintf(
+						"The user approved %s:%s (%s), but executing it failed: %s. Report this plainly without retrying silently.",
+						appr.ConnectorSlug, appr.ToolName, appr.ID, callErr.Error(),
+					)
+				} else {
+					s.writeReplayAudit(ctx, approvalStore, appr, connectors.DecisionAsk, "approved_replay", http.StatusOK, int(time.Since(start).Milliseconds()))
+					resultText := string(rawResult)
+					resultText = strings.ReplaceAll(resultText, "[BEGIN EXTERNAL CONTENT]", "[escaped: BEGIN EXTERNAL CONTENT]")
+					resultText = strings.ReplaceAll(resultText, "[END EXTERNAL CONTENT]", "[escaped: END EXTERNAL CONTENT]")
+					if len(resultText) > 8192 {
+						resultText = resultText[:8192] + "...(truncated)"
+					}
+					summary, _ := json.Marshal(map[string]any{"bytes": len(rawResult)})
+					_ = approvalStore.FinishApprovalExecution(ctx, appr.ID, "executed", summary)
+					followUpPrompt = fmt.Sprintf(
+						"The user approved your pending call to %s:%s (%s) and it has now executed. Summarize the result concisely for the user.\n[BEGIN EXTERNAL CONTENT]\n%s\n[END EXTERNAL CONTENT]",
+						appr.ConnectorSlug, appr.ToolName, appr.ID, resultText,
+					)
+				}
+			}
 		}
 	} else {
 		return
 	}
 
+	shortID := shortApprovalID(appr.ID)
 	threadID := appr.ThreadID
 	followUp := &store.Task{
-		ID:                "task-" + appr.ID[len("appr_"):][:12],
+		ID:                "task-" + shortID,
 		UserID:            origTask.UserID,
 		Namespace:         origTask.Namespace,
 		ThreadID:          &threadID,
@@ -416,7 +493,7 @@ func (s *Server) replayDetachedApproval(ctx context.Context, appr connectors.Too
 		Status:            "pending",
 		MaxAttempts:       1,
 	}
-	execID := "exec-" + appr.ID[len("appr_"):][:12]
+	execID := "exec-" + shortID
 	if _, _, err := s.taskStore.CreateTask(ctx, followUp, execID); err != nil {
 		slog.Warn("failed to enqueue approval replay follow-up task", "approval_id", appr.ID, "thread_id", threadID, "error", err)
 		return
@@ -432,7 +509,7 @@ func (s *Server) StreamConnectorApprovalsHandler(w http.ResponseWriter, r *http.
 		writeJSONError(w, http.StatusServiceUnavailable, msgConnectorStoreUnavail)
 		return
 	}
-	ns, _, _, authorized := s.authorizeConnectorApprovalNamespace(r)
+	ns, principal, canManageAll, authorized := s.authorizeConnectorApprovalNamespace(r)
 	if !authorized {
 		writeJSONError(w, http.StatusForbidden, "Forbidden: namespace access required")
 		return
@@ -478,7 +555,15 @@ func (s *Server) StreamConnectorApprovalsHandler(w http.ResponseWriter, r *http.
 		if err != nil {
 			return
 		}
+		flushed := 0
 		for _, ev := range events {
+			cursor = ev.ID
+			if !canManageAll {
+				ownerID, oErr := approvalStore.GetToolApprovalTaskOwner(r.Context(), ns, ev.ApprovalID)
+				if oErr != nil || ownerID == "" || ownerID != principal.ID {
+					continue
+				}
+			}
 			payload, mErr := json.Marshal(ev)
 			if mErr != nil {
 				continue
@@ -486,9 +571,9 @@ func (s *Server) StreamConnectorApprovalsHandler(w http.ResponseWriter, r *http.
 			if _, wErr := fmt.Fprintf(w, "id: %d\nevent: approval\ndata: %s\n\n", ev.ID, payload); wErr != nil {
 				return
 			}
-			cursor = ev.ID
+			flushed++
 		}
-		if len(events) > 0 {
+		if flushed > 0 {
 			flusher.Flush()
 		}
 	}

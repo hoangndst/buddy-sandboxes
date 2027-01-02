@@ -436,12 +436,50 @@ func (p *Postgres) DeleteSchedule(ctx context.Context, namespace, id string) err
 	`, ns, schedID); err != nil {
 		return fmt.Errorf("revoke schedule grants: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
+	rows, err := tx.Query(ctx, `
 		UPDATE connector_tool_approvals
 		SET status = 'superseded', decision_reason = 'schedule_deleted', wait_active = false, resolved_at = NOW()
 		WHERE namespace = $1 AND schedule_id = $2 AND status = 'pending'
-	`, ns, schedID); err != nil {
+		RETURNING id, execution_id, request_id
+	`, ns, schedID)
+	if err != nil {
 		return fmt.Errorf("supersede schedule approvals: %w", err)
+	}
+	type supersededRef struct {
+		id, execID, reqID string
+	}
+	var refs []supersededRef
+	for rows.Next() {
+		var r supersededRef
+		if err := rows.Scan(&r.id, &r.execID, &r.reqID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan superseded schedule approval: %w", err)
+		}
+		refs = append(refs, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate superseded schedule approvals: %w", err)
+	}
+	for _, r := range refs {
+		if _, err := tx.Exec(ctx, `
+			UPDATE executions
+			SET status = 'running', pending_input_request_id = '', last_heartbeat_at = NOW()
+			WHERE id = $1 AND status = 'waiting_for_input' AND pending_input_request_id = $2
+		`, r.execID, r.reqID); err != nil {
+			return fmt.Errorf("clear execution waiting slot: %w", err)
+		}
+		var evID int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO connector_approval_events (approval_id, namespace, status)
+			VALUES ($1, $2, 'superseded')
+			RETURNING id
+		`, r.id, ns).Scan(&evID); err != nil {
+			return fmt.Errorf("insert approval outbox event: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_notify('connector_approval_events', $1)`, fmt.Sprintf("%d", evID)); err != nil {
+			return fmt.Errorf("notify approval superseded: %w", err)
+		}
 	}
 	return tx.Commit(ctx)
 }

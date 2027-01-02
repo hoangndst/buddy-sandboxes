@@ -158,8 +158,10 @@ type TaskStandingGrantChecker interface {
 }
 
 // ApprovalWaitDetacher optionally detaches an inline waiter without expiring the approval card.
+// Returns detached=true when a pending row transitioned to wait_active=false.
+// Returns detached=false if the row was already resolved (for example, approved right as the inline wait timed out).
 type ApprovalWaitDetacher interface {
-	MarkApprovalWaitDetached(ctx context.Context, id string) error
+	MarkApprovalWaitDetached(ctx context.Context, id string) (bool, error)
 }
 
 // ComputeArgumentsDigestAndPreview computes the lowercase hex SHA-256 of canonicalized
@@ -553,7 +555,7 @@ func (s *Store) ResolveToolApprovalWithGrant(ctx context.Context, namespace, id,
 		    decision_by = $5,
 		    decision_reason = $6,
 		    resolved_at = NOW()
-		WHERE id = $1 AND namespace = $2 AND status = 'pending'
+		WHERE id = $1 AND namespace = $2 AND status = 'pending' AND expires_at > NOW()
 		RETURNING `+approvalSelectColumns,
 		id, namespace, newStatus, decision, decisionBy, decisionReason,
 	))
@@ -566,24 +568,26 @@ func (s *Store) ResolveToolApprovalWithGrant(ctx context.Context, namespace, id,
 
 	var grant *ToolGrant
 	if decision == ApprovalDecisionAlwaysAllow {
-		scopeType := GrantScopeConnectorTool
+		scopeType := ""
 		scopeID := ""
 		switch grantScope {
 		case GrantScopeSchedule:
-			if out.ScheduleID != "" {
-				scopeType = GrantScopeSchedule
-				scopeID = out.ScheduleID
+			if out.ScheduleID == "" {
+				return ToolApproval{}, nil, fmt.Errorf("%w: schedule grant requires a scheduleId", ErrInvalidInput)
 			}
+			scopeType = GrantScopeSchedule
+			scopeID = out.ScheduleID
 		case GrantScopeConnectorTool:
 			scopeType = GrantScopeConnectorTool
 			scopeID = ""
-		default: // "" or GrantScopeAgentTool -> default to per-agent grant when task has an agent_id.
+		default: // "" or GrantScopeAgentTool -> require task agent_id; never silently widen to workspace-wide.
 			var taskAgentID string
 			_ = tx.QueryRow(ctx, `SELECT COALESCE(agent_id, '') FROM tasks WHERE id = $1`, out.TaskID).Scan(&taskAgentID)
-			if taskAgentID != "" {
-				scopeType = GrantScopeAgentTool
-				scopeID = taskAgentID
+			if taskAgentID == "" {
+				return ToolApproval{}, nil, fmt.Errorf("%w: agent_tool grant requires a task with an agentId", ErrInvalidInput)
 			}
+			scopeType = GrantScopeAgentTool
+			scopeID = taskAgentID
 		}
 		grantID, idErr := newApprovalID("grant_")
 		if idErr != nil {
@@ -640,12 +644,13 @@ func (s *Store) ResolveToolApprovalWithGrant(ctx context.Context, namespace, id,
 	return out, grant, nil
 }
 
-// MarkApprovalWaitDetached flips wait_active=false when the inline 50s wait ends while the
+// MarkApprovalWaitDetached flips wait_active=false when the inline 20s wait ends while the
 // approval is still pending. The card remains pending until ExpiresAt (30m / 3h).
-func (s *Store) MarkApprovalWaitDetached(ctx context.Context, id string) error {
+// Returns detached=true when a pending row was updated, or detached=false if already resolved.
+func (s *Store) MarkApprovalWaitDetached(ctx context.Context, id string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -657,10 +662,10 @@ func (s *Store) MarkApprovalWaitDetached(ctx context.Context, id string) error {
 		RETURNING execution_id, request_id
 	`, id).Scan(&execID, &reqID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, _ = tx.Exec(ctx, `
 		UPDATE executions
@@ -671,7 +676,10 @@ func (s *Store) MarkApprovalWaitDetached(ctx context.Context, id string) error {
 		  AND status = 'waiting_for_input'
 		  AND pending_input_request_id = $2
 	`, execID, reqID)
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // CancelOrExpireToolApproval atomically transitions a pending approval to cancelled or expired
@@ -1398,11 +1406,11 @@ func (n *ApprovalNotifier) listenOnce(ctx context.Context, listenURL string) err
 // awaitToolApproval enforces "ask" rules with standing grant bypass and hybrid wait:
 //  1. Active durable standing grant -> allow immediately (reason="standing_grant").
 //  2. Create pending approval card with tiered expiresAt (30m foreground / 3h background).
-//  3. Fast-path inline wait up to min(50s, remainingCapabilityTTL).
-//     - Approved within 50s -> re-verify & forward immediately inline.
+//  3. Fast-path inline wait up to min(20s, remainingCapabilityTTL).
+//     - Approved within 20s -> re-verify & forward immediately inline.
 //     - Denied / superseded -> fail closed immediately.
-//     - Still pending at 50s -> detach waiter (wait_active=false) WITHOUT expiring the card!
-//     Return a clear JSON-RPC error telling the caller the card stays pending until expiresAt.
+//     - Still pending at 20s -> detach waiter (wait_active=false) WITHOUT expiring the card!
+//     Return a structured approval_pending MCP result telling the caller the card stays pending until expiresAt.
 func (b *Broker) awaitToolApproval(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1491,52 +1499,7 @@ func (b *Broker) awaitToolApproval(
 
 	switch status {
 	case ApprovalStatusApproved:
-		active, vErr := b.approvals.VerifyActiveForApproval(r.Context(), capRow.ID)
-		if vErr != nil || !active {
-			event.Decision = DecisionDeny
-			event.StatusCode = http.StatusOK
-			event.Reason = "approval_execution_inactive"
-			event.LatencyMS = int(time.Since(start).Milliseconds())
-			if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
-				return false
-			}
-			writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorApprovalDenied, "execution or capability is no longer active"))
-			return false
-		}
-		if b.resolver != nil {
-			latestConn, latestBinding, rErr := b.resolver.ResolveConnectorAndBinding(r.Context(), capRow.Namespace, conn.Slug, capRow)
-			if rErr != nil || !latestConn.Enabled || !latestBinding.Enabled {
-				event.Decision = DecisionDeny
-				event.StatusCode = http.StatusOK
-				event.Reason = "approval_policy_revoked"
-				event.LatencyMS = int(time.Since(start).Milliseconds())
-				if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
-					return false
-				}
-				writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorApprovalDenied, "connector disabled while awaiting approval"))
-				return false
-			}
-			if EvaluateToolPolicyDecision(latestConn.AllowedTools, latestBinding.AllowedTools, parsed.ToolName) == EffectDeny {
-				event.Decision = DecisionDeny
-				event.StatusCode = http.StatusOK
-				event.Reason = "tool_denied_after_approval"
-				event.LatencyMS = int(time.Since(start).Milliseconds())
-				if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
-					return false
-				}
-				writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorToolDenied, "tool access denied"))
-				return false
-			}
-		}
-		auditApproved := *event
-		auditApproved.Decision = DecisionAsk
-		auditApproved.StatusCode = http.StatusOK
-		auditApproved.Reason = "approved"
-		auditApproved.LatencyMS = int(time.Since(start).Milliseconds())
-		if !b.recordAuditFailClosed(r.Context(), w, auditApproved) {
-			return false
-		}
-		return true
+		return b.finalizeApprovedInline(r.Context(), cleanupCtx, w, capRow, conn, parsed, event, start)
 
 	case ApprovalStatusDenied:
 		event.Decision = DecisionAsk
@@ -1562,7 +1525,7 @@ func (b *Broker) awaitToolApproval(
 
 	case ApprovalStatusCancelled:
 		if detacher, ok := b.approvals.(ApprovalWaitDetacher); ok {
-			_ = detacher.MarkApprovalWaitDetached(cleanupCtx, appr.ID)
+			_, _ = detacher.MarkApprovalWaitDetached(cleanupCtx, appr.ID)
 		} else {
 			_, _ = b.approvals.CancelOrExpireToolApproval(cleanupCtx, appr.ID, ApprovalStatusCancelled, "client_disconnected")
 		}
@@ -1574,9 +1537,85 @@ func (b *Broker) awaitToolApproval(
 		return false
 
 	default: // inline wait window elapsed: keep approval card pending until cardExpiry!
+		if detacher, ok := b.approvals.(ApprovalWaitDetacher); ok {
+			detached, dErr := detacher.MarkApprovalWaitDetached(cleanupCtx, appr.ID)
+			if dErr == nil && !detached {
+				// Race guard: user resolved right as the inline wait timed out while wait_active=true.
+				if latest, gErr := b.approvals.GetToolApproval(cleanupCtx, capRow.Namespace, appr.ID); gErr == nil {
+					if latest.Status == ApprovalStatusApproved {
+						return b.finalizeApprovedInline(r.Context(), cleanupCtx, w, capRow, conn, parsed, event, start)
+					}
+					if latest.Status == ApprovalStatusDenied {
+						event.Decision = DecisionAsk
+						event.StatusCode = http.StatusOK
+						event.Reason = "denied"
+						event.LatencyMS = int(time.Since(start).Milliseconds())
+						if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
+							return false
+						}
+						writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorApprovalDenied, "tool call denied by user; do not retry or route around this denial"))
+						return false
+					}
+				}
+			}
+		}
 		b.handleDetachedApprovalPending(cleanupCtx, w, appr.ID, parsed.ID, cardExpiry, event, start)
 		return false
 	}
+}
+
+func (b *Broker) finalizeApprovedInline(
+	reqCtx, cleanupCtx context.Context,
+	w http.ResponseWriter,
+	capRow Capability,
+	conn Connector,
+	parsed parsedMCPRequest,
+	event *AuditEvent,
+	start time.Time,
+) bool {
+	active, vErr := b.approvals.VerifyActiveForApproval(reqCtx, capRow.ID)
+	if vErr != nil || !active {
+		event.Decision = DecisionDeny
+		event.StatusCode = http.StatusOK
+		event.Reason = "approval_execution_inactive"
+		event.LatencyMS = int(time.Since(start).Milliseconds())
+		if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
+			return false
+		}
+		writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorApprovalDenied, "execution or capability is no longer active"))
+		return false
+	}
+	if b.resolver != nil {
+		latestConn, latestBinding, rErr := b.resolver.ResolveConnectorAndBinding(reqCtx, capRow.Namespace, conn.Slug, capRow)
+		if rErr != nil || !latestConn.Enabled || !latestBinding.Enabled {
+			event.Decision = DecisionDeny
+			event.StatusCode = http.StatusOK
+			event.Reason = "approval_policy_revoked"
+			event.LatencyMS = int(time.Since(start).Milliseconds())
+			if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
+				return false
+			}
+			writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorApprovalDenied, "connector disabled while awaiting approval"))
+			return false
+		}
+		if EvaluateToolPolicyDecision(latestConn.AllowedTools, latestBinding.AllowedTools, parsed.ToolName) == EffectDeny {
+			event.Decision = DecisionDeny
+			event.StatusCode = http.StatusOK
+			event.Reason = "tool_denied_after_approval"
+			event.LatencyMS = int(time.Since(start).Milliseconds())
+			if !b.recordAuditFailClosed(cleanupCtx, w, *event) {
+				return false
+			}
+			writeJSONRPCPayload(w, jsonRPCErrorPayload(parsed.ID, jsonRPCErrorToolDenied, "tool access denied"))
+			return false
+		}
+	}
+	auditApproved := *event
+	auditApproved.Decision = DecisionAsk
+	auditApproved.StatusCode = http.StatusOK
+	auditApproved.Reason = "approved"
+	auditApproved.LatencyMS = int(time.Since(start).Milliseconds())
+	return b.recordAuditFailClosed(reqCtx, w, auditApproved)
 }
 
 func (b *Broker) hasActiveStandingGrant(ctx context.Context, namespace, connectorID, toolName, taskID string) bool {
@@ -1600,9 +1639,6 @@ func (b *Broker) handleDetachedApprovalPending(
 	event *AuditEvent,
 	start time.Time,
 ) {
-	if detacher, ok := b.approvals.(ApprovalWaitDetacher); ok {
-		_ = detacher.MarkApprovalWaitDetached(cleanupCtx, approvalID)
-	}
 	event.Decision = DecisionAsk
 	event.StatusCode = http.StatusOK
 	event.Reason = "pending_async"
