@@ -214,7 +214,7 @@ export function SkillsConsole() {
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="hidden max-w-96 truncate text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
+                        <TableCell className="hidden max-w-96 whitespace-normal wrap-anywhere text-muted-foreground lg:table-cell" title={skill.description || undefined}>{skill.description || "-"}</TableCell>
                         <TableCell className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell">{lines.toLocaleString()} lines</TableCell>
                         <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell" title={new Date(skill.updatedAt).toLocaleString()}>{formatRelativeTime(skill.updatedAt)}</TableCell>
                         <TableCell>

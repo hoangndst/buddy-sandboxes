@@ -120,28 +120,28 @@ export function DeviceApproval({ initialCode = "" }: { initialCode?: string }) {
           <FieldGroup>
             <Field className="items-center text-center">
               <FieldLabel className="mx-auto w-full justify-center text-center" htmlFor="device-code">One-time code</FieldLabel>
-              <InputOTP id="device-code" aria-label="12-character device code" autoComplete="one-time-code" containerClassName="mx-auto justify-center" maxLength={12} pattern={REGEXP_ONLY_DIGITS_AND_CHARS} value={code} onChange={(value) => setCode(value.toUpperCase())} onPaste={(event) => {
+              <InputOTP id="device-code" aria-label="12-character device code" autoComplete="one-time-code" containerClassName="mx-auto flex w-full max-w-full flex-col items-center gap-2 sm:flex-row sm:flex-wrap sm:justify-center" maxLength={12} pattern={REGEXP_ONLY_DIGITS_AND_CHARS} value={code} onChange={(value) => setCode(value.toUpperCase())} onPaste={(event) => {
                 const pastedCode = formatCode(event.clipboardData.getData("text")).replaceAll("-", "");
                 if (pastedCode) {
                   event.preventDefault();
                   setCode(pastedCode);
                 }
               }} disabled={busy !== ""}>
-                <InputOTPGroup>
+                <InputOTPGroup className="max-sm:[&_[data-slot=input-otp-slot]]:size-8">
                   <InputOTPSlot index={0} />
                   <InputOTPSlot index={1} />
                   <InputOTPSlot index={2} />
                   <InputOTPSlot index={3} />
                 </InputOTPGroup>
                 <InputOTPSeparator />
-                <InputOTPGroup>
+                <InputOTPGroup className="max-sm:[&_[data-slot=input-otp-slot]]:size-8">
                   <InputOTPSlot index={4} />
                   <InputOTPSlot index={5} />
                   <InputOTPSlot index={6} />
                   <InputOTPSlot index={7} />
                 </InputOTPGroup>
                 <InputOTPSeparator />
-                <InputOTPGroup>
+                <InputOTPGroup className="max-sm:[&_[data-slot=input-otp-slot]]:size-8">
                   <InputOTPSlot index={8} />
                   <InputOTPSlot index={9} />
                   <InputOTPSlot index={10} />

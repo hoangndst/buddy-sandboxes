@@ -81,6 +81,8 @@
   --radius-bar: 1px;
   --control-height: 1.75rem;
   --control-height-lg: 2rem;
+  --input-font-size: 1rem;
+  --input-control-height: 2.25rem;
   --focus-ring-width: 2px;
   --tree-inset: 0.25rem;
   --tree-divider: transparent;
@@ -109,6 +111,13 @@
   body { @apply min-h-screen antialiased bg-background text-foreground; }
 }
 
+@media (width >= 48rem) {
+  :root {
+    --input-font-size: 0.75rem;
+    --input-control-height: var(--control-height);
+  }
+}
+
 @layer components {
   .typeset-markdown {
     --typeset-font-body: var(--font-sans);
@@ -125,12 +134,58 @@
     display: none;
   }
 
+  /* Keep focused fields at 16px on phones so iOS does not zoom the page. */
+  input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]),
+  textarea,
+  select {
+    font-size: var(--input-font-size);
+  }
+
   /* Hide horizontal scrollbar chrome on scrollable tab strips. */
   .no-scrollbar {
     scrollbar-width: none;
   }
   .no-scrollbar::-webkit-scrollbar {
     display: none;
+  }
+
+  /* Stack metadata on phones so long IDs keep the full row width. */
+  :has(> .meta-row) {
+    container-type: inline-size;
+  }
+  .meta-row {
+    display: grid;
+    min-width: 0;
+    align-items: start;
+    gap: 0.25rem 0.75rem;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .meta-row > dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    text-align: start;
+  }
+}
+
+@media (width >= 40rem) {
+  .meta-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+  .meta-row > dd {
+    text-align: end;
+  }
+
+  /* Narrow side panels stay stacked even on a wide viewport. */
+  @container (max-width: 22rem) {
+    .meta-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.25rem 0.75rem;
+    }
+    .meta-row > dd {
+      text-align: start;
+    }
   }
 }
 

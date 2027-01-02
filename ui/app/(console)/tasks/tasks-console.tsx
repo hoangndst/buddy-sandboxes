@@ -221,8 +221,8 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         header: "Task",
         cell: ({ row: { original: task } }) => (
           <div className="min-w-0">
-            <Link prefetch={false} className="line-clamp-2 font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
-            <span className="block truncate font-mono text-xs text-muted-foreground" title={task.id}>{task.id}</span>
+            <Link prefetch={false} className="whitespace-normal wrap-anywhere font-medium hover:underline" href={`/tasks/${encodeURIComponent(task.id)}`} title={task.prompt}>{taskTitle(task)}</Link>
+            <span className="block break-all font-mono text-xs text-muted-foreground" title={task.id}>{task.id}</span>
           </div>
         ),
       },
@@ -234,7 +234,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
       {
         id: "agent",
         header: "Agent",
-        cell: ({ row: { original: task } }) => <div className="min-w-0">{task.agentId ? <Link prefetch={false} className="block truncate hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`} title={task.agentName || "Unnamed agent"}>{task.agentName || "Unnamed agent"}</Link> : <span className="block truncate">{task.agentName || "-"}</span>}{task.modelName && <span className="block truncate text-xs text-muted-foreground" title={task.modelName}>{task.modelName}</span>}</div>,
+        cell: ({ row: { original: task } }) => <div className="min-w-0">{task.agentId ? <Link prefetch={false} className="block whitespace-normal wrap-anywhere hover:underline" href={`/agents/${encodeURIComponent(task.agentId)}`} title={task.agentName || "Unnamed agent"}>{task.agentName || "Unnamed agent"}</Link> : <span className="block whitespace-normal wrap-anywhere">{task.agentName || "-"}</span>}{task.modelName && <span className="block break-all text-xs text-muted-foreground" title={task.modelName}>{task.modelName}</span>}</div>,
       },
       {
         id: "submitted",
@@ -246,7 +246,7 @@ export function TasksConsole({ namespace, platform = false, userId = "", canMana
         header: "Workspace",
         cell: ({ row: { original: task } }) => (
           task.workspaceName
-            ? <span className="block truncate font-mono text-xs" title={task.workspaceName}>{task.workspaceName}</span>
+            ? <span className="block break-all font-mono text-xs" title={task.workspaceName}>{task.workspaceName}</span>
             : <span className="block truncate text-muted-foreground">Scratch workspace</span>
         ),
       },

@@ -41,6 +41,29 @@ test("groups driver tool IDs, appends deltas, retains args and flags errors", ()
   assert.deepEqual(rows.get("tool:t1")?.data.input, { command: "ls" });
   assert.equal(rows.get("tool:t1")?.data.output, "first second");
   assert.equal(rows.get("tool:t1")?.data.is_error, true);
+  assert.equal(rows.get("tool:t1")?.data.status, "failed");
+});
+
+test("marks MCP tool results failed from status, isError, or nested result.isError", () => {
+  const rows = new Map<string, Frame>();
+  foldEvent(rows, { seq: 1, type: "tool_call", data: { id: "mcp-1", name: "buddy_platform.search_tools" } });
+  foldEvent(rows, { seq: 2, type: "tool_result", data: { id: "mcp-1", status: "failed", output: "denied" } });
+  assert.equal(rows.get("tool:mcp-1")?.data.is_error, true);
+  assert.equal(rows.get("tool:mcp-1")?.data.status, "failed");
+
+  const camel = new Map<string, Frame>();
+  foldEvent(camel, { seq: 1, type: "tool_result", data: { id: "mcp-2", isError: true, output: "nope" } });
+  assert.equal(camel.get("tool:mcp-2")?.data.is_error, true);
+  assert.equal(camel.get("tool:mcp-2")?.data.status, "failed");
+
+  const nested = new Map<string, Frame>();
+  foldEvent(nested, {
+    seq: 1,
+    type: "tool_result",
+    data: { id: "mcp-3", result: { isError: true }, output: "tool error" },
+  });
+  assert.equal(nested.get("tool:mcp-3")?.data.is_error, true);
+  assert.equal(nested.get("tool:mcp-3")?.data.status, "failed");
 });
 test("joins adjacent ACP message chunks and replaces final snapshots", () => {
   const rows = new Map<string, Frame>();

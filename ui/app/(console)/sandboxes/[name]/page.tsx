@@ -448,7 +448,7 @@ export default async function SandboxPage({
             {labelEntries.length ? (
               <div className="flex flex-wrap gap-2">
                 {labelEntries.map(([key, value]) => (
-                  <Badge key={key} variant="outline" className="h-auto max-w-full py-1 font-mono rounded-md whitespace-normal break-words">
+                  <Badge key={key} variant="outline" className="h-auto max-w-full min-w-0 shrink py-1 font-mono rounded-md whitespace-normal break-all overflow-visible">
                     {wrapLong(key)}={wrapLong(value)}
                   </Badge>
                 ))}

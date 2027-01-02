@@ -12,6 +12,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { IdentifierWrap } from "@/components/slash-wrap";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { apiSend, errorMessage } from "@/lib/api-client";
@@ -206,7 +207,7 @@ export function ConnectorPolicyTab({
                                 <Checkbox id={id} checked={toolAllowed(tools, tool.name)} disabled={saving} onCheckedChange={(checked) => setTools((current) => setToolAllowed(current, tool.name, checked === true))} />
                                 <FieldContent className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <FieldLabel htmlFor={id} className="wrap-anywhere font-mono">{tool.name}</FieldLabel>
+                                    <FieldLabel htmlFor={id} className="font-mono"><IdentifierWrap value={tool.name} /></FieldLabel>
                                     {suggestedNames.has(tool.name) && <Badge variant="secondary">Suggested</Badge>}
                                     {changed && <Badge variant="warning">Schema changed</Badge>}
                                   </div>
@@ -238,7 +239,7 @@ export function ConnectorPolicyTab({
                   {otherRules.map((rule, index) => (
                     <li key={`${rule.name}-${index}`} className="flex items-center gap-2 px-3 py-1.5">
                       <EffectBadge effect={rule.effect} />
-                      <span className="min-w-0 flex-1 wrap-anywhere font-mono">{rule.name}</span>
+                      <span className="min-w-0 flex-1 font-mono"><IdentifierWrap value={rule.name} /></span>
                       <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${rule.name}`} disabled={saving} onClick={() => setTools((current) => current.filter((item) => item !== rule))}>
                         <TrashIcon aria-hidden="true" />
                       </Button>

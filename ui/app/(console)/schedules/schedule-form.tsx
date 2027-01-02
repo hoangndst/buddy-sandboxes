@@ -324,7 +324,7 @@ function ScheduleFormFields({
   }
 
   return (
-    <form onSubmit={(event) => void save(event)} className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
+    <form onSubmit={(event) => void save(event)} className="grid min-w-0 gap-6 pb-[calc(5rem+env(safe-area-inset-bottom))] xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:pb-0">
       <div className="flex min-w-0 flex-col gap-6">
         <Card>
           <CardHeader>

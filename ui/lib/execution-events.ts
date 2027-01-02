@@ -33,6 +33,9 @@ export type EventData = Record<string, unknown> & {
   decision?: string;
   delta?: boolean;
   is_error?: boolean;
+  isError?: boolean;
+  action?: string;
+  code?: string;
 };
 export type Frame = {
   seq: number;
@@ -236,12 +239,16 @@ export function normalizeEvent(frame: Frame): Frame {
     typeof d.delta === "string"
   )
     normalized.output = d.delta;
-  if (frame.type === "tool_call" || frame.type === "tool_result")
+  if (frame.type === "tool_call" || frame.type === "tool_result") {
+    const result = record(d.result);
     normalized.is_error =
       d.is_error === true ||
       d.isError === true ||
+      result.is_error === true ||
+      result.isError === true ||
       d.status === "failed" ||
       (typeof d.exitCode === "number" && d.exitCode !== 0);
+  }
   if (typeof d.delta === "string") normalized.delta = true;
   return { ...frame, data: normalized };
 }
@@ -329,10 +336,11 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
         data.delta === true
           ? eventText(previous.output ?? "") + eventText(data.output ?? "")
           : (data.output ?? previous.output);
-      merged.status =
-        (typeof data.status === "string" && data.status.trim()) ||
-        (data.delta ? "running" : "completed");
       merged.is_error = previous.is_error || data.is_error;
+      merged.status = merged.is_error
+        ? "failed"
+        : (typeof data.status === "string" && data.status.trim()) ||
+          (data.delta ? "running" : "completed");
     }
     rows.set(
       key,
@@ -381,7 +389,9 @@ export function foldEvent(rows: Map<string, Frame>, raw: Frame) {
                   type === "tool_result"
                     ? data.delta
                       ? "running"
-                      : "completed"
+                      : data.is_error
+                        ? "failed"
+                        : "completed"
                     : data.status,
               },
             }

@@ -10,6 +10,7 @@ import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { IdentifierWrap } from "@/components/slash-wrap";
 import { gitReadOnlyRules, httpMethods, ruleError, toolNameError, type ConnectorRule, type ToolRule } from "@/lib/connector-types";
 
 const effectOptions = [{ value: "allow", label: "Allow" }, { value: "deny", label: "Deny" }];
@@ -59,7 +60,7 @@ export function ToolRuleList({ rules }: { rules: ToolRule[] }) {
       {rules.map((rule, index) => (
         <li key={`${rule.name}-${index}`} className="flex items-center gap-2 px-3 py-2 text-xs">
           <EffectBadge effect={rule.effect} />
-          <span className="min-w-0 wrap-anywhere font-mono">{rule.name}</span>
+          <span className="min-w-0 font-mono"><IdentifierWrap value={rule.name} /></span>
         </li>
       ))}
     </ul>

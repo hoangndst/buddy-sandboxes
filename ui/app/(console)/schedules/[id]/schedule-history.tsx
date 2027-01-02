@@ -288,13 +288,13 @@ export function ScheduleHistory({ schedule }: { schedule: Schedule }) {
                       <TableRow key={run.id}>
                         <TableCell className="min-w-0 whitespace-normal">
                           <Link prefetch={false}
-                            className="block min-w-0 truncate font-medium hover:underline"
+                            className="block min-w-0 whitespace-normal break-words font-medium hover:underline"
                             href={`/tasks/${encodeURIComponent(run.id)}`}
                             title={fullPrompt || run.id}
                           >
                             {summary}
                           </Link>
-                          <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={run.id}>
+                          <span className="mt-0.5 block break-all font-mono text-xs text-muted-foreground" title={run.id}>
                             {run.id}
                           </span>
                           <span className="mt-0.5 block text-xs text-muted-foreground md:hidden">

@@ -392,10 +392,12 @@ export function NamespaceSettings({
           ) : (
             <p className="text-sm font-medium wrap-anywhere">{savedName || namespace}</p>
           )}
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="text-sm text-muted-foreground">Namespace ID</span>
-            <code className="min-w-0 wrap-anywhere text-xs">{namespace}</code>
-            <CopyButton value={namespace} label="Namespace ID" />
+          <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+            <span className="shrink-0 text-sm text-muted-foreground">Namespace ID</span>
+            <div className="flex min-w-0 items-center gap-2">
+              <code className="min-w-0 break-all text-xs">{namespace}</code>
+              <CopyButton value={namespace} label="Namespace ID" />
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -516,7 +518,7 @@ export function NamespaceSettings({
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-full min-w-0">Member</TableHead>
-                  <TableHead className="w-24 sm:w-32">Role</TableHead>
+                  <TableHead className="w-32">Role</TableHead>
                   <TableHead className="hidden w-24 md:table-cell">Joined</TableHead>
                   {showActions && (
                     <TableHead className="w-11">
@@ -548,7 +550,7 @@ export function NamespaceSettings({
                               }
                             }}
                           >
-                            <SelectTrigger size="sm" aria-label={`Role for ${member.email}`}>
+                            <SelectTrigger size="sm" className="w-full" aria-label={`Role for ${member.email}`}>
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>

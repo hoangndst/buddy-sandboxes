@@ -457,7 +457,7 @@ export function gitReadOnlyRules(repo: string): ConnectorRule[] {
 }
 
 export function oauthScopes(scope?: string) {
-  return [...new Set((scope ?? "").split(/\s+/).filter(Boolean))];
+  return [...new Set((scope ?? "").split(/[\s,]+/).filter(Boolean))];
 }
 
 export type CatalogOAuthDefaults = {

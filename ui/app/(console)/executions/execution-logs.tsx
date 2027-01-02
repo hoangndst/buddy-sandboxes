@@ -60,7 +60,33 @@ export function ExecutionLogs({ id, className }: { id: string; className?: strin
 
   useEffect(() => {
     const output = logOutputRef.current;
-    if (output) output.scrollTop = searchTerm.trim() ? 0 : output.scrollHeight;
+    if (!output) return;
+    if (searchTerm.trim()) {
+      output.scrollTop = 0;
+      return;
+    }
+    output.scrollTop = output.scrollHeight;
+    const style = getComputedStyle(output);
+    const line = Number.parseFloat(style.lineHeight) || 20;
+    const padBottom = Number.parseFloat(style.paddingBottom) || 0;
+    const box = output.getBoundingClientRect();
+    const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT);
+    let clipped = 0;
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.bottom > box.top + 1 && rect.top < box.top + 1) {
+          clipped = Math.ceil(box.top - rect.top);
+          break;
+        }
+      }
+      if (clipped) break;
+    }
+    if (clipped > 0 && clipped <= Math.max(padBottom, line)) {
+      output.scrollTop = Math.max(0, output.scrollTop - clipped);
+    }
   }, [logs, refreshKey, searchTerm]);
 
   return (

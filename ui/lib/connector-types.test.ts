@@ -68,6 +68,7 @@ test("bulk tool selection only changes the given tools", () => {
 
 test("splits OAuth scopes", () => {
   assert.deepEqual(oauthScopes(" read  write\nread "), ["read", "write"]);
+  assert.deepEqual(oauthScopes("channels:read, chat:write, channels:read"), ["channels:read", "chat:write"]);
   assert.deepEqual(oauthScopes(undefined), []);
 });
 

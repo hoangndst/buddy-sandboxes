@@ -184,7 +184,7 @@ export function Transcript({
             <Buddy mood={running ? "working" : "idle"} crop="head" className="size-7" />
           )}
           <div className="flex min-w-0 max-w-full items-center gap-1 max-sm:flex-1 max-sm:basis-0">
-            <h1 className="min-w-0 truncate text-sm font-semibold sm:wrap-anywhere sm:whitespace-normal" title={title}>
+            <h1 className="min-w-0 whitespace-normal wrap-anywhere text-sm font-semibold" title={title}>
               {title}
             </h1>
             <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Rename thread" title="Rename thread" onClick={() => setRenaming(true)}>
@@ -201,9 +201,9 @@ export function Transcript({
       details={
         <div className="flex min-w-0 flex-col gap-4">
           <dl className="flex flex-col gap-3 text-sm">
-            <div className="flex items-start justify-between gap-3">
-              <dt className="shrink-0 text-muted-foreground">Status</dt>
-              <dd>
+            <div className="meta-row">
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="min-w-0 sm:justify-self-end">
                 <ThreadState thread={thread} quiet />
               </dd>
             </div>
@@ -222,10 +222,10 @@ export function Transcript({
               .map(([label, value]) => (
                 <div
                   key={label}
-                  className="flex items-start justify-between gap-3"
+                  className="meta-row"
                 >
-                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
-                  <dd className="min-w-0 wrap-anywhere text-right">{value}</dd>
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="min-w-0">{value}</dd>
                 </div>
               ))}
           </dl>
@@ -288,8 +288,8 @@ export function Transcript({
                 <AlertDialogHeader>
                   <AlertDialogTitle>Delete thread?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    This permanently removes “{title}” and its conversation
-                    history.
+                    This permanently removes “{title}”, its conversation
+                    history, and its workspace files.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>

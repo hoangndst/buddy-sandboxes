@@ -54,9 +54,9 @@ function Rows({ rows }: { rows: [string, React.ReactNode][] }) {
   return (
     <dl className="flex flex-col gap-3 text-xs">
       {rows.map(([label, value]) => (
-        <div key={label} className="flex items-start justify-between gap-3">
-          <dt className="shrink-0 text-muted-foreground">{label}</dt>
-          <dd className="min-w-0 break-words text-right">{value}</dd>
+        <div key={label} className="meta-row">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="min-w-0">{value}</dd>
         </div>
       ))}
     </dl>

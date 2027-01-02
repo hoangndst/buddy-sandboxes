@@ -325,7 +325,7 @@ export function ThreadsBrowser({
               </Button>
             </div>
           </div>
-          <nav aria-label="Threads by agent" className="no-scrollbar flex gap-1 overflow-x-auto p-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-x-hidden md:overflow-y-auto">
+          <nav aria-label="Threads by agent" className="flex flex-wrap gap-1 p-2 md:min-h-0 md:flex-1 md:flex-col md:gap-0.5 md:overflow-y-auto">
             {agents.map((item) => {
               const active = item.id === agentId;
               const count = countFor(item);
@@ -336,10 +336,10 @@ export function ThreadsBrowser({
                   aria-current={active ? "true" : undefined}
                   aria-label={collapsed ? item.name : undefined}
                   onClick={() => { if (!active) show({ agentId: item.id }); }}
-                  className={cn("h-9 justify-start gap-2 px-2.5 text-left text-sm font-normal text-foreground md:h-8 rail:justify-center rail:px-0", active && "bg-accent")}
+                  className={cn("h-auto min-h-9 w-full min-w-0 max-w-full justify-start gap-2 overflow-hidden px-2.5 py-1.5 text-left text-sm font-normal text-foreground md:min-h-8 rail:justify-center rail:px-0", active && "bg-accent")}
                 >
                   <span className="flex size-5 shrink-0 items-center justify-center"><HarnessIcon id={item.harnessId} /></span>
-                  <span className="max-w-40 min-w-0 flex-1 truncate md:max-w-none rail:hidden">{item.name}</span>
+                  <span className="min-w-0 flex-1 whitespace-normal wrap-anywhere rail:hidden" title={item.name}>{item.name}</span>
                   {count > 0 && (
                     <span title={`${count} active ${count === 1 ? "thread" : "threads"}`} className="text-xs text-muted-foreground tabular-nums rail:hidden">
                       {count}
@@ -351,7 +351,7 @@ export function ThreadsBrowser({
               // Always wrapped, so hydration doesn't replace the buttons.
               return (
                 <Tooltip key={item.id} disabled={!collapsed}>
-                  <TooltipTrigger render={button} />
+                  <TooltipTrigger render={button} className="w-full min-w-0 max-w-full" />
                   <TooltipContent side="right">{item.name}</TooltipContent>
                 </Tooltip>
               );
@@ -366,11 +366,11 @@ export function ThreadsBrowser({
             <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:basis-56">
               {agent && <span className="flex size-5 shrink-0 items-center justify-center *:max-h-5 *:max-w-5"><HarnessIcon id={agent.harnessId} /></span>}
               <div className="min-w-0">
-                <h1 className="truncate text-sm leading-tight font-semibold" title={agent?.name}>{agent?.name ?? "Threads"}</h1>
+                <h1 className="whitespace-normal wrap-anywhere text-sm leading-tight font-semibold" title={agent?.name}>{agent?.name ?? "Threads"}</h1>
                 {agent && (
                   <p className="flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">
                     <span className="shrink-0">{harnessNames[agent.harnessId] || agent.harnessId}</span>
-                    {agent.modelName && <span className="truncate font-mono text-muted-foreground/80" title={agent.modelName}>{agent.modelName}</span>}
+                    {agent.modelName && <span className="min-w-0 break-all font-mono text-muted-foreground/80" title={agent.modelName}>{agent.modelName}</span>}
                   </p>
                 )}
               </div>

@@ -149,8 +149,8 @@ function MemoryDialog({ agentId, memory, initial, memories, workspaces, onClose,
             {memory?.updatedBy === "agent" ? "Saving makes this memory user-managed, so the agent can no longer change it." : "The agent can read memories you save here, but can't change or delete them."}
           </DialogDescription>
         </DialogHeader>
-        <form noValidate onSubmit={save} className="flex min-h-0 flex-1 flex-col gap-4">
-          <div className="-mx-1 min-h-0 flex-1 overflow-y-auto p-1">
+        <form noValidate onSubmit={save} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+          <div className="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain p-1 pb-4">
             <FieldGroup className="gap-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field data-invalid={Boolean(check.keyError) || undefined}>
@@ -165,7 +165,7 @@ function MemoryDialog({ agentId, memory, initial, memories, workspaces, onClose,
               </div>
               <Field data-invalid={over || undefined}>
                 <FieldLabel htmlFor="memory-content">Content</FieldLabel>
-                <Textarea id="memory-content" required rows={6} className="field-sizing-fixed resize-y" placeholder="Run go vet before opening a PR." value={draft.content} aria-invalid={over || undefined} aria-describedby="memory-content-bytes" onChange={(event) => set({ content: event.target.value })} />
+                <Textarea id="memory-content" required rows={3} className="field-sizing-fixed max-h-32 resize-y sm:max-h-none" placeholder="Run go vet before opening a PR." value={draft.content} aria-invalid={over || undefined} aria-describedby="memory-content-bytes" onChange={(event) => set({ content: event.target.value })} />
                 <div className="-mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1">
                   {over ? <FieldError className="w-auto">Remove {formatCount(check.bytes - check.limit)} bytes{draft.pinned ? " or unpin this memory" : ""}.</FieldError> : <FieldDescription>Never store secrets here.</FieldDescription>}
                   <ByteCounter id="memory-content-bytes" bytes={check.bytes} max={check.limit} className="ml-auto" />
@@ -201,7 +201,7 @@ function MemoryDialog({ agentId, memory, initial, memories, workspaces, onClose,
             </FieldGroup>
           </div>
           {error && <Alert variant="destructive"><WarningCircleIcon aria-hidden="true" /><AlertDescription>{error}</AlertDescription></Alert>}
-          <DialogFooter>
+          <DialogFooter className="border-t bg-popover pt-3">
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={!check.valid || busy}>
               {busy && <Spinner data-icon="inline-start" />}
@@ -331,7 +331,7 @@ export function AgentMemories({ agentId, canManage }: { agentId: string; canMana
             </CardContent>
           </Card>
           <Tabs value={tab} onValueChange={(next) => { if (next) setTab(next); }} className="min-w-0 gap-3">
-            <TabsList aria-label="Memory kind" className="no-scrollbar max-w-full justify-start overflow-x-auto overflow-y-hidden">
+            <TabsList aria-label="Memory kind" className="h-auto max-w-full flex-wrap justify-start overflow-visible">
               {memoryTabs.map((item) => (
                 <TabsTrigger key={item.id} value={item.id} className="flex-none px-2">
                   {item.label}

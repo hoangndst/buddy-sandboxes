@@ -6,8 +6,8 @@ export function CredentialName({ binding, id, fallback = "" }: { binding: Creden
   const name = binding.credentialName?.trim() || (id ? "Unnamed credential" : fallback);
   if (!name) return null;
   const logo = service === "openai" ? "/openai.svg" : service === "anthropic" ? "/claude.svg" : null;
-  return <span className="inline-flex min-w-0 items-center gap-2" title={name}>
-    {logo ? <Image src={logo} alt="" width={16} height={16} unoptimized className={service === "openai" ? "dark:invert" : ""}/> : null}
-    <span className="min-w-0 break-words">{name}</span>
+  return <span className="inline-flex max-w-full min-w-0 items-center gap-2 align-middle" title={name}>
+    {logo ? <Image src={logo} alt="" width={16} height={16} unoptimized className={`shrink-0 ${service === "openai" ? "dark:invert" : ""}`}/> : null}
+    <span className="min-w-0 wrap-anywhere">{name}</span>
   </span>;
 }

@@ -55,7 +55,7 @@ export function ImportSkillButton({
   return (
     <>
       <input ref={input} className="sr-only" type="file" accept=".md,text/markdown,text/plain" onChange={(event) => void readFile(event)} aria-label="Choose a SKILL.md file" tabIndex={-1} />
-      <Button type="button" variant={variant} size={size} onClick={() => input.current?.click()}>
+      <Button type="button" variant={variant} size={size} className="whitespace-nowrap" onClick={() => input.current?.click()}>
         <UploadSimpleIcon data-icon="inline-start" aria-hidden="true" />
         Import SKILL.md
       </Button>

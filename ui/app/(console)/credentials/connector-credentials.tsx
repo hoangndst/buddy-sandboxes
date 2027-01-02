@@ -186,14 +186,14 @@ export function ConnectorCredentials({ canManageNamespace }: { canManageNamespac
                 const hasDetail = isOAuth ? Boolean(item.oauthScope?.trim()) : Boolean(detail);
                 const detailNode = isOAuth
                   ? <OAuthScopes scope={item.oauthScope} align="start" />
-                  : <span className="block truncate font-mono" title={detail}>{detail}</span>;
+                  : <span className="block whitespace-normal break-all font-mono" title={detail}>{detail}</span>;
                 return (
                   <TableRow key={item.id}>
                     <TableCell className="min-w-0 whitespace-normal">
-                      <span className="block truncate" title={item.name}>{item.name}</span>
+                      <span className="block whitespace-normal wrap-anywhere" title={item.name}>{item.name}</span>
                       {(hasDetail || expiresAt) && (
                         <span className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground ${hasDetail ? "@[44rem]:hidden" : "@xl:hidden"}`}>
-                          {hasDetail && <span className="min-w-0 truncate">{detailNode}</span>}
+                          {hasDetail && <span className="min-w-0 whitespace-normal break-all">{detailNode}</span>}
                           {expiresAt && (
                             <span className="shrink-0 @xl:hidden">
                               {item.oauthStatus === "expired" ? "Expired " : "Expires "}<RelativeTime value={expiresAt} />

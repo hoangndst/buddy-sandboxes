@@ -20,7 +20,7 @@ import {
   ReasoningContent,
 } from "@/components/ai-elements/reasoning";
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
-import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { ExecutionFailure } from "@/components/execution-failure";
@@ -39,6 +39,7 @@ import {
   isWaitingPhase,
   lastInputResponseSeqs,
   normalizeRequestID,
+  type EventData,
   type Frame,
   type Progress,
 } from "@/lib/execution-events";
@@ -87,6 +88,7 @@ import {
   isTurnActivityType,
   turnDurationSeconds,
 } from "@/lib/activity-summary";
+import { toolDisplayName } from "@/lib/tool-label";
 
 type EventStream = { id: string; cursor: number; entries: Map<string, Frame>; liveSeqs?: Set<number>; raw?: Frame[] };
 
@@ -250,6 +252,35 @@ function useExecutionEvents(id: string, live: boolean, { enabled, cacheable, kee
     };
   }, [id, live, enabled, cacheable, keepRaw, attempt]);
   return { rows, raw, loaded, liveSeqs, ended, status, retry: () => setAttempt((n) => n + 1) };
+}
+
+const controlErrorTitles: Record<string, string> = {
+  input_response: "Could not send the reply",
+  steer: "Could not steer the agent",
+  cancel: "Could not cancel the run",
+  parse_control_frame: "Could not read a control message",
+};
+
+function timelineNotice(type: string, data: EventData) {
+  const message =
+    errorText(data.message ?? data.error ?? data.text) ??
+    eventText(data.message ?? data.error ?? data.text ?? type);
+  if (type === "warning" && data.code === "resume_unsupported") {
+    return {
+      title: "Previous session was not restored",
+      description:
+        errorText(data.message) ??
+        "This agent started a new session because the previous one cannot be resumed.",
+    };
+  }
+  const action = typeof data.action === "string" ? data.action : "";
+  if (type === "error" && action) {
+    return {
+      title: controlErrorTitles[action] ?? "Control action failed",
+      description: message,
+    };
+  }
+  return { title: message };
 }
 
 // Appears only after streamed text has been quiet for a while.
@@ -556,7 +587,9 @@ export function ExecutionActivity({
                     ? input.command
                     : undefined;
             const rawToolStatus =
-              d.is_error || d.error ? "failed" : d.status || "running";
+              d.is_error || d.isError || d.error || d.status === "failed"
+                ? "failed"
+                : d.status || "running";
             const toolStatus =
               isFinished &&
               !resuming &&
@@ -654,6 +687,7 @@ export function ExecutionActivity({
               "in_progress",
               "awaiting_approval",
             ].includes(toolStatus);
+            const toolName = toolDisplayName(d.name);
             return (
               <Tool
                 key={key}
@@ -662,7 +696,8 @@ export function ExecutionActivity({
                 failed={toolStatus === "failed" || Boolean(d.is_error)}
               >
                 <ToolHeader
-                  title={d.name}
+                  title={toolName.label || d.name}
+                  rawTitle={toolName.raw || d.name}
                   type="tool-command"
                   state={toolState}
                 />
@@ -674,7 +709,7 @@ export function ExecutionActivity({
                         size="sm"
                         variant={i === 2 ? "destructive" : "default"}
                       >
-                        <CodeBlockContent wrap className="max-h-64">
+                        <CodeBlockContent wrap className="max-h-64 wrap-break-word">
                           {i === 0 && typeof v !== "string"
                             ? JSON.stringify(v, null, 2)
                             : eventText(v)}
@@ -869,17 +904,24 @@ export function ExecutionActivity({
               </Suggestion>
             );
           case "warning":
-          case "error":
+          case "error": {
+            const notice = timelineNotice(type, d);
             return (
               <Alert
                 key={key}
                 variant={type === "error" ? "destructive" : "warning"}
               >
                 <AlertTitle className="min-w-0 whitespace-pre-wrap wrap-anywhere">
-                  {errorText(d.message ?? d.error ?? d.text) ?? eventText(d.message ?? d.error ?? d.text ?? type)}
+                  {notice.title}
                 </AlertTitle>
+                {notice.description ? (
+                  <AlertDescription className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+                    {notice.description}
+                  </AlertDescription>
+                ) : null}
               </Alert>
             );
+          }
           default:
             // Plain stdout/stderr and unknown event payloads remain available
             // from the task detail page, keeping the chat timeline focused.

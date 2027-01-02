@@ -19,7 +19,7 @@ import { SlashWrap } from "@/components/slash-wrap";
 import { apiGet } from "@/lib/api-client";
 import { connectorOptionLabel, type Connector } from "@/lib/connector-types";
 import { ImportSkillButton, skillRequest } from "./skill-client";
-import { blankSkill, formatBytes, skillContentLimit, skillImportStorageKey, skillNamePattern, skillPath, skillStats, type Skill, type SkillDraft } from "./skill-types";
+import { blankSkill, formatBytes, skillContentLimit, skillImportStorageKey, skillMarkdownBody, skillNamePattern, skillPath, skillStats, type Skill, type SkillDraft } from "./skill-types";
 
 export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skill; initial?: SkillDraft; fromImport?: boolean }) {
   const router = useRouter();
@@ -186,7 +186,7 @@ export function SkillForm({ skill, initial, fromImport = false }: { skill?: Skil
             ) : (
               <Card className="min-h-[28rem]">
                 <CardContent>
-                  {draft.content.trim() ? <MarkdownContent content={draft.content} /> : <p className="text-sm text-muted-foreground">Nothing to preview yet.</p>}
+                  {skillMarkdownBody(draft.content).trim() ? <MarkdownContent content={skillMarkdownBody(draft.content)} /> : <p className="text-sm text-muted-foreground">Nothing to preview yet.</p>}
                 </CardContent>
               </Card>
             )}
