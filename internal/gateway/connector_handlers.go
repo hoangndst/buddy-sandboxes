@@ -1526,11 +1526,12 @@ func (h *ConnectorHandlers) DiscoverConnectorToolsHandler(w http.ResponseWriter,
 			}
 		}
 		tools = append(tools, apiv1.DiscoveredTool{
-			Name:         t.Name,
-			Description:  t.Description,
-			InputSchema:  t.InputSchema,
-			Annotations:  ann,
-			SchemaDigest: t.SchemaDigest,
+			Name:            t.Name,
+			Description:     t.Description,
+			InputSchema:     t.InputSchema,
+			Annotations:     ann,
+			SchemaDigest:    t.SchemaDigest,
+			SuggestedEffect: t.SuggestedEffect,
 		})
 	}
 	writeJSON(w, http.StatusOK, apiv1.DiscoverToolsResponse{Tools: tools})

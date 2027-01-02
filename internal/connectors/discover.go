@@ -45,11 +45,12 @@ type DiscoveredToolAnnotations struct {
 
 // DiscoveredTool represents a single tool returned by an MCP server's tools/list response.
 type DiscoveredTool struct {
-	Name         string                     `json:"name"`
-	Description  string                     `json:"description,omitempty"`
-	InputSchema  map[string]any             `json:"inputSchema,omitempty"`
-	Annotations  *DiscoveredToolAnnotations `json:"annotations,omitempty"`
-	SchemaDigest string                     `json:"schemaDigest"`
+	Name            string                     `json:"name"`
+	Description     string                     `json:"description,omitempty"`
+	InputSchema     map[string]any             `json:"inputSchema,omitempty"`
+	Annotations     *DiscoveredToolAnnotations `json:"annotations,omitempty"`
+	SchemaDigest    string                     `json:"schemaDigest"`
+	SuggestedEffect string                     `json:"suggestedEffect,omitempty"`
 }
 
 // DiscoverOptions configures outbound MCP tool discovery requests.
@@ -503,14 +504,75 @@ func parseDiscoveredToolsPage(raw []byte, expectedID string) ([]DiscoveredTool, 
 		}
 		digest := computeToolSchemaDigest(name, desc, inputSchema)
 		out = append(out, DiscoveredTool{
-			Name:         name,
-			Description:  desc,
-			InputSchema:  inputSchema,
-			Annotations:  ann,
-			SchemaDigest: digest,
+			Name:            name,
+			Description:     desc,
+			InputSchema:     inputSchema,
+			Annotations:     ann,
+			SchemaDigest:    digest,
+			SuggestedEffect: ClassifySuggestedToolEffect(name, ann),
 		})
 	}
 	return out, nextCursor, nil
+}
+
+var (
+	mutatingToolVerbs = map[string]struct{}{
+		"add": {}, "append": {}, "apply": {}, "approve": {}, "archive": {},
+		"assign": {}, "bulk": {}, "cancel": {}, "close": {}, "comment": {},
+		"commit": {}, "create": {}, "delete": {}, "deploy": {}, "disable": {},
+		"drop": {}, "edit": {}, "enable": {}, "execute": {}, "exec": {},
+		"fork": {}, "grant": {}, "import": {}, "insert": {}, "invite": {},
+		"kill": {}, "lock": {}, "merge": {}, "migrate": {}, "modify": {},
+		"move": {}, "patch": {}, "pause": {}, "post": {}, "publish": {},
+		"purge": {}, "push": {}, "put": {}, "redeploy": {}, "remove": {},
+		"rename": {}, "reopen": {}, "replace": {}, "reset": {}, "restart": {},
+		"restore": {}, "resume": {}, "revert": {}, "revoke": {}, "rollback": {},
+		"run": {}, "save": {}, "send": {}, "set": {}, "share": {},
+		"start": {}, "stop": {}, "submit": {}, "suspend": {}, "sync": {},
+		"terminate": {}, "transfer": {}, "trigger": {}, "unassign": {},
+		"unlock": {}, "unpublish": {}, "unsubscribe": {}, "update": {},
+		"upload": {}, "upsert": {}, "write": {},
+	}
+	readOnlyToolVerbs = map[string]struct{}{
+		"check": {}, "count": {}, "describe": {}, "diff": {}, "explain": {},
+		"fetch": {}, "find": {}, "get": {}, "inspect": {}, "list": {},
+		"lookup": {}, "ping": {}, "preview": {}, "query": {}, "read": {},
+		"search": {}, "show": {}, "stat": {}, "stats": {}, "status": {},
+		"validate": {}, "verify": {}, "view": {},
+	}
+)
+
+// ClassifySuggestedToolEffect recommends "allow" or "ask" strictly for operator inspection
+// during Discover-tools. It never modifies stored policy rules.
+// Priority: DestructiveHint==true -> ask; ReadOnlyHint==true -> allow; verb fallback; else ask.
+func ClassifySuggestedToolEffect(name string, annotations *DiscoveredToolAnnotations) string {
+	if annotations != nil {
+		if annotations.DestructiveHint != nil && *annotations.DestructiveHint {
+			return EffectAsk
+		}
+		if annotations.ReadOnlyHint != nil && *annotations.ReadOnlyHint {
+			return EffectAllow
+		}
+	}
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if normalized == "" {
+		return EffectAsk
+	}
+	tokens := strings.FieldsFunc(normalized, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.' || r == ':' || r == '/'
+	})
+	// Check any mutating verb first so names like "list_and_delete" stay ask.
+	for _, tok := range tokens {
+		if _, isMutating := mutatingToolVerbs[tok]; isMutating {
+			return EffectAsk
+		}
+	}
+	if len(tokens) > 0 {
+		if _, isReadOnly := readOnlyToolVerbs[tokens[0]]; isReadOnly {
+			return EffectAllow
+		}
+	}
+	return EffectAsk
 }
 
 // computeToolSchemaDigest returns the lowercase hex SHA-256 of the canonical JSON

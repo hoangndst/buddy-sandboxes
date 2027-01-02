@@ -311,30 +311,69 @@ func ParseGitRequestPath(r *http.Request) (GitRequest, error) {
 	}
 }
 
-// EvaluateToolPolicy returns true only when both connector and binding tool rules permit toolName.
+// EvaluateToolPolicy returns true only when both connector and binding tool rules explicitly allow toolName.
 func EvaluateToolPolicy(connectorRules, bindingRules []ToolRule, toolName string) bool {
-	return EvaluateToolRules(connectorRules, toolName) && EvaluateToolRules(bindingRules, toolName)
+	return EvaluateToolPolicyDecision(connectorRules, bindingRules, toolName) == EffectAllow
 }
 
-// EvaluateToolRules evaluates a single tool rule set against toolName.
-// Default-deny: explicit deny wins over allow, and unmatched tools are denied.
-func EvaluateToolRules(rules []ToolRule, toolName string) bool {
-	if toolName == "" {
-		return false
+// ToolVisibleInList reports whether a tool should remain visible in tools/list and search_tools.
+// Both allow and ask tools stay visible; denied/unmatched tools are hidden.
+func ToolVisibleInList(connectorRules, bindingRules []ToolRule, toolName string) bool {
+	decision := EvaluateToolPolicyDecision(connectorRules, bindingRules, toolName)
+	return decision == EffectAllow || decision == EffectAsk
+}
+
+// EvaluateToolPolicyDecision evaluates connector and binding tool rules with precedence deny > ask > allow.
+// Unmatched tools default to deny.
+func EvaluateToolPolicyDecision(connectorRules, bindingRules []ToolRule, toolName string) string {
+	connDecision := EvaluateToolRulesDecision(connectorRules, toolName)
+	bindDecision := EvaluateToolRulesDecision(bindingRules, toolName)
+	switch {
+	case connDecision == EffectDeny || bindDecision == EffectDeny:
+		return EffectDeny
+	case connDecision == EffectAsk || bindDecision == EffectAsk:
+		return EffectAsk
+	case connDecision == EffectAllow && bindDecision == EffectAllow:
+		return EffectAllow
+	default:
+		return EffectDeny
 	}
+}
+
+// EvaluateToolRules evaluates a single tool rule set against toolName and returns true only for allow.
+// Default-deny: explicit deny wins over ask and allow, and unmatched tools are denied.
+func EvaluateToolRules(rules []ToolRule, toolName string) bool {
+	return EvaluateToolRulesDecision(rules, toolName) == EffectAllow
+}
+
+// EvaluateToolRulesDecision evaluates a single tool rule set against toolName with precedence deny > ask > allow.
+// Unmatched tools default to deny.
+func EvaluateToolRulesDecision(rules []ToolRule, toolName string) string {
+	if toolName == "" {
+		return EffectDeny
+	}
+	ask := false
 	allowed := false
 	for _, rule := range rules {
 		if !matchToolRuleName(rule.Name, toolName) {
 			continue
 		}
-		if rule.Effect == EffectDeny {
-			return false
-		}
-		if rule.Effect == EffectAllow {
+		switch rule.Effect {
+		case EffectDeny:
+			return EffectDeny
+		case EffectAsk:
+			ask = true
+		case EffectAllow:
 			allowed = true
 		}
 	}
-	return allowed
+	if ask {
+		return EffectAsk
+	}
+	if allowed {
+		return EffectAllow
+	}
+	return EffectDeny
 }
 
 func matchToolRuleName(pattern, name string) bool {

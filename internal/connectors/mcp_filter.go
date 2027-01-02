@@ -32,6 +32,7 @@ type parsedMCPRequest struct {
 	ID              json.RawMessage
 	CanonicalID     string
 	ToolName        string
+	Arguments       any
 	RemarshaledBody []byte
 }
 
@@ -89,6 +90,7 @@ func parseAndRemarshalMCPRequest(raw []byte) (parsedMCPRequest, error) {
 	}
 
 	toolName := ""
+	var toolArgs any
 	if method == mcpMethodToolsCall {
 		paramsVal := obj["params"]
 		paramsObj, ok := paramsVal.(map[string]any)
@@ -101,6 +103,7 @@ func parseAndRemarshalMCPRequest(raw []byte) (parsedMCPRequest, error) {
 			return parsedMCPRequest{}, fmt.Errorf("%w: tools/call params.name must be a non-empty string", errInvalidJSONRPC)
 		}
 		toolName = name
+		toolArgs = paramsObj["arguments"]
 	}
 
 	remarshaled, err := json.Marshal(obj)
@@ -113,6 +116,7 @@ func parseAndRemarshalMCPRequest(raw []byte) (parsedMCPRequest, error) {
 		ID:              idRaw,
 		CanonicalID:     canonicalID,
 		ToolName:        toolName,
+		Arguments:       toolArgs,
 		RemarshaledBody: remarshaled,
 	}, nil
 }
@@ -253,7 +257,7 @@ func filterToolsListJSON(body []byte, expectedID string, connRules, bindingRules
 					if !ok {
 						continue
 					}
-					if EvaluateToolPolicy(connRules, bindingRules, name) {
+					if ToolVisibleInList(connRules, bindingRules, name) {
 						filtered = append(filtered, toolObj)
 					}
 				}

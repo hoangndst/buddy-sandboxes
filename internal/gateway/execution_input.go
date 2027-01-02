@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/hoangndst/buddy-sandboxes/cmd/buddy-runner/drivers"
+	"github.com/hoangndst/buddy-sandboxes/internal/connectors"
 	"github.com/hoangndst/buddy-sandboxes/internal/store"
 )
 
@@ -294,6 +295,10 @@ func decodeExecutionInputRequest(w http.ResponseWriter, r *http.Request) (execut
 	req.OptionID = strings.TrimSpace(req.OptionID)
 	if req.RequestID == "" {
 		writeJSONError(w, http.StatusBadRequest, "request_id is required")
+		return req, false
+	}
+	if strings.HasPrefix(req.RequestID, connectors.ApprovalRequestIDPrefix) {
+		writeJSONError(w, http.StatusBadRequest, "connector tool approvals must be resolved via /connector-approvals/{id}/decision")
 		return req, false
 	}
 	if req.Decision != "" && req.Decision != "approve" && req.Decision != "deny" {

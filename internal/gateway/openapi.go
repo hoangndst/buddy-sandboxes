@@ -2187,6 +2187,113 @@ func RegisterOpenAPIOperations(api huma.API) {
 			Body apiv1.ListNamespaceAuditResponse
 		}{}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listNamespaceConnectorApprovals",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/{namespace}/connector-approvals",
+		Summary:     "List connector tool approvals",
+		Description: "Returns cursor-paginated connector tool approval requests in a namespace newest-first. Namespace admins and owners see all requests; regular members see requests for their own tasks.",
+		Tags:        []string{"Connectors"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		Status    string `query:"status" doc:"Optional filter: pending, approved, denied, expired, cancelled, or superseded"`
+		AgentID   string `query:"agentId" doc:"Optional filter to a single agent ID"`
+		Cursor    string `query:"cursor"`
+		Limit     int    `query:"limit"`
+	}) (*struct {
+		Body struct {
+			Approvals  []map[string]any `json:"approvals"`
+			NextCursor string           `json:"nextCursor,omitempty"`
+		}
+	}, error) {
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "streamNamespaceConnectorApprovals",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/{namespace}/connector-approvals/stream",
+		Summary:     "Stream connector approval events (SSE)",
+		Description: "Server-Sent Events stream backed by the durable connector_approval_events outbox with Last-Event-ID replay and 25s keepalive heartbeats.",
+		Tags:        []string{"Connectors"},
+	}, func(ctx context.Context, input *struct {
+		Namespace   string `path:"namespace"`
+		LastEventID string `query:"lastEventId"`
+	}) (*struct{}, error) {
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "decideNamespaceConnectorApproval",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/namespaces/{namespace}/connector-approvals/{id}/decision",
+		Summary:     "Approve or deny a pending connector tool call",
+		Description: "Resolves a pending connector tool approval with allow_once, always_allow (creates a durable standing grant), or deny. Allowed for platform admins, namespace admins or owners, and the task owner.",
+		Tags:        []string{"Connectors"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		ID        string `path:"id"`
+		Body      struct {
+			Decision   string `json:"decision" enum:"approve,allow_once,always_allow,deny"`
+			GrantScope string `json:"grantScope,omitempty" enum:"agent_tool,connector_tool,schedule"`
+			Reason     string `json:"reason,omitempty"`
+		}
+	}) (*struct {
+		Body map[string]any
+	}, error) {
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "reissueNamespaceConnectorApproval",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/namespaces/{namespace}/connector-approvals/{id}/reissue",
+		Summary:     "Reissue an expired connector tool approval",
+		Description: "Creates a fresh pending approval card bound to the exact same tool call and arguments digest. Only expired approvals may be reissued; denied approvals return 409 Conflict.",
+		Tags:        []string{"Connectors"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		ID        string `path:"id"`
+	}) (*struct {
+		Body map[string]any
+	}, error) {
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listNamespaceConnectorGrants",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/namespaces/{namespace}/connector-grants",
+		Summary:     "List standing connector tool grants",
+		Description: "Returns durable standing grants created via always_allow in the namespace.",
+		Tags:        []string{"Connectors"},
+	}, func(ctx context.Context, input *struct {
+		Namespace      string `path:"namespace"`
+		IncludeRevoked bool   `query:"includeRevoked"`
+		AgentID        string `query:"agentId" doc:"Optional filter to grants applying to a single agent ID"`
+		Limit          int    `query:"limit"`
+	}) (*struct {
+		Body struct {
+			Grants []map[string]any `json:"grants"`
+		}
+	}, error) {
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "revokeNamespaceConnectorGrant",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/namespaces/{namespace}/connector-grants/{id}",
+		Summary:     "Revoke a standing connector tool grant",
+		Description: "Revokes a durable standing grant in the namespace. Requires platform admin, namespace admin, or owner.",
+		Tags:        []string{"Connectors"},
+	}, func(ctx context.Context, input *struct {
+		Namespace string `path:"namespace"`
+		ID        string `path:"id"`
+	}) (*struct{}, error) {
+		return nil, nil
+	})
 	registerPhase3OpenAPIRoutes(api)
 	registerConnectorOpenAPIRoutes(api)
 }

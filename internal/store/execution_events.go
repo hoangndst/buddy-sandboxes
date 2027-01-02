@@ -124,13 +124,16 @@ type ConsumeInputResult struct {
 var ErrInputNotWaiting = pgx.ErrNoRows
 
 // SetExecutionWaitingForInput marks an active execution as waiting_for_input for requestID.
+// It refuses to overwrite a different pending input or connector approval request slot.
 func (p *Postgres) SetExecutionWaitingForInput(ctx context.Context, id, requestID string) error {
 	tag, err := p.Pool.Exec(ctx, `
 		UPDATE executions
 		SET status = 'waiting_for_input',
 		    pending_input_request_id = $2,
 		    last_heartbeat_at = NOW()
-		WHERE id = $1 AND status IN ('running', 'verifying', 'waiting_for_input')
+		WHERE id = $1
+		  AND status IN ('running', 'verifying', 'waiting_for_input')
+		  AND (pending_input_request_id = '' OR pending_input_request_id = $2)
 	`, id, requestID)
 	if err != nil {
 		return err

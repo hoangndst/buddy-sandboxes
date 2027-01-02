@@ -160,6 +160,16 @@ func main() {
 	}
 
 	connStore := connectors.NewStore(database.Pool, keySet)
+	if expired, expErr := connStore.ExpireStaleToolApprovals(ctx); expErr != nil {
+		logger.Warn("failed to expire stale tool approvals on startup", "error", expErr)
+	} else if expired > 0 {
+		logger.Info("expired stale tool approvals on startup", "count", expired)
+	}
+	approvalNotifier := connectors.NewApprovalNotifier(logger)
+	if listenURL := store.ResolveListenDatabaseURL(cfg.databaseURL); listenURL != "" {
+		go approvalNotifier.RunListenLoop(ctx, listenURL)
+	}
+
 	// AllowsSandbox is intentionally unset: this data-plane pod runs with
 	// automountServiceAccountToken=false and zero Kubernetes RBAC. Capability
 	// revocation is driven by buddy-api's sandbox watcher revoking active rows
@@ -170,6 +180,8 @@ func main() {
 		Secrets:          connStore,
 		Audit:            connStore,
 		MCPSessions:      connStore,
+		Approvals:        connStore,
+		ApprovalNotifier: approvalNotifier,
 		DefaultRateLimit: cfg.rateLimitRPS,
 		Logger:           logger,
 	})

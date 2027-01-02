@@ -212,69 +212,54 @@ func TestSessionRoutePolicyPreservesAPITokenAccessAndRestrictsTokenRevocation(t 
 	called := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { called++; w.WriteHeader(http.StatusNoContent) })
 	policy := SessionRoutePolicy(store, next)
-	request := func(kind, method, path string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, nil).WithContext(WithPrincipal(context.Background(), identity.Principal{ID: "user", TokenKind: kind}))
+	cases := []struct {
+		label  string
+		kind   string
+		role   identity.Role
+		method string
+		path   string
+		want   int
+	}{
+		{"session admin request without admin role", identity.TokenKindSession, "", http.MethodGet, "/api/v1/admin/users", http.StatusForbidden},
+		{"admin session request", identity.TokenKindSession, identity.RoleAdmin, http.MethodGet, "/api/v1/admin/users", http.StatusNoContent},
+		{"admin session delete sandbox", identity.TokenKindSession, identity.RoleAdmin, http.MethodDelete, "/api/v1/admin/users/user_123/sandboxes/demo", http.StatusNoContent},
+		{"non-admin session list agents", identity.TokenKindSession, "", http.MethodGet, "/api/v1/agents", http.StatusNoContent},
+		{"non-admin session create agent", identity.TokenKindSession, "", http.MethodPost, "/api/v1/agents", http.StatusNoContent},
+		{"admin session create agent", identity.TokenKindSession, identity.RoleAdmin, http.MethodPost, "/api/v1/agents", http.StatusNoContent},
+		{"session patch agent", identity.TokenKindSession, "", http.MethodPatch, "/api/v1/agents/agent-1", http.StatusNoContent},
+		{"session delete agent", identity.TokenKindSession, "", http.MethodDelete, "/api/v1/agents/agent-1", http.StatusNoContent},
+		{"session credential mutation", identity.TokenKindSession, "", http.MethodPut, "/api/v1/credentials/github", http.StatusNoContent},
+		{"session revoking API token", identity.TokenKindSession, "", http.MethodDelete, "/api/v1/auth/tokens/api_1", http.StatusForbidden},
+		{"session revoking CLI token", identity.TokenKindSession, "", http.MethodDelete, "/api/v1/auth/tokens/cli_1", http.StatusNoContent},
+		{"session list connector approvals", identity.TokenKindSession, "", http.MethodGet, "/api/v1/namespaces/buddy-alice/connector-approvals", http.StatusNoContent},
+		{"session decide connector approval", identity.TokenKindSession, "", http.MethodPost, "/api/v1/namespaces/buddy-alice/connector-approvals/appr_1/decision", http.StatusNoContent},
+		{"session delete connector approval decision", identity.TokenKindSession, "", http.MethodDelete, "/api/v1/namespaces/buddy-alice/connector-approvals/appr_1/decision", http.StatusForbidden},
+		{"session reissue connector approval", identity.TokenKindSession, "", http.MethodPost, "/api/v1/namespaces/buddy-alice/connector-approvals/appr_1/reissue", http.StatusNoContent},
+		{"session list connector grants", identity.TokenKindSession, "", http.MethodGet, "/api/v1/namespaces/buddy-alice/connector-grants", http.StatusNoContent},
+		{"session revoke connector grant", identity.TokenKindSession, "", http.MethodDelete, "/api/v1/namespaces/buddy-alice/connector-grants/grant_1", http.StatusNoContent},
+		{"session stream connector approvals", identity.TokenKindSession, "", http.MethodGet, "/api/v1/namespaces/buddy-alice/connector-approvals/stream", http.StatusNoContent},
+		{"session revoking session token", identity.TokenKindSession, "", http.MethodDelete, "/api/v1/auth/tokens/sess_1", http.StatusNoContent},
+		{"API credential mutation", identity.TokenKindAPI, "", http.MethodPut, "/api/v1/credentials/github", http.StatusNoContent},
+		{"API admin request", identity.TokenKindAPI, "", http.MethodGet, "/api/v1/admin/users", http.StatusNoContent},
+		{"non-admin session provisioning", identity.TokenKindSession, "", http.MethodGet, "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		id := "user"
+		if tc.role == identity.RoleAdmin {
+			id = "admin"
+		}
+		req := httptest.NewRequest(tc.method, tc.path, nil).WithContext(WithPrincipal(context.Background(), identity.Principal{ID: id, Role: tc.role, TokenKind: tc.kind}))
 		w := httptest.NewRecorder()
 		policy.ServeHTTP(w, req)
-		return w
+		if w.Code != tc.want {
+			t.Fatalf("%s status = %d, want %d", tc.label, w.Code, tc.want)
+		}
 	}
-
-	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusForbidden {
-		t.Fatalf("session admin request without admin role status = %d, want 403", w.Code)
+	if called != 18 {
+		t.Fatalf("downstream calls = %d, want 18", called)
 	}
-	adminRequest := func(method, path string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, nil).WithContext(WithPrincipal(context.Background(), identity.Principal{ID: "admin", Role: identity.RoleAdmin, TokenKind: identity.TokenKindSession}))
-		w := httptest.NewRecorder()
-		policy.ServeHTTP(w, req)
-		return w
-	}
-	if w := adminRequest(http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusNoContent {
-		t.Fatalf("admin session request status = %d, want 204", w.Code)
-	}
-	if w := adminRequest(http.MethodDelete, "/api/v1/admin/users/user_123/sandboxes/demo"); w.Code != http.StatusNoContent {
-		t.Fatalf("admin session delete sandbox status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/agents"); w.Code != http.StatusNoContent {
-		t.Fatalf("non-admin session list agents status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodPost, "/api/v1/agents"); w.Code != http.StatusNoContent {
-		t.Fatalf("non-admin session create agent status = %d, want 204", w.Code)
-	}
-	if w := adminRequest(http.MethodPost, "/api/v1/agents"); w.Code != http.StatusNoContent {
-		t.Fatalf("admin session create agent status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodPatch, "/api/v1/agents/agent-1"); w.Code != http.StatusNoContent {
-		t.Fatalf("session patch agent status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/agents/agent-1"); w.Code != http.StatusNoContent {
-		t.Fatalf("session delete agent status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodPut, "/api/v1/credentials/github"); w.Code != http.StatusNoContent {
-		t.Fatalf("session credential mutation status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/api_1"); w.Code != http.StatusForbidden {
-		t.Fatalf("session revoking API token status = %d, want 403", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/cli_1"); w.Code != http.StatusNoContent {
-		t.Fatalf("session revoking CLI token status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodDelete, "/api/v1/auth/tokens/sess_1"); w.Code != http.StatusNoContent {
-		t.Fatalf("session revoking session token status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindAPI, http.MethodPut, "/api/v1/credentials/github"); w.Code != http.StatusNoContent {
-		t.Fatalf("API credential mutation status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindAPI, http.MethodGet, "/api/v1/admin/users"); w.Code != http.StatusNoContent {
-		t.Fatalf("API admin request status = %d, want 204", w.Code)
-	}
-	if w := request(identity.TokenKindSession, http.MethodGet, "/api/v1/admin/provisioning/op_aaaaaaaaaaaaaaaaaaaaaaaaaa"); w.Code != http.StatusForbidden {
-		t.Fatalf("non-admin session provisioning status = %d, want 403", w.Code)
-	}
-	if called != 12 {
-		t.Fatalf("downstream calls = %d, want 12", called)
-	}
-	if len(store.audits) != 3 {
-		t.Fatalf("denial audit events = %d, want 3", len(store.audits))
+	if len(store.audits) != 4 {
+		t.Fatalf("denial audit events = %d, want 4", len(store.audits))
 	}
 	for _, event := range store.audits {
 		if event.action != "auth.session.route_denied" || event.succeeded || event.actorID != "user" {

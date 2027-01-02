@@ -1251,11 +1251,12 @@ type DiscoveredToolAnnotations struct {
 
 // DiscoveredTool describes a single MCP tool returned by POST /api/v1/connectors/{slug}/discover-tools.
 type DiscoveredTool struct {
-	Name         string                     `json:"name"`
-	Description  string                     `json:"description,omitempty"`
-	InputSchema  map[string]any             `json:"inputSchema,omitempty"`
-	Annotations  *DiscoveredToolAnnotations `json:"annotations,omitempty"`
-	SchemaDigest string                     `json:"schemaDigest"`
+	Name            string                     `json:"name"`
+	Description     string                     `json:"description,omitempty"`
+	InputSchema     map[string]any             `json:"inputSchema,omitempty"`
+	Annotations     *DiscoveredToolAnnotations `json:"annotations,omitempty"`
+	SchemaDigest    string                     `json:"schemaDigest"`
+	SuggestedEffect string                     `json:"suggestedEffect,omitempty"`
 }
 
 // DiscoverToolsResponse returns discovered MCP tools without modifying allowed_tools.

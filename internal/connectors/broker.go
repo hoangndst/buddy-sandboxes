@@ -75,6 +75,8 @@ type BrokerConfig struct {
 	Policy           PolicyEvaluator
 	Audit            AuditWriter
 	MCPSessions      MCPSessionStore
+	Approvals        ApprovalStore
+	ApprovalNotifier *ApprovalNotifier
 	AllowsSandbox    func(ctx context.Context, cap Capability) bool
 	TransportFactory func(host string) http.RoundTripper
 	ResolverDNS      *net.Resolver
@@ -91,6 +93,8 @@ type Broker struct {
 	policy           PolicyEvaluator
 	audit            AuditWriter
 	mcpSessions      MCPSessionStore
+	approvals        ApprovalStore
+	approvalNotifier *ApprovalNotifier
 	allowsSandbox    func(ctx context.Context, cap Capability) bool
 	transportFactory func(host string) http.RoundTripper
 	dnsResolver      *net.Resolver
@@ -144,6 +148,8 @@ func NewBroker(cfg BrokerConfig) *Broker {
 		policy:           policy,
 		audit:            cfg.Audit,
 		mcpSessions:      cfg.MCPSessions,
+		approvals:        cfg.Approvals,
+		approvalNotifier: cfg.ApprovalNotifier,
 		allowsSandbox:    cfg.AllowsSandbox,
 		transportFactory: cfg.TransportFactory,
 		dnsResolver:      cfg.ResolverDNS,

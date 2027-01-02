@@ -47,11 +47,34 @@ const (
 	StateExpired = "expired"
 
 	DecisionAllow = "allow"
+	DecisionAsk   = "ask"
 	DecisionDeny  = "deny"
 	DecisionError = "error"
 
 	EffectAllow = "allow"
+	EffectAsk   = "ask"
 	EffectDeny  = "deny"
+
+	ApprovalStatusPending    = "pending"
+	ApprovalStatusApproved   = "approved"
+	ApprovalStatusDenied     = "denied"
+	ApprovalStatusExpired    = "expired"
+	ApprovalStatusCancelled  = "cancelled"
+	ApprovalStatusSuperseded = "superseded"
+
+	ApprovalDecisionAllowOnce   = "allow_once"
+	ApprovalDecisionAlwaysAllow = "always_allow"
+	ApprovalDecisionDeny        = "deny"
+
+	ApprovalAttentionForeground = "foreground"
+	ApprovalAttentionBackground = "background"
+
+	GrantScopeConnectorTool = "connector_tool"
+	GrantScopeAgentTool     = "agent_tool"
+	GrantScopeSchedule      = "schedule"
+
+	ApprovalRequestIDPrefix = "capr_"
+	ApprovalNotifyChannel   = "connector_approval_events"
 
 	KindHTTP = "http"
 	KindMCP  = "mcp"
@@ -418,8 +441,8 @@ func ValidateToolRules(rules []ToolRule) error {
 		if starIdx := strings.IndexByte(rule.Name, '*'); starIdx >= 0 && starIdx != len(rule.Name)-1 {
 			return fmt.Errorf("%w: tool rule %d wildcard '*' is only permitted at the end", ErrInvalidInput, i)
 		}
-		if rule.Effect != EffectAllow && rule.Effect != EffectDeny {
-			return fmt.Errorf("%w: tool rule %d effect must be %q or %q", ErrInvalidInput, i, EffectAllow, EffectDeny)
+		if rule.Effect != EffectAllow && rule.Effect != EffectAsk && rule.Effect != EffectDeny {
+			return fmt.Errorf("%w: tool rule %d effect must be %q, %q, or %q", ErrInvalidInput, i, EffectAllow, EffectAsk, EffectDeny)
 		}
 	}
 	return nil

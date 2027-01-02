@@ -437,7 +437,7 @@ func rankAndFormatSearchTools(
 		if !ok {
 			continue
 		}
-		if !connectors.EvaluateToolPolicy(eb.connector.AllowedTools, eb.binding.AllowedTools, t.Name) {
+		if !connectors.ToolVisibleInList(eb.connector.AllowedTools, eb.binding.AllowedTools, t.Name) {
 			continue
 		}
 		if parsed.query == "" {
@@ -745,12 +745,12 @@ func execCallTool(r *mcpToolRequest) mcpToolResult {
 	}
 	eb := effBindings[0]
 	toolName := parsed.tool
-	if !connectors.EvaluateToolPolicy(eb.connector.AllowedTools, eb.binding.AllowedTools, toolName) {
-		// Accept accidental "<slug>_<tool>" prefix only if the stripped name is explicitly allowed.
+	if !connectors.ToolVisibleInList(eb.connector.AllowedTools, eb.binding.AllowedTools, toolName) {
+		// Accept accidental "<slug>_<tool>" prefix only if the stripped name is visible (allow or ask).
 		prefix := eb.connector.Slug + "_"
 		if strings.HasPrefix(toolName, prefix) {
 			stripped := strings.TrimPrefix(toolName, prefix)
-			if stripped != "" && connectors.EvaluateToolPolicy(eb.connector.AllowedTools, eb.binding.AllowedTools, stripped) {
+			if stripped != "" && connectors.ToolVisibleInList(eb.connector.AllowedTools, eb.binding.AllowedTools, stripped) {
 				toolName = stripped
 				targetAudit = parsed.slug + ":" + toolName
 			} else {
