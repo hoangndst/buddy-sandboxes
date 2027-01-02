@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/hoangndst/buddy-sandboxes/internal/agents"
@@ -234,7 +235,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.ensureNetworkPolicy(ctx, &sandbox); err != nil {
 		logger.Error(err, "failed to reconcile NetworkPolicy")
 		if !statusEqual(originalStatus, &sandbox.Status) {
-			if statusErr := r.Status().Update(ctx, &sandbox); statusErr != nil {
+			if statusErr := r.updateSandboxStatus(ctx, &sandbox); statusErr != nil {
 				return ctrl.Result{}, fmt.Errorf("%w; additionally failed to persist Sandbox status: %v", err, statusErr)
 			}
 		}
@@ -245,7 +246,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.reconcileStorage(ctx, &sandbox); err != nil {
 		logger.Error(err, "failed to reconcile storage")
 		if !statusEqual(originalStatus, &sandbox.Status) {
-			if statusErr := r.Status().Update(ctx, &sandbox); statusErr != nil {
+			if statusErr := r.updateSandboxStatus(ctx, &sandbox); statusErr != nil {
 				return ctrl.Result{}, fmt.Errorf("%w; additionally failed to persist Sandbox status: %v", err, statusErr)
 			}
 		}
@@ -260,7 +261,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	if deferToReconcilePod {
 		if !statusEqual(originalStatus, &sandbox.Status) {
-			if err := r.Status().Update(ctx, &sandbox); err != nil {
+			if err := r.updateSandboxStatus(ctx, &sandbox); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -283,7 +284,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// 4. Update status if changes occurred
 	if !statusEqual(originalStatus, &sandbox.Status) {
-		if err := r.Status().Update(ctx, &sandbox); err != nil {
+		if err := r.updateSandboxStatus(ctx, &sandbox); err != nil {
 			logger.Error(err, "failed to update Sandbox status")
 			return ctrl.Result{}, err
 		}
@@ -391,7 +392,7 @@ func (r *SandboxReconciler) validateAndInitSandbox(ctx context.Context, sandbox 
 			Message:            "sandbox requires /opt/buddy/bin tools volume but BUDDY_TOOLS_INIT_IMAGE is not configured",
 			LastTransitionTime: now,
 		})
-		if statusErr := r.Status().Update(ctx, sandbox); statusErr != nil {
+		if statusErr := r.updateSandboxStatus(ctx, sandbox); statusErr != nil {
 			return true, statusErr
 		}
 		return true, nil
@@ -408,7 +409,7 @@ func (r *SandboxReconciler) validateAndInitSandbox(ctx context.Context, sandbox 
 			Message:            err.Error(),
 			LastTransitionTime: now,
 		})
-		if statusErr := r.Status().Update(ctx, sandbox); statusErr != nil {
+		if statusErr := r.updateSandboxStatus(ctx, sandbox); statusErr != nil {
 			return true, statusErr
 		}
 		return true, nil
@@ -455,7 +456,7 @@ func (r *SandboxReconciler) reconcileExpiredSandbox(
 		return ctrl.Result{}, err
 	}
 	if observed {
-		if err := r.Status().Update(ctx, sandbox); err != nil {
+		if err := r.updateSandboxStatus(ctx, sandbox); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
@@ -464,7 +465,7 @@ func (r *SandboxReconciler) reconcileExpiredSandbox(
 		return ctrl.Result{}, err
 	}
 	if !statusEqual(originalStatus, &sandbox.Status) {
-		if err := r.Status().Update(ctx, sandbox); err != nil {
+		if err := r.updateSandboxStatus(ctx, sandbox); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -833,11 +834,28 @@ func (r *SandboxReconciler) reconcileTerminal(ctx context.Context, sandbox *sand
 	}
 
 	if !statusEqual(originalStatus, &sandbox.Status) {
-		if err := r.Status().Update(ctx, sandbox); err != nil {
+		if err := r.updateSandboxStatus(ctx, sandbox); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *SandboxReconciler) updateSandboxStatus(ctx context.Context, sandbox *sandboxesv1alpha1.Sandbox) error {
+	desired := *sandbox.Status.DeepCopy()
+	key := types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := r.Status().Update(ctx, sandbox); err != nil {
+			if errors.IsConflict(err) {
+				if getErr := r.Get(ctx, key, sandbox); getErr != nil {
+					return getErr
+				}
+				sandbox.Status = *desired.DeepCopy()
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 func (r *SandboxReconciler) cleanupFailedInitPod(ctx context.Context, sandbox *sandboxesv1alpha1.Sandbox, podName string) {
